@@ -25,6 +25,7 @@ from unittest.mock import patch
 import chess
 import numpy as np
 import pytest
+import torch
 
 from chess_anti_engine.selfplay.opening import _fen_reject_reason
 from chess_anti_engine.simple_rl import learn
@@ -294,6 +295,74 @@ def test_the_finder_and_its_engine_end_with_the_job_that_is_killed(tmp_path):
     assert _waited(lambda: not any(Path(f"/proc/{pid}/exe").exists() for pid in family), 5.0)
 
 
+def _by_hand(tmp: Path, engine: str, wanted: int) -> hs.Lists:
+    """The files of a line's generation 1, of which four games in twelve began from its list, and the net of generation 2."""
+    games = _tasks(12)
+    root = f"{chess.STARTING_FEN} | "
+    (tmp / "book.jsonl").write_text(hs.text_of([{"id": f"o{i}", "book": 1, "line": root + " ".join(t["line"].removeprefix(root).split()[:4])}
+                                                for i, t in enumerate(games) if i % 3]))
+    (tmp / "gen_0001/collect").mkdir(parents=True)
+    (tmp / "gen_0001/collect/games.jsonl").write_text(hs.text_of(
+        [{"game_id": 100 + i, "book": 1 if i % 3 else 0, "opening_id": f"o{i}" if i % 3 else f"m{i}", "start_ply": 4,
+          "uci": t["line"].removeprefix(root).split()[4:]} for i, t in enumerate(games)]))
+    (tmp / "gen_0002/train").mkdir(parents=True)
+    (tmp / "gen_0002/train/model_avg.pt").write_bytes(b"net")
+    return hs.Lists(loop=tmp, book=tmp / "book.jsonl", engine=engine, engine_sha256=sha(Path(engine)), syzygy="", wanted=wanted, games=4, procs=2)
+
+
+def test_the_games_that_began_from_a_list_are_not_searched(stub, tmp_path):
+    """The line's own games from its third generation on: the eight of the book, each whole, in an order of their own."""
+    tasks = _by_hand(tmp_path, stub, 1).tasks(1)
+    order = [t["gi"] for t in tasks]
+    assert sorted(order) == [1, 2, 4, 5, 7, 8, 10, 11] != order
+    assert [(t["gen"], t["game_id"], t["start_ply"], t["line"]) for t in tasks] == [(1, 100 + i, 4, _tasks(12)[i]["line"]) for i in order]
+
+
+@pytest.mark.parametrize("failures", [1, 2])
+def test_a_search_before_the_collect_that_fails_twice_ends_the_line_and_not_the_run(stub, tmp_path, monkeypatch, failures):
+    """The phase takes a ValueError for a rejection of this line, and every other error for a job that crashed."""
+    lists, real, calls = _by_hand(tmp_path, stub, 3), hs.Search.rows, []
+    (tmp_path / "gen_0003").mkdir()  # by the phase, before it asks for the list
+
+    def rows(self: Any) -> Any:
+        calls.append(len(self.tasks))
+        if len(calls) <= failures:
+            raise RuntimeError("Stockfish failed twice on 3 of 4 games")
+        return real(self)
+
+    monkeypatch.setattr(hs.Search, "rows", rows)
+    if failures == 2:
+        with pytest.raises(ValueError, match="before generation 3 failed twice: Stockfish failed twice on 3 of 4 games"):
+            lists.make(3, lambda net: lambda lines: [0.0] * len(lines))
+        assert calls == [4, 4]
+        assert not (lists.folder(3) / hs.LIST).exists()
+    else:
+        record = lists.make(3, lambda net: lambda lines: [0.0] * len(lines))
+        assert (record["taken"], record["games_beside"], calls[:2]) == (3, 0, [4, 4])
+
+
+def test_the_value_is_that_of_the_side_that_made_the_move(tmp_path, monkeypatch):
+    """The net rates the position for the side to move, which is the opponent: its sure win is the mover's 0, its sure loss 1."""
+    from tests.simple_rl_helpers import save_tiny_checkpoint
+
+    said = np.log(np.array([[1, 1e-9, 1e-9], [1e-9, 1, 1e-9], [1e-9, 1e-9, 1], [0.5, 0.3, 0.2]]))  # win, draw, loss
+    seen: list[Any] = []
+
+    class Net:
+        def eval(self) -> None:
+            pass
+
+        def __call__(self, x: Any) -> dict[str, Any]:
+            seen.append(x)
+            return {"policy": torch.zeros((len(x), 1)), "wdl": torch.from_numpy(said + 3.0)}
+
+    net = save_tiny_checkpoint(tmp_path / "net.pt")
+    monkeypatch.setattr("chess_anti_engine.uci.model_loader.load_model_from_checkpoint", lambda path, device: Net())
+    values = hs.raw_values(net)([t["line"] for t in _tasks(4)])
+    assert values == pytest.approx([0.0, 0.5, 1.0, 0.35], abs=1e-6)
+    assert [tuple(x.shape) for x in seen] == [(4, 175, 8, 8)]
+
+
 def test_the_finder_starts_from_the_main_thread_only(stub, tmp_path):
     """The guard that ends a finder follows the thread that started it."""
     said: list[str] = []
@@ -533,6 +602,15 @@ def test_no_list_repeats_a_line_of_an_earlier_one(copied):
     assert lists.used(copied.g + 1) == first | second
     with patch.object(hs.Lists, "used", lambda self, g: {min(second)}), pytest.raises(ValueError, match=r"the list is not the choice|a value of the net is missing"):
         copied.shown()  # a start that an earlier list had
+
+
+def test_the_next_list_would_come_from_the_book_games_that_the_line_played(copied):
+    """No tiny run is long enough to play it: the games that the finder would read for the line's fourth list."""
+    lists = copied.checks.phase(copied.run, "S", copied.g).lists
+    assert lists is not None
+    games = hs.rows_of(copied.gen / "collect/games.jsonl")
+    assert sorted(t["gi"] for t in lists.tasks(copied.g)) == [i for i, x in enumerate(games) if x["start_source"] == "book"]
+    assert len(lists.tasks(copied.g)) == GAMES - WANTED
 
 
 def test_a_recount_finds_the_mistakes_again(copied, monkeypatch):

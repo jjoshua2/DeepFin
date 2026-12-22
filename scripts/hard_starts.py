@@ -10,11 +10,16 @@ collect's own ``--start-lines`` (chess_anti_engine/simple_rl/start_lines.py). Th
           (``Lists.make``, before the collect of g).
 
 What a mistake is, and every number below, is run HS's (docs/experiments/2026-12-22-hard-starts-replay.md), whose result this lever
-stands on. They are constants: a table changes only the share, how many games are searched and on how many processes.
+stands on. They are constants: a table changes only the share, how many games are searched and on how many processes. One thing
+is not HS's: its lists took half of their games from g - 1 and half from g - 2, and a line's lists take all of them from g - 2.
 
 Too few that pass: further games of the same generation are searched before the collect, TOP_UP at a time, until all of them were
 read. A list that is still short is refused (``ValueError``), which ends the line. A line never plays a smaller share in silence.
+So a line that learns to rate such moves rightly searches more and more games, and may end for want of mistakes: read the shares
+that passed in its records before calling such an end a fault.
 A generation without a search beside the one before it (a line's first, or a search that failed) is searched before the collect.
+These searches lie between the job's GPU check and its collect. A foreign program that takes the card's memory in those minutes makes
+the collect fail, and that counts as a failed job, not as a refusal at the check.
 
 Everything lies in the generation's folder ``starts/`` and is sealed by its receipt: every score that Stockfish gave
 (``next.jsonl`` for the next generation, ``searched.jsonl`` for games searched before the collect), every value of the net
@@ -382,6 +387,18 @@ class Lists:
         with Search(tasks, self.engine, self.syzygy, self.procs, of) as search:
             return search.rows()
 
+    def _found_before(self, tasks: Sequence[dict[str, Any]], g: int) -> list[dict[str, Any]]:
+        """A search before the collect of ``g``, made once more when it fails. After a second failure ValueError, which ends this line
+        alone, as too few starts do: a job that crashes twice for the same cause would end the whole run, the control included."""
+        try:
+            return self._found(tasks, self.folder(g))
+        except RuntimeError as exc:
+            print(f"hard starts: the search before generation {g} failed and is made once more: {exc}", flush=True)
+        try:
+            return self._found(tasks, self.folder(g))
+        except RuntimeError as exc:
+            raise ValueError(f"the search for hard starts before generation {g} failed twice: {exc}") from exc
+
     def _own_engine(self) -> None:
         if sha(Path(self.engine)) != self.engine_sha256:
             raise ValueError("the finder's Stockfish is not the registered binary")
@@ -430,7 +447,8 @@ class Lists:
         return {line for h in range(1, g) for line in used_lines(self.loop / f"gen_{h:04d}" / "collect").values()}
 
     def make(self, g: int, rate: Callable[[Path], Callable[[list[str]], list[float]]] = raw_values) -> dict[str, Any]:
-        """Write the list that generation ``g`` plays, and its record. Raises ValueError when too few mistakes pass."""
+        """Write the list that generation ``g`` plays, and its record. Raises ValueError when too few mistakes pass, or when a search
+        that the list needs failed twice."""
         began, net = time.monotonic(), self.loop / f"gen_{g - 1:04d}" / "train" / "model_avg.pt"
         self._own_engine()
         tasks, used, raw = self.tasks(g - 2), self.used(g), {}
@@ -442,7 +460,7 @@ class Lists:
                 done = len(rows) + len(before)
                 if len(chosen) == self.wanted or done == len(tasks):
                     break
-                before += self._found(tasks[done:done + self._step(done)], self.folder(g))
+                before += self._found_before(tasks[done:done + self._step(done)], g)
         passed = len(chosen)
         record = {"generation": g, "source": g - 2, "wanted": self.wanted, "taken": passed, "games_beside": len(rows), "games_before": len(before),
                   "games_there": len(tasks), "failed_games": sum("failed" in r for r in (*rows, *before)),
