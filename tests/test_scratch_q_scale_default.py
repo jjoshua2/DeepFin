@@ -156,6 +156,11 @@ def test_a_supervised_line_whose_config_was_inherited_is_refused_until_its_searc
     a = loop.parser().parse_args(_argv(tmp_path, run))
     assert loop.resolve_recorded_search(a) == {"q_spread_floor": (2.0, "this run's record"),
                                                "gumbel_target_batch": (64, "this run's record")}
+    # ... and what it prints is what it plays.
+    assert loop.main(_argv(tmp_path, run, "--redo")) == 0
+    config = json.loads(_manifest(run).read_text())["config"]
+    assert config["settings"]["gumbel_target_batch"] == config["dataclasses"]["search"]["gumbel_target_batch"] == 64
+    assert _recorded(run) == (2.0, 2.0)
 
 
 def _put(run: Path, name: str, floor: float | None, batch: int | None = None) -> None:
@@ -266,6 +271,20 @@ def test_the_loops_arena_follows_a_new_run_and_keeps_an_old_one(tmp_path: Path) 
     # A run that already collected at 2.0 before the flag existed was evaluated at 1e-8 all the same.
     run.mkdir()
     (run / "run_config.json").write_text(json.dumps({"settings": {"q_spread_floor": 2.0}, "changes": []}))
+    assert _eval_floor(tmp_path, run) == LEGACY
+
+
+def test_a_run_of_standalone_stages_is_evaluated_on_as_it_was(tmp_path: Path) -> None:
+    """It has no run_config.json: its newest sealed evaluation says what scale its matches are played at."""
+    run = tmp_path / "run"
+    _put(run, f"gen_0001/{SEALED}", 2.0)
+    assert _eval_floor(tmp_path, run) == 2.0                      # not evaluated yet: as it collects
+    _put(run, "gen_0001/eval/manifest.json", None)                # sealed before the flag existed
+    assert _eval_floor(tmp_path, run) == LEGACY
+    _put(run, "gen_0002/eval/manifest.json", 0.5)
+    assert _eval_floor(tmp_path, run) == 0.5
+    assert _eval_floor(tmp_path, run, "--eval-q-spread-floor", "1") == 1.0
+    _put(run, "run_config.json", 2.0)                             # a pinned file still decides
     assert _eval_floor(tmp_path, run) == LEGACY
 
 

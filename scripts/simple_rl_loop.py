@@ -362,13 +362,17 @@ def eval_draw_rule(a: argparse.Namespace) -> str:
 
 
 def eval_q_spread_floor(a: argparse.Namespace) -> float:
-    """The arena's Q scale: --eval-q-spread-floor, else what the run pinned (1e-8 for a run pinned before the flag:
-    its arenas took the production yaml's), else, for a new run, its collect scale."""
+    """The arena's Q scale: --eval-q-spread-floor, else what the run pinned, else (a run of standalone stages pins no
+    file) what its newest sealed evaluation played, else, for a run not evaluated yet, its collect scale. A record
+    without the key is 1e-8: the arenas before the flag took the production yaml's."""
     if a.eval_q_spread_floor is not None:
         return float(a.eval_q_spread_floor)
-    pinned = _pinned_value(Path(a.run_dir) / RUN_CONFIG, "eval_q_spread_floor",
-                           ADDED_SINCE_PINNING["eval_q_spread_floor"])
-    return resolve_recorded_search(a)["q_spread_floor"][0] if pinned is None else float(pinned)
+    run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING["eval_q_spread_floor"]
+    played = _pinned_value(run / RUN_CONFIG, "eval_q_spread_floor", legacy)
+    sealed = max(run.glob("gen_*/eval/manifest.json"), default=None)
+    if played is None and sealed is not None:
+        played = json.loads(sealed.read_text()).get("config", {}).get("settings", {}).get("q_spread_floor", legacy)
+    return resolve_recorded_search(a)["q_spread_floor"][0] if played is None else float(played)
 
 
 def eval_settings(a: argparse.Namespace) -> EvalSettings:

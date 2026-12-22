@@ -265,7 +265,8 @@ training` takes c_scale/topk/policy temperature from this tree's production yaml
 which can differ from the loop's own collection flags. The Q scale is the
 exception: the loop names it for both seats, at the run's collect scale or
 `--eval-q-spread-floor` (pinned). A run pinned before that flag keeps the 1e-8 its
-arenas played at, so its matches stay comparable. Use repeated
+arenas played at, and a run of standalone stages, which pins nothing, keeps the
+scale of its newest sealed evaluation, so its matches stay comparable. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
