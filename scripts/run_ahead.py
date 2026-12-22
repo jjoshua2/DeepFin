@@ -6,7 +6,8 @@ takes each row at the place where it would have computed it, in its own order, a
 
   - The same functions run on the same files. What one raises for a generation is raised at that generation's place in the walk.
   - A process that dies or cannot start, or half an hour without any answer, refuses the resume (a pause, exit 75). No generation is skipped.
-  - A signal or a marker is seen while the walk waits, and pauses it.
+  - A signal or a marker is seen while the walk waits, and pauses it. So a marker left in place also holds back the end
+    record of a run whose jobs are all sealed; the serial walk looked only before a job. The pause says why.
   - ``close`` ends every process and looks that none is left. The supervisor calls it before its first GPU job. (Python's own resource
     tracker, which comes with the first process, stays until the supervisor ends. It runs none of this code and opens no file of the run.)
   - The processes hold no GPU: each one reports the devices it has open with every answer, and any at all is refused.
