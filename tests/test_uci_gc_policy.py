@@ -129,6 +129,31 @@ def _outside_isready(session: list[dict]) -> list[dict]:
     return out
 
 
+def _collections(events: list[dict], first: int, last: int) -> list[tuple[dict, dict]]:
+    """(start, stop) of every collection that starts in ``events[first:last + 1]``
+    outside an isready. The stop may come after ``last``: a collection runs on
+    whichever thread reaches the threshold, so one on the search thread can
+    outlast the `go` handler. The interpreter runs one collection at a time, so
+    the next collection event after a start is its stop, or it never stopped."""
+    pairs = []
+    for start in _outside_isready(events[first:last + 1]):
+        if start["ev"] == "gc_start":
+            after = events[events.index(start) + 1:]
+            stop = next((e for e in after if e["ev"].startswith("gc_")), None)
+            if stop is None or stop["ev"] != "gc_stop":
+                pytest.fail(f"a collection never stopped: {start}")
+            pairs.append((start, stop))
+    return pairs
+
+
+def test_a_collection_that_outlasts_the_last_go_is_timed_and_one_that_never_stops_fails() -> None:
+    events = [{"ev": "go_enter"}, {"ev": "gc_start", "t": 1.0}, {"ev": "go_exit"}, {"ev": "gc_stop", "t": 1.25}]
+    assert _collections(events, 0, 2) == [(events[1], events[3])]
+    for never in (events[:3], [*events[:3], *events[1:]]):  # nothing after it; the next collection's start after it
+        with pytest.raises(pytest.fail.Exception, match="never stopped"):
+            _collections(never, 0, 2)
+
+
 def test_no_collection_runs_on_a_go_below_the_threshold_and_isready_reclaims_it(
     ckpt: Path, tmp_path: Path,
 ) -> None:
@@ -216,15 +241,15 @@ def test_garbage_without_any_isready_is_collected_automatically_and_boundedly(
     events = [json.loads(ln) for ln in log.read_text().splitlines()]
     first_go = next(i for i, e in enumerate(events) if e["ev"] == "go_enter")
     last_go = max(i for i, e in enumerate(events) if e["ev"] == "go_exit")
-    session = events[first_go:last_go + 1]
-    assert sum(e["ev"] == "go_enter" for e in session) == gos, text
-    automatic = _outside_isready(session)
-    stops = [e for e in automatic if e["ev"] == "gc_stop"]
+    assert sum(e["ev"] == "go_enter" for e in events[first_go:last_go + 1]) == gos, text
+    # The last go brings the 100,000th cycle, so its search thread collects just
+    # as the handler returns: before, across or after the last `go_exit`.
+    automatic = _collections(events, first_go, last_go)
+    stops = [stop for _, stop in automatic]
     # 100,000 cycles against a 20,000 threshold: at least four collections.
     assert len(stops) >= 4, automatic[:6]
     assert sum(e["collected"] for e in stops) >= 0.6 * _JUNK_ABOVE * gos, stops
-    starts = [e for e in automatic if e["ev"] == "gc_start"]
-    durations_ms = [1000.0 * (stop["t"] - start["t"]) for start, stop in zip(starts, stops, strict=True)]
+    durations_ms = [1000.0 * (stop["t"] - start["t"]) for start, stop in automatic]
     assert max(durations_ms) < 100.0, durations_ms
 
 

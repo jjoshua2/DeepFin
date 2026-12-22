@@ -80,6 +80,19 @@ def _mapped(ptr: int) -> bool:
     return False
 
 
+class _StubEvent:
+    """A completion event: the copies recorded on it are in host memory only once it was synchronized."""
+
+    def __init__(self) -> None:
+        self.recorded = self.synchronized = 0
+
+    def record(self, _stream: Any) -> None:
+        self.recorded += 1
+
+    def synchronize(self) -> None:
+        self.synchronized += 1
+
+
 @dataclass
 class _StubCudart:
     """``torch.cuda.cudart()``: records what is page-locked. ``refuse_after``: the call that fails, if any."""
@@ -87,6 +100,7 @@ class _StubCudart:
     refuse_after: int | None = None
     live: dict[int, int] = field(default_factory=dict)
     registered: int = 0
+    event: _StubEvent = field(default_factory=_StubEvent)
     cudaError: Any = field(default_factory=lambda: SimpleNamespace(success=0))
 
     def cudaHostRegister(self, ptr: int, size: int, flags: int) -> int:
@@ -110,10 +124,10 @@ class _StubCudart:
 @pytest.fixture
 def cudart(monkeypatch: pytest.MonkeyPatch) -> _StubCudart:
     stub = _StubCudart()
-    quiet = SimpleNamespace(wait_stream=lambda _s: None, synchronize=lambda: None, record=lambda _s: None)
+    quiet = SimpleNamespace(wait_stream=lambda _s: None)
     monkeypatch.setattr(torch.cuda, "cudart", lambda: stub)
     monkeypatch.setattr(torch.cuda, "current_stream", lambda *_a: quiet)
-    monkeypatch.setattr(torch.cuda, "Event", lambda *_a, **_k: quiet)
+    monkeypatch.setattr(torch.cuda, "Event", lambda *_a, **_k: stub.event)
 
     def is_pinned(t: torch.Tensor) -> bool:  # a function, so that it binds the tensor
         return stub.pins(t)
@@ -242,6 +256,8 @@ def test_every_worker_gets_its_own_rows_through_either_transport(
         assert record["forward_rows"] >= rows
     else:
         assert (record["multi_worker_batches"], record["split_requests"], record["forward_rows"]) == (0, 0, rows)
+    # On a device the outputs' copies are only queued: every batch waited for its own before it was answered.
+    assert (cudart.event.recorded, cudart.event.synchronized) == (record["batches"], record["batches"])
     # Page-locked once per slot for ``direct``, never for ``host``, and nothing is left registered.
     assert cudart.registered == (WORKERS if transport == "direct" else 0)
     assert cudart.live == {}
