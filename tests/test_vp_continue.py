@@ -35,6 +35,19 @@ def continues(first: Path, sealed: dict[str, int], failed: str) -> Generator[Non
         yield
 
 
+def test_the_registered_seam_is_the_plans():
+    """With the real table and values: 62 generations are done, 63 are left, and A-472 is next. It stands first in this file,
+    because ``parts`` keeps the tiny run's values for as long as the module runs."""
+    table = vp_checks.roster()
+    si = {"table": table, "lines": list(table), "bases": dict.fromkeys(table, 447)}
+    p = {"lines": {x: {"base": g} for x, g in v.CONTINUES["sealed"].items()}, "failed": {"label": v.CONTINUES["failed"]}}
+    jobs = vp_control.plan_of(si)
+    left = vp_continue.remaining(p, jobs)
+    assert (len(jobs), len(left)) == (126, 64)
+    assert [j["label"] for j in left[:4]] == ["I", "A-472", "B-472", "H-462"]
+    assert vp_control.Run.planned({**si, "predecessor": p}) == left
+
+
 # ── The real phase code ────────────────────────────────────────────────────
 
 
@@ -258,6 +271,9 @@ def test_the_plan_goes_on_at_the_failed_job(stopped, capsys):
         assert out["elapsed"]["lines"][line]["this_run"]["job_ns"] == sum(own[f"{line}-{r['generation']}"] for r in rows)
         assert [r["ns"] for r in rows] == [own[f"{line}-{r['generation']}"] for r in rows]
     assert out["replayed_jobs"] == ["A-6_a00_0"]
+    # one name in both parts: the job list says whose job it was
+    assert [(j.get("run"), j["name"], j["code"]) for j in end["jobs"] if j["name"].startswith("A-6")] == [
+        ("VP-20261221", "A-6_a00_0", 1), (None, "A-6_a00_0", 0)]
     assert [r["value_drift"]["generation"] for r in end["generations"]["B"]] == [3, 4, 5, 6, 7]
     assert sorted(q.name for q in (w.run / "value_drift").iterdir()) == ["A-6.json", "A-7.json", "B-6.json", "B-7.json"]
 
@@ -421,6 +437,22 @@ def test_only_the_registered_run_is_continued_at_the_registered_generations(stop
             vp_continue.remaining(vp_continue.bind(entry), vp_control.plan_of(start))
 
 
+@pytest.mark.parametrize(("bases", "failed"), [
+    ({**SEALED, "H": SEALED["H"] - 1}, "A-6"), ({**SEALED, "B": SEALED["B"] + 1}, "A-6"), ({**SEALED, "A": SEALED["A"] - 1}, "A-6"),
+    (SEALED, "B-6")])
+def test_the_first_part_is_the_beginning_of_the_registered_order(stopped, bases, failed):
+    """A line that is ahead of or behind its place in the interleaved order, or another job that failed, is no seam."""
+    jobs = vp_control.plan_of(read(stopped / "start.json"))
+
+    def left(sealed: dict[str, int], label: str) -> list[str]:
+        p = {"lines": {x: {"base": g} for x, g in sealed.items()}, "failed": {"label": label}}
+        return [j["label"] for j in vp_continue.remaining(p, jobs)]
+
+    assert left(SEALED, "A-6") == ["I", *(x for x in LEFT if x != "I")]
+    with pytest.raises(ValueError, match="not the beginning of the plan"):
+        left(bases, failed)
+
+
 def test_the_second_part_has_the_first_ones_settings(stopped):
     """Every start field but a run's own ones is the first part's: another limit, book, bank or interpreter is refused."""
     entry = vp_continue.permit_entry(stopped)
@@ -456,15 +488,3 @@ def test_the_operator_audits_the_first_part_before_the_permit(stopped, capsys):
             assert said["first_part"]["failed"] == ["A-6"]
         assert w.launched == []
     assert before == tree({str(q): sha(q) for q in stopped.rglob("*") if q.is_file()})
-
-
-def test_the_registered_seam_is_the_plans():
-    """With the real table and values: 62 generations are done, 63 are left, and A-472 is next."""
-    table = vp_checks.roster()
-    si = {"table": table, "lines": list(table), "bases": dict.fromkeys(table, 447)}
-    p = {"lines": {x: {"base": g} for x, g in v.CONTINUES["sealed"].items()}, "failed": {"label": v.CONTINUES["failed"]}}
-    jobs = vp_control.plan_of(si)
-    left = vp_continue.remaining(p, jobs)
-    assert (len(jobs), len(left)) == (126, 64)
-    assert [j["label"] for j in left[:4]] == ["I", "A-472", "B-472", "H-462"]
-    assert vp_control.Run.planned({**si, "predecessor": p}) == left
