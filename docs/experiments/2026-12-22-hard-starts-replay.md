@@ -71,8 +71,8 @@ played side by side in one collection. All five seeds of a group train on the sa
 
 - **What it saves:** about 3.4 GPU-hours, against ten lines that play their own start games.
 - **What it changes against a live arm:** the starts are F's mistakes and not the trained net's own; no run plays with what it has
-  learned, so nothing can build up over generations; and all five seeds share one draw of games, so luck in that draw
-  is not in the interval. More than 1,200 games a group and generation keep that part small.
+  learned, so nothing can build up over generations; and all five seeds share one draw of games. **Luck in that draw is not in
+  the interval, and nothing here measures it** (see the interval below).
 
 ## The deciding yardstick
 
@@ -88,11 +88,14 @@ python -IBu hs_tool.py read --bank <bank> --out <bank>/run/decision.json
 - **The interval** is run GR's: 1.96 sampling errors from 10,000 resamples of whole games, and the scatter between runs of one
   group times 2.306 × √(2/5), added in quadrature. Always five seeds a group, so the plain t value for eight degrees of freedom
   holds. GR's 3.6 pays for choosing the third pair by the scatter, which this test does not do.
+- **The interval leaves out the draw of the start games**, which all five seeds share. Without that effect a true gain of zero passes in 0 to 2% of
+  runs. If two draws differed by 0.002 (standard deviation, for each group), it would pass in 1 to 3%; by 0.003, in 3 to 5%; by 0.004, in 6 to 7% (the review's
+  simulation). How large the effect is, is unknown.
 - **Why not "repeats fewer old errors".** The review showed that any change of the net lowers that number, also a change for the
   worse. On the margin the weaker sibling line M and F are close (M +0.003 [−0.003, +0.008]).
 - **For scale.** At F-435 the margin is −0.052 and Stockfish's is +0.216. The net rates the better move 0.113 too low and the wrong one 0.154 too
   high, and has the order right at 30% of these mistakes. A margin higher by 0.010 everywhere would make that 35%, by 0.020 41%. Line F's
-  own margin rose by 0.010 in the 16 generations from 431 to 447.
+  own margin rose by 0.010 from generation 431 to 447, but only by 0.003 [−0.001, +0.007] over the generations replayed here, 435 to 447.
 
 ### The deciding positions were confirmed by other judges
 
@@ -115,22 +118,23 @@ same phase; their Stockfish values differ by 0.019 on average.
 
 ### Guards against harm
 
-The first three are S minus P after window 12, the fourth is S against Stockfish. They are read before D.
+The first three are S minus P after window 12, the fourth is S against the start, F-435. They are read before D.
 
 | Guard | Read on | Broken when the difference |
 |---|---|---|
 | Policy loss | ordinary held-out rows of generations 440 to 447 | reaches +0.0075 nats |
 | Value loss | the same rows | reaches +0.0075 nats |
 | Mean raw value | the same rows | reaches ±0.005 expected score |
-| Overshoot at sound moves | 494 sound moves from generations 428 to 433, matched to the mistakes | reaches +0.010 above Stockfish's own (below) |
+| Distance from Stockfish at sound moves | 494 sound moves from generations 428 to 433, matched to the mistakes | reaches +0.005 more than F-435's (below) |
 
 - The third asks whether the net has become too optimistic for one side in general.
-- **The fourth asks whether the net now prefers Stockfish's move everywhere**, also where the move played was as good. It takes S's margin at
-  the sound moves and subtracts Stockfish's own margin there, +0.003. Today's nets stand at −0.029, so they rate Stockfish's move too low
-  there as well, and a rise is a correction until it passes Stockfish's own preference. S minus P would be the wrong measure: P trains on just such
-  moves and may improve there without any fault in S. It is reported beside the guard.
+- **The fourth asks whether the net has lost its judgement of sound moves.** At each of them it takes the distance between S's margin and Stockfish's, and
+  compares the mean with F-435's (0.053). Today's nets rate Stockfish's move too low there as well, by 0.03 on average, so a rise first brings them nearer. Past
+  Stockfish's margin, or with values that scatter more, the distance grows. S minus P would be the wrong measure: P trains on just such moves and may improve there
+  without any fault in S. It is reported.
 - **They can be resolved.** 0.0075 nats is the policy loss that F gained on these rows in its last eight generations. Between F's nets of
-  generations 423, 431, 439 and 447 the value loss varied by 0.002 (standard deviation) and the mean raw value by 0.001.
+  generations 423, 431, 439 and 447 the value loss varied by 0.002 (standard deviation) and the mean raw value by 0.001. The distance of F's and M's later nets differs from
+  F-435's by −0.004 to +0.001, with a sampling error of 0.002. F-435 would reach the limit if every margin rose by about 0.06, or if its values got a fresh error of 0.03 at each position.
 - The difference counts. For the first three its interval is shown beside it. An interval that has to stay inside the limit would raise false alarms at the
   scatter expected here.
 - **The rows are ordinary games only**, from the five shards that both groups kept. Start games that the loop would hold out are left out of
@@ -151,6 +155,9 @@ Read from the top; the first rule that fits gives the word.
 - **Why +0.010 and not more.** The first draft asked for +0.020 as a point limit, which would have turned down half of all runs with a true gain of
   exactly +0.020. It was lowered before anything was read. A wrong "no" drops a promising idea; a wrong "yes" only costs a live arm that is judged on
   its own.
+- **A pass that does not improve the order counts as a change of calibration.** Pulling every value towards 0.5 raises D without putting one pair of moves in the right
+  order. At D = +0.010 that would cost about 0.014 nats of value loss, so the guard stops it, but up to about +0.006 of a pass could come from it. So if the interval of "order right"
+  (S minus P) does not lie above zero, the word stays, the tool says so beside it, and the arm goes to the owner for a decision instead of being recommended.
 - **A pass is not a strength claim.** It says that the correction reaches positions that were not visited. The live arm still has to
   show Elo, and by the review's figures a panel of the usual size finds a true +20 in only 46% of cases.
 
@@ -180,7 +187,8 @@ After INVALID: repair the fault, note it in the bank with the date, move `run/de
 again. Only an INVALID file may be moved.
 
 **Reported, not deciding:** the values after the better and after the wrong move separately, the share of mistakes at which the
-order is right, S minus P of the margin at the sound moves, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish.
+order is right, S minus P of the margin at the sound moves, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish. Also
+the raw value at 480 starts of each group that training did visit, which tells "not learned" from "learned, but not carried over".
 
 ## Stops
 
@@ -251,8 +259,9 @@ per-row losses and per-position values of every scored net are banked, so a corr
 - **Twelve generations without feedback.** An effect that needs longer, or needs the net's own new mistakes, is not seen.
 - **Stockfish names and confirms the mistakes.** Two versions with different nets are better than one, but both are Stockfish. The results
   of the review's 118 new games, which agree with it, are support of another kind.
-- **S is vetted and P is not.** S holds only positions that the net rates too low, as the live arm would. The guards look for the
-  optimism that this could cause.
+- **S differs from P in two ways:** its games follow mistakes, and it holds only starts that the net rates too low, as the live arm would. A pass cannot say
+  whether the mistake or the underrated start matters. The guards look for the optimism that the second could cause.
+- **One draw of start games serves all seeds**, and its luck is outside the interval.
 - The sixth shard of F's rows is missing from both groups, and both saw slightly fewer ordinary rows than F did.
 
 ## Proven before launch, on the CPU
@@ -270,7 +279,8 @@ seeds a group. The fourth and fifth seed were added to the second pass when the 
   at different moments, ended with the same games and the same weights in all six runs that both had, bit for bit.
 - **The brake works.** With lists too short for the places, `mix` stopped before any training.
 - **Scorer.** It reproduces the loop's own held-out reading of all 20 nets to 2e-7.
-- **The reader** gave a word and an interval, marked as a proof run without a decision. The repository's test plants each failure and each broken guard.
+- **The reader** gave a word and an interval, marked as a proof run without a decision. The repository's test plants each failure and each broken guard, and covers the choice of the
+  starts and which games reach which group.
 
 **The real inputs.** The deciding positions and the start lists were made with this tool. The settings check found no difference from generation 447's
 training beyond those that run GR allows.

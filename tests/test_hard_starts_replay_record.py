@@ -1,5 +1,6 @@
 """Run HS's reader (docs/experiments/2026-12-22-hard-starts-replay.md) on a synthetic run directory: the difference and its
-interval, every outcome, the harm guards before them, and one planted failure for each check that makes the run INVALID. Numpy only."""
+interval, every outcome, the harm guards before them, and one planted failure for each check that makes the run INVALID. Then
+the choice of the start games and the way into the training rows."""
 
 from __future__ import annotations
 
@@ -13,8 +14,11 @@ from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
 
+import chess
 import numpy as np
 import pytest
+
+from chess_anti_engine.simple_rl.common import is_holdout_game
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
 SLUG = "2026-12-22-hard-starts-replay"
@@ -76,6 +80,7 @@ class Run:
         self.loss = rng.normal(1.2, 0.5, GAMES * PLIES)
         np.savez(self.scores / "rows.npz", generation=np.full(GAMES * PLIES, 440), has_policy=np.ones(GAMES * PLIES, dtype=bool),
                  game_id=np.repeat(np.arange(GAMES), PLIES))
+        np.savez(self.scores / "visited.npz", book=np.repeat([1, 2], 40), game_id=np.arange(80), sf=np.full(80, 0.5))
         self.score("start", loss=0.03)
         self.score("F447")
         (self.scores / "checks.json").write_text(json.dumps({"S_1_w12": {
@@ -93,10 +98,10 @@ class Run:
                 str(k): {"holdout_presented": 0} for k in range(1, WINDOWS + 1)}}))
 
     def score(self, name: str, mistakes: float = 0.0, sound: float = 0.0, loss: float = 0.0, value: float = 0.0,
-              mean: float = 0.0) -> None:
-        margin = self.margin + np.concatenate([np.full(MISTAKES, mistakes), np.full(SOUNDS, sound)])
-        np.savez(self.scores / f"{name}.npz", better=0.4 + margin / 2, other=0.4 - margin / 2, ce=self.loss + loss,
-                 nll=self.loss + value, q=np.full(self.loss.size, 2 * mean))
+              mean: float = 0.0, shrink: float = 1.0) -> None:
+        margin = self.margin * shrink + np.concatenate([np.full(MISTAKES, mistakes), np.full(SOUNDS, sound)])
+        np.savez(self.scores / f"{name}.npz", better=0.4 + margin / 2, other=0.4 - margin / 2, visited=np.full(80, 0.4),
+                 ce=self.loss + loss, nll=self.loss + value, q=np.full(self.loss.size, 2 * mean))
 
     def group(self, group: str, **values: float) -> None:
         for r in SEEDS:
@@ -128,7 +133,8 @@ def test_the_difference_its_interval_and_the_word_for_a_clear_gain(tool: Any, tm
     assert d["half_width"] == pytest.approx(math.hypot(1.96 * d["sampling_standard_error"], 2.306 * d["run_scatter"] * math.sqrt(2 / 5)))
     assert (d["n"], d["games"]) == (MISTAKES, MISTAKES)
     assert got["by_window"]["12"]["sound_margin"]["difference"] == pytest.approx(0.0, abs=1e-9)
-    assert got["reference_reported_only"]["Stockfish"] == {"better_move": pytest.approx(0.55), "wrong_move": pytest.approx(0.35)}
+    assert got["reference_reported_only"]["Stockfish"] == {
+        "better_move": pytest.approx(0.55), "wrong_move": pytest.approx(0.35), "value_at_S_starts": 0.5, "value_at_P_starts": 0.5}
 
 
 @pytest.mark.parametrize(("gain", "word"), [
@@ -152,7 +158,7 @@ def test_the_rule_at_its_edges(tool: Any, low: float, high: float, word: str) ->
 
 @pytest.mark.parametrize(("change", "name"), [
     ({"loss": 0.008}, "policy_loss"), ({"value": 0.008}, "value_loss"), ({"mean": 0.006}, "mean_value"),
-    ({"mean": -0.006}, "mean_value"), ({"sound": 0.046}, "sound_overshoot")])
+    ({"mean": -0.006}, "mean_value"), ({"sound": 0.076}, "sound_distance"), ({"sound": -0.006}, "sound_distance")])
 def test_each_guard_comes_before_the_gain(tool: Any, tmp_path: Path, change: dict[str, float], name: str) -> None:
     run = Run(tool, tmp_path, GAIN)
     run.group("S", **change)
@@ -162,10 +168,21 @@ def test_each_guard_comes_before_the_gain(tool: Any, tmp_path: Path, change: dic
 
 def test_lower_losses_and_small_moves_break_no_guard(tool: Any, tmp_path: Path) -> None:
     run = Run(tool, tmp_path, GAIN)
-    run.group("S", loss=-0.02, value=-0.02, mean=0.004, sound=0.044)  # a correction, to just above Stockfish's own margin
+    run.group("S", loss=-0.02, value=-0.02, mean=0.004, sound=0.070)  # past Stockfish's margin, by as much as it lay below
     assert run.read()["guards_broken"] == []
     run.group("P", sound=0.060)  # what P does at sound moves is no fault of S
     assert run.read()["guards_broken"] == []
+
+
+def test_a_gain_that_changes_no_order_is_named_a_change_of_calibration(tool: Any, tmp_path: Path) -> None:
+    run = Run(tool, tmp_path, GAIN)
+    clear = run.read()
+    assert (clear["verdict"], clear["only_calibration_shown"]) == ("CARRIES OVER", False)
+    for r in SEEDS:
+        run.score(f"S_{r}_w12", shrink=0.1)
+    got = run.read()
+    assert got["by_window"]["12"]["order_right"]["difference"] == pytest.approx(0.0, abs=1e-9)
+    assert (got["verdict"], got["only_calibration_shown"]) == ("CARRIES OVER", True)
 
 
 def _one_order(run: Run) -> None:
@@ -228,6 +245,69 @@ def test_matching_takes_the_nearest_unused_position_of_the_same_phase(tool: Any)
     assert distance == [pytest.approx(0.02), pytest.approx(0.09)]
 
 
+def test_the_replaced_shard_goes_round_all_six(tool: Any) -> None:
+    out = [tool.replaced_shard(g, 6) for g in tool.REGISTERED["generations"]]
+    assert sorted(out) == sorted([*range(6), *range(6)])
+
+
+OPENING = f"{chess.STARTING_FEN} | "
+
+
+def _picks() -> list[dict[str, Any]]:
+    """One mistake and one sound move after each of twelve first moves, each from a game of its own."""
+    picks = []
+    for i, first in enumerate(("e2e4", "d2d4", "c2c4", "g1f3", "b1c3", "g2g3", "b2b3", "f2f4", "a2a3", "h2h3", "d2d3", "e2e3")):
+        picks += [{"id": f"{kind}{i}", "kind": kind, "line": f"{OPENING}{first} {reply}", "game_id": 2 * i + k, "sf": 0.5 + i / 1000, "men": 32,
+                   "ply": 1} for k, (kind, reply) in enumerate((("mistake", "e7e5"), ("sound", "d7d5")))]
+    return picks
+
+
+def _starts(tool: Any, picks: list[dict[str, Any]], raw: dict[str, float], **given: Any) -> list[dict[str, Any]]:
+    """The list made from these picks; the net rates every start 0.3 unless ``raw`` says otherwise."""
+    def value(lines: list[str]) -> np.ndarray:
+        return np.asarray([raw.get(line, 0.3) for line in lines])
+
+    rows, _ = tool.choose_starts(tool.REGISTERED, 436, [{"picks": picks}], given.get("deciding", []), given.get("used", set()), value)
+    return rows
+
+
+def test_a_list_pairs_each_vetted_mistake_with_a_sound_move(tool: Any) -> None:
+    picks = _picks()
+    fine = {picks[0]["line"]: 0.401, picks[2]["line"]: 0.400}  # 0.099 and 0.101 below Stockfish
+    rows = _starts(tool, picks, fine)
+    s, p = ([r for r in rows if r["book"] == tool.GROUPS[group]] for group in ("S", "P"))
+    assert {r["id"] for r in s} == {f"mistake{i}" for i in range(1, 12)}
+    assert (len(p), {r["kind"] for r in p}) == (11, {"sound"})
+    assert [r["pair"] for r in s] == [r["pair"] for r in p] == list(range(11))
+
+
+def test_no_list_takes_a_game_a_position_or_a_line_that_is_spoken_for(tool: Any) -> None:
+    picks = _picks()
+    names = {p["id"]: p for p in picks}
+    other_way = f"{OPENING}e2e4 e7e5 d2d4 d7d5"  # after its first move the board of mistake0
+    deciding = [{"game": names["mistake3"]["game_id"], "line": f"{OPENING}a2a4", "better": "a7a5", "other": "a7a6"},
+                {"game": 999, "line": f"{OPENING}e2e4", "better": "e7e5", "other": "c7c5"},  # after its better move: mistake0's start
+                {"game": 998, "line": f"{OPENING}d2d4", "better": "g8f6", "other": "d7d5"}]  # after the move played: sound1's start
+    rows = _starts(tool, [*picks, {**names["mistake5"], "id": "other", "line": other_way, "game_id": 500}], {}, deciding=deciding,
+                   used={names["mistake7"]["line"]})
+    ids = {r["id"] for r in rows}
+    assert not {"mistake0", "mistake3", "sound1", "mistake7"} & ids
+    assert {"mistake1", "mistake2", "other"} <= ids
+
+
+def test_each_group_gets_the_games_of_its_own_starts_only(tool: Any) -> None:
+    lines = [{"id": f"{group}{k}", "book": tool.GROUPS[group]} for k in range(30) for group in ("S", "P")]
+    games: list[dict[str, Any]] = [{"opening_id": line["id"], "game_id": 1000 + k} for k, line in enumerate(lines)]
+    shards = [np.repeat([g["game_id"] for g in games[k::4]], 3) for k in range(4)]
+    held = {g["game_id"] for g in games if is_holdout_game(g["game_id"], 0.2)}
+    assert held
+    got = {group: tool.played_rows(games, shards, lines, group, 0.2) for group in tool.GROUPS}
+    for group, rows in got.items():
+        want = [g for g in games if g["opening_id"].startswith(group) and g["game_id"] not in held]
+        assert [game["game_id"] for game, _, _ in rows] == [g["game_id"] for g in want]
+        assert all(where.size == 3 and set(shards[k][where]) == {game["game_id"]} for game, k, where in rows)
+
+
 def test_the_record_states_the_tools_constants(tool: Any) -> None:
     text = (RECORDS / f"{SLUG}.md").read_text()
     plan = tool.REGISTERED
@@ -236,10 +316,10 @@ def test_the_record_states_the_tools_constants(tool: Any) -> None:
     assert "2.306" in text
     assert tool.QUANTILE == 2.306
     assert tuple(plan["seeds"]) == tool.REPEATS == SEEDS
-    assert plan["guards"] == {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_overshoot": 0.010}
+    assert plan["guards"] == {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_distance": 0.005}
     assert text.count("reaches +0.0075 nats") == 2
     assert "reaches ±0.005" in text
-    assert "reaches +0.010 above Stockfish's own" in text
+    assert "reaches +0.005 more than F-435's" in text
     assert plan["generations"] == list(range(436, 448))
     assert "generations 436 to 447" in text
     assert plan["deciding"]["generations"] == list(range(428, 434))

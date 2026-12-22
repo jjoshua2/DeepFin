@@ -35,6 +35,7 @@ import shutil
 import sys
 import time
 from collections import Counter, defaultdict
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -66,8 +67,9 @@ REGISTERED: dict[str, Any] = {
     "holdout_frac": 0.05,
     "heldout_generations": list(range(440, 448)),
     "score_windows": [4, 8, 12],
+    "visited": 40,                       # start pairs of each list, from its top, at which the nets are read too (reported only)
     "point": 0.010,
-    "guards": {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_overshoot": 0.010},
+    "guards": {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_distance": 0.005},
     "train_flags": [
         "--presentations", "2", "--batch-size", "512", "--optimizer", "nadamw", "--lr", "0.00025", "--lr-schedule", "flat",
         "--warmup-steps", "500", "--warmup-start", "0", "--optimizer-state", "continue", "--init-optimizer-state", "fresh",
@@ -412,21 +414,44 @@ def value_of_mover(model: Any, x: np.ndarray, device: str) -> np.ndarray:
 # lists: one start list a generation (CPU)
 # ---------------------------------------------------------------------------------------------------------------------
 
+def choose_starts(plan: dict[str, Any], g: int, found: list[dict[str, Any]], deciding: list[dict[str, Any]], used: set[str],
+                  raw_value: Callable[[list[str]], np.ndarray]) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """The rows of generation ``g``'s list. S: mistakes at which the net that will play them still rates the better move at
+    least `vet` below Stockfish. P: for each S start a sound move of the same phase and the nearest Stockfish value, not vetted.
+    Left out are the deciding set's games and positions, and every line that an earlier list has."""
+    import chess
+
+    barred_games = {p["game"] for p in deciding}
+    barred = {replayed(chess, line).epd() for p in deciding
+              for line in (p["line"], f"{p['line']} {p['better']}", f"{p['line']} {p['other']}")}
+    lines = {p["line"]: p for p in sorted((p for r in found for p in r["picks"]), key=lambda p: p["id"])}
+    fresh = [p for line, p in lines.items() if line not in used]
+    picks = [dict(p) for p in fresh if p["game_id"] not in barred_games and replayed(chess, p["line"]).epd() not in barred]
+    for p, v in zip(picks, raw_value([p["line"] for p in picks]).tolist(), strict=True):
+        p["raw"] = round(v, 5)
+    rng = np.random.default_rng([g, plan["play_seed"]])
+    mistakes = [p for p in picks if p["kind"] == "mistake"]
+    vetted = [p for p in mistakes if p["sf"] - p["raw"] >= plan["vet"]]
+    order = [vetted[i] for i in rng.permutation(len(vetted)).tolist()]
+    pairs, distance = match(order, [p for p in picks if p["kind"] == "sound"], "sf", 0.15, rng)
+    pairs, distance = pairs[:plan["starts"]], distance[:plan["starts"]]
+    rows = [{"book": GROUPS[group], "pair": k, **p} for k, pair in enumerate(pairs) for group, p in zip(GROUPS, pair, strict=True)]
+    s, p = ([x[i] for x in pairs] for i in (0, 1))
+    facts = {"left_out_as_deciding": len(fresh) - len(picks), "mistakes": len(mistakes), "vetted": len(vetted), "pairs": len(pairs),
+             "mean_distance": round(float(np.mean(distance)), 4),
+             **{f"{n}_{k}": round(float(np.mean([r[k] for r in x])), 3) for n, x in (("S", s), ("P", p)) for k in ("sf", "raw", "men", "ply")}}
+    return rows, facts
+
+
 def cmd_lists(a: argparse.Namespace) -> int:
-    """S: mistakes of the two generations before, kept if the net that will play them still rates the better move at least
-    `vet` below Stockfish. P: for each S start a sound move of the same phase and the nearest Stockfish value, not vetted."""
     plan, bank, loop = core(a), Path(a.bank), Path(a.loop)
     sys.path.insert(0, a.pin)
-    import chess
     import torch
 
     torch.set_num_threads(max(1, a.threads))
     deciding = rows_of(bank / "inputs" / "deciding.jsonl")
     if not deciding:
         raise SystemExit("run `deciding` first: the lists leave out its games and positions")
-    barred_games = {p["game"] for p in deciding}
-    barred = {replayed(chess, line).epd() for p in deciding
-              for line in (p["line"], f"{p['line']} {p['better']}", f"{p['line']} {p['other']}")}
     for g in plan["generations"]:
         path = bank / "lists" / f"starts_{g}.jsonl"
         if path.exists():
@@ -436,26 +461,14 @@ def cmd_lists(a: argparse.Namespace) -> int:
         if len(found) != 2 * plan["find"]["games"]:
             raise SystemExit(f"list {g}: {len(found)} games searched, {2 * plan['find']['games']} planned: run `find` first")
         used = {r["line"] for h in plan["generations"] if h < g for r in rows_of(bank / "lists" / f"starts_{h}.jsonl")}
-        picks = {p["line"]: p for p in sorted((p for r in found for p in r["picks"]), key=lambda p: p["id"])}
-        fresh = [p for line, p in picks.items() if line not in used]      # no line is played twice in the whole run
-        picks = [p for p in fresh if p["game_id"] not in barred_games and replayed(chess, p["line"]).epd() not in barred]
         model, arch = load_net(loop / f"gen_{g - 1:04d}" / "train" / "model_avg.pt", "cpu")
-        raw = value_of_mover(model, inputs_after([p["line"] for p in picks], arch), "cpu")
-        for p, v in zip(picks, raw.tolist(), strict=True):
-            p["raw"] = round(v, 5)
-        rng = np.random.default_rng([g, plan["play_seed"]])
-        mistakes = [p for p in picks if p["kind"] == "mistake"]
-        vetted = [p for p in mistakes if p["sf"] - p["raw"] >= plan["vet"]]
-        order = [vetted[i] for i in rng.permutation(len(vetted)).tolist()]
-        pairs, distance = match(order, [p for p in picks if p["kind"] == "sound"], "sf", 0.15, rng)
-        pairs, distance = pairs[:plan["starts"]], distance[:plan["starts"]]
-        rows = [{"book": GROUPS[group], "pair": k, **p} for k, pair in enumerate(pairs) for group, p in zip(GROUPS, pair, strict=True)]
+
+        def raw_value(lines: list[str], model: Any = model, arch: dict[str, Any] = arch) -> np.ndarray:
+            return value_of_mover(model, inputs_after(lines, arch), "cpu")
+
+        rows, facts = choose_starts(plan, g, found, deciding, used, raw_value)
         write_rows(path, rows)
-        s, p = ([x[i] for x in pairs] for i in (0, 1))
-        say(stage="lists", generation=g, left_out_as_deciding=len(fresh) - len(picks), mistakes=len(mistakes), vetted=len(vetted), pairs=len(pairs),
-            mean_distance=round(float(np.mean(distance)), 4),
-            **{f"{n}_{k}": round(float(np.mean([r[k] for r in x])), 3) for n, x in (("S", s), ("P", p))
-               for k in ("sf", "raw", "men", "ply")})
+        say(stage="lists", generation=g, **facts)
     return 0
 
 
@@ -580,15 +593,15 @@ def link_tree(source: Path, target: Path) -> None:
     shutil.copytree(source, target, copy_function=link) if source.is_dir() else link(str(source), str(target))
 
 
-def played_rows(collect: Path, lines: list[dict[str, Any]], group: str, frac: float) -> list[tuple[dict[str, Any], int, np.ndarray]]:
-    """The group's games in list order, without those that the loop's split would hold out: (game, shard, its rows there)."""
-    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+def played_rows(played: list[dict[str, Any]], shard_games: list[np.ndarray], lines: list[dict[str, Any]], group: str,
+                frac: float) -> list[tuple[dict[str, Any], int, np.ndarray]]:
+    """The group's games in list order, without those that the loop's split would hold out: (game, shard, its rows there).
+    ``shard_games`` holds the game id of every row, shard by shard."""
     from chess_anti_engine.simple_rl.common import is_holdout_game
 
-    record = {r["opening_id"]: r for r in rows_of(collect / "games.jsonl")}
+    record = {r["opening_id"]: r for r in played}
     where = {}
-    for k, shard in enumerate(generation_shards(collect)):
-        ids = np.asarray(shard_row_meta(shard)["game_id"]).astype(np.int64)
+    for k, ids in enumerate(shard_games):
         for game in np.unique(ids).tolist():
             where[game] = (k, np.flatnonzero(ids == game))
     games = [record[line["id"]] for line in lines if line["book"] == GROUPS[group]]
@@ -668,7 +681,8 @@ def cmd_mix(a: argparse.Namespace) -> int:
                     kept_games |= set(np.asarray(shard_row_meta(shard)["game_id"]).astype(np.int64).tolist())
                 places = int((~holdout_mask(shard_row_meta(shards[out]), frac)).sum())
                 lines = rows_of(bank / "lists" / f"starts_{g}.jsonl")
-                have = {x: played_rows(played, lines, x, frac) for x in GROUPS}
+                shard_games = [np.asarray(shard_row_meta(s)["game_id"]).astype(np.int64) for s in generation_shards(played)]
+                have = {x: played_rows(rows_of(played / "games.jsonl"), shard_games, lines, x, frac) for x in GROUPS}
                 need = min(places, *(sum(rows.size for _, _, rows in v) for v in have.values()))      # the same in both groups
                 if need < plan["least_fill"] * places:
                     raise SystemExit(f"generation {g}: the start games fill {need} of {places} places; the lists are too short")
@@ -870,6 +884,9 @@ def cmd_score(a: argparse.Namespace) -> int:
     parts, game, gen = heldout(plan)
     has = np.concatenate([np.asarray(r["has_policy"], dtype=bool) for r in parts])
     np.savez(out / "rows.npz", game_id=game, generation=gen, has_policy=has)
+    # Positions that training did visit: they tell "not learned" from "learned, but not carried over".
+    visited = [p for g in plan["generations"] for p in rows_of(bank / "lists" / f"starts_{g}.jsonl") if p["pair"] < plan["visited"]]
+    np.savez(out / "visited.npz", book=[p["book"] for p in visited], game_id=[p["game_id"] for p in visited], sf=[p["sf"] for p in visited])
     x: np.ndarray | None = None
     checks = {}
     for name, (path, want, manifest, newest) in nets(bank, plan).items():
@@ -883,11 +900,13 @@ def cmd_score(a: argparse.Namespace) -> int:
                 raise SystemExit(f"{path} is not the net its manifest sealed")
             model, arch = load_net(path, a.device)
             if x is None:
-                x = inputs_after([f"{p['line']} {p[move]}" for move in ("better", "other") for p in positions], arch)
-            v = value_of_mover(model, x, a.device).reshape(2, -1)
+                x = inputs_after([f"{p['line']} {p[move]}" for move in ("better", "other") for p in positions]
+                                 + [p["line"] for p in visited], arch)
+            v, seen = np.split(value_of_mover(model, x, a.device), [2 * len(positions)])
+            v = v.reshape(2, -1)
             res = [gr().row_losses(model, r, a.device) for r in parts]
             tmp = out / f"{name}.tmp.npz"
-            np.savez(tmp, net_sha256=np.asarray(want), better=v[0], other=v[1],
+            np.savez(tmp, net_sha256=np.asarray(want), better=v[0], other=v[1], visited=seen,
                      **{k: np.concatenate([r[k] for r in res]) for k in res[0]})
             tmp.replace(target)
             say(stage="scored", net=name)
@@ -980,10 +999,12 @@ def readings(bank: Path, plan: dict[str, Any], window: int) -> dict[str, dict[st
     kind, game = np.asarray([p["kind"] for p in positions]), np.asarray([int(p["game"]) for p in positions])
     with np.load(bank / "run" / "scores" / "rows.npz") as z:
         rows = {k: z[k] for k in z.files}
+    with np.load(bank / "run" / "scores" / "visited.npz") as z:
+        start, start_game = z["book"], z["game_id"]
     net = {}
     for arm in ARMS:
         with np.load(bank / "run" / "scores" / f"{arm}_w{window:02d}.npz") as z:
-            net[arm] = {k: z[k] for k in ("better", "other", "ce", "nll", "q")}
+            net[arm] = {k: z[k] for k in ("better", "other", "visited", "ce", "nll", "q")}
     m, s, has = kind == "mistake", kind == "sound", rows["has_policy"].astype(bool)
     table = {
         "margin": ({n: (v["better"] - v["other"])[m] for n, v in net.items()}, game[m]),
@@ -993,7 +1014,9 @@ def readings(bank: Path, plan: dict[str, Any], window: int) -> dict[str, dict[st
         "sound_margin": ({n: (v["better"] - v["other"])[s] for n, v in net.items()}, game[s]),
         "policy_loss": ({n: v["ce"][has] for n, v in net.items()}, rows["game_id"][has]),
         "value_loss": ({n: v["nll"] for n, v in net.items()}, rows["game_id"]),
-        "mean_value": ({n: v["q"] / 2 for n, v in net.items()}, rows["game_id"])}
+        "mean_value": ({n: v["q"] / 2 for n, v in net.items()}, rows["game_id"]),
+        **{f"value_at_{group}_starts": ({n: v["visited"][start == book] for n, v in net.items()}, start_game[start == book])
+           for group, book in GROUPS.items()}}
     return {name: contrast(values, cluster) for name, (values, cluster) in table.items()}
 
 
@@ -1003,13 +1026,20 @@ def guards_broken(got: dict[str, dict[str, Any]], limits: dict[str, float]) -> l
             if (abs(got[name]["difference"]) if name == "mean_value" else got[name]["difference"]) >= limit]
 
 
-def sound_overshoot(got: dict[str, dict[str, Any]], positions: list[dict[str, Any]]) -> dict[str, Any]:
-    """How far S now prefers Stockfish's move over an equally good one, beyond Stockfish's own preference at the same positions.
-    Not S against P: today's nets rate Stockfish's move too low there as well, so a rise is a correction until it passes this,
-    and P trains on just such moves."""
-    own = float(np.mean([p["sf_better"] - p["sf_other"] for p in positions if p["kind"] == "sound"]))
-    level = float(np.mean(got["sound_margin"]["by_run"]["S"]))
-    return {"difference": level - own, "S": level, "Stockfish": own}
+def sound_distance(bank: Path, plan: dict[str, Any], positions: list[dict[str, Any]]) -> dict[str, Any]:
+    """How far the net's margin lies from Stockfish's at the sound moves, position by position: S after the last window against
+    the net that all runs started from. Not S against P: P trains on just such moves. A rise of a margin that is too low today
+    brings it nearer; an overshoot, or values that scatter more, take it away."""
+    sound = np.asarray([p["kind"] == "sound" for p in positions])
+    own = np.asarray([p["sf_better"] - p["sf_other"] for p in positions])
+
+    def distance(name: str) -> float:
+        with np.load(bank / "run" / "scores" / f"{name}.npz") as z:
+            return float(np.abs(z["better"] - z["other"] - own)[sound].mean())
+
+    out = {g: float(np.mean([distance(f"{g}_{r}_w{plan['score_windows'][-1]:02d}") for r in REPEATS])) for g in GROUPS}
+    out["start"] = distance("start")
+    return {"difference": out["S"] - out["start"], **out}
 
 
 def verdict(d: dict[str, Any], broken: list[str], point: float) -> str:
@@ -1050,26 +1080,35 @@ def cmd_read(a: argparse.Namespace) -> int:
     by_window = {str(k): readings(bank, plan, k) for k in plan["score_windows"]}
     got = by_window[str(plan["score_windows"][-1])]
     positions = rows_of(bank / "inputs" / "deciding.jsonl")
-    over = got["sound_overshoot"] = sound_overshoot(got, positions)
+    away = got["sound_distance"] = sound_distance(bank, plan, positions)
     broken, d = guards_broken(got, plan["guards"]), got["margin"]
     m = np.asarray([p["kind"] == "mistake" for p in positions])
+    with np.load(bank / "run" / "scores" / "visited.npz") as z:
+        start, start_sf = z["book"], z["sf"]
     reference = {}
     for name in ("start", "F447"):
         with np.load(bank / "run" / "scores" / f"{name}.npz") as z:
-            reference[name] = {"margin": float((z["better"] - z["other"])[m].mean()), "better_move": float(z["better"][m].mean()),
+            reference[name] = {**{f"value_at_{g}_starts": float(z["visited"][start == book].mean()) for g, book in GROUPS.items()},
+                               "margin": float((z["better"] - z["other"])[m].mean()), "better_move": float(z["better"][m].mean()),
                                "wrong_move": float(z["other"][m].mean())}
-    reference["Stockfish"] = {"better_move": float(np.mean([p["sf_better"] for p in positions if p["kind"] == "mistake"])),
+    reference["Stockfish"] = {**{f"value_at_{g}_starts": float(start_sf[start == book].mean()) for g, book in GROUPS.items()},
+                              "better_move": float(np.mean([p["sf_better"] for p in positions if p["kind"] == "mistake"])),
                               "wrong_move": float(np.mean([p["sf_other"] for p in positions if p["kind"] == "mistake"]))}
     word = verdict(d, broken, plan["point"])
-    write_json(Path(a.out), {**out, "verdict": word, "guards_broken": broken, "deciding": d, "by_window": by_window,
+    # Pulling every value towards 0.5 raises D without putting one pair of moves in order: a pass must also show a better order.
+    calibration = word == "CARRIES OVER" and got["order_right"]["low"] <= 0
+    write_json(Path(a.out), {**out, "verdict": word, "only_calibration_shown": calibration, "guards_broken": broken, "deciding": d, "by_window": by_window,
                              "reference_reported_only": reference})
     print(f"{word}: margin S - P {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}] at {d['n']} mistakes "
           f"(point asked for {plan['point']:+.3f}; scatter of one run {d['run_scatter']:.4f})")
-    for name in ("better_move", "wrong_move", "order_right", "sound_margin", "policy_loss", "value_loss", "mean_value"):
+    if calibration:
+        print("  the order of the two moves is not shown to be better: a change of calibration, which goes to the owner")
+    for name in ("better_move", "wrong_move", "order_right", "sound_margin", "policy_loss", "value_loss", "mean_value",
+                 "value_at_S_starts", "value_at_P_starts"):
         r = got[name]
         print(f"  {name}: {r['difference']:+.4f} [{r['low']:+.4f}, {r['high']:+.4f}]" + (" HARM" if name in broken else ""))
-    print(f"  sound_overshoot: S {over['S']:+.4f}, Stockfish {over['Stockfish']:+.4f}, difference {over['difference']:+.4f}"
-          + (" HARM" if "sound_overshoot" in broken else ""))
+    print(f"  sound_distance from Stockfish: S {away['S']:.4f}, P {away['P']:.4f}, F-435 {away['start']:.4f}, "
+          f"S - F-435 {away['difference']:+.4f}" + (" HARM" if "sound_distance" in broken else ""))
     if not out["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0
