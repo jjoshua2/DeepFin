@@ -235,15 +235,18 @@ def test_q_spread_floor_must_match_and_an_absent_key_is_the_legacy_epsilon(sourc
         return edit
 
     legacy = _edited_copy(sources["b"], tmp_path / "legacy", floor(None))
-    union_collects(source_run_dirs=[sources["a"], legacy], generation=1, out_run_dir=tmp_path / "u",
-                   accept_rules=RULES)   # absent = 1e-8 (#1582's legacy epsilon) = the other source's default
+    named = _edited_copy(sources["a"], tmp_path / "named", floor(1e-8))
+    union_collects(source_run_dirs=[named, legacy], generation=1, out_run_dir=tmp_path / "u",
+                   accept_rules=RULES)   # absent = 1e-8 (#1582's legacy epsilon)
     m = read_manifest(tmp_path / "u" / "gen_0001" / "collect")
     assert m is not None
     assert "q_spread_floor" not in m[UNION]["settings_differ"]
     other = _edited_copy(sources["b"], tmp_path / "other", floor(1e-6))
-    with pytest.raises(ValueError, match=r"differ in \['q_spread_floor'\]"):
-        union_collects(source_run_dirs=[sources["a"], other], generation=1, out_run_dir=tmp_path / "u2",
-                       accept_rules=RULES)
+    # sources["a"] named no scale, so it collected at a new run's 2.0: it does not pool with an old collect
+    for i, pair in enumerate(([named, other], [sources["a"], legacy])):
+        with pytest.raises(ValueError, match=r"differ in \['q_spread_floor'\]"):
+            union_collects(source_run_dirs=pair, generation=1, out_run_dir=tmp_path / f"refused{i}",
+                           accept_rules=RULES)
 
 
 

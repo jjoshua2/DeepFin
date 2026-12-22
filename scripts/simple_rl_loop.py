@@ -43,6 +43,7 @@ from chess_anti_engine.simple_rl.collect import (
 from chess_anti_engine.simple_rl.common import (
     blocking_markers,
     COLLECT_SETTINGS_ADDED_SINCE,
+    NEW_RUN_Q_SPREAD_FLOOR,
     input_ref,
     read_manifest,
     sha256_tree,
@@ -219,7 +220,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
         repetition_draw=a.repetition_draw,
-        q_spread_floor=a.q_spread_floor,
+        q_spread_floor=resolve_q_spread_floor(a)[0],
         vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
         interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
         gumbel_per_board_rounds=a.gumbel_per_board_rounds,
@@ -359,13 +360,23 @@ def eval_draw_rule(a: argparse.Namespace) -> str:
     return a.eval_draw_rule or a.draw_rule
 
 
+def eval_q_spread_floor(a: argparse.Namespace) -> float:
+    """The arena's Q scale: --eval-q-spread-floor, else what the run pinned (1e-8 for a run pinned before the flag:
+    its arenas took the production yaml's), else, for a new run, its collect scale."""
+    if a.eval_q_spread_floor is not None:
+        return float(a.eval_q_spread_floor)
+    pinned = _pinned_value(Path(a.run_dir) / RUN_CONFIG, "eval_q_spread_floor",
+                           ADDED_SINCE_PINNING["eval_q_spread_floor"])
+    return resolve_q_spread_floor(a)[0] if pinned is None else float(pinned)
+
+
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
     return EvalSettings(games=a.eval_games, sims=a.eval_sims, seed=a.eval_seed,
                         device=a.eval_device or a.device,
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
                         root_noise=a.eval_root_noise, draw_rule=eval_draw_rule(a),
-                        extra_args=tuple(a.arena_arg or ()))
+                        q_spread_floor=eval_q_spread_floor(a), extra_args=tuple(a.arena_arg or ()))
 
 
 def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
@@ -569,6 +580,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "repetition_draw": "any_twofold",
                        # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
                        "q_spread_floor": 1e-8,
+                       # Every run before --eval-q-spread-floor played its arenas at the production yaml's 1e-8,
+                       # whatever scale it collected at.
+                       "eval_q_spread_floor": 1e-8,
                        # Every run before --w-sibling trained no sibling term.
                        "w_sibling": 0.0, "sibling_rows": 128, "sibling_dir": None,
                        # Every run before --sibling-chunk-pairs forwarded the step's pairs in one graph; the chunked
@@ -627,10 +641,10 @@ def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
     return json.loads(path.read_text())["settings"].get(key, legacy)
 
 
-def _collect_manifest_value(source_run_dir: Path, key: str, legacy: Any) -> Any:
-    """``key`` from the earliest sealed collect manifest of a source run without a
+def _collect_manifest_value(source_run_dir: Path, key: str, legacy: Any, *, newest: bool = False) -> Any:
+    """``key`` from the earliest (``newest``: the latest) sealed collect manifest of a run without a
     run_config.json (e.g. a ``retarget`` output), None when it has none."""
-    for manifest in sorted(source_run_dir.glob("gen_*/collect/manifest.json")):
+    for manifest in sorted(source_run_dir.glob("gen_*/collect/manifest.json"), reverse=newest):
         return json.loads(manifest.read_text()).get("config", {}).get("settings", {}).get(key, legacy)
     return None
 
@@ -670,6 +684,38 @@ def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
 
 
+def resolve_q_spread_floor(a: argparse.Namespace) -> tuple[float, str]:
+    """(``--q-spread-floor``, where it comes from). An explicit value is kept. A flag not given takes what the run has
+    on record (run_config.json, else its newest sealed collect), then, for an arm, what its source has. A record
+    without the key means the legacy 1e-8 it ran at, never the new default. Only a run with no record at all is new
+    and gets NEW_RUN_Q_SPREAD_FLOOR."""
+    if a.q_spread_floor is not None:
+        return float(a.q_spread_floor), "named"
+    legacy = COLLECT_SETTINGS_ADDED_SINCE["q_spread_floor"]
+    runs = [(Path(a.run_dir), "this run's record", True)]
+    if a.collect_from:
+        runs.append((Path(a.collect_from), "the --collect-from run's record", False))
+    for run, origin, newest in runs:
+        value = _pinned_value(run / RUN_CONFIG, "q_spread_floor", legacy)
+        if value is None:
+            value = _collect_manifest_value(run, "q_spread_floor", legacy, newest=newest)
+        if value is not None:
+            return float(value), origin
+    return NEW_RUN_Q_SPREAD_FLOOR, "the default of a new run"
+
+
+def collect_search_line(a: argparse.Namespace) -> str:
+    """The two collect settings run VO changed together, as this launch will play them. The scale has a new default;
+    the batch has not (VO cannot tell which of the two helped), so a batch nobody chose is said, not hidden."""
+    floor, origin = resolve_q_spread_floor(a)
+    scale = "a fixed scale" if floor >= 2.0 else "Q stretched by its own spread, down to this floor"
+    batch = int(a.gumbel_target_batch)
+    note = ("the C search's 1,024 leaves over all boards; run VO's line F used 64 with the fixed scale"
+            if batch == 0 else "leaves over all boards")
+    return (f"[simple_rl] collect search: q_spread_floor {floor:g} ({origin}; {scale}), "
+            f"gumbel_target_batch {batch} ({note})")
+
+
 def _check_opening_draw(run_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> None:
     from chess_anti_engine.selfplay.opening import _fen_reject_reason, seed_board_from_line
     from chess_anti_engine.simple_rl.openings import BookLine
@@ -706,7 +752,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     try:
         validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
                                max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
-                               opening_plies=a.eval_opening_plies)
+                               opening_plies=a.eval_opening_plies, q_spread_floor=eval_q_spread_floor(a))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -839,6 +885,9 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
+    # The scales played, not the flags' raw values (None = the run's record, else the new default).
+    current["q_spread_floor"] = resolve_q_spread_floor(a)[0]
+    current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
     if not recorded.get("search_heads_only"):
@@ -1066,9 +1115,11 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
                         "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
                         "a repeat of a position at or after the search root; pre-root history needs a threefold)")
-    c.add_argument("--q-spread-floor", type=float, default=1e-8,
+    c.add_argument("--q-spread-floor", type=float, default=None,
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
-                        "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
+                        "q_spread_floor, #1582), in (0, 2]. Default: what the run (for an arm, its source) has on "
+                        "record, 1e-8 where the record predates the flag; a new run gets 2.0, a fixed scale (run "
+                        "VO's line F). 1e-8 = the legacy epsilon: Q is stretched by its own spread")
     c.add_argument("--vloss-weight", type=int, default=1)
     c.add_argument("--gumbel-target-batch", type=int, default=0, metavar="N",
                    help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
@@ -1489,6 +1540,9 @@ def _eval_args(p: argparse.ArgumentParser) -> None:
                    help="the arena's game-end draw rule (#1604); default: the run's --draw-rule. Pinned in "
                         "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
                         "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
+    e.add_argument("--eval-q-spread-floor", type=float, default=None,
+                   help="the arena's Q scale (q_spread_floor, in (0, 2]), both seats. Default: the run's collect scale. "
+                        "Pinned in run_config.json; a run pinned before the flag keeps the 1e-8 its arenas played at")
     e.add_argument("--reference-checkpoint", default=None, help="new-vs-reference opponent (default: generation 0)")
     e.add_argument("--arena-arg", action="append",
                    help="extra arena tuning argument (repeatable); cannot override loop-controlled settings")
@@ -1990,6 +2044,10 @@ def main(argv: list[str] | None = None) -> int:
         a.cwd = None
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
+        if a.command in ("run", "collect") and not a.collect_from:
+            print(collect_search_line(a), file=sys.stderr, flush=True)
+        # The arena's scale follows the collect's, so both are resolved from the flags as given.
+        a.eval_q_spread_floor, a.q_spread_floor = eval_q_spread_floor(a), resolve_q_spread_floor(a)[0]
     if getattr(a, "threads", 0):
         import torch
 

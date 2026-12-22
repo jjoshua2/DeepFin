@@ -262,7 +262,10 @@ mid-line). Only each arena's final record is read, and it must be complete
 records are written to `ledger.jsonl` together, replacing any rows an interrupted
 attempt left for that generation, so a redo never duplicates them. `--search-shape
 training` takes c_scale/topk/policy temperature from this tree's production yaml,
-which can differ from the loop's own collection flags. Use repeated
+which can differ from the loop's own collection flags. The Q scale is the
+exception: the loop names it for both seats, at the run's collect scale or
+`--eval-q-spread-floor` (pinned). A run pinned before that flag keeps the 1e-8 its
+arenas played at, so its matches stay comparable. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
@@ -291,8 +294,9 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Move temperature | 0.5 on the first ply after the book, linear to 0.1 over 10 plies, then 0.1 for the rest of the game | mild early diversity without random-looking games; counted in plies from the book's end (`TemperatureConfig.schedule_plies_from_start`), so 2-move and 8-move lines get the same window. The floor never reaches 0, so every played move is SAMPLED from the stored target, not the halving survivor (`played_move_index` and `root_survivor_index` are both stored) |
 | Root noise | Gumbel scale 1.0, to 0.5 over moves 12-15 | production self-play; counted in FULL MOVES from the start position (the book plies included), unlike the temperature clock |
 | Sims / topk / c_scale / c_visit | 64 / 16 / 0.1 / 50 | the F12 instrument and the D1 search-gain reads |
+| Q scale | `--q-spread-floor` 2.0 for a NEW run: Q is divided by a fixed 2.0 | run VO's line F, which collected with it (and a target batch of 64), read CLEAR GAIN over the old scale ([record](experiments/2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#verdict-on-2026-12-21)). At the old 1e-8 the search divides Q by its own spread, so a small, noisy difference overrules the policy. A run on record keeps its scale; see [Q scale](#q-scale) |
 | Tree reuse | on (`--no-tree-reuse` to turn off) | the distributed trainer's production behaviour; the VN and VO runs pass `--no-tree-reuse` (with `--repetition-draw in_tree_twofold`); see below |
-| Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls |
+| Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls. Line F used 64 together with the fixed Q scale, and VO cannot say which of the two helped, so the batch has no new default: a run that continues F must pass 64, and every launch prints the value it plays |
 | Rule below the root | Gumbel, completing unvisited children from the running mean | `--interior-raw-value` completes them from the network value of the node, as mctx does; `--interior-puct C_PUCT,FPU` descends by PUCT below the Gumbel root. The two are refused together. Each is recorded only when on, and `stats.json` banks the C search's own count of the selection steps each rule took below the root (`interior_stats`: `raw_value_selections`, `puct_selections`; a frontier pick, where every child is unvisited and the highest prior is taken, counts in neither), 0 for a rule that is off |
 | Leaf cache | off (`--gumbel-leaf-cache-entries 0`) | N > 0 keeps N network results per collect process and answers a leaf whose encoded input the same network already evaluated (16384 holds about two plies of a 128-board process). How many leaves that is depends on two settings. Tree reuse (this loop's default) keeps the played move's subtree, so its leaves are never asked again. And with tree reuse off the search still keeps one tree with fresh roots: under `--repetition-draw any_twofold` (the default) its transposition table answers the repeats before the cache sees them, while under `in_tree_twofold` it rejects every donor from outside the current root's subtree and the cache gets them. CPU harness (real collect process, stub network, 128 boards): with `--no-tree-reuse` and `--repetition-draw in_tree_twofold` (what VO and the scratch-loop runs use), 19% of leaves at 100/16 sims and a 0.25 playout cap (rows -17%), 18-22% at other sim counts, playout caps and board counts, 8% with a perfectly flat policy; with `--no-tree-reuse` and `any_twofold`, 4% (rows -4%; the transposition table reused 83k donors, against none under `in_tree_twofold`; a reviewer's smaller run gave 1.2% against 9.8%); with tree reuse on, 4-7%. A real network's share is unmeasured until a GPU collect banks it. A hit keeps its place in its batch, so the search is unchanged for a forward that gives a row the same output in any batch; on a GPU a cached answer carries the numerics of the batch it was computed in. Emptied whenever the network changes; tablebase-eligible leaves are never cached. Banked per process as `leaf_cache` in `stats.json`; `leaf_cache_never_hit` lists the processes whose cache was emptied more than once and never hit (an evaluator attribute changing the network token on every search), also announced on stderr. With `--gumbel-per-board-rounds` the cache leaves the search unchanged too, under either repetition rule; the cache's all-hit batches are finished inside the C search and are not network calls in `gumbel_leaf_batches` |
 | Halving rounds | shared (`--gumbel-per-board-rounds` to give each game its own; needs `--gumbel-target-batch 1`) | with shared rounds every game waits at a round boundary for the game with the most visits per candidate in that round. Per-board rounds take fewer network calls (`gumbel_leaf_batches` below). Under `--repetition-draw in_tree_twofold` they keep each game's search exactly what it is alone; under `any_twofold` two games in the same position and history can take transpositions from each other's trees, and their searches can then differ. On a GPU a row's output can depend on its batch-mates, so a GPU A/B should not expect byte-identical rows |
@@ -324,6 +328,24 @@ substitutes. `target_q_rescale` exists in `GumbelConfig` but the self-play mappi
 from self-play config it could not be set. Both are now `SearchConfig` fields
 (`gumbel_target_q_rescale`, `gumbel_c_visit`) whose production defaults equal the
 `GumbelConfig` defaults, so production behaviour is unchanged.
+
+<a id="q-scale"></a>**Q scale (`--q-spread-floor`).** The search divides the completed Q by
+max(its spread, this floor) before sigma, at the root, below it and in the stored
+target. 2.0 is the whole range of Q, so it is a fixed scale; 1e-8 is the old
+min-max rescale. A launch that does not name the flag takes, in this order:
+
+1. what the run has on record: `run_config.json`, else its newest sealed collect;
+2. for an arm (`--collect-from`), what its source has on record;
+3. 2.0, only when there is no record at all (a new run).
+
+A record without the key was made before the flag and means 1e-8, never the new
+default. So an old run resumes, is redone and is referenced at the scale it ran
+at, and going to 2.0 needs the flag and `--allow-config-change`. Each launch that
+collects prints the scale, where it came from, and the target batch; the collect
+manifest records both (it leaves out a batch of 0). `CollectSettings` itself
+keeps 1e-8, because settings rebuilt from an old record go through it. Nothing
+outside this loop changed: the distributed trainer, the UCI engine and
+`GumbelConfig` keep 1e-8.
 
 **Tree reuse.** By default, as in production, the chosen child's subtree is
 carried into the next ply's search, so a "64-sim" target can include inherited

@@ -1858,9 +1858,10 @@ def trained(tmp_path_factory) -> dict[str, dict]:
     root = tmp_path_factory.mktemp("vn_levers")
     with pytest.MonkeyPatch.context() as mp:
         openings, model_config = _setup(root, mp)
-        # a playout cap as in every registered collect: without one the recorded fast searches are the full ones
+        # a playout cap as in every registered collect: without one the recorded fast searches are the full ones; VN's Q
+        # scale, the old one (this seed's four games at a new run's 2.0 are all held out: nothing to train on)
         argv = [*_argv(root / "run", openings, model_config), "--full-prob", "0.5", "--fast-sims", "4",
-                "--short-value-horizons", vn_checks.HORIZONS]
+                "--q-spread-floor", "1e-8", "--short-value-horizons", vn_checks.HORIZONS]
         assert simple_rl_loop.main(argv) == 0
     out: dict[str, dict] = {}
     for line in ("M", "T"):

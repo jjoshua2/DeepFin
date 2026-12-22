@@ -72,6 +72,11 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "collect_evaluator": "per-process", "collect_coalesce_rows": 0, "collect_coalesce_wait_ms": 1.0,
 }
 
+# What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_q_spread_floor): the completed Q
+# is divided by a fixed 2.0, not by its own spread. Run VO's line F read CLEAR GAIN with it. It is not the default of
+# CollectSettings: a settings object rebuilt from a record without the key must get the legacy value above.
+NEW_RUN_Q_SPREAD_FLOOR = 2.0
+
 
 def refuse_legacy_stockfish_mix(manifest: dict[str, Any]) -> None:
     settings = manifest.get("config", {}).get("settings", {})
