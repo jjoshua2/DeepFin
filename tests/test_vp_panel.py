@@ -4,6 +4,7 @@ played; cell files are synthetic."""
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 from pathlib import Path
@@ -335,11 +336,19 @@ def write_reference(bank: Path) -> None:
     (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
 
 
+@functools.cache
+def _shape() -> Any:
+    """The search that today's runner starts from. Reading the production configuration once is enough."""
+    from scripts.arena_standard import resolve_search_shape
+
+    return resolve_search_shape("training")
+
+
 def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", **gpu: Any) -> None:
     """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
     drawn but the first, which the net won as White. The search is what this code's runner makes of the arguments, and the
     bank's reference is the real one. ``gpu``: what the gate saw, of a cell that started on a shared card."""
-    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+    from scripts.arena_standard import apply_search_overrides
 
     assert "--share-gpu" not in argv  # the panel has the card to itself, and the runner at VP's pin does not know the flag
     pairs = list(zip(argv[::2], argv[1::2], strict=True))
@@ -347,7 +356,7 @@ def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torc
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
     write_reference(bank)
-    side = apply_search_overrides(resolve_search_shape("training"), spec=said["--gumbel"])
+    side = apply_search_overrides(_shape(), spec=said["--gumbel"])
     settings = {
         "label": label, "git_head": revision, "torch": torch, "draw_rule": "threefold", "max_plies": 600,
         "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",

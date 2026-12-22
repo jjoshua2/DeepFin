@@ -124,7 +124,8 @@ def panel(tmp_path, monkeypatch) -> SimpleNamespace:
 
 
 def _command(monkeypatch, capsys, p: SimpleNamespace, *action: str) -> tuple[int, str]:
-    """``P`` of the record's block."""
+    """``P`` of the record's block: its exit code and what it alone printed (``_play`` prints the search it resolves)."""
+    capsys.readouterr()
     monkeypatch.setattr("sys.argv", ["vp_panel.py", action[0], "--run", str(p.run), "--bank", str(p.bank), "--out", str(p.out),
                                      "--end-sha256", p.end, *action[1:]])
     code = op.main()
