@@ -31,6 +31,9 @@ class Panel:
     """The names that VP's panel reads and that its command asks for, over one table."""
 
     DECIDES, SEARCH = vp_panel.DECIDES, vp_panel.SEARCH  # the player's search is the loop's Q scale, which no table changes
+    # A cell may be played beside a foreign GPU job while the owner allows it: its score is a count of games at fixed simulations
+    # and nodes, which a slower card does not change.
+    SHARES_GPU = True
     times = staticmethod(vp_panel.times)
 
     def __init__(self, checks: Checks) -> None:

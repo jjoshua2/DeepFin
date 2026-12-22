@@ -481,13 +481,31 @@ def fork(si: dict, line: str) -> int:
     return si["bases"][line] if "bases" in si else si["base"]
 
 
+def seam(si: dict, line: str) -> int:
+    """The last generation of ``line`` that this run's own jobs did not make, up to which its loop is a copy: the fork, or, in
+    a run continued from its stopped first part (scripts/vp_continue.py), that part's last sealed generation."""
+    return si["predecessor"]["lines"][line]["base"] if "predecessor" in si else fork(si, line)
+
+
+def copied(si: dict, line: str) -> tuple[dict, int]:
+    """(the boundary whose lineage the run's copy for ``line`` holds, its generation): the parent's, or the first part's."""
+    return si["predecessor" if "predecessor" in si else "parent"]["lines"][line], seam(si, line)
+
+
+def copy_items(si: dict, line: str) -> dict[str, str]:
+    """``inventory`` of that boundary. A continued line's next generation also reads its boundary's receipt."""
+    p, b = copied(si, line)
+    items = inventory(Path(p["loop"]), b)
+    return {**items, f"gen_{b:04d}/phase.json": p["seal"]} if "predecessor" in si else items
+
+
 def record(run: Path) -> dict:
     si = read(run / "start.json")
     out: dict = {**{k: si[k] for k in ("base", "bases") if k in si}, "parent_end": si["parent"]["end_sha256"],
                  "start": sha(run / "start.json"), "lines": {}}
     for line in si["lines"]:
-        p = si["parent"]["lines"][line]
-        gen = run / line / "loop" / f"gen_{fork(si, line):04d}"
+        p, b = copied(si, line)
+        gen = run / line / "loop" / f"gen_{b:04d}"
         o = read(gen / "train/manifest.json")["outputs"]
         row = {"raw": o["model"]["sha256"], "average": o["model_avg"]["sha256"],
                "carry": o["weight_average_state"]["sha256"],
@@ -546,8 +564,8 @@ def prepare(run: Path, ready=lambda: None, table: Callable[[dict], bool] = regis
     check(shutil.disk_usage(run).free > need + 12 * 2**30, "insufficient preparation space")
     trees, carried_all = {}, {}
     for line in si["lines"]:
-        src, b = Path(si["parent"]["lines"][line]["loop"]), fork(si, line)
-        items = inventory(src, b)
+        p, b = copied(si, line)
+        src, items = Path(p["loop"]), copy_items(si, line)
         carried = diagnostics(read(src / f"gen_{b:04d}/collect/manifest.json"))
         ready()
         (run / line).mkdir(mode=0o700)
@@ -577,15 +595,15 @@ def verify_prepared(run: Path, *, quick: bool = False, table: Callable[[dict], b
     prepared = read(run / "prepared.json")
     for line in si["lines"]:
         check(prepared["diagnostics"][line] == diagnostics(
-            read(run / line / f"loop/gen_{fork(si, line):04d}/collect/manifest.json")), f"diagnostics roster of {line}")
+            read(run / line / f"loop/gen_{seam(si, line):04d}/collect/manifest.json")), f"diagnostics roster of {line}")
     check(prepared == {**record(run), "inventory_sha256": prepared["inventory_sha256"],
                        "diagnostics": prepared["diagnostics"]}, "changed identities")
     if quick:
         return prepared
     seen: set[tuple[int, int]] = set()
     for line in si["lines"]:
-        src, b = Path(si["parent"]["lines"][line]["loop"]), fork(si, line)
-        items = inventory(src, b)
+        p, b = copied(si, line)
+        src, items = Path(p["loop"]), copy_items(si, line)
         check(tree(items) == prepared["inventory_sha256"][line], f"parent inventory of {line} changed")
         loop = run / line / "loop"
         expected = {loop / k: v for k, v in items.items()}
@@ -610,7 +628,7 @@ def check_carried_diagnostics(run: Path, line: str) -> None:
     carried = read(run / "prepared.json")["diagnostics"][line]
     for rel, digest in carried.items():
         check(sha(loop / rel) == digest, f"carried diagnostics {line}/{rel}")
-    check(carried == diagnostics(read(loop / f"gen_{fork(si, line):04d}/collect/manifest.json")), "diagnostics roster")
+    check(carried == diagnostics(read(loop / f"gen_{seam(si, line):04d}/collect/manifest.json")), "diagnostics roster")
 
 
 # ── One generation ─────────────────────────────────────────────────────────

@@ -96,6 +96,7 @@ class Command:
     def claim_need(self, si: dict, jobs: list[dict]) -> int:
         """For vo_operator.before_permit, which asks here what else the claim will refuse."""
         self.Run.CHECKS.fits_the_card(si["parent"], si["table"])
+        self.Run.CHECKS.say_hours(si["parent"])
         return vp_control.claim_need(si, jobs, self.Run.CHECKS.LIMITS)
 
     @staticmethod
@@ -104,6 +105,7 @@ class Command:
 
     def claim(self, a: dict, argv: list[str]) -> int:
         self.Run.CHECKS.fits_the_card(a["parent"], a["table"])  # here and not in ``authorization``: verify needs no GPU
+        self.Run.CHECKS.say_hours(a["parent"])
         return vp_control.claim(a, argv, self.Run)
 
     def recount(self, a: dict, seal: str) -> dict:

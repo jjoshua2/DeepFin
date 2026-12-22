@@ -4,6 +4,9 @@
 follows this record; [its conditions](#before-the-launch) are below. A coordinator who did not write this record reviews,
 merges and starts the run.
 
+**Amended on 2026-12-22, after generation 471:** [the run goes on as `VP-20261222`](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222).
+No registered value, limit or rule changes.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games: it plays a generation of games with
 a search on the current net, trains on them, and repeats. Its last run,
 [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#verdict-on-2026-12-21), found that a corrected search in
@@ -94,6 +97,7 @@ plays is F-447's playing average, sha256 `d0d769c6af1b0755ab83a631113fdc0b26f8b5
 | `BOTH_CLEAR` | `"B"` |
 | `BOOK` | `("openings_vp/vp_2400.jsonl", "e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c")` |
 | `VN_H` | `{"point": 15.893482340443281, "se": 8.03300734291144, "decision_sha256": "35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988"}` |
+| `CONTINUES` | `{"run": "VP-20261221", "start_sha256": "b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11", "records_sha256": "95c99f730561cb27ecf6b79abaa445dd7f597c17bb5a3766f700e51c59e281e4", "sealed": {"A": 471, "B": 471, "H": 461}, "failed": "A-472", "as": "VP-20261222"}` |
 
 <!-- END OF THE REGISTERED VALUES -->
 
@@ -617,3 +621,144 @@ Wall limit: 96 hours from the claim. The design note estimated 14.5 hours for th
 - **The Stockfish comparison of values:** the design note of 2026-12-21, exploratory and not registered.
 - **The targets of 200 searches:** the [CPU check](2026-12-21-net-size-and-search-budget-cpu-checks.md) of 2026-12-21, 797 positions, exploratory. Its
   word is unresolved.
+
+## Amendment of 2026-12-22: the run goes on as `VP-20261222`
+
+**What happened.** `VP-20261221` paused at 04:20, 8.6 hours after its claim. Its job A-472 had played all 3,840 games of its generation. The
+learn step then refused to train: one game id stood in the collects of 471 and of 472. A and B were sealed through 471 (24 of 48
+generations each), H through 461 (14 of 29).
+
+**The check was wrong, not the data.** It is there to catch a collect that is a copy of another. But a game id is a hash of the opening, the moves
+and the result, so the same game played twice has the same id. The corrected check takes one id for two games when their records name two
+different places in the deal, whether in two collects or within one.
+
+- **Generation 472 is where the large training book starts over.** It has 143,274 openings, and a generation uses about 3,650 of them. Each
+  pass has its own order, so openings from the end of one pass can return at the start of the next.
+- **Two neighbouring generations share a few openings there, in every line.** 71 of the 3,840 openings of generation 472 were also in 471, and
+  25 come twice within 472 itself. B-472 and H-472 draw the same openings as A-472. Earlier passes did the same: VO's lines shared 94 at
+  generation 433.
+- **From one shared opening, two nets played the same game:** ten half-moves, with 2 training rows in 471 and 3 in 472, at other places in the two
+  deals. Over the 472 generations of this lineage it is the only game that two neighbours have in common.
+
+**Why this run cannot simply resume.** A collect is deterministic, so the replay fails again, and the second failure of one job ends the
+run for good. The [restart rule](#the-restart-rule) covers rejections of rounds 1 and 2 only. So this is its own registration.
+
+**It is blind to results.** No panel game of any VP net has been played. Known so far are only the health lines of the jobs, such as losses, resignations,
+drift readings and times. None of them led to this decision: the cause is the false alarm alone.
+
+### What goes on, unchanged
+
+The same three lines, from their last sealed generations to the registered ends: A-495, B-495 and H-476. The [registered
+values](#registered-values), the schedule, the stops, the caps, the reading and the outcome table stay as they are. **It is read as one run** of
+48, 48 and 29 generations that lies in two directories.
+
+| | |
+|---|---|
+| **The code** | The old revision `2a10aef1f` with two additions: the corrected check, and the code that continues the run. Everything that main has gained since then stays out, so that the pace does not change in the middle of a reading at equal time |
+| **Nets and data** | Each line starts from a copy of its last sealed generation with its whole lineage, checked file by file, as VP itself started from F-447 |
+| **Time** | Counted from generation 448. The job times of the first part count as they were recorded. The failed A-472 (317 s) is a lost attempt, in no total. The hours between the parts are not job time |
+| **The 96 hours** | Run on from the first claim, 2026-12-21 19:45. There is no new budget |
+| **Failures** | A-472 has failed once. A second failure of it ends the run, and so does the fourth failure in both parts together |
+| **False resignations, drift** | Counted and compared across the seam: from the fork, and against the last net of the first part |
+| **Identity collect** | Runs once more. It shows that the new revision plays as the old one did |
+
+### What is bound, so that nobody can choose anything at the seam
+
+- **Which run, and where.** `CONTINUES` above names the run, the digest of its start record and of all its records, the last generation of each line
+  and the failed job. The claim accepts nothing else, and no copy of that run in another place. It also compares every field of the start
+  record with the first part's, apart from the run's own ones (paths, times, revision and builds).
+- **One continuation.** `CONTINUES` also names the second part, `VP-20261222`, beside the first. When that run has ended for good, no
+  third directory can go on from the first part with a new failure count.
+- **Every record of the first part**, in the one registered digest: its start record, attempt, job records and logs, identity collect and drift readings, the receipts of all 62
+  generations, and every file of the failed one. `run`, `resume` and `verify` each compute it again.
+- **Every generation of the first part** is audited again by the code that audited it before, against the first part's own start record.
+- **The discarded collect.** A-472's games stay where they are and are never trained on. The new A-472 plays from the same net, openings and
+  seeds, and **its games must be the same, byte for byte**. If they are not, it is rejected before any training, and the run ends.
+
+`VP-20261221` and its worktree stay as they are, as evidence. They are only read, and its supervisor's lock is held, so it cannot be
+resumed while the second part runs. `verify` needs both directories, so both must stay on disk.
+
+### What else the seam changes
+
+- **The two parts are two processes of work with hours between them.** Other jobs used the GPU in that time. That touches no job time.
+- **The new check can let a real copy pass** only if the copy gives its games other places in the deal and shares at most eight of them. Nothing in this
+  loop makes such a copy.
+
+### Command
+
+`FIRST` is the directory of `VP-20261221`. The rest is as [above](#commands-of-the-run), at the new revision; `run`, `resume` and `verify` are the same
+commands.
+
+```sh
+"$CPU_PY" -IB "$ROOT/scripts/vp_operator.py" --continues "$FIRST" before-permit --run "$NEW_RUN" --bank "$BANK" --gpu-python "$PY" --vsc "$VSC" \
+  --parent "$VO" --end-sha256 "$VO_END" --decision "$VO_PANEL/decision.json" --decision-sha256 "$VO_DECISION" > "$CHECKED"
+```
+
+### The panel, with two worktrees
+
+The panel is the registered one: the same cells, openings, opponent, pilot, rule and words. `RUN` is the directory of `VP-20261222`. A net up to the
+seam is read from the first part, by the receipt that the end seal holds.
+
+**The games are played by the run's own pin.** `W` is a clean worktree at the revision of `VP-20261222`, as the [registered block](#commands) says.
+So the player, its search and its compiled modules are those that the second part's collects used. Against the first part's pin only the corrected check and
+the continuation differ, and the runner uses neither. Main's later changes to the evaluator and the search code stay out. The audit refuses every cell whose settings
+name another revision, and the decision file says which one it was (`played_at`).
+
+**The panel's code comes from another worktree, `T`.** The pin's own panel code reads one directory only and refuses the second part's nets. `T` is a clean
+worktree at a revision of main that holds the change for two directories. It names the cells, checks them and writes the decision, and plays
+nothing.
+
+**The games have the GPU to themselves.** The runner at the pin knows no sharing: its gate refuses to start while any other process holds the card. The panel
+code on main does not ask for sharing either, for this run.
+
+The block is the registered one with `T` added in four places. The added third line stops it before any game when `W` is not at the run's revision.
+
+```bash
+set -euo pipefail
+: "${W:?}" "${T:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" && -z "$(git -C "$T" status --porcelain)" ]]; mkdir -p "$O"
+[[ "$(git rev-parse HEAD)" == "$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))['revision'])" "$RUN/start.json")" ]]
+P() { PYTHONPATH="$T" "$PY" "$T/scripts/vp_panel.py" "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n k log rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
+}
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
+plan() {  # plan pilot <depth> <rung> | plan panel <rungs-json>: the registered labels, in order
+  cd "$T"; PYTHONPATH="$T" "$PY" -c "import json,sys;from pathlib import Path;from scripts import vp_panel as v
+s=v._start(Path(sys.argv[1]), dict(v.START_RUNG), sys.argv[2])
+rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]), v.search_of(Path(sys.argv[5])))
+print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@" "$O"
+}
+# Before any game: the time match from the end seal. A contrast unread on time stops the block here (exit 1); rerun
+# with TIMES_READ=1 once its amendment, or the decision to leave it unread, is registered.
+[[ -n "${TIMES_READ:-}" ]] || P times
+# Pilot: play the cells of each rung `P pilot` names as "next", until both depths say "chosen".
+for s in 100 256; do
+  rung=$(next "$s")
+  while [[ -n "$rung" ]]; do
+    labels=$(plan pilot "$s" "$rung")
+    for label in $labels; do cell "$label"; done
+    rung=$(next "$s")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: every registered cell, then the decision.
+labels=$(plan panel "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm is UNREAD, still written
+```

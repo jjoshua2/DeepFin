@@ -13,7 +13,10 @@ command block in docs/experiments/2026-12-21-rl-scratch-vp-value-blend-and-deepe
     python scripts/vp_panel.py decide --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
     python scripts/vp_panel.py check  --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
 
-Every action requires the VP run's end seal (``E``, the digest ``vp_control.py verify`` was given).
+Every action requires the VP run's end seal (``E``, the digest ``vp_control.py verify`` was given). ``--run`` of a continued
+run is its second part (scripts/vp_continue.py); a net that its first part made is read from there. The games are played by the
+runner of a worktree at the revision in ``--run``'s start record, whatever revision this module has: the audit refuses a cell
+whose settings name another one, and the decision says it (``played_at``). They have the GPU to themselves.
 
 Deciding contrasts, at 256 simulations, arm minus A at equal elapsed job time (VN's rule), with standard error SE (Elo) and
 bound = 1.96 * sqrt(SE^2 + 50): CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN otherwise; UNREAD
@@ -61,7 +64,7 @@ from scripts import tied_matches as tm
 from scripts import vk_panel, vn_panel, vo_checks, vo_panel, vp_checks
 from scripts import vp_values as v
 from scripts.vm_panel import cells_dir
-from scripts.vn_checks import fork
+from scripts.vn_checks import fork, seam
 from scripts.vn_panel import lines
 from scripts.vp_checks import CONTROL
 
@@ -75,6 +78,7 @@ CONTRASTS = [(x, CONTROL) for x in vp_checks.LINES if x != CONTROL]
 BOOK, PILOT_CHUNKS, MIN_SEALED, ON_POINT = v.BOOK, v.PILOT_CHUNKS, v.MIN_SEALED, v.ON_POINT
 ORDER = (v.BOTH_CLEAR, *(x for x, _ in CONTRASTS if x != v.BOTH_CLEAR))  # which of two CLEAR GAINs leads
 CHECKS = vp_checks
+SHARES_GPU = False  # VP's cells have the card to themselves; the runner at its pin does not know the flag for a shared one
 VP: Any = sys.modules[__name__]  # the names that a function of this module reads, unless it is given another run's
 
 
@@ -155,20 +159,37 @@ def pilot_rows(start: dict, s: str, rung: str, this: Any = VP) -> list[dict]:
             for chunk in this.PILOT_CHUNKS for line in read]
 
 
+def _made_by(run: Path, start: dict, line: str, g: int) -> tuple[Path, dict]:
+    """(the directory whose own jobs made the net, the start record as VK's cell audit reads it: the producer's revision, and
+    the generation before its first). In a continued run a net up to the seam is the first part's: its receipt must be the
+    one that the whole run's end record seals."""
+    last = seam(start, line)
+    if g > last:
+        return run, {**start, "base": last}
+    p = start["predecessor"]
+    first = Path(p["run"])
+    gen = first / line / f"loop/gen_{g:04d}"
+    seals = {r["generation"]: r["seal"] for r in tm._json(run / "end.json")["generations"][line]}
+    tm._need(tm._sha(first / "start.json") == p["start_sha256"] and tm._sha(gen / "phase.json") == seals.get(g)
+             and tm._json(gen / "phase.json")["train_sha"] == tm._sha(gen / "train/manifest.json"), "first part's generation seal")
+    return first, {**start, "base": fork(start, line), "revision": p["revision"]}
+
+
 def _inputs(run: Path, bank: Path, start: dict, row: dict, this: Any = VP) -> tuple[Path, str, Path, str]:
     """(net, its digest, its manifest, the PyTorch build of the match) of a cell. A net of the fork's four is the parent run's
     (VO's): its producer is that run's revision and its files are the sealed run's, bound by the end seal in this run's start
     record."""
     line = this.PARENT_LINE
     if row["line"] != line:
-        return vk_panel._inputs(run, bank, vo_panel._of_line(start, row), row)
+        home, view = _made_by(run, start, row["line"], row["generation"])
+        return vk_panel._inputs(home, bank, view, row)
     p, g = start["parent"], row["generation"]
     parent = Path(p["run"])
     tm._need(tm._sha(parent / "end.json") == p["end_sha256"], "parent end seal")
     seals = {r["generation"]: r["seal"] for r in tm._json(parent / "end.json")["generations"][line]}
-    receipt = parent / line / f"loop/gen_{g:04d}/phase.json"
-    base = tm._json(parent / "start.json")["bases"][line]
-    model, digest, manifest, _ = vk_panel._inputs(parent, bank, {"revision": p["revision"], "base": base}, row)
+    home, view = _made_by(parent, {**tm._json(parent / "start.json"), "revision": p["revision"]}, line, g)  # VP lies in two directories
+    receipt = home / line / f"loop/gen_{g:04d}/phase.json"
+    model, digest, manifest, _ = vk_panel._inputs(home, bank, {k: view[k] for k in ("revision", "base")}, row)
     tm._need(tm._sha(receipt) == seals[g] and tm._json(receipt)["train_sha"] == tm._sha(manifest), "parent generation seal")
     own = run / this.CONTROL / f"loop/gen_{fork(start, this.CONTROL) + 1:04d}/train/manifest.json"
     return model, digest, manifest, tm._json(own)["runtime"]["torch"]
@@ -181,9 +202,8 @@ def _cell(row: dict, this: Any = VP) -> dict:
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict, this: Any = VP) -> list[str]:
     cell = this._cell(row)
     model, digest, _, _ = this._inputs(run, bank, start, cell)
-    # A cell may be played beside a foreign GPU job while the owner allows it: its score is a count of games at fixed simulations
-    # and nodes, which a slower card does not change.
-    return [*tm.match_argv(bank, cells_dir(out, row), cell, model, digest, start["syzygy"], f"{this.EVENT}-{search_of(out)}"), "--share-gpu"]
+    args = tm.match_argv(bank, cells_dir(out, row), cell, model, digest, start["syzygy"], f"{this.EVENT}-{search_of(out)}")
+    return [*args, "--share-gpu"] if this.SHARES_GPU else args
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool, this: Any = VP) -> tuple[dict, dict]:
@@ -256,7 +276,7 @@ def also_reported(arms: dict[str, dict]) -> dict:
 
 def decision(arms: dict[str, dict], progress: dict, chosen: dict, start: dict, this: Any = VP) -> dict:
     line, basis, on_top = next_main_line(arms, start["ended"], this)
-    return {"arms": arms, "search": {"name": DECIDES, "overrides": this.SEARCH}, "openings": list(this.BOOK),
+    return {"arms": arms, "search": {"name": DECIDES, "overrides": this.SEARCH}, "openings": list(this.BOOK), "played_at": start["revision"],
             "next_main_line": line, "basis": basis, "test_on_top": on_top, "owner_decides": owner_decides(arms, start["ended"], this),
             "clear_gains": [x for x in arms if clear(arms[x])],
             "unread_arms": [x for x in arms if arms[x]["verdict"] == "UNREAD"],

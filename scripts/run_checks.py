@@ -13,6 +13,7 @@ import contextlib
 import json
 import os
 import statistics
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -134,12 +135,12 @@ class Checks:
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
         self._base_as_claimed(bound)
         self._limits_admit_the_base(bound)
-        self._ends_in_time(end)
+        hours = self._ends_in_time(bound, end)
         self._openings(bank, d)
         return {"kind": self.PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
                 "main_line": d["next_main_line"], "chosen_by": self.t.chosen_by, "unread_arms": d["unread_arms"], "origin": bound["base"],
                 "revision": pst["revision"], "train_jsonl": bound["train_jsonl"], "train_sha256": bound["train_sha256"],
-                "syzygy": bound["syzygy"], "lines": {x: dict(bound) for x in table}}
+                "syzygy": bound["syzygy"], "hours": hours, "lines": {x: dict(bound) for x in table}}
 
     def _base_as_claimed(self, bound: dict) -> None:
         """The base line's settings, and the probe of its drift reading, are what the table says."""
@@ -159,8 +160,9 @@ class Checks:
             check(self.t.drift.positions <= held, f"value_drift.positions: {self.t.drift.positions}, and the probe holds {held}")
 
     def _limits_admit_the_base(self, bound: dict) -> None:
-        """The base line's last generation passes the limits of every line that repeats its settings, the control first of all.
-        Limits it does not pass would reject the control's first generation, and with it the run."""
+        """The base line's last generation passes the limits of every line that repeats its settings: the control's first of all,
+        unless the run changes a setting for every line. Limits it does not pass would reject the control's first generation, and
+        with it the run. The limits of a line with other settings were measured elsewhere and are not tried here."""
         last = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
         train = read(last / "train/manifest.json")
         for x, line in self.t.lines.items():
@@ -175,16 +177,32 @@ class Checks:
             except ValueError as exc:
                 raise ValueError(f"VTP fork: line {x}: its limits refuse the base line's last generation, which has its settings: {exc}") from exc
 
-    def _ends_in_time(self, end: dict) -> None:
-        """The generations fit in the time after which the supervisor ends a run for good, by the base line's sealed jobs. Reckoned
-        low, so that only what cannot be is refused: a line that searches deeper at the base line's time, a shallower one at its
-        share of it."""
+    def _ends_in_time(self, bound: dict, end: dict) -> dict[str, float]:
+        """The hours that the generations take, by the base line's sealed jobs, beside those after which the supervisor ends a run for
+        good. ``least`` is reckoned low, so that only what cannot be is refused: a line that searches deeper at the base line's
+        time, a shallower one at its share of it. ``likely`` refuses nothing: the collect's part of the base line's time grows
+        with the evaluator's calls that the line's limits expect of its searches, at the middle of their band."""
         from scripts.vn_control import BUDGET_S
 
         took = statistics.median(j["ns"] for j in end["jobs"] if j["code"] == 0 and j["name"].startswith(f"{self.PARENT_LINE}-")) / 1e9
-        need = took * sum(x.n * min(1.0, *(x.settings[k] / self.t.base[k] for k in ("sims", "fast_sims"))) for x in self.t.lines.values())
-        check(need <= BUDGET_S, f"lines: {sum(x.n for x in self.t.lines.values())} generations take at least {need / 3600:.0f} h at the "
-                                f"{took / 60:.1f} min of the base line's, and the run ends for good after {BUDGET_S // 3600} h")
+        last = Path(bound["loop"]) / f"gen_{bound['base']:04d}/collect/stats.json"
+        collect = min(took, read(last)["active_seconds"])
+        least = likely = 0.0
+        for x in self.t.lines.values():
+            searches = [x.settings[k] / self.t.base[k] for k in ("sims", "fast_sims")]
+            least += x.n * took * min(1.0, *searches)
+            likely += x.n * (took - collect + collect * (statistics.mean(x.calls) if any(k != 1 for k in searches) else 1.0))
+        check(least <= BUDGET_S, f"lines: {sum(x.n for x in self.t.lines.values())} generations take at least {least / 3600:.0f} h at the "
+                                 f"{took / 60:.1f} min of the base line's, and the run ends for good after {BUDGET_S // 3600} h")
+        return {"least": round(least / 3600, 1), "likely": round(likely / 3600, 1), "ends_for_good": BUDGET_S / 3600}
+
+    @staticmethod
+    def say_hours(parent: dict) -> None:
+        """At the claim and before the permit is written, on stderr: what the run will take, beside the hours it has."""
+        h = parent["hours"]
+        over = " THE LIKELY TIME IS LONGER THAN THAT: the run would not reach its panel." if h["likely"] > h["ends_for_good"] else ""
+        print(f"the generations take at least {h['least']:.0f} h and likely about {h['likely']:.0f} h; the run ends for good after "
+              f"{h['ends_for_good']:.0f} h.{over}", file=sys.stderr, flush=True)
 
     def _openings(self, bank: Path, d: dict) -> None:
         """The panel's openings are there, enough of them, each once, and none that the parent's panel had in its book."""

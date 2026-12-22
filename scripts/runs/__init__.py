@@ -18,7 +18,7 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
     control             the first line, which changes nothing else
     lines.<X>
       generations       at most the control's; fewer are spread over its rounds. All lines together must fit in the supervisor's
-                        96 hours.
+                        96 hours. The claim refuses what cannot fit, and prints the likely time beside it.
       change            one lever: the searches (sims, fast_sims, collect_procs), the value blend (value_search_weight) or hard
                         starts (start_share: the share of a generation's 3,840 games that begin right after Stockfish's better
                         move at a mistake of the line's own play, at most a half). In a line with hard starts and the blend the
