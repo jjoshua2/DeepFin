@@ -921,7 +921,9 @@ positions as a control.
   generations without a list or with another one. A file that no earlier
   generation used begins at its first row. No row of a file is used twice, so a
   list that has run out gives no more games. The collect prints a warning when it
-  got fewer than it wanted. A fork knows only the collects copied with it.
+  got fewer than it wanted. A fork knows only the collects copied with it. An
+  unsealed, missing or damaged collect above a sealed one is refused and named,
+  because its place in the file is unknown.
 - `games.jsonl` says `start_source` (`list` or `book`), `book` 0 for a list game,
   and as always `opening_id` and `start_ply`. The manifest's `start_lines` record
   holds the file's sha256, rows wanted and taken, the cursor, the realised share
