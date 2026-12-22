@@ -1,15 +1,18 @@
-"""``scripts/bench_collect_owner.py`` on the CPU: the transport harness and the four qualification commands."""
+"""``scripts/bench_collect_owner.py`` on the CPU: the transport harness and the five qualification commands."""
 from __future__ import annotations
 
 import json
 import signal
 import subprocess
 import sys
+import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 from chess_anti_engine.simple_rl import collect
 from scripts import bench_collect_owner as bench
@@ -73,8 +76,10 @@ def test_collect_runs_every_mode_counterbalanced_and_rows_agree(
     ckpt = save_tiny_checkpoint(tmp_path / "net.pt")
     openings = _openings(tmp_path)
     settings = tmp_path / "settings.json"
+    # With what the qualification's collect sets apart from the defaults (its record's table).
     settings.write_text(json.dumps({"games": 4, "concurrency": 2, "sims": 8, "max_plies": 14, "rows_per_shard": 25,
-                                    "book_mix": [1.0], "collect_procs": 2, "seed": 77}))
+                                    "book_mix": [1.0], "collect_procs": 2, "seed": 77, "q_spread_floor": 2.0,
+                                    "gumbel_target_batch": 64, "sf_labels": False, "sf_nodes": 1, "resign_threshold": -0.93}))
     monkeypatch.setattr(bench, "_collect_cell", quiet_cell)
     out = tmp_path / "bench"
     assert bench.main(["collect", "--checkpoint", str(ckpt), "--openings", str(openings), "--settings-json",
@@ -97,7 +102,7 @@ def test_collect_runs_every_mode_counterbalanced_and_rows_agree(
             assert (out / f"r{cell['rep']}-{cell['mode']}" / "owner_trace.jsonl").is_file()
     assert set(result["by_mode"]) == {"per-process", "shared", "coalesced"}
     assert result["failures"] == []
-    assert result["complete"] is True
+    assert result["complete"] == dict.fromkeys(bench.MODES, True)
     null, = result["null_control"]["pairs"]
     assert (null["cells"], null["same_content"]) == (["r0-per-process", "r1-per-process"], True)
     assert null["move_drift"]["identical_games"] == 1.0
@@ -166,7 +171,8 @@ def test_vram_is_read_on_the_card_the_collect_uses(monkeypatch: pytest.MonkeyPat
 
 def _cell(rep: int, mode: str, wall: float = 100.0, **kw: Any) -> dict[str, Any]:
     out = {"cell": f"r{rep}-{mode}", "cuda": True, "wall_seconds": wall, "rows_per_s": 1.0, "content_digest": "same",
-           "eager_over_max_graphs": 0, "vram_baseline_mib": 1000, "vram_peak_above_baseline_mib": 3000}
+           "collect_active_seconds": 280.0, "eager_over_max_graphs": 0, "vram_baseline_mib": 1000,
+           "vram_peak_above_baseline_mib": 3000}
     if mode != "per-process":
         out |= {"owner": {}, "transport": "direct", "transport_reason": None}
     return out | kw
@@ -202,7 +208,7 @@ def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkey
         "r0-shared": {"wall_seconds": 90.0}, "r1-shared": {"wall_seconds": 91.8},
         "r0-coalesced": {"wall_seconds": 81.0, "content_digest": "moved"},  # coalescing may move rows: no failure
         "r1-coalesced": {"wall_seconds": 82.62}}, "--warmup-games", "2")
-    assert (code, result["failures"], result["complete"]) == (0, [], True)
+    assert (code, result["failures"], result["complete"]) == (0, [], dict.fromkeys(bench.MODES, True))
     assert result["played"][0] == "warmup"
     assert len(result["cells"]) == 6  # the warm-up is in no reading
     assert result["null_control"]["same_content"] is True
@@ -218,7 +224,6 @@ def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkey
     ({"r1-per-process": {"content_digest": "other"}}, [], "two per-process collects of the same settings and seed differ",
      False),
     ({"r0-shared": {"transport": "host", "transport_reason": "no lock"}}, [], "transport was host, not direct: no lock", True),
-    ({"r0-coalesced": {"transport": "host"}}, [], "transport was host, not direct", True),
     ({"r1-shared": {"eager_over_max_graphs": 7}}, [], "7 forwards ran without a graph", False),
     ({"r0-per-process": {"eager_over_max_graphs": 1}}, [], "1 forwards ran without a graph", False),
     ({"r0-shared": {"eager_over_max_graphs": None}}, [], "no CUDA graph counters", False),
@@ -235,13 +240,194 @@ def test_the_collect_benchmark_exits_non_zero_when_it_measured_something_else(
     assert code == 1
     assert any(why in f["why"] for f in result["failures"]), result["failures"]
     assert why in capsys.readouterr().out
-    assert result["complete"] is not stops
+    assert all(result["complete"].values()) is not stops
     assert (len(result["played"]) < 6) is stops  # no GPU time for cells that would share the fault
 
 
 def test_on_the_cpu_the_host_transport_and_no_graphs_are_no_failure() -> None:
     cell = _cell(0, "shared", cuda=False, transport="host", eager_over_max_graphs=None)
     assert bench.owner_failures(cell, None) == []
+
+
+SHARED_WINS = {f"r{rep}-{mode}": {"wall_seconds": wall} for rep in range(2)
+               for mode, wall in (("shared", 90.0), ("coalesced", 80.0))}
+
+
+def _control_flags(tmp_path: Path, *seconds: float, **changed: Any) -> list[str]:
+    """Sealed collects that played for ``seconds``, as the control's reference and (the first) as the settings under
+    test. ``changed``: settings of the last one."""
+    paths = []
+    for i, s in enumerate(seconds):
+        settings = {"games": 4, "concurrency": 2, "book_mix": [1.0], "collect_procs": 2}
+        if i == len(seconds) - 1:
+            settings |= changed
+        paths.append(tmp_path / f"manifest_{i}.json")
+        paths[-1].write_text(json.dumps({"config": {"settings": settings}, "stats": {"active_seconds": s}}))
+    return ["--settings-json", str(paths[0]), "--control-manifests", *map(str, paths)]
+
+
+@pytest.mark.parametrize(("cell", "fault", "played", "verdict"), [
+    ("r0-coalesced", {"vram_peak_above_baseline_mib": 9000}, 5, "REJECT: peak VRAM 9000 MiB"),
+    ("r1-coalesced", {"vram_peak_above_baseline_mib": 9000}, 6, "REJECT: peak VRAM 9000 MiB"),
+    ("r0-coalesced", {"transport": "host"}, 5, "UNREAD: not shown to be the configuration under test: the owner's transport"),
+    ("r0-coalesced", {"eager_over_max_graphs": 3}, 6, "UNREAD: not shown to be the configuration under test: 3 forwards"),
+])
+def test_a_fault_of_coalescing_leaves_shared_its_own_verdict(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cell: str, fault: dict[str, Any], played: int, verdict: str,
+) -> None:
+    """What ``collect`` writes, read by ``verdicts``: only the coalesced cells after a fault that they would share are
+    left out, the exit code says that the steps that read shared can go on, and coalescing answers for itself."""
+    changes = {**SHARED_WINS, cell: {**SHARED_WINS[cell], **fault}}
+    code, result = _run_collect_cells(tmp_path, monkeypatch, changes, "--vram-ceiling-mib", "6144",
+                                      *_control_flags(tmp_path, *[280.0] * 8))
+    assert code == bench.ONLY_COALESCING_FAILED
+    assert len(result["played"]) == played
+    assert result["complete"] == {"per-process": True, "shared": True, "coalesced": played == 6}
+    got = bench.verdicts(result, None, KILL_OK)
+    assert got["shared"].startswith("ADOPT"), got
+    assert got["coalesced"].startswith(verdict), got
+
+
+def test_a_fault_of_shared_beside_one_of_coalescing_is_no_go_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, _ = _run_collect_cells(tmp_path, monkeypatch, {"r0-coalesced": {"transport": "host"},
+                                                         "r1-shared": {"content_digest": "other"}})
+    assert code == 1
+
+
+@pytest.mark.parametrize(("cell", "seconds", "played"), [
+    ("r0-per-process", 311.0, 1), ("r1-per-process", 311.0, 6), ("r0-per-process", 235.0, 1)])
+def test_a_control_that_is_not_the_lines_own_collect_stops_the_run(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cell: str, seconds: float, played: int,
+) -> None:
+    """Around the median (280 s) of the line's undisturbed collects: 238 to 308 s."""
+    changes = {**SHARED_WINS, cell: {"collect_active_seconds": seconds}}
+    code, result = _run_collect_cells(tmp_path, monkeypatch, changes,
+                                      *_control_flags(tmp_path, 276, 277, 278, 279, 281, 282, 283, 284))
+    assert (code, len(result["played"])) == (1, played)
+    assert (result["control_range"]["low"], result["control_range"]["high"]) == (pytest.approx(238), pytest.approx(308))
+    got = bench.verdicts(result, DRIFT_OK, KILL_OK)
+    assert got["shared"].startswith(f"UNREAD: the control played for {seconds:.1f} s, outside 238.0 to 308.0 s"), got
+
+
+def test_without_the_lines_own_collects_no_verdict(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    code, result = _run_collect_cells(tmp_path, monkeypatch, SHARED_WINS)
+    assert (code, result["control_range"]) == (0, None)
+    assert bench.verdicts(result, DRIFT_OK, KILL_OK)["shared"].startswith("UNREAD: no range was given")
+    (again := tmp_path / "with").mkdir()
+    code, result = _run_collect_cells(again, monkeypatch, SHARED_WINS, *_control_flags(tmp_path, *[280.0] * 8))
+    assert code == 0
+    assert bench.verdicts(result, DRIFT_OK, KILL_OK)["shared"].startswith("ADOPT")
+
+
+@pytest.mark.parametrize(("seconds", "changed", "why"), [
+    ([280.0] * 7, {}, "7 collects, at least 8 are needed"),
+    ([280.0] * 8, {"sims": 7}, "other settings: sims"),
+    ([280.0] * 7 + [400.0], {}, "so not undisturbed"),
+])
+def test_the_controls_reference_must_be_the_lines_undisturbed_collects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: list[float], changed: dict[str, Any], why: str,
+) -> None:
+    with pytest.raises(SystemExit, match=why):
+        _run_collect_cells(tmp_path, monkeypatch, {}, *_control_flags(tmp_path, *seconds, **changed))
+
+
+def test_a_cells_wall_time_is_the_whole_collect_call_and_the_probe_reaches_both_kinds_of_process(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The time that decides is ``collect_generation``'s, start and seal included, not the play time it reports. In the
+    drift probe, a per-process and a shared collect's processes both get the probe before they play."""
+    from chess_anti_engine.stockfish import uci
+    from scripts import simple_rl_collect_gates as gates
+
+    calls: list[tuple[str, int]] = []
+
+    def collect_generation(**_kw: Any) -> dict[str, Any]:
+        # As the driver would hand them to its processes.
+        entries: tuple[Any, Any] = collect._proc_main, collect._shared_search_main
+        collect._proc_main = lambda spec: calls.append(("per-process", spec.proc))
+        collect._shared_search_main = lambda spec, *_a: calls.append(("shared", spec.proc))
+        entries[0](SimpleNamespace(proc=0))
+        entries[1](SimpleNamespace(proc=1), "layout")
+        time.sleep(0.3)
+        return {"active_seconds": 0.01, "wall_seconds": 0.01}
+
+    monkeypatch.setattr(uci, "_child_reap_guard", lambda _pid: None)  # not on the test's own process
+    monkeypatch.setattr(collect, "_proc_main", collect._proc_main)  # put back after the cell replaced them
+    monkeypatch.setattr(collect, "_shared_search_main", collect._shared_search_main)
+    monkeypatch.setattr(collect, "collect_generation", collect_generation)
+    monkeypatch.setattr(gates, "content_digest", lambda _d: {"content_sha256": "x"})
+    monkeypatch.setattr(bench, "_install_probe", lambda proc: calls.append(("probe", proc)))
+    monkeypatch.setenv(bench.REPLAY_ENV, "")  # the cell sets it: put back after the test
+    bench._collect_cell(SimpleNamespace(collect_evaluator="shared"), "net.pt", "book", str(tmp_path), False, 1,
+                        {bench.REPLAY_ENV: str(tmp_path)})
+    assert calls == [("probe", 0), ("per-process", 0), ("probe", 1), ("shared", 1)]
+    assert json.loads((tmp_path / "cell.json").read_text())["wall_seconds"] >= 0.3
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# The GPU tests' own command
+# ---------------------------------------------------------------------------------------------------------------
+
+
+def _gpu_tests(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, run: Any = None) -> tuple[int, dict[str, Any]]:
+    from chess_anti_engine.utils import gpu_gate
+
+    order: list[str] = []
+    monkeypatch.setattr(gpu_gate, "require_gpu_idle", lambda *_a, **kw: order.append(kw["device"]))
+    play = run or bench._run_gpu_tests
+
+    def recorded(report: Path) -> int | None:
+        order.append("pytest")
+        return play(report)
+
+    monkeypatch.setattr(bench, "_run_gpu_tests", recorded)
+    code = bench.main(["gpu-tests", "--out", str(tmp_path / "out")])
+    assert order == ["cuda", "pytest"]  # the gate first
+    return code, json.loads((tmp_path / "out/gpu_tests.json").read_text())
+
+
+@pytest.mark.parametrize(("change", "exit_code", "why"), [
+    ("", 0, None),
+    ("<skipped/>", 0, "skipped"),
+    ("<failure/>", 1, "failure"),
+    ("one file only", 0, "no test of it was reported"),
+    ("no report", 3, "no test of it was reported"),
+    ("", 2, "it exited with code 2"),
+])
+def test_every_gpu_test_must_have_passed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, change: str, exit_code: int,
+                                         why: str | None) -> None:
+    def run(report: Path) -> int:
+        cases = [f'<testcase classname="{path[:-3].replace("/", ".")}" name="test_cuda_{i}">'
+                 f'{change if change.startswith("<") and i == 1 else ""}</testcase>'
+                 for path in bench.GPU_TESTS[:1 if change == "one file only" else 2] for i in range(2)]
+        if change != "no report":
+            report.write_text(f"<testsuites><testsuite>{''.join(cases)}</testsuite></testsuites>")
+        return exit_code
+
+    code, result = _gpu_tests(tmp_path, monkeypatch, run)
+    assert code == (0 if why is None else 1)
+    assert why is None or any(why in f["why"] for f in result["failures"]), result["failures"]
+
+
+def test_the_gpu_command_selects_exactly_the_tests_that_need_a_device() -> None:
+    from tests import test_forward_chunking, test_simple_rl_shared_owner_device
+
+    for module, path in ((test_simple_rl_shared_owner_device, bench.GPU_TESTS[0]), (test_forward_chunking, bench.GPU_TESTS[1])):
+        assert path == module.__name__.replace(".", "/") + ".py"
+        need = {name for name, f in vars(module).items() if name.startswith("test_")
+                and test_forward_chunking.needs_cuda.mark in getattr(f, "pytestmark", [])}
+        assert need == {name for name in vars(module) if name.startswith(bench.GPU_TEST_PREFIX)} != set()
+
+
+@pytest.mark.skipif(torch.version.cuda is not None, reason="with a CUDA build this would run the GPU tests")
+def test_without_a_device_the_gpu_command_fails_although_pytest_exits_0(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+) -> None:
+    code, result = _gpu_tests(tmp_path, monkeypatch)
+    assert "GPU: allowed (CAE_TEST_GPU=1" in capfd.readouterr().out  # its own session would have seen a card
+    assert (code, result["pytest_exit_code"]) == (1, 0)
+    assert len(result["tests"]) > 8
+    assert set(result["tests"].values()) == {"skipped"}
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -416,7 +602,8 @@ def _bench_result(shared: float = 0.9, coalesced: float = 0.8, spread: float = 0
     def cut(ratio: float) -> dict[str, Any]:
         return {"ratio_per_rep": {"0": ratio, "1": ratio}, "cut": 1 - ratio}
 
-    return {"modes": list(bench.MODES), "complete": True, "failures": [],
+    return {"modes": list(bench.MODES), "complete": dict.fromkeys(bench.MODES, True), "failures": [],
+            "control_range": {"low": 1.0, "high": 2.0},
             "null_control": {"same_content": True, "wall_spread": spread},
             "speed": {"shared": cut(shared), "coalesced": cut(coalesced), "coalesced_vs_shared": cut(coalesced / shared)},
             **kw}
@@ -426,21 +613,26 @@ def _fail(mode: str, kind: str) -> dict[str, Any]:
     return {"failures": [{"cell": "c", "mode": mode, "kind": kind, "why": f"{mode} {kind}", "stop": False}]}
 
 
-DRIFT_OK = {"complete": True, "limits": {"tv_mean": 1.0}, "failures": [], "gate_sees_the_control": True}
+DRIFT_OK = {"complete": True, "limits": {"tv_mean": 1.0, "disagree": 0.5}, "failures": [], "gate_sees_the_control": True,
+            "drift": {"x-chunks": {"tv_mean": 0.0123, "disagree": 0.045}, "x-coalesced": {"compared": 0}}}
 KILL_OK: dict[str, Any] = {"failures": []}
 
 
 @pytest.mark.parametrize(("collected", "drift", "kill", "shared", "coalesced"), [
-    # The two steps of the rule.
+    # The two steps of the rule: 5 % of a generation, 74.2 % of which is the collect.
     (_bench_result(), DRIFT_OK, KILL_OK, "ADOPT", "ADOPT"),
-    (_bench_result(0.94, 0.91), DRIFT_OK, KILL_OK, "ADOPT", "NOT ADOPTED"),
-    (_bench_result(0.96, 0.95), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),
-    # shared alone too little: together they must clear both steps' bars (1 - 0.95^2 = 9.75 %).
+    (_bench_result(0.93, 0.87), DRIFT_OK, KILL_OK, "ADOPT", "NOT ADOPTED"),  # 6.5 % of the collect on top
+    (_bench_result(0.94, 0.93), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),  # 6 % of the collect: 4.5 %
+    # Coalescing is held against the generation that shared has already shortened: 7 % of that collect is 4.9 % of it.
+    (_bench_result(0.80, 0.744), DRIFT_OK, KILL_OK, "ADOPT", "NOT ADOPTED"),
+    # shared alone too little: together they must clear both steps' bars (1 - 0.95^2 = 9.75 % of a generation).
     (_bench_result(0.99, 0.80), DRIFT_OK, KILL_OK, "NOT ADOPTED", "ADOPT"),
+    (_bench_result(0.99, 0.88), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),  # 12 % of the collect: 8.9 %
     (_bench_result(1.02, 0.92), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),
     # Against the null control's spread.
-    (_bench_result(0.94, 0.80, spread=0.07), DRIFT_OK, KILL_OK, "UNREAD", "ADOPT"),
-    (_bench_result(0.97, 0.96, spread=0.06), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(0.93, 0.80, spread=0.08), DRIFT_OK, KILL_OK, "UNREAD", "ADOPT"),
+    (_bench_result(0.97, 0.96, spread=0.07), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(0.97, 0.96, spread=0.06), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),
     # Correctness first.
     (_bench_result(**_fail("shared", "identity")), DRIFT_OK, KILL_OK, "REJECT", "UNREAD"),
     (_bench_result(null_control={"same_content": False, "wall_spread": 0.0}, **_fail("shared", "identity")), DRIFT_OK,
@@ -448,12 +640,23 @@ KILL_OK: dict[str, Any] = {"failures": []}
     (_bench_result(**_fail("shared", "transport")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(**_fail("shared", "graphs")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(**_fail("per-process", "graphs")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    # A control that is not the configuration under test cannot refute shared's identity.
+    (_bench_result(failures=[*_fail("per-process", "graphs")["failures"], *_fail("shared", "identity")["failures"]]), DRIFT_OK,
+     KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(**_fail("coalesced", "baseline")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(**_fail("shared", "vram")), DRIFT_OK, KILL_OK, "REJECT", "UNREAD"),
     (_bench_result(**_fail("coalesced", "vram")), DRIFT_OK, KILL_OK, "ADOPT", "REJECT"),
     (_bench_result(**_fail("coalesced", "graphs")), DRIFT_OK, KILL_OK, "ADOPT", "UNREAD"),
+    # Coalescing over the ceiling is its own answer, also beside a shared that is wrong.
+    (_bench_result(failures=[*_fail("shared", "identity")["failures"], *_fail("coalesced", "vram")["failures"]]), DRIFT_OK,
+     KILL_OK, "REJECT", "REJECT"),
     (_bench_result(**_fail("shared", "vram-unread")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
-    (_bench_result(complete=False), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(complete={"per-process": True, "shared": False, "coalesced": True}), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(complete={"per-process": True, "shared": True, "coalesced": False}), DRIFT_OK, KILL_OK, "ADOPT", "UNREAD"),
+    # The control's time, after correctness: a slow machine cannot hide a wrong or an unrecoverable owner.
+    (_bench_result(**_fail("per-process", "control")), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(control_range=None), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
+    (_bench_result(**_fail("per-process", "control")), DRIFT_OK, _fail("shared", "kill-resume"), "REJECT", "UNREAD"),
     (_bench_result(null_control=None), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(), DRIFT_OK, None, "UNREAD", "UNREAD"),
     (_bench_result(), DRIFT_OK, _fail("shared", "kill-resume"), "REJECT", "UNREAD"),
@@ -479,7 +682,10 @@ def test_a_verdict_names_repeats_that_disagree_and_a_gate_that_saw_nothing(tmp_p
         (tmp_path / name).write_text(json.dumps(value))
     assert bench.main(["verdict", "--collect", str(tmp_path), "--drift", str(tmp_path), "--kill", str(tmp_path)]) == 0
     printed = capsys.readouterr().out
-    assert "VERDICT shared: ADOPT: cut 10.0%" in printed
+    assert "VERDICT shared: ADOPT: cut 7.4% of a generation, 10.0% of the collect" in printed
+    assert "DRIFT x-chunks: policy target 0.01230, chosen move 4.50%" in printed
+    assert "DRIFT x-coalesced: no common position" in printed
+    assert "DRIFT tolerance: policy target 1.00000, chosen move 50.00%" in printed
     assert "VERDICT coalesced: ADOPT" in printed
     assert "its sensitivity is not shown" in printed
 

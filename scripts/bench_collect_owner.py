@@ -9,7 +9,11 @@ network: requests/s, rows/s, forwards per K requests (1.0 = a forward per worker
 request in one forward), owner CPU per request, host gather/scatter per row, request latency p50/p95. Each worker
 checks that every reply carries its own rows' outputs.
 
-The GPU qualification (docs/experiments/2026-12-21-collect-shared-gpu-owner-qualification.md) is the other four:
+The GPU qualification (docs/experiments/2026-12-21-collect-shared-gpu-owner-qualification.md) is the other five, in the
+order gpu-tests, collect, kill-resume, drift, verdict:
+
+``gpu-tests``. The owner's CUDA tests in one pytest process, behind the GPU gate. Exits 1 unless every one passed: a
+skipped test is a failure.
 
 ``collect``. Full real collects (``collect_generation``) per mode, each in its own spawned process, counterbalanced
 over ``--repeats``: per-process, shared (no coalescing), coalesced. Reports wall, rows/s, games/s, the owner's record
@@ -19,7 +23,9 @@ control: is a collect repeatable at all, and how far do two equal ones differ in
 failure, when ``shared`` did not make the per-process rows of its repeat (or the null control itself differs), and on
 CUDA when an owner's transport was not ``direct``, a collect ran forwards without a graph for want of graph slots
 (``eager_over_max_graphs``), or a cell's VRAM went over ``--vram-ceiling-mib``. A wrong transport or too much VRAM
-stops the run at once.
+stops the run at once; in a coalesced cell it only drops the other coalesced ones. Exits 4 when nothing but coalescing
+failed. With ``--control-manifests`` (the line's own undisturbed collects) a per-process cell whose play time is not
+theirs stops the run too: the machine was not in the state the comparison is about.
 
 ``drift``. The same positions searched again. One per-process collect journals its games; the replays force those
 games' moves, full/fast choices and noise (the collect's own kill-resume mechanism) and search every ply under their
@@ -37,12 +43,13 @@ fail, leave no process, segment or VRAM behind, and seal when it is run again.
 ``verdict``. Applies the pre-registered rule (``RULE``) to the three output directories.
 
     PYTHONPATH=. python scripts/bench_collect_owner.py transport --workers 6 --rows 128 --requests 400
+    PYTHONPATH=. python scripts/bench_collect_owner.py gpu-tests --out DIR/tests
     PYTHONPATH=. python scripts/bench_collect_owner.py collect --checkpoint NET.pt --openings train.jsonl \\
-        --settings-json MANIFEST.json --repeats 2 --warmup-games 768 --out DIR/collect
-    PYTHONPATH=. python scripts/bench_collect_owner.py drift --checkpoint NET.pt --openings train.jsonl \\
-        --settings-json MANIFEST.json --out DIR/drift
+        --settings-json MANIFEST.json --control-manifests M1.json ... --repeats 2 --warmup-games 768 --out DIR/collect
     PYTHONPATH=. python scripts/bench_collect_owner.py kill-resume --checkpoint NET.pt --openings train.jsonl \\
         --settings-json MANIFEST.json --out DIR/kill
+    PYTHONPATH=. python scripts/bench_collect_owner.py drift --checkpoint NET.pt --openings train.jsonl \\
+        --settings-json MANIFEST.json --out DIR/drift
     PYTHONPATH=. python scripts/bench_collect_owner.py verdict --collect DIR/collect --drift DIR/drift --kill DIR/kill
 
 ``--settings-json`` is a JSON object of ``CollectSettings`` fields, or a sealed collect manifest (its recorded
@@ -61,6 +68,7 @@ import statistics
 import subprocess
 import threading
 import time
+import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 from dataclasses import fields, replace
 from pathlib import Path
@@ -71,11 +79,22 @@ import numpy as np
 MODES = ("per-process", "shared", "coalesced")
 # The pre-registered numbers (the experiment record repeats them). The drift bound is the speed-lever qualification's.
 RULE = {
-    "cut_min": 0.05,        # a mode must cut the collect wall by >= 5 % against its base (geometric mean of the repeats)
-    "drift_factor": 1.25,   # x-coalesced's drift <= 1.25 x the batch-composition noise (x-chunks) ...
-    "tv_abs": 0.001,        # ... + 0.001 in the mean total variation of the policy target ...
-    "disagree_abs": 0.005,  # ... + 0.5 points in chosen-move disagreement
+    "generation_cut_min": 0.05,  # a mode must cut a GENERATION's time by >= 5 % against its base ...
+    # ... of which the collect is this share (run VO's line F, generations 417-432: 282.5 of 380.7 s): 6.7 % of the
+    # collect's wall time (geometric mean of the repeats).
+    "collect_share": 0.742,
+    "drift_factor": 1.25,        # x-coalesced's drift <= 1.25 x the batch-composition noise (x-chunks) ...
+    "tv_abs": 0.001,             # ... + 0.001 in the mean total variation of the policy target ...
+    "disagree_abs": 0.005,       # ... + 0.5 points in chosen-move disagreement
+    # A per-process cell's play time, against the median of the line's own undisturbed collects (control_range).
+    "control_low": 0.85,
+    "control_high": 1.10,
+    "control_collects_min": 8,
 }
+# ``collect``'s exit code when nothing but coalescing failed: the steps that read shared go on.
+ONLY_COALESCING_FAILED = 4
+GPU_TESTS = ("tests/test_simple_rl_shared_owner_device.py", "tests/test_forward_chunking.py")
+GPU_TEST_PREFIX = "test_cuda_"  # the tests of these files that need a device
 # A cell may start with this much more VRAM in use than the first cell did; more is a leak or another job.
 BASELINE_SLACK_MIB = 512
 # The drift probe's noise replay forwards at most this many rows at once: well below a request of the main line's
@@ -561,6 +580,73 @@ def _report(out: Path, name: str, result: dict[str, Any]) -> int:
     return 1 if result["failures"] else 0
 
 
+def _gpu_tests_main(report: str, parent_pid: int) -> None:
+    import pytest
+
+    from chess_anti_engine.stockfish.uci import _child_reap_guard
+
+    _child_reap_guard(parent_pid)  # as a cell: it ends with the benchmark, however that ends
+    os.chdir(Path(__file__).resolve().parents[1])
+    os.environ["CAE_TEST_GPU"] = "1"  # else tests/conftest.py hides the card and every test skips
+    raise SystemExit(int(pytest.main(["-rs", "-k", GPU_TEST_PREFIX, f"--junitxml={report}", *GPU_TESTS])))
+
+
+def _run_gpu_tests(report: Path) -> int | None:
+    from chess_anti_engine.simple_rl.collect import _stop_children
+
+    proc = mp.get_context("spawn").Process(target=_gpu_tests_main, name="bench_gpu_tests", args=(str(report), os.getpid()))
+    try:
+        proc.start()
+        proc.join()
+    finally:
+        _stop_children([proc])
+    return proc.exitcode
+
+
+def cmd_gpu_tests(args: argparse.Namespace) -> int:
+    """The owner's CUDA tests in one pytest process, once the gate has admitted the card. pytest exits 0 when it skips
+    everything it was given, so the outcomes are read from its report: every selected test must have passed."""
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    require_gpu_idle("bench_collect_owner", allow_reason=args.allow_busy_gpu, device="cuda")
+    out = _output_dir(args)
+    report = out.resolve() / "gpu_tests.xml"
+    code = _run_gpu_tests(report)
+    tests: dict[str, str] = {}
+    if report.is_file():
+        for case in ET.parse(report).getroot().iter("testcase"):
+            bad = [child.tag for child in case if child.tag in ("failure", "error", "skipped")]
+            tests[f"{case.get('classname')}::{case.get('name')}"] = bad[0] if bad else "passed"
+    failures = [{"cell": name, "kind": "gpu-tests", "why": outcome} for name, outcome in tests.items() if outcome != "passed"]
+    failures += [{"cell": path, "kind": "gpu-tests", "why": "no test of it was reported"} for path in GPU_TESTS
+                 if not any(name.startswith(path.removesuffix(".py").replace("/", ".") + "::") for name in tests)]
+    if code != 0:
+        failures.append({"cell": "pytest", "kind": "gpu-tests", "why": f"it exited with code {code}"})
+    return _report(out, "gpu_tests.json", {"pytest_exit_code": code, "tests": tests, "failures": failures})
+
+
+def control_range(args: argparse.Namespace, base: Any) -> dict[str, Any] | None:
+    """How long a per-process cell must play to stand for the line's own collect: around the median of the sealed,
+    undisturbed collects of ``--control-manifests``, which must have the settings under test. The range reaches less
+    far up than down: a slowed control makes every other mode look faster, a fast one only hides a gain."""
+    paths = sorted(set(args.control_manifests))
+    if not paths:
+        return None
+    if len(paths) < RULE["control_collects_min"]:
+        raise SystemExit(f"--control-manifests: {len(paths)} collects, at least {RULE['control_collects_min']} are needed")
+    seconds = {}
+    for path in paths:
+        own = load_settings(argparse.Namespace(**{**vars(args), "settings_json": path}))
+        if differ := [f.name for f in fields(base) if getattr(own, f.name) != getattr(base, f.name)]:
+            raise SystemExit(f"--control-manifests: {path} was collected with other settings: {', '.join(differ)}")
+        seconds[path] = float(json.loads(Path(path).read_text())["stats"]["active_seconds"])
+    median = statistics.median(seconds.values())
+    low, high = RULE["control_low"] * median, RULE["control_high"] * median
+    if slowed := [path for path, s in seconds.items() if not low <= s <= high]:
+        raise SystemExit(f"--control-manifests: outside {low:.1f} to {high:.1f} s, so not undisturbed: {', '.join(slowed)}")
+    return {"median": median, "low": low, "high": high, "active_seconds": seconds}
+
+
 def cmd_collect(args: argparse.Namespace) -> int:
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
@@ -573,6 +659,7 @@ def cmd_collect(args: argparse.Namespace) -> int:
         raise SystemExit(f"--modes: one or more of {MODES}")
     for mode in modes:
         validate_settings(mode_settings(base, mode, args))
+    control = control_range(args, base)
     out = _output_dir(args)
     if args.warmup_games:
         _run_cell(out / "warmup", replace(mode_settings(base, "per-process", args), games=int(args.warmup_games)), args)
@@ -580,17 +667,32 @@ def cmd_collect(args: argparse.Namespace) -> int:
     failures: list[dict[str, Any]] = []
     order = [(rep, mode) for rep in range(int(args.repeats))  # counterbalanced order
              for mode in (modes if rep % 2 == 0 else list(reversed(modes)))]
+    coalescing_stopped = False
     for rep, mode in order:
+        if mode == "coalesced" and coalescing_stopped:
+            continue
         cell = {"rep": rep, "mode": mode, **_run_cell(out / f"r{rep}-{mode}", mode_settings(base, mode, args), args,
                                                       trace=args.trace)}
         cells.append(cell)
-        failures += owner_failures(cell, args.vram_ceiling_mib)
+        own = owner_failures(cell, args.vram_ceiling_mib)
+        failures += own
+        if mode == "coalesced" and any(f["stop"] for f in own):
+            coalescing_stopped = True  # its own fault: shared's cells do not share it, and shared keeps its reading
+            own = []
         first, now = cells[0].get("vram_baseline_mib"), cell.get("vram_baseline_mib")
         if first is not None and now is not None and now > first + BASELINE_SLACK_MIB:
-            failures.append({"cell": cell["cell"], "mode": mode, "kind": "baseline", "stop": True,
-                             "why": f"it started with {now} MiB of VRAM in use, the first cell with {first}: an earlier "
-                                    "cell left memory behind, or another job is on the card"})
-        if any(f["stop"] for f in failures):
+            own.append({"cell": cell["cell"], "mode": mode, "kind": "baseline", "stop": True,
+                        "why": f"it started with {now} MiB of VRAM in use, the first cell with {first}: an earlier "
+                               "cell left memory behind, or another job is on the card"})
+            failures.append(own[-1])
+        if mode == "per-process" and control is not None and not (
+                control["low"] <= cell["collect_active_seconds"] <= control["high"]):
+            own.append({"cell": cell["cell"], "mode": mode, "kind": "control", "stop": True,
+                        "why": f"the control played for {cell['collect_active_seconds']:.1f} s, outside "
+                               f"{control['low']:.1f} to {control['high']:.1f} s: not the line's undisturbed collect, so "
+                               "no time can be held against it"})
+            failures.append(own[-1])
+        if any(f["stop"] for f in own):
             break
     null = null_control(out, cells)
     if null is not None:
@@ -623,11 +725,17 @@ def cmd_collect(args: argparse.Namespace) -> int:
                                                        if c["mode"] == mode]}
                for mode in modes}
     print(json.dumps(by_mode), flush=True)
-    return _report(out, "bench.json", {
+    code = _report(out, "bench.json", {
         "settings": base.recorded_settings(), "modes": modes, "repeats": int(args.repeats),
         "coalesce_rows": args.coalesce_rows, "coalesce_wait_ms": float(args.coalesce_wait_ms),
-        "vram_ceiling_mib": args.vram_ceiling_mib, "complete": len(cells) == len(order), "by_mode": by_mode,
-        "speed": speed, "null_control": null, "failures": failures, "cells": cells})
+        "vram_ceiling_mib": args.vram_ceiling_mib, "control_range": control,
+        "complete": {mode: sum(c["mode"] == mode for c in cells) == int(args.repeats) for mode in modes},
+        "by_mode": by_mode, "speed": speed, "null_control": null, "failures": failures, "cells": cells})
+    if code and all(f["mode"] == "coalesced" and f["kind"] != "baseline" for f in failures):
+        print(f"[bench_collect_owner] only coalescing failed (exit {ONLY_COALESCING_FAILED}): kill-resume can still run, "
+              "and shared still gets its verdict", flush=True)
+        return ONLY_COALESCING_FAILED
+    return code
 
 
 # ---------------------------------------------------------------------------------------------------------------
@@ -897,19 +1005,27 @@ def cmd_kill_resume(args: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def _speed_verdict(cut: dict[str, Any] | None, spread: float, least: float) -> str:
-    """ADOPT / NOT ADOPTED / UNREAD for one wall-time cut against the null control's spread."""
+def share_after(share: float, cut: float) -> float:
+    """The collect's share of a generation once the collect is ``cut`` shorter and everything else takes as long."""
+    return share * (1 - cut) / (1 - share * cut)
+
+
+def _speed_verdict(cut: dict[str, Any] | None, spread: float, share: float, least: float) -> str:
+    """ADOPT / NOT ADOPTED / UNREAD for one cut of the collect's wall time. ``least`` is the cut of a GENERATION's time
+    that is asked for, ``share`` the collect's part of a generation of the base. The noise is the null control's spread:
+    collect against collect."""
     if cut is None or len(cut["ratio_per_rep"]) < 2:
         return "UNREAD: fewer than two repeats"
     repeats = ", ".join(f"{1 - r:.1%}" for r in cut["ratio_per_rep"].values())
-    size = f"cut {cut['cut']:.1%} (repeats {repeats}; null control spread {spread:.1%})"
-    if cut["cut"] >= least:
+    size = (f"cut {share * cut['cut']:.1%} of a generation, {cut['cut']:.1%} of the collect (repeats {repeats}; null "
+            f"control spread {spread:.1%})")
+    if share * cut["cut"] >= least:
         if cut["cut"] <= spread or any(r >= 1 for r in cut["ratio_per_rep"].values()):
             return f"UNREAD: {size} is not clear of the noise"
         return f"ADOPT: {size}"
-    if spread >= RULE["cut_min"]:
+    if share * spread >= RULE["generation_cut_min"]:
         return f"UNREAD: {size}: two equal collects differ by more than the cut being looked for"
-    return f"NOT ADOPTED: {size}, below {least:.1%}"
+    return f"NOT ADOPTED: {size}, below {least:.2%} of a generation ({least / share:.1%} of the collect)"
 
 
 def verdicts(collect: dict[str, Any], drift: dict[str, Any] | None, kill: dict[str, Any] | None) -> dict[str, str]:
@@ -935,28 +1051,36 @@ def verdicts(collect: dict[str, Any], drift: dict[str, Any] | None, kill: dict[s
     def shared_correct() -> str | None:
         if null is not None and not null["same_content"]:
             return "UNREAD: the null control differs, so identity cannot be read"
+        if ("per-process", "graphs") in failed:  # other kernels than the graphs': not what shared's rows must equal
+            return f"UNREAD: the control ran forwards without a graph: {failed['per-process', 'graphs']}"
         if why := broken("shared"):
             return why
         if ("shared", "identity") in failed:
             return f"REJECT: {failed['shared', 'identity']}"
-        if not collect["complete"] or null is None or "shared" not in collect["modes"]:
+        if kill is not None and kill["failures"]:
+            return f"REJECT: owner kill and resume failed: {kill['failures'][0]['why']}"
+        if ("per-process", "control") in failed:
+            return f"UNREAD: {failed['per-process', 'control']}"
+        if null is None or not all(collect["complete"].get(mode) for mode in ("per-process", "shared")):
             return "UNREAD: the collect cells are incomplete (two repeats of per-process and shared are needed)"
-        if ("per-process", "graphs") in failed:
-            return f"UNREAD: the control ran forwards without a graph: {failed['per-process', 'graphs']}"
+        if collect["control_range"] is None:
+            return "UNREAD: no range was given for the control's time (--control-manifests)"
         if kill is None:
             return "UNREAD: no kill-resume result"
-        if kill["failures"]:
-            return f"REJECT: owner kill and resume failed: {kill['failures'][0]['why']}"
         return None
 
     wrong = shared_correct()
-    out["shared"] = wrong or _speed_verdict(collect["speed"]["shared"], null["wall_spread"], RULE["cut_min"])
+    speed, share = collect["speed"], RULE["collect_share"]
+    out["shared"] = wrong or _speed_verdict(speed["shared"], null["wall_spread"], share, RULE["generation_cut_min"])
     if "coalesced" not in collect["modes"]:
         return out
-    if wrong:
-        out["coalesced"] = f"UNREAD: it needs a correct shared owner ({wrong})"
-    elif why := broken("coalesced"):
+    # Coalescing's own fault first: it is one whatever became of shared.
+    if why := broken("coalesced"):
         out["coalesced"] = why
+    elif wrong:
+        out["coalesced"] = f"UNREAD: it needs a correct shared owner ({wrong})"
+    elif not collect["complete"]["coalesced"]:
+        out["coalesced"] = "UNREAD: its collect cells are incomplete (two repeats are needed)"
     elif drift is not None and (over := next((f["why"] for f in drift["failures"] if f["kind"] == "vram"), None)):
         out["coalesced"] = f"REJECT: in the drift probe: {over}"
     elif drift is None or not drift["complete"] or drift["limits"] is None or any(
@@ -967,10 +1091,13 @@ def verdicts(collect: dict[str, Any], drift: dict[str, Any] | None, kill: dict[s
     elif drift["failures"]:
         out["coalesced"] = f"REJECT: {drift['failures'][0]['why']}"
     else:
-        on_top = _speed_verdict(collect["speed"]["coalesced_vs_shared"], null["wall_spread"], RULE["cut_min"])
+        # The base is the generation with shared: its collect is shorter, and so a smaller part of it.
+        on_top = _speed_verdict(speed["coalesced_vs_shared"], null["wall_spread"], share_after(share, speed["shared"]["cut"]),
+                                RULE["generation_cut_min"])
         if on_top.startswith("ADOPT") and not out["shared"].startswith("ADOPT"):
             # shared alone was not worth taking: the two together must then clear both steps' bars at once.
-            both = _speed_verdict(collect["speed"]["coalesced"], null["wall_spread"], 1 - (1 - RULE["cut_min"]) ** 2)
+            both = _speed_verdict(speed["coalesced"], null["wall_spread"], share,
+                                  1 - (1 - RULE["generation_cut_min"]) ** 2)
             on_top = f"{both} [against per-process, as shared alone was not adopted; on top of shared: {on_top}]"
         if not drift["gate_sees_the_control"]:
             on_top += " (the drift gate did not see x-control, a known change of the search: its sensitivity is not shown)"
@@ -985,7 +1112,15 @@ def cmd_verdict(args: argparse.Namespace) -> int:
     collect = read(args.collect, "bench.json")
     if collect is None:
         raise SystemExit(f"--collect: no bench.json in {args.collect}")
-    result = verdicts(collect, read(args.drift, "drift.json"), read(args.kill, "kill_resume.json"))
+    drift = read(args.drift, "drift.json")
+    result = verdicts(collect, drift, read(args.kill, "kill_resume.json"))
+    # Beside the verdict: how large the noise is that the lever's drift was held against, and what a known change does.
+    for name, d in (drift or {}).get("drift", {}).items():
+        print(f"DRIFT {name}: " + (f"policy target {d['tv_mean']:.5f}, chosen move {d['disagree']:.2%}"
+                                   if "tv_mean" in d else "no common position"), flush=True)
+    if drift and drift["limits"]:
+        print(f"DRIFT tolerance: policy target {drift['limits']['tv_mean']:.5f}, chosen move "
+              f"{drift['limits']['disagree']:.2%}", flush=True)
     for lever, verdict in result.items():
         print(f"VERDICT {lever}: {verdict}", flush=True)
     return 0
@@ -1034,6 +1169,13 @@ def parser() -> argparse.ArgumentParser:
     c.add_argument("--repeats", type=int, default=1)
     c.add_argument("--warmup-games", type=int, default=0, help="play one per-process collect of N games first, unread")
     c.add_argument("--trace", action="store_true", help="the owner writes one JSON line per batch (owner_trace.jsonl)")
+    c.add_argument("--control-manifests", nargs="+", default=[], metavar="MANIFEST",
+                   help="sealed, undisturbed collects of the same settings: the time a per-process cell must keep to "
+                        "(control_range); without them the verdict is UNREAD")
+    g = sub.add_parser("gpu-tests", help="the owner's CUDA tests behind the GPU gate; a skipped test is a failure")
+    g.add_argument("--out", required=True)
+    add_allow_busy_gpu_argument(g)
+    g.set_defaults(func=cmd_gpu_tests)
     real_collects("drift", cmd_drift, "one collect's positions searched again: coalescing against batch noise")
     k = real_collects("kill-resume", cmd_kill_resume, "kill the owner during a collect, then resume it")
     k.add_argument("--mode", choices=MODES[1:], default="shared")
