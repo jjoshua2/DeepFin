@@ -74,7 +74,7 @@ def parts(tmp_path_factory) -> Iterator[SimpleNamespace]:
         return 1, FAILED
 
     root = tmp_path_factory.mktemp("vpc")
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced({"A": 2, "B": 2, "H": 2}):
+    with vp_tiny.opened({"A": 2, "B": 2, "H": 2}) as mp:
         loop, train_jsonl = vp_tiny.parent(root, mp)
         bound = vp_tiny.boundary(loop, train_jsonl)
         with vp_tiny.Walk(root / "walk", bound, child=refuses) as one:
