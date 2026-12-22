@@ -21,7 +21,7 @@ longer passes its audit. The close cannot be a way round such a stop:
 
 The permit: {"run", "cause", "stopped_sha256" (null when no stopped.json was written), "revision" (the pin of the next link, whose claim
 asks for it),
-"amendment" (null for a first close of its cause)}. The command can be given again after a crash and goes on where it was.
+"amendment" (null for a first close of its cause)}. The command can be given again after a crash at any point and goes on where it was.
 """
 
 from __future__ import annotations
@@ -42,7 +42,7 @@ from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS, RECORD, completion_file, job_dest, survivors
 from scripts.vn_checks import job_label
-from scripts.vn_control import MARKER, RESERVE_S, VALIDATED, first_unsealed, write
+from scripts.vn_control import MARKER, RESERVE_S, VALIDATED, first_unsealed
 from scripts.vp_control import DRIFT
 
 PERMIT = {"run", "cause", "stopped_sha256", "revision", "amendment"}
@@ -77,6 +77,12 @@ def entry(run: Path) -> dict:
     c = read(run / CLOSED)
     check(not beyond(run, c["line"], c["last"]), "a closed link holds files after its last generation")
     return {**c, "aside": beyond(run / ASIDE, c["line"], -1)}
+
+
+def put(path: Path, data: dict) -> None:
+    """``vn_control.publish``, given again after a crash: what the last try had half written was never read, and is written anew."""
+    path.with_name(path.name + ".pending").unlink(missing_ok=True)
+    vn_control.publish(path, data)
 
 
 def empty(run: Path) -> bool:
@@ -168,9 +174,8 @@ def close(a: dict, start_sha: str, permit: Path, pin: str, kind: Any) -> int:
         if os.path.lexists(run / CLOSED):
             check(read(run / CLOSED) == c, "the link is closed by another permit")
         else:
-            with permit.with_suffix(".used").open("x"):
-                pass
-            write(run / CLOSED, c)  # from here on no resume: the link ends here
+            permit.with_suffix(".used").touch()  # there without a close: this command's own, broken off here. The permit names one link
+            put(run / CLOSED, c)  # from here on no resume: the link ends here
         if empty(run):
             print("closed without a generation, and without an end seal: the line's permit may name it as skipped", flush=True)
             return 0
@@ -184,7 +189,7 @@ def close(a: dict, start_sha: str, permit: Path, pin: str, kind: Any) -> int:
         walk = kind(si, False)
         walk.closing = True
         data = walk.finish()
-        write(run / "end.json", dict(**data, wall=time.time_ns(), mono=time.monotonic_ns()))
+        put(run / "end.json", dict(**data, wall=time.time_ns(), mono=time.monotonic_ns()))
         print("end seal", sha(run / "end.json"), flush=True)
     return 0
 

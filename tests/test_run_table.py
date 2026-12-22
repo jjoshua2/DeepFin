@@ -144,6 +144,8 @@ def test_the_start_record_binds_the_table_and_says_what_the_jobs_need(walked):
     assert checks.registered(si)
     for edit in ({"definition": None}, {"definition": {**si["definition"], "sha256": "0" * 64}}, {"disk_floor": GIB}, {"run_collect": {"resign_threshold": -0.9}}):
         assert not checks.registered({**si, **edit})
+    assert not checks.registered({**si, "run": str(Path(si["run"]).with_name("VP-20261231"))})
+    assert not checks.registered({**si, "parent": {**si["parent"], "chain": {}}})  # no link of a chain
     lines = list(walked.table["lines"].items())
     swapped = Checks({**walked.table, "lines": dict([lines[0], *reversed(lines[1:])])})
     assert (swapped.t.digest == checks.t.digest) is (len(lines) == 2)  # the order of the lines is the order of a round

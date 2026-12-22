@@ -118,6 +118,8 @@ def test_the_pilot_looks_for_the_opponent_the_newest_net_meets_in_the_band(score
 
 def test_the_pilot_ends_at_the_ladders_end_and_refuses_other_cells():
     assert pilot_step({"n4096": 0.7}, LADDER, "n4096", [0.45, 0.58])["chosen"] == "n4096"
+    four = {"n1024": 0.9, "n1536": 0.8, "n2048": 0.7, "n3072": 0.65}
+    assert pilot_step(four, LADDER, "n1024", [0.45, 0.58])["chosen"] == "n3072"  # four steps are the most, and one opponent is left
     with pytest.raises(ValueError, match="off the registered walk"):
         pilot_step({"n1536": 0.5, "n2048": 0.4}, LADDER, "n1536", [0.45, 0.58])
     with pytest.raises(ValueError, match="off the registered walk"):
@@ -205,8 +207,9 @@ def test_a_four_outside_the_band_is_read_on_the_next_opponent_with_the_other_fou
     assert (d["goes_on"], d["at"]["256"]["readable"]) == (True, True)
 
 
-def test_a_reading_still_outside_the_band_is_unread(tmp_path, monkeypatch):
-    line = Line(tmp_path, monkeypatch, {BASE + 480: 60.0, BASE + 960: 500.0})
+@pytest.mark.parametrize("gain", [500.0, 340.0])  # a score of 0.97, and one of 0.80, which the shared estimator would still read
+def test_a_reading_still_outside_the_band_is_unread(tmp_path, monkeypatch, gain):
+    line = Line(tmp_path, monkeypatch, {BASE + 480: 60.0, BASE + 960: gain})
     r, out = _read(line, 1)
     line.play(r)
     r2, _ = _read(line, 2, **_held(r, out))
@@ -214,6 +217,13 @@ def test_a_reading_still_outside_the_band_is_unread(tmp_path, monkeypatch):
     d = r2.decide()
     assert (d["goes_on"], d["point"], d["at"]["256"]["cause"]) == (None, None, "a score outside 0.25 to 0.75")
     assert all(len(x) == 2 for x in d["opponents"].values())  # one more opponent, and no third
+
+
+def test_a_run_that_the_table_did_not_make_is_not_read(tmp_path, monkeypatch):
+    line = Line(tmp_path, monkeypatch, {BASE + 480: 60.0})
+    monkeypatch.setattr(run_checks.Checks, "registered", lambda _self, si: False)
+    with pytest.raises(ValueError, match="start record"):
+        _read(line, 1)
 
 
 def test_missing_cells_leave_a_reading_unread_and_it_is_due_again(tmp_path, monkeypatch):

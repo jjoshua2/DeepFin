@@ -118,10 +118,9 @@ class Reading:
         self.generation, self.held = run_chain.generation(self.chain), run_chain.held(self.chain)
         index = run_chain.due(self.chain, t)
         tm._need(closing or index is not None, f"no reading is due at generation {self.generation}")
-        tm._need(self.start["n"][self.line] >= 4, "the link has fewer than the four generations of a reading")
+        tm._need(self.start["n"][self.line] >= 4, "the link has fewer than the four generations of a reading")  # so no two fours overlap
         self.index = index
         self.before = self.held[-1]["generation"] if self.held else self.chain["fork"]["base"]
-        tm._need(self.generation - self.before >= 4, "the two readings' nets overlap")
         self.homes = {g: self._home(g) for g in (*self.four(NEW), *self.four(OLD))}
         self.earlier = self._earlier() if self.held else None
 
