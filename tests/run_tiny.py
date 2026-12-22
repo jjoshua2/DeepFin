@@ -155,7 +155,7 @@ class Walk(vp_tiny.Walk):
             patch.object(vn_control, "VSC_NAME", "VSC"), patch.object(vn_control, "VSC_END", sha(vsc / "end.json")),
             patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control.tc, "verify_actor", lambda *a: None),
             patch.object(vn_control, "identity_compare", lambda si: {"same": True, "differences": []}),
-            patch.object(run_control.Run, "launch", lambda run, *a: self.launch(run.si, *a)),
+            patch.object(vn_control.Run, "launch", lambda run, *a: self.launch(run.si, *a)),  # below the table's own, which ends the audit first
             patch.object(rl_vn_phase, "_controls", lambda run, label: None)]
 
     def __enter__(self):  # pyright: ignore[reportMissingSuperCall]

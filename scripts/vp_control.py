@@ -244,16 +244,17 @@ class Run(vo_control.Run):
                 self.end_line(line, {"generation": g, "value_moved": reading["moved"]})
         return row
 
+    def values(self, line: str, g: int) -> Any:
+        """The averaged net's value of each of the probe's positions."""
+        loop = self.run / line / "loop"
+        return vp_proofs.values(loop / f"gen_{g:04d}/train/model_avg.pt", loop / "probe.npz", self.CHECKS.LIMITS)
+
     def read_drift(self, line: str, g: int) -> dict:
         """The banked reading of ``line``'s generation ``g``, made now when it is not there yet (live only) and
         recomputed otherwise."""
         loop, label = self.run / line / "loop", job_label(line, g)
-
-        def values(k: int) -> Any:
-            return vp_proofs.values(loop / f"gen_{k:04d}/train/model_avg.pt", loop / "probe.npz", self.CHECKS.LIMITS)
-
-        before = self.net_values[line] if self.drift[line] else values(fork(self.si, line))
-        now = self.net_values[line] = values(g)
+        before = self.net_values[line] if self.drift[line] else self.values(line, fork(self.si, line))
+        now = self.net_values[line] = self.values(line, g)
         reading = {"generation": g, "net": sha(loop / f"gen_{g:04d}/train/model_avg.pt"),
                    "moved": float(abs(now - before).mean()), "signed": float((now - before).mean()), "mean_value": float(now.mean())}
         path = self.run / DRIFT / f"{label}.json"

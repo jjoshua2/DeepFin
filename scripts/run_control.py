@@ -12,11 +12,15 @@ Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
     verify  --permit P --sha256 S --end-sha256 E        offline; prints continue_from and elapsed time per line
 
+A resume works out the audits of the sealed generations in several processes, which have ended before its first GPU job
+(scripts/run_ahead.py; the environment's RUN_AUDIT_PROCESSES, 1 to 8).
+
 Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothing is deleted.
 """
 
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from typing import Any
@@ -24,7 +28,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import run_checks, run_panel, run_table, vn_control, vp_checks, vp_control, vp_panel
+from scripts import run_ahead, run_checks, run_panel, run_table, vm_control, vn_checks, vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
 
@@ -44,6 +48,7 @@ class Run(vp_control.Run):
     """VP's walk over a table's lines, with this command and child. ``of`` binds the table."""
 
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
+    ahead: run_ahead.Ahead | None = None
 
     @staticmethod
     def of(checks: Checks) -> type[Run]:
@@ -55,6 +60,50 @@ class Run(vp_control.Run):
                 return vp_control.plan_of(si, checks)
 
         return Bound
+
+    # The audits of a resume
+    def sealed_jobs(self) -> list[dict]:
+        """The generations that an earlier attempt sealed: their output is complete and their last record is a success."""
+        return [s for s in self.plan if s["kind"] == "generation" and os.path.lexists(self.dest(s) / vm_control.completion_file(s))
+                and (found := self.records(s["label"])) and vm_control.sealed(found[-1][1])]
+
+    def parallel(self) -> bool:
+        return self.live
+
+    def finish(self) -> dict:
+        """VP's walk. The rows that it will ask for first are worked out side by side (scripts/run_ahead.py)."""
+        jobs = self.sealed_jobs() if self.parallel() else []
+        count = min(run_ahead.processes(), len(jobs))
+        if count > 1:
+            work = [(run_ahead.audit, s["line"], s["generation"]) for s in jobs]
+            firsts = [(x, vn_checks.fork(self.si, x)) for x in dict.fromkeys(s["line"] for s in jobs) if x in self.drift]
+            work += [(run_ahead.values, x, g) for x, g in [*firsts, *((s["line"], s["generation"]) for s in jobs if s["line"] in self.drift)]]
+            print(f"auditing {len(jobs)} sealed generations with {count} processes", flush=True)
+            self.ahead = run_ahead.Ahead(self.run, work, count)
+        try:
+            return super().finish()
+        finally:
+            if self.ahead is not None:
+                self.ahead.pool.shutdown(wait=True, cancel_futures=True)
+
+    def end_ahead(self) -> None:
+        if self.ahead is not None:
+            self.ahead.close()
+            print(f"the parallel audit took {self.ahead.took():.0f} s, and all its processes have ended", flush=True)
+            self.ahead = None
+
+    def launch(self, request: dict, log: Path, reserve: int, need: int) -> dict:
+        """VN's, the only place that starts a GPU job: nothing of the audit is left by then."""
+        self.end_ahead()
+        return super().launch(request, log, reserve, need)
+
+    def audit(self, spec: dict) -> dict:
+        key = (run_ahead.audit, spec["line"], spec["generation"])
+        return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().audit(spec)
+
+    def values(self, line: str, g: int) -> Any:
+        key = (run_ahead.values, line, g)
+        return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().values(line, g)
 
 
 class Command:
@@ -73,6 +122,7 @@ class Command:
         check(permit.is_absolute() and sha(permit) == pin, "external permit digest")
         a = read(permit)
         self.checks = run_checks.of_run(Path(str(a["run"])))
+        run_ahead.processes()  # a setting that no resume could use is refused here, before anything is done
         return {**self.registered_start(a), "permit": str(permit), "pin": pin}
 
     def registered_start(self, a: dict) -> dict:

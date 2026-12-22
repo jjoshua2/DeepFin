@@ -1,0 +1,308 @@
+"""The parallel audit of a resume (scripts/run_ahead.py): the tiny run of a table (tests/run_tiny.py), audited by real processes. Each process
+enters the tiny run's replacements by itself, from the file that ``RUN_TINY`` names. No GPU, and no signal but to a process that a test started."""
+
+from __future__ import annotations
+
+import contextlib
+import json
+import multiprocessing
+import os
+import subprocess
+import sys
+import time
+from collections.abc import Generator, Iterator
+from concurrent.futures import Future
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from scripts import run_ahead, run_table, vm_control, vo_search, vp_proofs
+from scripts import vp_values as v
+from scripts.tied_prepare import read, sha
+from scripts.vm_control import EXIT_PAUSED, Interrupted
+from tests import run_tiny as rt
+from tests import vp_tiny
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIT, VALUES = run_ahead.audit, run_ahead.values
+
+
+# ── What the processes run ─────────────────────────────────────────────────
+
+
+@contextlib.contextmanager
+def tiny(told: dict) -> Generator[None]:
+    with vp_tiny.replaced(), patch.object(v, "DRIFT_PROBE", told["probe"]), patch.object(run_table, "N_MIN", 1), \
+            patch.object(run_table, "load", lambda _name: told["table"]):
+        yield
+
+
+def _told() -> dict:
+    return json.loads(Path(os.environ["RUN_TINY"]).read_text())
+
+
+def audit(run: Path, line: str, g: int) -> dict:
+    told = _told()
+    Path(told["seen"]).joinpath(f"{line}-{g}").write_text(str(os.getpid()))
+    if told.get("dies") == f"{line}-{g}":
+        os._exit(7)
+    with tiny(told):
+        return AUDIT(run, line, g)
+
+
+def values(run: Path, line: str, g: int) -> Any:
+    with tiny(_told()):
+        return VALUES(run, line, g)
+
+
+def surroundings(_run: Path, _line: str, g: int) -> tuple:
+    time.sleep(0.2 * g)
+    return os.environ["CUDA_VISIBLE_DEVICES"], os.getpid()
+
+
+class TwoWords(ValueError):
+    """An exception that cannot be made again from its text, as a process hands it over."""
+
+    def __init__(self, one: str, two: str) -> None:
+        super().__init__(f"{one} {two}")
+
+
+def raises(_run: Path, line: str, _g: int) -> None:
+    raise {"A": ValueError("a refusal"), "B": TwoWords("a", "refusal"), "C": KeyError("lost")}[line]
+
+
+# ── The tiny run ───────────────────────────────────────────────────────────
+
+
+@pytest.fixture(scope="module")
+def sealed(tmp_path_factory) -> Iterator[SimpleNamespace]:
+    """A run after VP's line B, whose supervisor is lost in C-6: C-5 and D-5 are sealed."""
+    root = tmp_path_factory.mktemp("ahead").resolve()
+    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
+        loop, train_jsonl = vp_tiny.parent(root, mp)
+        with vp_tiny.Walk(root / "vp", vp_tiny.boundary(loop, train_jsonl)) as w:
+            assert w.start() == 0
+        probe = sha(w.run / "A/loop/probe.npz")
+        told: dict[str, Any] = {"table": rt.after_b(probe), "probe": probe, "seen": str(root / "seen")}
+        (root / "seen").mkdir()
+        (root / "told.json").write_text(json.dumps(told))
+        mp.setenv("RUN_TINY", str(root / "told.json"))
+        mp.setenv(run_ahead.SETTING, "2")
+        with tiny(told), rt.Walk(root / "run", told["table"], w.run, lost=("C-6",)) as run, pytest.raises(vp_tiny.SupervisorLost):
+            run.start()
+        assert run.launched == ["I", "C-5", "D-5", "C-6"]
+        yield SimpleNamespace(walk=run, run=run.run, told=told, file=root / "told.json", seen=root / "seen")
+
+
+@pytest.fixture
+def tells(sealed, monkeypatch) -> Iterator[Any]:
+    """The processes run this file's functions. Returns a way to tell them more."""
+    monkeypatch.setattr(run_ahead, "audit", audit)
+    monkeypatch.setattr(run_ahead, "values", values)
+    for q in sealed.seen.iterdir():
+        q.unlink()
+
+    def tell(**more: Any) -> None:
+        sealed.file.write_text(json.dumps({**sealed.told, **more}))
+
+    with tiny(sealed.told), sealed.walk:
+        yield tell
+    tell()
+
+
+def _walk(sealed: SimpleNamespace, *, parallel: bool) -> tuple[str, list[str]]:
+    """The walk over what is sealed, up to the first job that would start: (the rows and the drift readings, the order of the reports)."""
+    said: list[str] = []
+    results: dict[str, list[dict]] = {x: [] for x in sealed.told["table"]["lines"]}
+
+    class Look(sealed.walk.command.Run):
+        def parallel(self) -> bool:
+            return parallel
+
+        def begun(self) -> dict[str, list[dict]]:
+            return results
+
+        def job(self, index: int) -> int | None:
+            if self.plan[index]["label"] == "C-6":
+                self.end_ahead()
+                raise Interrupted("a job would start")
+            return super().job(index)
+
+        def report(self, spec: dict, out: dict) -> None:
+            said.append(spec["label"] + " rejected" * ("rejected" in out))
+
+    run = Look(read(sealed.run / "start.json"), True)
+    with pytest.raises(Interrupted, match="a job would start"):
+        run.finish()
+    return json.dumps([results, run.drift]), said
+
+
+# ── The walk ───────────────────────────────────────────────────────────────
+
+
+@pytest.mark.usefixtures("tells")
+def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys):
+    alone = _walk(sealed, parallel=False)
+    assert not list(sealed.seen.iterdir())
+    assert "sealed generations with" not in capsys.readouterr().out
+    assert _walk(sealed, parallel=True) == alone
+    assert alone[1] == ["I", "C-5", "D-5"]
+    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "D-5"}
+    assert str(os.getpid()) not in {q.read_text() for q in sealed.seen.iterdir()}  # the rows did come from the processes
+    said = capsys.readouterr().out
+    assert "auditing 2 sealed generations with 2 processes" in said
+    assert "all its processes have ended" in said
+
+
+@pytest.mark.usefixtures("tells")
+@pytest.mark.parametrize("label", ["C-5", "D-5"])
+def test_a_damaged_generation_is_refused_as_the_walk_by_itself_refuses_it(sealed, label):
+    line, _, g = label.partition("-")
+    path = sealed.run / line / f"loop/gen_{int(g):04d}/collect/games.jsonl"
+    held, why = path.read_bytes(), []
+    path.write_bytes(held + b"\n")
+    try:
+        for parallel in (False, True):
+            with pytest.raises(vm_control.Stopped) as exc:
+                _walk(sealed, parallel=parallel)
+            why.append(str(exc.value))
+    finally:
+        path.write_bytes(held)
+    assert why[0] == why[1]
+    assert why[0].startswith(f"{label}: ")
+
+
+def test_a_process_that_dies_refuses_the_resume_and_skips_nothing(sealed, tells, capsys):
+    tells(dies="D-5")
+    before, launched = len(vm_control.attempts(sealed.run)), list(sealed.walk.launched)
+    assert sealed.walk.resume() == EXIT_PAUSED
+    assert "a process of the parallel audit died" in capsys.readouterr().out
+    assert sealed.walk.launched == launched
+    assert not (sealed.run / "stopped.json").exists()
+    assert len(vm_control.attempts(sealed.run)) == before + 1
+    assert not multiprocessing.active_children()
+
+
+@pytest.mark.usefixtures("tells")
+def test_with_one_process_the_walk_audits_by_itself(sealed, monkeypatch):
+    monkeypatch.setenv(run_ahead.SETTING, "1")
+    monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pytest.fail("a process was started"))
+    assert _walk(sealed, parallel=True)[1] == ["I", "C-5", "D-5"]
+
+
+def test_the_two_proofs_that_need_the_visits_read_them_once(sealed, monkeypatch):
+    reads: list[Path] = []
+    real = vo_search._visits
+    monkeypatch.setattr(vo_search, "_visits", lambda shard: reads.append(shard) or real(shard))
+    collect = sealed.run / "C/loop/gen_0005/collect"
+    with tiny(sealed.told), sealed.walk:
+        sealed.walk.command.Run.CHECKS.check_generation(sealed.run, "C", 5)
+    assert sorted(reads) == vp_proofs._shards(collect)
+    roots = [real(x) for x in vp_proofs._shards(collect)]
+    lax: Any = SimpleNamespace(FULL_VISITS_MIN=0.0)
+    assert vp_proofs.visits_shown("C", collect, 100, lax, roots) == vp_proofs.visits_shown("C", collect, 100, lax)
+
+
+@pytest.mark.usefixtures("tells")
+def test_a_resume_ends_every_process_before_its_first_job(sealed, monkeypatch):
+    """The last test over this run: it goes on to its end. Only the start of a child below the table's own ``launch`` is replaced."""
+    pools: list[run_ahead.Ahead] = []
+    seen: list[tuple] = []
+    real, start = run_ahead.Ahead, sealed.walk.launch
+    monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pools.append(real(*a)) or pools[-1])
+
+    def launch(si: dict, request: dict, *a: Any) -> dict:
+        seen.append((request["label"], multiprocessing.active_children(), [p for p in pools[0].pids if Path(f"/proc/{p}").exists()]))
+        return start(si, request, *a)
+
+    monkeypatch.setattr(sealed.walk, "launch", launch)
+    assert sealed.walk.resume() == 0
+    assert seen == [("C-6", [], [])]
+    assert len(pools) == 1
+    assert len(pools[0].pids) == 2
+    monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pytest.fail("the offline recount is the walk by itself"))
+    assert sealed.walk.recount()["continue_from"].keys() == {"C", "D"}
+
+
+# ── The processes ──────────────────────────────────────────────────────────
+
+
+def test_the_processes_see_no_gpu_and_are_others(tmp_path, monkeypatch):
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    pool = run_ahead.Ahead(tmp_path, [(surroundings, "A", g) for g in (1, 2, 3)], 2)
+    seen = [pool.take(surroundings, "A", g) for g in (3, 1, 2)]
+    assert {x[0] for x in seen} == {""}
+    assert {x[1] for x in seen} <= set(pool.pids)
+    assert os.getpid() not in pool.pids
+    pool.close()
+    assert not [p for p in pool.pids if Path(f"/proc/{p}").exists()]
+
+
+def test_what_a_process_raises_is_raised_in_the_walk(tmp_path):
+    pool = run_ahead.Ahead(tmp_path, [(raises, x, 1) for x in "ABC"], 1)
+    for line, kind, text in (("A", ValueError, "a refusal"), ("B", ValueError, "a refusal"), ("C", KeyError, "'lost'")):
+        with pytest.raises(kind) as exc:
+            pool.take(raises, line, 1)
+        assert str(exc.value) == text
+    pool.close()
+
+
+def test_an_open_gpu_device_or_a_process_that_stays_starts_no_job(tmp_path):
+    """Both are pauses: they say nothing about the run."""
+    (tmp_path / "fd").mkdir()
+    for i, target in enumerate(("/dev/null", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia0", "/tmp/dev/dxg")):
+        (tmp_path / f"fd/{i}").symlink_to(target)
+    assert run_ahead.held(tmp_path / "fd") == ["/dev/dxg", "/dev/nvidia0"]
+    pool = run_ahead.Ahead(tmp_path, [(surroundings, "A", 0)], 1)
+    pool.asked[surroundings, "A", 0] = done = Future()
+    done.set_result((True, {}, ["/dev/dxg"]))
+    with pytest.raises(Interrupted, match=r"holds \['/dev/dxg'\]"):
+        pool.take(surroundings, "A", 0)
+    pool.pids.append(os.getpid())  # one that has not ended
+    with pytest.raises(Interrupted, match="are still there: no job starts beside them"):
+        pool.close()
+
+
+@pytest.mark.parametrize(("said", "count"), [(None, 8), ("8", 8), ("1", 1), ("9", None), ("0", None), ("-1", None), ("two", None), ("", None)])
+def test_the_number_of_processes_is_a_setting_with_a_ceiling(sealed, monkeypatch, said, count):
+    if said is None:
+        monkeypatch.delenv(run_ahead.SETTING)
+    else:
+        monkeypatch.setenv(run_ahead.SETTING, said)
+    if count is not None:
+        assert run_ahead.processes() == count
+        return
+    with pytest.raises(ValueError, match=r"RUN_AUDIT_PROCESSES is '.*', and must be 1 to 8"), tiny(sealed.told), sealed.walk:
+        pytest.fail("the authorization took it")
+
+
+def test_the_processes_end_with_a_supervisor_that_is_killed(tmp_path):
+    """The supervisor here is a small program that this test starts, and kills by its own handle."""
+    path = tmp_path / "small.py"
+    path.write_text(
+        "import time\nfrom pathlib import Path\nfrom scripts import run_ahead\nfrom tests.test_run_ahead import surroundings\n"
+        "if __name__ == '__main__':\n    pool = run_ahead.Ahead(Path('.'), [(surroundings, 'A', g) for g in (0, 1, 600, 601)], 2)\n"
+        "    pool.take(surroundings, 'A', 1)\n    print(*pool.pids, flush=True)\n    time.sleep(600)\n")
+    env = {**os.environ, "PYTHONPATH": str(ROOT)}
+    with subprocess.Popen([sys.executable, str(path)], stdout=subprocess.PIPE, text=True, env=env) as parent:
+        try:
+            assert parent.stdout is not None
+            pids = [int(x) for x in parent.stdout.readline().split()]
+            assert len(pids) == 2
+            assert all(map(_runs, pids))
+        finally:
+            parent.kill()
+    until = time.monotonic() + 20
+    while (left := [p for p in pids if _runs(p)]) and time.monotonic() < until:
+        time.sleep(0.1)
+    assert not left
+
+
+def _runs(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] != "Z"
+    except OSError:
+        return False
