@@ -474,13 +474,14 @@ def test_no_supervisor_can_hold_or_take_the_first_part(stopped):
 def test_only_the_registered_run_is_continued_at_the_registered_generations(stopped, key, value):
     entry = vp_continue.permit_entry(stopped)
     with second(stopped) as w:
-        start = w.a
-    assert vp_continue.registered(start)
-    with patch.object(v, "CONTINUES", {**v.CONTINUES, key: value}):
-        assert not vp_continue.registered(start)
-        assert not vp_checks.registered(start)
-        with pytest.raises((ValueError, OSError)):
-            vp_continue.continued({k: x for k, x in start.items() if k != "predecessor"}, entry)
+        start = {k: x for k, x in w.a.items() if k != "predecessor"}
+        assert vp_continue.registered(w.a)
+        assert vp_continue.continued(start, entry)["predecessor"] == w.a["predecessor"]
+        with patch.object(v, "CONTINUES", {**v.CONTINUES, key: value}):
+            assert not vp_continue.registered(w.a)
+            assert not vp_checks.registered(w.a)
+            with pytest.raises((ValueError, OSError)):
+                vp_continue.continued(start, entry)
 
 
 @pytest.mark.parametrize(("bases", "failed"), [
