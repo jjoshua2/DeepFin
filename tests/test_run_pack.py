@@ -410,6 +410,76 @@ def test_no_request_is_larger_than_the_kernel_can_serve(world, monkeypatch):
     assert [len(a[1]) for a in writes.asked[-3:]] == [run_pack.PIECE, run_pack.PIECE, 5]
 
 
+@pytest.mark.parametrize("what", ["A-5", "copy-1"])
+def test_the_drive_must_be_there_also_for_a_deletion_that_was_broken_off_and_for_a_copy(world, monkeypatch, what):
+    run = world.link(1)
+    world.link(2, made=0 if what == "A-5" else 6, sealed=what != "A-5", verified=what != "A-5")
+    while (world.packer.work() or "").startswith("packed"):
+        if all(world.packer.book(x, g).exists() for x in world.packer.runs() for g in world.packer.own(x)):
+            break
+    if what == "A-5":  # a copy needs no second reading: it is the first thing to go
+        world.clock = 4
+        for g in range(5, 11):
+            world.packer.again(world.packer.book(run, g))
+    with monkeypatch.context() as m:
+        real, left = Path.unlink, [2 if what == "A-5" else 0]
+
+        def unlink(self: Path, *a: Any, **kw: Any) -> None:
+            if "gen_" in str(self):
+                if not left[0]:
+                    raise KeyboardInterrupt
+                left[0] -= 1
+            real(self, *a, **kw)
+
+        m.setattr(Path, "unlink", unlink)
+        with pytest.raises(KeyboardInterrupt):
+            world.all()
+    assert (world.books / run.name / f"thin-{what}.json").exists()
+    before = {str(p) for p in files(run)}
+    (world.mount / "LL/DRIVE-ID").write_text("another drive\n")
+    with pytest.raises(DriveGone, match="another drive"):
+        world.packer.work()
+    assert {str(p) for p in files(run)} == before
+    (world.mount / "LL/DRIVE-ID").write_text((world.books / "DRIVE-ID").read_text())
+    assert world.packer.work().startswith(f"thinned {run.name} {what}, ")
+
+
+def test_a_restore_that_was_broken_off_goes_on(world, monkeypatch):
+    run = world.link(1)
+    world.link(2, made=0, sealed=False, verified=False)
+    before = {str(p): sha(p) for p in files(run / "A/loop/gen_0005")}
+    world.all()
+    world.clock = 4
+    world.all()
+
+    def full(self: Path, data: bytes, real: Any = Path.write_bytes) -> int:
+        real(self, data[:7])
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "write_bytes", full)
+        with pytest.raises(OSError, match="No space left"):
+            world.packer.restore(run.name, 5)
+    assert world.packer.restore(run.name, 5) == f"restored {run.name} A-5"
+    assert {str(p): sha(p) for p in files(run / "A/loop/gen_0005")} == before
+
+
+def test_a_record_that_is_still_being_written_is_waited_for(world, monkeypatch):
+    run = world.link(1, sealed=False, verified=False)
+    job, whole = run / "jobs/A-5_a00_0.json", '{"code": 0, "done": 1, "begin": 0, "end": 1}'
+    slept: list[float] = []
+    for path, text in ((job, whole), (run / "start.json", (run / "start.json").read_text())):
+        path.write_text(text[:9])
+        monkeypatch.setattr(run_pack.time, "sleep", lambda s, path=path, text=text: (slept.append(s), len(slept) % 3 or path.write_text(text)))
+        assert world.packer.work().startswith("packed ")
+    assert slept == [1] * 6
+    job.write_text("")
+    monkeypatch.setattr(run_pack.time, "sleep", slept.append)
+    with pytest.raises(ValueError, match="Expecting value"):
+        world.packer.work()
+    assert len(slept) == 16
+
+
 def test_a_journal_cannot_reach_outside_a_generation(world):
     run = world.link(1)
     for rel in ("start.json", "A/loop/gen_0005/../../../../../x", "A/loop/probe.npz"):

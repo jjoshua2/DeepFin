@@ -252,6 +252,16 @@ def read_back(tar: Path, book: dict, names: dict[str, list]) -> None:
 # ── The work ───────────────────────────────────────────────────────────────
 
 
+def settled(path: Path) -> Any:
+    """A record that another process writes in its place: it may be half there, for a moment. One that stays so is an error."""
+    for _ in range(10):
+        try:
+            return read(path)
+        except json.JSONDecodeError:
+            time.sleep(1)
+    return read(path)
+
+
 def put(path: Path, data: dict) -> None:
     """Whole or not at all."""
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -276,7 +286,7 @@ class Packer:
     @staticmethod
     def line(run: Path) -> tuple[str, int]:
         """(the line's letter, the link's base)."""
-        si = read(run / "start.json")
+        si = settled(run / "start.json")
         return si["lines"][0], si["bases"][si["lines"][0]]
 
     def own(self, run: Path) -> list[int]:
@@ -299,18 +309,18 @@ class Packer:
 
     def next_link(self, run: Path) -> list[Path]:
         """The links that continue this one: one, or more when the first of them was skipped."""
-        return [x for x in self.runs() if read(x / "start.json")["parent"]["run"] == str(run)]
+        return [x for x in self.runs() if settled(x / "start.json")["parent"]["run"] == str(run)]
 
     def is_verified(self, run: Path) -> bool:
         result = self.verified / f"{run.name}.json"
-        return os.path.lexists(run / "end.json") and os.path.lexists(result) and read(result)["seal"] == sha(run / "end.json")
+        return os.path.lexists(run / "end.json") and os.path.lexists(result) and settled(result)["seal"] == sha(run / "end.json")
 
     def slowed(self) -> str | None:
         """Why the packer pauses now: the newest link's last jobs were slower than its median."""
         runs = self.runs()
         if not runs or os.path.lexists(runs[-1] / "end.json"):
             return None
-        done = sorted((r["done"], r["end"] - r["begin"]) for p in (runs[-1] / "jobs").glob("[A-HJ-Z]-*_a*.json") if (r := read(p))["code"] == 0)
+        done = sorted((r["done"], r["end"] - r["begin"]) for p in (runs[-1] / "jobs").glob("[A-HJ-Z]-*_a*.json") if (r := settled(p))["code"] == 0)
         state = self.books / "pause.json"
         pause = read(state) if os.path.lexists(state) else {}
         since = len(done) - pause["at"] if pause.get("run") == runs[-1].name else 2 * LAST_JOBS
@@ -410,6 +420,8 @@ class Packer:
         return self.finish(run, journal)
 
     def finish(self, run: Path, journal: Path) -> str:
+        """Delete what the journal lists. The drive is asked here, so also for a list that was broken off, and for the copies."""
+        self.drive.there()
         j = read(journal)
         n = 0
         for rel in j["files"]:
@@ -468,9 +480,10 @@ class Packer:
                     check(sha(p) == names[m.name][1], f"{p} is here and differs")
                     continue
                 p.parent.mkdir(parents=True, exist_ok=True)
-                with p.open("xb") as f:
-                    f.write(data)
-                os.utime(p, (m.mtime, m.mtime))
+                part = p.with_name(p.name + ".restoring")  # a restore that is broken off leaves no half file under the name
+                part.write_bytes(data)
+                os.utime(part, (m.mtime, m.mtime))
+                os.replace(part, p)
         check({str(p.relative_to(gen)) for p in files(gen)} == set(names), f"{gen.name} is not whole")
         return f"restored {name} {line}-{g}"
 
