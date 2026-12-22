@@ -198,10 +198,10 @@ def finished_output(run: Path, spec: dict) -> bool:
     return os.path.lexists(d / completion_file(spec)) or (spec["kind"] == "generation" and os.path.lexists(d / INVALID))
 
 
-def admitted(log: str, tool: str = TOOL, tag: str = TAG) -> bool:
+def admitted(log: str, tool: str = TOOL, tag: str = TAG, passes: tuple[str, ...] = ("OK",)) -> bool:
     """The child passed its own fresh gate and said so once."""
     try:
-        tc.admission(log, True, 0, tool, tag)
+        tc.admission(log, True, 0, tool, tag, passes)
     except ValueError:
         return False
     return True
@@ -423,6 +423,7 @@ class Run:
 
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
     CHECKS: Any = vn_checks  # LINES, prepare, verify_prepared, check_generation
+    GATE_PASSES: tuple[str, ...] = ("OK",)  # the GPU gate's words a child may start on
 
     @staticmethod
     def planned(si: dict) -> list[dict]:
@@ -453,7 +454,7 @@ class Run:
             print("overlapped validation: each generation is validated while the next job starts", flush=True)
 
     def admitted(self, log_text: str) -> bool:
-        return admitted(log_text, self.TOOL, self.TAG)
+        return admitted(log_text, self.TOOL, self.TAG, self.GATE_PASSES)
 
     # requests
     def active_lines(self) -> list[str]:
@@ -717,7 +718,7 @@ class Run:
             self.reject(spec, rec, log.read_text())
             self.trace.append(entry)
             return True
-        tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG)
+        tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG, self.GATE_PASSES)
         if rec["code"] == 0:
             self.waited(spec, rec, log)
         self.trace.append(entry)

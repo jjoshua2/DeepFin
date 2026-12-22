@@ -69,7 +69,8 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     gates: list[str] = []
     calls: list[dict[str, Any]] = []
 
-    def fake_gate(_tool: str, *, allow_reason: str | None = None, device: str = "cuda") -> None:
+    def fake_gate(_tool: str, *, allow_reason: str | None = None, device: str = "cuda", shared_need_mib: int | None = None) -> None:
+        assert shared_need_mib is None  # not told to share the card
         del allow_reason
         gates.append(device)
 

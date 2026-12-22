@@ -27,7 +27,7 @@ from scripts import vp_values as v
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
 from scripts.vm_checks import LR
-from scripts.vn_checks import DEEP
+from scripts.vn_checks import DEEP, JOB, LABEL
 from scripts.vo_checks import VoPhase, rate, row
 from scripts.vp_values import CARRY_GAMES, SKIP_RESUME_FILES, SMOKE_WAIVED
 
@@ -40,6 +40,54 @@ __all__ = ["CARRY_GAMES", "SKIP_RESUME_FILES", "SMOKE_WAIVED", "boundary_carry",
 boundary_carry = vo_checks.boundary_carry
 lineage_bytes = vo_checks.lineage_bytes
 unused_draws = vo_checks.unused_draws
+
+# ── The GPU at a job's start ───────────────────────────────────────────────
+
+GATE_PASSES = ("OK", "OK shared")  # the gate's words a job of this run may start on (chess_anti_engine/utils/gpu_gate.py)
+# Free GPU memory a job needs to share the card: the largest amount the collect's own check demands of this run's lines
+# (H, four processes at 200 / 32: 21,929 MiB; six at 100 / 16: 21,732), and 4 GiB. With less it would refuse after the gate.
+SHARED_NEED_MIB = 26_025
+GPU_MEMORY = "gpu memory"  # the job record's word for a child that a foreign job's memory ended
+
+# How a child says that the card had too little memory: torch's own exceptions, and the collect's check before it plays.
+_NO_MEMORY = re.compile(
+    r"\btorch\.(?:cuda\.)?OutOfMemoryError: CUDA out of memory\b"
+    r"|\b(?:RuntimeError|torch\.AcceleratorError): CUDA error: out of memory\b"
+    r"|\bValueError: --collect-procs .* of GPU memory .* GiB is usable\b")
+
+
+def memory_taken(log_text: str) -> bool:
+    """The log of a child that started beside a foreign GPU process, and said after its admission that the card had too
+    little memory. The gate's lines come before the admission, and with them every foreign command line."""
+    state, said = gpu_state(log_text), log_text.partition("\nVP_ADMITTED\n")[2]
+    return state is not None and state["status"] == "OK shared" and _NO_MEMORY.search(said) is not None
+
+
+def gpu_state(log_text: str) -> dict | None:
+    """What the gate saw when the job of this log started: its child's one ``VP_GPU`` line (scripts/rl_vp_phase.py)."""
+    said = [x for x in log_text.splitlines() if x.startswith("VP_GPU ")]
+    return json.loads(said[0].partition(" ")[2]) if len(said) == 1 else None
+
+
+def shared(jobs: list[dict], lines: list[str]) -> dict[str, list[int]]:
+    """From an end seal's job trace: each line's sealed generations whose job started beside a foreign GPU process. One that
+    came later is not seen: the gate looks once."""
+    out: dict[str, list[int]] = {x: [] for x in lines}
+    for r in jobs:
+        job = JOB.match(r["name"])
+        m = LABEL.match(job["label"]) if job else None
+        if m is not None and (r["code"] == 0 or r["recovered"] is not None) and (r.get("gpu") or {}).get("status") == "OK shared":
+            out[m["line"]].append(int(m["g"]))
+    return out
+
+
+def elapsed(si: dict, jobs: list[dict], losses: list[dict]) -> dict[str, dict]:
+    """VO's time report, and in a run with a shared generation each line's: a foreign job can slow them, and time decides which
+    nets are read. A run without one reads as before: the decision file of a sealed run holds this report, and a later
+    revision recounts it word for word."""
+    out, beside = vo_checks.elapsed(si, jobs, losses), shared(jobs, si["lines"])
+    return {x: {**t, "shared_generations": beside[x]} for x, t in out.items()} if any(beside.values()) else out
+
 
 # ── The lines table ────────────────────────────────────────────────────────
 

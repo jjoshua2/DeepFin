@@ -318,7 +318,8 @@ def _play(bank: Path, argv: list[str], book: str) -> None:
     drawn but the first, which the net won as White."""
     from scripts.arena_standard import SideSearch, apply_search_overrides
 
-    pairs = list(zip(argv[::2], argv[1::2], strict=True))
+    assert argv[-1] == "--share-gpu"  # the one flag without a value: a cell may be played beside a foreign GPU job
+    pairs = list(zip(argv[:-1:2], argv[1:-1:2], strict=True))
     said = dict(pairs)
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]

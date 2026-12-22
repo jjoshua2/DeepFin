@@ -37,7 +37,8 @@ from the VO run and played here at the same rungs and openings); and H pooled wi
 inverse-variance mean of the two 256-simulation points, each with the variance SE^2 + 50.
 
 Beside each time match: the choice had the lost attempts been charged (``if_losses_charged``, VO's), and had every
-generation taken its line's median time (``if_undisturbed``).
+generation taken its line's median time (``if_undisturbed``), and the generations of either side whose job started beside a
+foreign GPU process (``shared_generations``).
 
 Pilot (never in the panel): the last generation read of A and of each arm that is not already UNREAD, on chunks 16 and 17 (openings 1600-1799), VK's rule.
 """
@@ -99,11 +100,13 @@ def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
     few = {x: g for x, g in ended.items() if readable[x] < v.MIN_SEALED[x]}
     out = vo_panel.with_matches(
         dict(start, rungs=rungs, n=readable, stopped=few, ended=ended, rejected=end["rejected"], host_losses=end["host_losses"],
-             elapsed=vo_checks.elapsed(start, end["jobs"], end["host_losses"]),
+             elapsed=vp_checks.elapsed(start, end["jobs"], end["host_losses"]),
              generation_ns=vo_checks.job_times(start, end["jobs"]),
              lost_ns={x: vo_checks.lost_ns(end["jobs"], x) for x in start["lines"]}), CONTRASTS)
     for (arm, control), m in out["matched"].items():
         m["if_undisturbed"] = undisturbed(out, arm, control)
+        if "shared_generations" in out["elapsed"][arm]:
+            m["shared_generations"] = {x: out["elapsed"][x]["shared_generations"] for x in (arm, control)}
     return out
 
 
@@ -167,7 +170,9 @@ def _cell(row: dict) -> dict:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = _inputs(run, bank, start, _cell(row))
-    return tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}")
+    # A cell may be played beside a foreign GPU job while the owner allows it: its score is a count of games at fixed simulations
+    # and nodes, which a slower card does not change.
+    return [*tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}"), "--share-gpu"]
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:

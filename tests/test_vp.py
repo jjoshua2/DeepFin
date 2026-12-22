@@ -1123,8 +1123,8 @@ def test_the_supervisor_is_vos_with_its_own_names():
     assert (run.TOOL, run.TAG, run.PHASE.name, run.CONTROL.name) == ("rl_vp_phase", "VP", "rl_vp_phase.py", "vp_control.py")
     assert run.CHECKS is vp_checks
     assert {k for k in vars(run) if not k.startswith("__")} == {
-        "CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "planned", "finish", "ends_line", "classify", "evidence", "reject", "post",
-        "round_of", "report", "unfinished", "tally", "read_drift"}
+        "CONTROL", "PHASE", "TOOL", "TAG", "CHECKS", "GATE_PASSES", "planned", "classify", "accept", "finish", "ends_line", "evidence",
+        "reject", "post", "round_of", "report", "unfinished", "tally", "read_drift"}
     # every earlier supervisor keeps a rejection terminal
     for other in (vn_control.Run, vo_control.Run):
         assert not other.ends_line(SimpleNamespace(), {"kind": "generation", "line": "F"})  # pyright: ignore[reportArgumentType]
@@ -1146,13 +1146,14 @@ def test_the_child_runs_this_runs_checks_audit_and_gate(monkeypatch, capsys):
     assert (checks, phase, gate.__name__, kw) == (vp_checks, vp_checks.VpPhase, "gate", {"exit_after_receipt": True})
 
     asked: list = []
-    monkeypatch.setattr(rl_vp_phase, "require_gpu_idle", lambda tool, device: asked.append((tool, device)) or SimpleNamespace(status="OK"))
+    monkeypatch.setattr(rl_vp_phase, "require_gpu_idle", lambda tool, **kw: asked.append((tool, kw))
+                        or SimpleNamespace(status="OK", readings={"foreign": []}))
     for name in (rl_vp_phase.ENV_ALLOW, rl_vp_phase.ENV_PASSED, rl_vp_phase.ENV_TEST):
         monkeypatch.delenv(name, raising=False)
     with patch.dict("sys.modules"):
         sys.modules.pop("torch", None)
         rl_vp_phase.gate()
-        assert (asked, capsys.readouterr().out) == ([("rl_vp_phase", "cuda")], "VP_ADMITTED\n")
+        assert (asked, capsys.readouterr().out) == ([("rl_vp_phase", {"device": "cuda", "shared_need_mib": 26_025})], 'VP_GPU {"foreign": [], "status": "OK"}\nVP_ADMITTED\n')
         monkeypatch.setenv(rl_vp_phase.ENV_ALLOW, "1")
         with pytest.raises(ValueError, match="fresh GPU check required"):
             rl_vp_phase.gate()
