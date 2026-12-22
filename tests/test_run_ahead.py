@@ -79,21 +79,21 @@ def raises(_run: Path, line: str, _g: int) -> None:
 
 @pytest.fixture(scope="module")
 def sealed(tmp_path_factory) -> Iterator[SimpleNamespace]:
-    """A run after VP's line B, whose supervisor is lost in C-6: C-5 and D-5 are sealed."""
+    """A run after VP's line A, whose supervisor is lost in E-5: C-5, C-6 and D-5 are sealed."""
     root = tmp_path_factory.mktemp("ahead").resolve()
     with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
         loop, train_jsonl = vp_tiny.parent(root, mp)
         with vp_tiny.Walk(root / "vp", vp_tiny.boundary(loop, train_jsonl)) as w:
             assert w.start() == 0
         probe = sha(w.run / "A/loop/probe.npz")
-        told: dict[str, Any] = {"table": rt.after_b(probe), "probe": probe, "seen": str(root / "seen")}
+        told: dict[str, Any] = {"table": rt.after_a(probe, n=(2, 1, 1)), "probe": probe, "seen": str(root / "seen")}
         (root / "seen").mkdir()
         (root / "told.json").write_text(json.dumps(told))
         mp.setenv("RUN_TINY", str(root / "told.json"))
         mp.setenv(run_ahead.SETTING, "2")
-        with tiny(told), rt.Walk(root / "run", told["table"], w.run, lost=("C-6",)) as run, pytest.raises(vp_tiny.SupervisorLost):
+        with tiny(told), rt.Walk(root / "run", told["table"], w.run, lost=("E-5",)) as run, pytest.raises(vp_tiny.SupervisorLost):
             run.start()
-        assert run.launched == ["I", "C-5", "D-5", "C-6"]
+        assert run.launched == ["I", "C-5", "C-6", "D-5", "E-5"]
         yield SimpleNamespace(walk=run, run=run.run, told=told, file=root / "told.json", seen=root / "seen")
 
 
@@ -126,7 +126,7 @@ def _walk(sealed: SimpleNamespace, *, parallel: bool) -> tuple[str, list[str]]:
             return results
 
         def job(self, index: int) -> int | None:
-            if self.plan[index]["label"] == "C-6":
+            if self.plan[index]["label"] == "E-5":
                 self.end_ahead()
                 raise Interrupted("a job would start")
             return super().job(index)
@@ -149,16 +149,16 @@ def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys
     assert not list(sealed.seen.iterdir())
     assert "sealed generations with" not in capsys.readouterr().out
     assert _walk(sealed, parallel=True) == alone
-    assert alone[1] == ["I", "C-5", "D-5"]
-    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "D-5"}
+    assert alone[1] == ["I", "C-5", "C-6", "D-5"]
+    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "C-6", "D-5"}
     assert str(os.getpid()) not in {q.read_text() for q in sealed.seen.iterdir()}  # the rows did come from the processes
     said = capsys.readouterr().out
-    assert "auditing 2 sealed generations with 2 processes" in said
+    assert "auditing 3 sealed generations with 2 processes" in said
     assert "all its processes have ended" in said
 
 
 @pytest.mark.usefixtures("tells")
-@pytest.mark.parametrize("label", ["C-5", "D-5"])
+@pytest.mark.parametrize("label", ["C-6", "D-5"])
 def test_a_damaged_generation_is_refused_as_the_walk_by_itself_refuses_it(sealed, label):
     line, _, g = label.partition("-")
     path = sealed.run / line / f"loop/gen_{int(g):04d}/collect/games.jsonl"
@@ -176,7 +176,7 @@ def test_a_damaged_generation_is_refused_as_the_walk_by_itself_refuses_it(sealed
 
 
 def test_a_process_that_dies_refuses_the_resume_and_skips_nothing(sealed, tells, capsys):
-    tells(dies="D-5")
+    tells(dies="C-6")
     before, launched = len(vm_control.attempts(sealed.run)), list(sealed.walk.launched)
     assert sealed.walk.resume() == EXIT_PAUSED
     assert "a process of the parallel audit died" in capsys.readouterr().out
@@ -190,7 +190,7 @@ def test_a_process_that_dies_refuses_the_resume_and_skips_nothing(sealed, tells,
 def test_with_one_process_the_walk_audits_by_itself(sealed, monkeypatch):
     monkeypatch.setenv(run_ahead.SETTING, "1")
     monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pytest.fail("a process was started"))
-    assert _walk(sealed, parallel=True)[1] == ["I", "C-5", "D-5"]
+    assert _walk(sealed, parallel=True)[1] == ["I", "C-5", "C-6", "D-5"]
 
 
 def test_the_two_proofs_that_need_the_visits_read_them_once(sealed, monkeypatch):
@@ -220,11 +220,11 @@ def test_a_resume_ends_every_process_before_its_first_job(sealed, monkeypatch):
 
     monkeypatch.setattr(sealed.walk, "launch", launch)
     assert sealed.walk.resume() == 0
-    assert seen == [("C-6", [], [])]
+    assert seen == [("E-5", [], [])]
     assert len(pools) == 1
     assert len(pools[0].pids) == 2
     monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pytest.fail("the offline recount is the walk by itself"))
-    assert sealed.walk.recount()["continue_from"].keys() == {"C", "D"}
+    assert sealed.walk.recount()["continue_from"].keys() == {"C", "D", "E"}
 
 
 # ── The processes ──────────────────────────────────────────────────────────
@@ -280,14 +280,15 @@ def test_the_number_of_processes_is_a_setting_with_a_ceiling(sealed, monkeypatch
 
 
 def test_the_processes_end_with_a_supervisor_that_is_killed(tmp_path):
-    """The supervisor here is a small program that this test starts, and kills by its own handle."""
+    """The supervisor here is a small program that this test starts, and kills by its own handle. It finds the code as the real one does: in
+    isolated mode, by a path that only its main module adds."""
     path = tmp_path / "small.py"
     path.write_text(
-        "import time\nfrom pathlib import Path\nfrom scripts import run_ahead\nfrom tests.test_run_ahead import surroundings\n"
+        f"import sys\nimport time\nfrom pathlib import Path\nif __name__ == '__main__':\n    sys.path.insert(0, {str(ROOT)!r})\n"
+        "from scripts import run_ahead\nfrom tests.test_run_ahead import surroundings\n"
         "if __name__ == '__main__':\n    pool = run_ahead.Ahead(Path('.'), [(surroundings, 'A', g) for g in (0, 1, 600, 601)], 2)\n"
         "    pool.take(surroundings, 'A', 1)\n    print(*pool.pids, flush=True)\n    time.sleep(600)\n")
-    env = {**os.environ, "PYTHONPATH": str(ROOT)}
-    with subprocess.Popen([sys.executable, str(path)], stdout=subprocess.PIPE, text=True, env=env) as parent:
+    with subprocess.Popen([sys.executable, "-IB", str(path)], stdout=subprocess.PIPE, text=True) as parent:
         try:
             assert parent.stdout is not None
             pids = [int(x) for x in parent.stdout.readline().split()]
