@@ -1,5 +1,43 @@
 # 2026-12-21 · VP · Does a blended value target, or a deeper search, clearly help the corrected main line?
 
+⟪panel⟫
+⟦top = neither⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): neither change is adopted, and the main line stays A.**
+
+⟦top = B gain⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): B, the blended value target, is a CLEAR GAIN and becomes the main line.**
+
+⟦top = B point⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): B, the blended value target, becomes the main line as a preference. Its lead is not resolved.**
+
+⟦top = H gain⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): H, the deeper search, is a CLEAR GAIN at equal time and becomes the main line.**
+
+⟦top = H gain, B point⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): H, the deeper search, is a CLEAR GAIN at equal time and becomes the main line. B's lead is not resolved.**
+
+⟦top = both gain⟧ **[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): both changes are a CLEAR GAIN. B becomes the main line, and H goes to the owner.**
+
+⟦short = B unread⟧ **B − A was not read.** That speaks neither for B nor against it.
+
+⟦short = H unread⟧ **H − A was not read.** That speaks neither for H nor against it.
+
+⟦short = B ended early⟧ **B ended early** and cannot be the next main line.
+
+⟦short = H ended early⟧ **H ended early** and cannot be the next main line.
+
+- **At 256 simulations and equal elapsed time** (deciding, with the registered bound): B − A ⟨B 256 Elo⟩, ⟨B 256 word⟩. H − A ⟨H 256 Elo⟩, ⟨H 256 word⟩.
+- **At 100 simulations** (reported): B − A ⟨B 100 Elo⟩, ⟨B 100 word⟩. H − A ⟨H 100 Elo⟩, ⟨H 100 word⟩.
+- **A generation of H costs ⟨H ratio⟩ times one of A**, and this reading charges only a small part of that in the long run.
+
+⟦topowner = H ahead⟧ **H is ahead but not clearly, so [the owner decides](#the-owners-question-on-h) about it.**
+
+⟦topowner = both gain⟧ **[The owner decides](#the-owners-question-on-h) whether H is tested on top of B.**
+
+⟪no panel⟫
+**[Verdict on ⟨DATE⟩](#verdict-on-⟨DATE⟩): UNREAD. The whole run ended early, so no panel was played. The main line stays A.**
+
+⟪both⟫
+**Launched 2026-12-21 19:45 as run `VP-20261221`, continued from 2026-12-22 06:15 as `VP-20261222`; training ended ⟨RUN END⟩, ⟨N ALL⟩ generations; ⟨PANEL READ⟩.** The registration below is
+unchanged apart from its "Not launched" status and [the amendment of 2026-12-22](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222). Where it says that nothing is launched, it speaks of the time
+before the launch.
+⟪end⟫
+
 **Registration. Not launched.** This record must be merged before the run starts. The code is a separate pull request and
 follows this record; [its conditions](#before-the-launch) are below. A coordinator who did not write this record reviews,
 merges and starts the run.
@@ -762,3 +800,558 @@ labels=$(plan panel "$RUNGS")
 for label in $labels; do cell "$label" "$RUNGS"; done
 P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm is UNREAD, still written
 ```
+
+⟪draft⟫
+**This is a draft, written on 2026-12-22 before any game of the panel was played.** `⟨name⟩` is a gap for a number. `⟦slot = case⟧` stands before words that stay only if the slot has that case.
+A line in double angle brackets says for which end of the run the next part is written: `panel` with a decision, `no panel` after a run that ended early as a whole, `both` for either. `index line` is the
+line for [the list of records](README.md). All of these marks, this note and what does not apply go away when the numbers are filled in.
+⟪panel⟫
+## Verdict on ⟨DATE⟩
+
+⟦head = neither⟧ **The main line stays A. Neither change qualifies.**
+
+⟦head = B gain⟧ **B becomes the main line. The blended value target is a CLEAR GAIN at equal time.**
+
+⟦head = B point⟧ **B becomes the main line as a preference, not as a finding.** It is ahead at 256 simulations, but its lead is not resolved.
+
+⟦head = H gain⟧ **H becomes the main line. The deeper search in self-play is a CLEAR GAIN at equal time.**
+
+⟦head = H gain, B point⟧ **H becomes the main line. The deeper search in self-play is a CLEAR GAIN at equal time.** B is ahead too, but its lead is not
+resolved. A finding ranks above a preference, so B is the first candidate for a test on top of H.
+
+⟦head = both gain⟧ **B becomes the main line. Both changes are a CLEAR GAIN at equal time.** By the registered rule B leads, because a generation of H is so much
+more expensive. H goes to the owner, for a test on top of B.
+
+⟦short = B unread⟧ **B − A was not read** ([why](#b-the-blended-value-target)). That speaks neither for B nor against it.
+
+⟦short = H unread⟧ **H − A was not read** ([why](#h-the-deeper-search)). That speaks neither for H nor against it.
+
+⟦short = B ended early⟧ **B ended early**, after B-⟨B end⟩. By the registration it cannot be the next main line, whatever its word.
+
+⟦short = H ended early⟧ **H ended early**, after H-⟨H end⟩. By the registration it cannot be the next main line, whatever its word.
+
+⟦owner = no question⟧ No question about H goes to the owner ([why](#the-owners-question-on-h)).
+
+⟦owner = H ahead⟧ **One question goes to the owner:** H is ahead, but not clearly. [The numbers and the cost](#the-owners-question-on-h) are below. Until the
+owner decides, the rule holds without H.
+
+⟦owner = both gain⟧ **One question goes to the owner:** whether H is tested on top of B. [The numbers and the cost](#the-owners-question-on-h) are below.
+
+**What has to stand beside every result of H.** A generation of H took ⟨H ratio⟩ times as long as one of A. If gains keep following the logarithm of
+the generation count, that costs H about ⟨H long-run cost⟩ Elo in the long run. This reading at equal time charges only about ⟨H charged⟩ of them. So no word on H
+below is a word about the long run.
+
+**What the [registered table](#what-each-outcome-leads-to) gave**, from the decision file: `next_main_line` ⟨LINE⟩, `basis` "⟨BASIS⟩", `test_on_top` ⟨ON TOP⟩,
+`owner_decides` ⟨OWNER⟩.
+
+| Contrast | Generations | 256 simulations, against ⟨rung 256⟩ nodes | Word | 100 simulations, against ⟨rung 100⟩ nodes | Word |
+|---|---|---:|---|---:|---|
+| **B − A at equal elapsed time (256 decides)** | ⟨B gens⟩ / ⟨B A-gens⟩ | **⟨B 256⟩** | **⟨B 256 word⟩** | ⟨B 100⟩ | ⟨B 100 word⟩ |
+| **H − A at equal elapsed time (256 decides)** | ⟨H gens⟩ / ⟨H A-gens⟩ | **⟨H 256⟩** | **⟨H 256 word⟩** | ⟨H 100⟩ | ⟨H 100 word⟩ |
+| A − F, the main line's progress (reported) | ⟨A gens⟩ / ⟨A F-gens⟩ | ⟨A 256⟩ | ⟨A 256 word⟩ | ⟨A 100⟩ | ⟨A 100 word⟩ |
+| H pooled with VN's H (reported) | – | ⟨pooled⟩ | none | – | – |
+
+The intervals are the registered bound, 1.96 · √(SE² + 50). Every reading has 1,600 opening pairs a side. The four blocks each compare one net with one net:
+
+| Contrast | Differences of the four blocks | SD of the blocks | SE | Plain ±1.96·SE | First half of the openings | Second half |
+|---|---|---:|---:|---|---:|---:|
+⟨BLOCK ROWS⟩
+
+| Line, generations | Scores of the four at 256 | Score at 256 | Scores of the four at 100 | Score at 100 |
+|---|---|---:|---|---:|
+⟨SCORE ROWS⟩
+
+### The time match
+
+⟦match B = found⟧ - **B − A is matched.** The smaller total, t\*, is ⟨B t⟩ hours of job time from the fork. B is read at ⟨B g⟩ (⟨B h⟩ h) and A at ⟨B A-g⟩
+  (⟨B A-h⟩ h). The gap is ⟨B gap⟩ of t\*, and the limit is 10%.
+
+⟦match B = too far apart⟧ - **B − A is UNREAD on time.** No generations of B and A end within 10% of t\* of each other (nearest: ⟨B gap⟩). The block stopped there, before
+  any game. ⟨AMENDMENT⟩ then registered that this contrast stays unread. That is not a loss.
+
+⟦match B = a time is unknown⟧ - **B − A is UNREAD on time.** The job time of a generation is unknown, because its job was recovered without a start time. The block stopped
+  there, before any game. ⟨AMENDMENT⟩ then registered that this contrast stays unread. That is not a loss.
+
+⟦match B = before the fork⟧ - **B − A is UNREAD on time.** The matched four would reach back before the fork. The block stopped there, before any game. ⟨AMENDMENT⟩ then
+  registered that this contrast stays unread. That is not a loss.
+
+⟦match B = too few⟧ - **B − A is UNREAD.** B has ⟨B readable⟩ readable generations, and a reading needs 24. That is not a loss, and it needed no amendment.
+
+⟦match H = found⟧ - **H − A is matched.** t\* is ⟨H t⟩ hours. H is read at ⟨H g⟩ (⟨H h⟩ h) and A at ⟨H A-g⟩ (⟨H A-h⟩ h). The gap is ⟨H gap⟩ of t\*.
+
+⟦match H = too far apart⟧ - **H − A is UNREAD on time.** No generations of H and A end within 10% of t\* of each other (nearest: ⟨H gap⟩). The block stopped there, before
+  any game. ⟨AMENDMENT⟩ then registered that this contrast stays unread. That is not a loss.
+
+⟦match H = a time is unknown⟧ - **H − A is UNREAD on time.** The job time of a generation is unknown, because its job was recovered without a start time. The block stopped
+  there, before any game. ⟨AMENDMENT⟩ then registered that this contrast stays unread. That is not a loss.
+
+⟦match H = before the fork⟧ - **H − A is UNREAD on time.** The matched four would reach back before the fork. The block stopped there, before any game. ⟨AMENDMENT⟩ then
+  registered that this contrast stays unread. That is not a loss.
+
+⟦match H = too few⟧ - **H − A is UNREAD.** H has ⟨H readable⟩ readable generations, and a reading needs 15. That is not a loss, and it needed no amendment.
+
+⟦ended B = rejected⟧ - **B ended early.** Its own job rejected B-⟨B end⟩: "⟨B reason⟩". That generation is not read, and A and H went on. B is not the next main line,
+  whatever its word.
+
+⟦ended B = false resignations⟧ - **B ended early** at its false-resignation stop, after B-⟨B end⟩. That generation is not read, and A and H went on. B is not the next main
+  line, whatever its word.
+
+⟦ended B = drift⟧ - **B ended early** at its drift stop: from the net before to B-⟨B end⟩ its values moved by ⟨B drift⟩ on average, and the limit is 0.3. That
+  generation is not read, and A and H went on. B is not the next main line, whatever its word.
+
+⟦ended H = rejected⟧ - **H ended early.** Its own job rejected H-⟨H end⟩: "⟨H reason⟩". That generation is not read, and A and B went on. H is not the next main line,
+  whatever its word.
+
+⟦ended H = false resignations⟧ - **H ended early** at its false-resignation stop, after H-⟨H end⟩. That generation is not read, and A and B went on. H is not the next main
+  line, whatever its word.
+
+- **What a generation cost:** ⟨A median⟩ s for A, ⟨B median⟩ s for B and ⟨H median⟩ s for H (medians). So B took ⟨B ratio⟩ times and H ⟨H ratio⟩ times A's time. The
+  registration planned 1 and 1.69.
+
+⟦even B = same nets⟧ - **At the undisturbed pace** (every generation at its line's median time) the rule would name the same nets for B − A.
+
+⟦even B = other nets⟧ - **At the undisturbed pace** (every generation at its line's median time) the rule would name B's ⟨B even⟩ and A's ⟨B A-even⟩ for B − A. The real times
+  decide.
+
+⟦even H = same nets⟧ - **At the undisturbed pace** the rule would name the same nets for H − A.
+
+⟦even H = other nets⟧ - **At the undisturbed pace** the rule would name H's ⟨H even⟩ and A's ⟨H A-even⟩ for H − A. The real times decide.
+
+⟦charged = same nets⟧ - **With every lost attempt charged** to its line, the rule would name the same nets. ⟨LOST⟩
+
+⟦charged = other nets⟧ - **With every lost attempt charged** to its line, the rule would name ⟨CHARGED NETS⟩. ⟨LOST⟩ By the registration such time is in no total.
+
+### The opponent and the validity bands
+
+⟦pilot 100 = in band⟧ - **Pilot at 100 simulations** (openings 1600–1799, 400 games a net): ⟨pilot 100⟩. Every net scored inside 0.30 to 0.70 at ⟨rung 100⟩ nodes, so
+  that opponent was taken.
+
+⟦pilot 100 = nearest⟧ - **Pilot at 100 simulations** (openings 1600–1799, 400 games a net): ⟨pilot 100⟩. No tried opponent had every net inside 0.30 to 0.70. By the
+  rule ⟨rung 100⟩ nodes was taken, where the mean is nearest 0.5.
+
+⟦pilot 256 = in band⟧ - **Pilot at 256 simulations:** ⟨pilot 256⟩. Every net scored inside the band at ⟨rung 256⟩ nodes, so that opponent was taken.
+
+⟦pilot 256 = nearest⟧ - **Pilot at 256 simulations:** ⟨pilot 256⟩. No tried opponent had every net inside the band. By the rule ⟨rung 256⟩ nodes was taken, where the
+  mean is nearest 0.5.
+
+⟦cells = all⟧ - **Every planned cell of the panel is sealed.**
+
+⟦cells = missing⟧ - **⟨MISSING⟩.** A contrast that needs one of them is UNREAD at both depths. That is not a loss.
+
+⟦band = all inside⟧ - **Every score that was read lies inside the bands:** each line's between 0.25 and 0.75, each block's between 0.10 and 0.90.
+
+⟦band = outside at 256⟧ - **Outside the bands at 256 simulations:** ⟨OUT 256⟩. A line's score has to lie between 0.25 and 0.75 and a block's between 0.10 and 0.90. UNREAD
+  at 256 because of it: ⟨OUT 256 contrasts⟩. That is not a loss.
+
+⟦band = outside at 100⟧ - **Outside the bands at 100 simulations:** ⟨OUT 100⟩. UNREAD at 100 because of it: ⟨OUT 100 contrasts⟩. By the registration UNREAD at 100
+  counts as not HARM, so this stops no arm.
+
+⟦band = nothing read⟧ - **No score was read**, so there is none to compare with the bands.
+
+### B, the blended value target
+
+⟦B 256 = CLEAR GAIN⟧ **256 simulations, deciding: CLEAR GAIN.** B − A is ⟨B 256⟩ Elo. The point minus the bound is above 0. Training the value head on half the game's result and half
+the search's own value gives a clearly stronger net at equal time.
+
+⟦B 256 = NO CLEAR GAIN, point above 0⟧ **256 simulations, deciding: NO CLEAR GAIN, with a point above 0.** B − A is ⟨B 256⟩ Elo. The interval includes 0, so the lead is **not resolved**. The
+word does not say that the blend does nothing: a true lead of +20 would read like this about half of the time.
+
+⟦B 256 = NO CLEAR GAIN, point at or below 0⟧ **256 simulations, deciding: NO CLEAR GAIN, with a point at or below 0.** B − A is ⟨B 256⟩ Elo. B is not shown to be weaker, and there is no
+sign that it is stronger.
+
+⟦B 256 = HARM⟧ **256 simulations, deciding: HARM.** B − A is ⟨B 256⟩ Elo. The point plus the bound is below 0. The blend makes the net weaker at equal time.
+
+⟦B 256 = UNREAD⟧ **256 simulations, deciding: UNREAD.** ⟨B why⟩ No reading was taken, which speaks neither for the blend nor against it.
+
+⟦B 100 = CLEAR GAIN⟧ **100 simulations, reported: CLEAR GAIN**, ⟨B 100⟩ Elo.
+
+⟦B 100 = CLEAR GAIN against a HARM⟧ **100 simulations, reported: CLEAR GAIN**, ⟨B 100⟩ Elo. The two depths contradict each other. By the registration 256 decides, so the HARM stands.
+
+⟦B 100 = NO CLEAR GAIN⟧ **100 simulations, reported: NO CLEAR GAIN**, ⟨B 100⟩ Elo. There is no HARM, so nothing here stops B.
+
+⟦B 100 = HARM after a CLEAR GAIN⟧ **100 simulations: HARM**, ⟨B 100⟩ Elo. **This stops B from being taken.** The two depths contradict each other, and that is looked into before anything is
+built on B.
+
+⟦B 100 = HARM after a point above 0⟧ **100 simulations: HARM**, ⟨B 100⟩ Elo. **This stops B from being taken**, although its point at 256 is above 0.
+
+⟦B 100 = HARM beside no lead⟧ **100 simulations, reported: HARM**, ⟨B 100⟩ Elo. It changes nothing, because B is not ahead at 256.
+
+⟦B 100 = HARM beside UNREAD⟧ **100 simulations, reported: HARM**, ⟨B 100⟩ Elo. It changes nothing here, because 256 decides and was not read. It speaks against B, and a later reading has to know it.
+
+⟦B 100 = UNREAD⟧ **100 simulations, reported: UNREAD.** By the registration that counts as not HARM.
+
+⟦B result = finding⟧ **B qualifies, as a finding.**
+
+⟦B result = preference⟧ **B qualifies, as a preference and not as a finding.** This rule was registered because B costs hardly anything extra. It often takes a change
+that does nothing: with no true effect, B is taken half the time.
+
+⟦B result = ended early⟧ **B does not qualify**, because it ended early. Continuing it needs its own registration.
+
+⟦B result = harm at 100⟧ **B does not qualify**, because of the HARM at 100 simulations.
+
+⟦B result = not ahead⟧ **B does not qualify**, because its point is not above 0.
+
+⟦B result = harm⟧ **B does not qualify.** By the registration this change is not tried again at these settings: half and half, with the kept move's value and the net's own
+draw share.
+
+⟦B result = unread⟧ **B does not qualify**, because it was not read. Another reading needs its own registration.
+
+⟦B claim = both depths⟧ Both depths lie outside their error bars, so this is a strength claim against this opponent.
+
+⟦B claim = one depth⟧ At 100 simulations there is no CLEAR GAIN. A strength claim needs both depths, so this is not one yet.
+
+### H, the deeper search
+
+⟦H 256 = CLEAR GAIN⟧ **256 simulations, deciding: CLEAR GAIN.** H − A is ⟨H 256⟩ Elo. The point minus the bound is above 0. Collecting at 200 and 32 searches gives a clearly stronger
+net at equal time, although it bought only ⟨H count⟩ generations against ⟨H A-count⟩.
+
+⟦H 256 = NO CLEAR GAIN, point above 0⟧ **256 simulations, deciding: NO CLEAR GAIN, with a point above 0.** H − A is ⟨H 256⟩ Elo. The interval includes 0, so the lead is **not resolved**. A true lead
+of +20 would read like this about half of the time.
+
+⟦H 256 = NO CLEAR GAIN, point at or below 0⟧ **256 simulations, deciding: NO CLEAR GAIN, with a point at or below 0.** H − A is ⟨H 256⟩ Elo. H is not shown to be weaker, and there is no
+sign that it is stronger.
+
+⟦H 256 = HARM⟧ **256 simulations, deciding: HARM.** H − A is ⟨H 256⟩ Elo. The point plus the bound is below 0. At equal time the deeper search gives a weaker net: the
+missing generations cost it more than the searches gave.
+
+⟦H 256 = UNREAD⟧ **256 simulations, deciding: UNREAD.** ⟨H why⟩ No reading was taken, which speaks neither for the deeper search nor against it.
+
+⟦H 100 = CLEAR GAIN⟧ **100 simulations, reported: CLEAR GAIN**, ⟨H 100⟩ Elo.
+
+⟦H 100 = CLEAR GAIN against a HARM⟧ **100 simulations, reported: CLEAR GAIN**, ⟨H 100⟩ Elo. The two depths contradict each other. By the registration 256 decides, so the HARM stands.
+
+⟦H 100 = NO CLEAR GAIN⟧ **100 simulations, reported: NO CLEAR GAIN**, ⟨H 100⟩ Elo. There is no HARM, so nothing here stops H.
+
+⟦H 100 = HARM after a CLEAR GAIN⟧ **100 simulations: HARM**, ⟨H 100⟩ Elo. **This stops H from being taken.** The two depths contradict each other, and that is looked into before anything is
+built on H.
+
+⟦H 100 = HARM after a point above 0⟧ **100 simulations: HARM**, ⟨H 100⟩ Elo. So H does not go to the owner either, although its point at 256 is above 0.
+
+⟦H 100 = HARM beside no lead⟧ **100 simulations, reported: HARM**, ⟨H 100⟩ Elo. It changes nothing, because H is not ahead at 256.
+
+⟦H 100 = HARM beside UNREAD⟧ **100 simulations, reported: HARM**, ⟨H 100⟩ Elo. It changes nothing here, because 256 decides and was not read. It speaks against H, and a later reading has to know it.
+
+⟦H 100 = UNREAD⟧ **100 simulations, reported: UNREAD.** By the registration that counts as not HARM.
+
+⟦H result = finding⟧ **H qualifies, as a finding.**
+
+⟦H result = owner⟧ **H does not qualify.** For H a point above 0 is not enough, because every later generation of it costs so much more. The decision goes to the owner.
+
+⟦H result = ended early⟧ **H does not qualify**, because it ended early. Continuing it needs its own registration.
+
+⟦H result = harm at 100⟧ **H does not qualify**, because of the HARM at 100 simulations.
+
+⟦H result = not ahead⟧ **H does not qualify**, because its point is not above 0.
+
+⟦H result = harm⟧ **H does not qualify.** By the registration this change is not tried again at these settings: 200 and 32 searches with the corrected search and a target
+batch of 64.
+
+⟦H result = unread⟧ **H does not qualify**, because it was not read. Another reading needs its own registration.
+
+⟦H claim = both depths⟧ Both depths lie outside their error bars, so this is a strength claim against this opponent, at equal time and at this length of training.
+
+⟦H claim = one depth⟧ At 100 simulations there is no CLEAR GAIN. A strength claim needs both depths, so this is not one yet.
+
+⟦pooled = above 0⟧ **Pooled with VN's H** (reported): ⟨pooled⟩ Elo, an interval above 0. It changes no word. VN's reading was followed up because it was positive, so the pooled
+number is on average too high.
+
+⟦pooled = includes 0⟧ **Pooled with VN's H** (reported): ⟨pooled⟩ Elo, an interval that includes 0. It changes no word. VN's reading was followed up because it was positive, so the
+pooled number is on average too high.
+
+⟦pooled = below 0⟧ **Pooled with VN's H** (reported): ⟨pooled⟩ Elo, an interval below 0. It changes no word.
+
+⟦pooled = not computed⟧ **Pooled with VN's H:** not computed, because H − A was not read.
+
+### Which line goes on
+
+⟦next = A, no arm ahead⟧ **The main line stays A, continued from A-495.** Neither arm is ahead in a way that counts by its rule (`basis` "no arm ahead").
+
+⟦next = A, harm at 100⟧ **The main line stays A, continued from A-495.** Whatever arm was ahead at 256 simulations reads HARM at 100 (`basis` "harm at 100 simulations").
+
+⟦next = A, the arm ended early⟧ **The main line stays A, continued from A-495.** An arm was ahead, but it ended early, and such an arm is never the next main line (`basis` "the arm ahead
+ended early").
+
+⟦next = B gain⟧ **B is the next main line, continued from B-495**, on a CLEAR GAIN.
+
+⟦next = B point⟧ **B is the next main line, continued from B-495**, on its better point (`basis` "point estimate"). That is a preference: it does not show that B is better.
+
+⟦next = H gain⟧ **H is the next main line, continued from H-476**, on a CLEAR GAIN. Every later generation then costs about ⟨H ratio⟩ times one of A, and the next run
+has to plan for it.
+
+⟦next = H gain, B point⟧ **H is the next main line, continued from H-476.** H has a CLEAR GAIN and B only a better point, and a finding ranks above a preference, whatever the two points
+are. B is the first candidate for a test on top of H. Every later generation costs about ⟨H ratio⟩ times one of A.
+
+⟦next = both gain⟧ **B is the next main line, continued from B-495.** Both arms have a CLEAR GAIN. The higher point does not decide between them: B leads, because H's cost in the long run is
+hardly charged here.
+
+### The owner's question on H
+
+⟦question = H ahead⟧ **Should the loop go on with 200 and 32 searches, although the lead is not resolved?**
+
+⟦question = H ahead⟧ - *For it:* ⟨H 256 Elo⟩ at 256 simulations, ⟨H 100 Elo⟩ at 100, and ⟨pooled⟩ Elo pooled with VN's H, which is on average too high.
+
+⟦question = H ahead⟧ - *Against it:* a generation costs ⟨H ratio⟩ times as much. That is about ⟨H long-run cost⟩ Elo in the long run, of which ⟨H charged⟩ are in this reading.
+
+⟦question = H ahead⟧ - Until the owner decides, the main line follows from B's reading alone, as above.
+
+⟦question = both gain⟧ **Should H be tested on top of B?** Both arms have a CLEAR GAIN, and no line has had both changes, so nobody knows whether they add up.
+
+⟦question = both gain⟧ - *For it:* ⟨H 256 Elo⟩ at 256 simulations, ⟨H 100 Elo⟩ at 100, and ⟨pooled⟩ Elo pooled with VN's H, which is on average too high.
+
+⟦question = both gain⟧ - *Against it:* a generation costs ⟨H ratio⟩ times as much. That is about ⟨H long-run cost⟩ Elo in the long run, of which ⟨H charged⟩ are in this reading.
+
+⟦question = none, H leads⟧ There is none: H has its CLEAR GAIN and is the next main line.
+
+⟦question = none, not ahead⟧ There is none: H's point is not above 0.
+
+⟦question = none, harm⟧ There is none: H reads HARM at 256 simulations and is not tried again at these settings.
+
+⟦question = none, harm at 100⟧ There is none: H was ahead at 256 simulations but reads HARM at 100.
+
+⟦question = none, unread⟧ There is none, because H was not read. A new reading needs its own registration.
+
+⟦question = none, ended early⟧ There is none: H ended early, and continuing it needs its own registration.
+
+### Line A against F
+
+A's last four nets against F 444–447, the nets it started from. This decides nothing. By the logarithm of the generation count, 48 generations are worth about +16 Elo, and this
+bound would call a true +16 a CLEAR GAIN only about one time in three.
+
+⟦A 256 = CLEAR GAIN⟧ **256 simulations: CLEAR GAIN**, ⟨A 256⟩ Elo. The main line is still climbing.
+
+⟦A 256 = NO CLEAR GAIN, point above 0⟧ **256 simulations: NO CLEAR GAIN**, ⟨A 256⟩ Elo. The point is above 0, but the progress of these 48 generations is not resolved.
+
+⟦A 256 = NO CLEAR GAIN, point at or below 0⟧ **256 simulations: NO CLEAR GAIN**, ⟨A 256⟩ Elo. No progress is seen. That does not show that A has stopped: a true gain of +16 would read like this
+about one time in fifteen.
+
+⟦A 256 = HARM⟧ **256 simulations: HARM**, ⟨A 256⟩ Elo. A is clearly weaker than the nets it started from. Both arms are read against A, so this is looked into before anything is built on this
+run. What all three lines changed against F (resignation at −0.93, no Stockfish labels, newer code) is part of it.
+
+⟦A 256 = UNREAD⟧ **256 simulations: UNREAD.** ⟨A why⟩
+
+⟦A 100 = CLEAR GAIN⟧ **100 simulations: CLEAR GAIN**, ⟨A 100⟩ Elo.
+
+⟦A 100 = NO CLEAR GAIN⟧ **100 simulations: NO CLEAR GAIN**, ⟨A 100⟩ Elo.
+
+⟦A 100 = HARM⟧ **100 simulations: HARM**, ⟨A 100⟩ Elo.
+
+⟦A 100 = UNREAD⟧ **100 simulations: UNREAD.**
+
+⟪no panel⟫
+## Verdict on ⟨DATE⟩
+
+**B and H are UNREAD, because the whole run ended early. No panel was played, and the main line stays A.** It goes on from A-⟨A last⟩, A's last sealed generation. This says nothing for or against the
+blended value target or the deeper search.
+
+⟦whole = A rejected⟧ **Why it ended:** A's own job rejected A-⟨WHOLE G⟩: "⟨WHOLE REASON⟩". A is the control and the main line, so its fault ends the whole run.
+
+⟦whole = A false resignations⟧ **Why it ended:** A's false-resignation stop, after A-⟨WHOLE G⟩: "⟨WHOLE REASON⟩". The lower 95% limit of its wrong resignations was above 2.5%.
+
+⟦whole = failure cap⟧ **Why it ended:** a job failed as often as the registration allows: "⟨WHOLE REASON⟩".
+
+⟦whole = 96 hours⟧ **Why it ended:** the 96 hours after the claim were used up: "⟨WHOLE REASON⟩".
+
+⟦whole = integrity⟧ **Why it ended:** an integrity fault: "⟨WHOLE REASON⟩". The supervisor's own check failed on something that the job had passed, or a rejection left no record.
+
+- **Sealed:** A to ⟨A last⟩, B to ⟨B last⟩, H to ⟨H last⟩, ⟨N ALL⟩ generations in all.
+- **Neither arm is the next main line**, and there is no question to the owner. A later look at these nets needs its own registration and is not VP's verdict.
+- **A generation of H took ⟨H ratio⟩ times as long as one of A.** In the long run that would cost H about ⟨H long-run cost⟩ Elo.
+
+⟪both⟫
+### Dated notes: pauses, refusals and slow generations
+
+**What the time match counts.** It adds up the job times of the sealed generations, whatever slowed them. Waiting at the GPU gate, pauses, the audit after a resume and failed
+attempts are in no total. A second on A gives both arms more time and leans towards them. A second on an arm leans against it.
+
+| When | What happened | Job time it cost | Leans | In the match? |
+|---|---|---|---|---|
+| 12-21, 19:46–20:09 | **A foreign job held the GPU** when the run started (work of the owner's, not of this project). About 23 min lost to refusals before the identity collect | none: no generation had begun | – | no |
+| 12-21, 20:15 to about 22:50 | **The first eight rounds ran slow.** Other CPU work of this project ran beside them, with tens of GB of passing test data on the same disk. It was noted that evening: A made 6.8% fewer rows a second than VO's undisturbed F. The files do not prove the cause | A 448–455 +398 s (14%), B 448–455 +244 s (8%), H 448–451 +272 s (11%), against the median of the later generations of the first part | towards the arms: A was slowed most | **yes** |
+| 12-21, 20:48–20:50 | Five refusals before H-448, by the owner's job | none | – | no |
+| 12-22, 02:51–02:55 | Six refusals before H-459, by the owner's job | none | – | no |
+| 12-22, 04:20 | **A-472 failed after its collect** ([a false alarm](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222)). The run paused | 317 s of a lost attempt, on A | charged, it would lean towards the arms | no; the panel prints what charging it would change |
+| 12-22, 04:20–06:41 | **The seam.** The correction, its review, the claim of the second part and its audit. A training job of this project used the GPU meanwhile. It ended at 06:33, 18 min after the second part's claim, while only the audit ran | none | – | no |
+| 12-22, 06:41–07:20 | The first generations after the seam ran slow. An archive check of this project (until 07:29) and its tests ran beside them. The files do not prove that they were the cause | A 472 and 473 +90 s, B 472 and 473 +42 s, H-462 +36 s, against the median of the later ones | towards the arms, a little | **yes** |
+| 12-22, about 07:20–07:28 | **A-474 was slowed by our own disk work** (audits timed on files that were not in memory) | 452 s, against 384–392 s before and 329–349 s after it: 60 to 108 s too long | towards the arms | **yes** |
+| 12-22, about 07:28–07:37 | **B-474 was slowed by our own disk work** (the same, and tens of GB of small test files written and deleted) | 544 s, against 367–379 s before and 343–361 s after it: 165 to 192 s too long, nearly all of it in the collect (459 s instead of about 285) | against B | **yes** |
+| 12-22, from about 07:08 | **A CPU job of the owner's on about seven cores.** With our own work that is more than the registered six | none that can be seen: from 475 on A took ⟨A late⟩ s (median), and 346 s in its last eight before the seam | all lines alike | **yes**, whatever it cost |
+| 12-22, about 09:57–10:45 | **30 refusals before H-468** by the owner's job. Pause at 10:28. The automatic resume at 10:29 was refused as well, because a monitoring command of the coordinator's named the run's folder. The cause was removed with the owner's consent. Resumed at 10:31, then 14 min of audit | none | – | no |
+⟨LATER ROWS⟩
+
+- **Refusals in all:** ⟨REFUSALS⟩. No generation was played twice for one, and none is in a total.
+- **Breaches of [the rule for other work](#other-work-while-the-run-is-live):** the disk work beside A-474 and B-474 and on the first evening, the archive check, the CPU work beyond six cores,
+  the foreign GPU jobs, and the 18 min in which our own training job still held the GPU after the second claim. By the registration a breach is written down and changes no rule.
+
+**The pace across the seam.** Median job times of the generations next to it:
+
+| Seconds | A | B | H |
+|---|---:|---:|---:|
+| Last eight of the first part | 346 | 367 | 609 |
+| All of the second part | ⟨A after⟩ | ⟨B after⟩ | ⟨H after⟩ |
+| Change | ⟨A change⟩ | ⟨B change⟩ | ⟨H change⟩ |
+
+The new revision differs from the old one only in the corrected check and the continuation, so a change of pace should come from the machine. The match counts it.
+
+⟪panel⟫
+**What the slow generations changed.** The same rule was applied again with other job times (computed for this verdict, deciding nothing):
+
+| Job times | B − A would read | H − A would read |
+|---|---|---|
+| As they were | ⟨WI real B⟩ | ⟨WI real H⟩ |
+| A-474 and B-474 at their lines' medians | ⟨WI 474 B⟩ | ⟨WI 474 H⟩ |
+| The first eight rounds and the first generations after the seam at their lines' medians too | ⟨WI all B⟩ | ⟨WI all H⟩ |
+
+⟦slow = same nets⟧ So the slow generations did not change which nets were read.
+
+⟦slow = other nets⟧ So they did change which nets were read. By the logarithm of the generation count one generation of A or B is worth about a third of an Elo point here and one of H about as much, so
+the effect on a reading is far inside its error.
+
+⟪both⟫
+### Written down after rounds 2, 12, 24 and 36
+
+| After round | Job time A / B / H, s | Wrong resignations A / B / H | Drift of A / B | Mean of v, A / B |
+|---:|---|---|---|---|
+| 2 | 815 / 921 / 708 | 1.88% / 1.22% / 0.76% | 0.013 / 0.010 | 0.109 / 0.111 |
+| 12 | 4,674 / 4,732 / 4,509 | 0.94% / 0.55% / 1.12% | 0.010 / 0.010 | 0.112 / 0.108 |
+| 24 | 8,908 / 9,196 / 8,846 | 0.99% / 0.58% / 1.14% | 0.010 / 0.009 | 0.122 / 0.113 |
+| 36 | 13,214 / 13,650 / 13,017 | 0.96% / 0.53% / 1.03% | 0.011 / 0.010 | 0.112 / 0.117 |
+| ⟨RE round⟩ | ⟨RE times⟩ | ⟨RE wrong⟩ | ⟨RE drift⟩ | ⟨RE v⟩ |
+
+No number here called for a change, and none was made. The largest drift was ⟨DRIFT A⟩ for A and ⟨DRIFT B⟩ for B; the stop is at 0.3. The largest lower 95% limit of the wrong resignations was
+⟨WILSON⟩; the stop is above 2.5%.
+
+### The live proofs
+
+Every sealed generation passed all of its [live proofs](#live-proofs), in its own job and again in the supervisor. Over all generations of each line:
+
+| | Required | A | B | H |
+|---|---|---:|---:|---:|
+| Stored targets equal at the floor of 2.0 | at least 99% | ⟨P same A⟩ | ⟨P same B⟩ | ⟨P same H⟩ |
+| Rows that tell the two searches apart | at least 10% | ⟨P tells A⟩ | ⟨P tells B⟩ | ⟨P tells H⟩ |
+| Full rows with exactly the line's count of visits | at least 95% | ⟨P visits A⟩ | ⟨P visits B⟩ | ⟨P visits H⟩ |
+| Evaluator calls a move, over F-447's | A, B 0.8 to 1.25; H above 1.25 | ⟨P calls A⟩ | ⟨P calls B⟩ | ⟨P calls H⟩ |
+| Value mix | 0 / 0.5 / 0 | 0 | 0.5 | 0 |
+| Rows with the kept move's value | at least 98% | – | ⟨P survivor⟩ | – |
+| Rows on the stored search value instead | at most 2% | – | ⟨P fallback⟩ | – |
+| Rows whose target moved by more than 0.05 | at least 50% | – | ⟨P apart⟩ | – |
+| Rows on which the loss saw a search value | at least 98% | – | ⟨P seen⟩ | – |
+
+- **A-448 and B-448 played the same games**, as expected (sha256 `fa3f70d6…4aa33` for both). Their value losses were 0.7702 and 0.7822, so the blend reached the loss.
+- **The seam holds.** The second part's A-472 played the same games as the discarded one, byte for byte (sha256 `d7690121…3f893f0`).
+- **H's 32 fast searches are set, not proven**, as registered. It made ⟨P calls H⟩ times F-447's evaluator calls, at the lower end of the expected 1.7 to 2.1.
+
+### Losses, targets and resignation (deciding nothing)
+
+| Mean over the line's generations | A | B | H |
+|---|---:|---:|---:|
+| Entropy of the policy target | ⟨L entropy A⟩ | ⟨L entropy B⟩ | ⟨L entropy H⟩ |
+| Held-out policy loss, averaged weights | ⟨L ce A⟩ | ⟨L ce B⟩ | ⟨L ce H⟩ |
+| Held-out value loss against the result, averaged weights | ⟨L nll A⟩ | ⟨L nll B⟩ | ⟨L nll H⟩ |
+| Training value loss, against the line's own target | ⟨L wdl A⟩ | ⟨L wdl B⟩ | ⟨L wdl H⟩ |
+| Rows a generation | ⟨L rows A⟩ | ⟨L rows B⟩ | ⟨L rows H⟩ |
+| Drawn games | ⟨L draws A⟩ | ⟨L draws B⟩ | ⟨L draws H⟩ |
+| Games resigned | ⟨L resigned A⟩ | ⟨L resigned B⟩ | ⟨L resigned H⟩ |
+| Resigning would have been wrong | ⟨L wrong A⟩ | ⟨L wrong B⟩ | ⟨L wrong H⟩ |
+
+**The losses do not compare the nets.** Each is measured on the line's own new games and against its own targets.
+
+⟪panel⟫
+### Validity
+
+- **Run.** `VP-20261221` from 2026-12-21 19:45 (62 generations, main commit `2a10aef1f28848d73898d1c4953716d6c1fed13a`), continued from 2026-12-22 06:15 as `VP-20261222` (⟨N SECOND⟩ generations,
+  `1f181c72b7689e9b968dbaf4420ddde9c9f69447`). ⟨N ALL⟩ generations of 3,840 games. The supervisor ended ⟨RUN END⟩ with exit 0. Job time ⟨JOB HOURS⟩ h (planned 15.3 to 16.1). One failed job, A-472 of the
+  first part. ⟨MORE FAILURES⟩ Start seals sha256 `b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11` and `⟨START SEAL⟩`, end seal `⟨END SEAL⟩`.
+- **`verify`** over both parts exited 0 (output sha256 `⟨VERIFY SHA⟩`), before the panel started. Both identity collects show no difference.
+- **Panel.** The operator's block is byte-identical to the [amended one](#the-panel-with-two-worktrees). It ran ⟨PANEL SPAN⟩. The games were played at the run's own revision (`played_at`
+  `⟨PLAYED AT⟩`), and the panel's code was main's `⟨PANEL CODE⟩`. Decision sha256 `⟨DECISION SHA⟩`. ⟨CELL COUNTS⟩
+- **Recount.** `check` recounts the decision file. ⟨OWN RECOUNT⟩
+- **Free disk** stayed between ⟨DISK LOW⟩ and ⟨DISK HIGH⟩ GiB. The run pauses below 40.
+
+### What this does not show
+
+- **That H wins or loses in the long run.** See the cost above.
+⟦limits = B is a preference⟧ - **That B is better.** It is taken as a preference.
+- **Which part of a change helped or hurt**, or whether another mix or another number of searches would do better. In B the target changes in what it says and in how noisy it is. In H the searches,
+  the process count and the sharpness of the targets change together.
+- **Whether the two changes add up.** No line has both.
+- **How this compares with VO's scores.** The openings are new and the opponent at 100 simulations is another one. Only F 444–447, played again here, links the two.
+- **That another run would give the same.** One run, one seed, one fork a line.
+- **Strength against other engines.** Stockfish at two node counts is the only opponent.
+
+### What it means for the next run
+
+| What VP says | Next main line, and the next run's control | What this changes for every line of it | What can be asked on top |
+|---|---|---|---|
+⟦run = neither⟧ | **Neither arm qualifies** | A's recipe, from A-495 | nothing | hard starts, if [HS](2026-12-22-hard-starts-replay.md) says CARRIES OVER |
+⟦run = B⟧ | **B qualifies, H does not** | B's recipe, from B-495 | all lines train on half result, half search value. The table has to state that as the base line's own setting, or the claim looks for a change that is not there | hard starts, if HS says so. HS trained on the result alone |
+⟦run = H⟧ | **H qualifies, B does not** | H's recipe, from H-476 | a generation takes about ⟨H median⟩ s, so equal time buys fewer. The limits on evaluator calls are set against H's own | hard starts, if HS says so. HS used 100 searches |
+⟦run = H, B on top⟧ | **H by a CLEAR GAIN, B by its better point** | H's recipe, from H-476 | the same as for H alone: about ⟨H median⟩ s a generation, and its own limits on calls | B's blend, as the first candidate. Then hard starts, if HS says so |
+⟦run = both⟧ | **Both by a CLEAR GAIN** | B's recipe, from B-495 | the same as for B alone: the blend is the base line's own setting | 200 / 32 searches, if the owner says yes. Hard starts, if HS says so |
+⟦run = both unread⟧ | **Both unread** | A's recipe, from A-495 | nothing | hard starts, if HS says so. Both questions of VP are still open, and another reading needs its own record |
+⟦run = owner⟧ | **H to the owner** (beside the row above) | as above. The next run need not wait | nothing, until the owner decides | if the owner says yes, H's searches: as the main line, or as a line that is read again |
+⟦run = B unread⟧ | **B unread** (beside the row above) | as above | nothing | the blend is still an open question. Another reading needs its own record |
+⟦run = H unread⟧ | **H unread** (beside the row above) | as above | nothing | the deeper search is still an open question. Another reading needs its own record |
+
+⟦follow = look into the depths⟧ - **First the contradiction between the two depths is looked into.** Nothing is built on that arm before.
+
+⟦follow = look into A⟧ - **First A's loss against F is looked into**, because everything here is read against A.
+
+⟦follow = A kept⟧ - **A-495 stays on disk** until the next run has been read.
+
+- **HS starts after this panel.** It asks whether self-play from Stockfish's better move at our own mistakes teaches a correction that carries over to other games. CARRIES OVER leads to a live arm, but
+  only when making the start lists slows a running collector by at most 10%. After HARM or DOES NOT there is no such arm. UNRESOLVED goes to the owner. After INVALID the fault is repaired and HS runs again.
+
+⟦follow = HS under B⟧ - **HS may be too optimistic for a line with B's blend.** Half of B's target is the search's own value, and at our own mistakes that value is the thing that is wrong. The arm's
+  record has to say so. This is a consideration, not a measurement.
+
+⟦follow = HS under H⟧ - **HS says less about a line with 200 searches.** Its nets, games and mistakes come from line F at 100. The arm's record has to say so.
+
+- **What the next run needs in any case:** its own registration, a panel book that no earlier panel used, and a supervisor that accepts this run, with its two directories, as the parent. That code is
+  merged only after it has reproduced this run's end seal and decision. The settings file that each line carries still names the old search, so the next run has to state the floor of
+  2.0 and the target batch of 64 itself.
+
+Evidence: `operations/VP-20261221/` and `operations/VP-20261222/` (`start.json`, `end.json`, `jobs/`, each generation's manifests, statistics and games), `operations/VP-20261222-panel/fixed/`
+(`decision.json`, `cells/`, `pilot/`, the cell logs), `operations/VP-job/` and `operations/VP-CONT-20261222/` (the drivers' logs, `first.json`, `verified.json`, `panel_block.sh`).
+⟪no panel⟫
+### What it means for the next run
+
+| What VP says | Next main line, and the next run's control | What this changes for every line of it | What can be asked on top |
+|---|---|---|---|
+| **Both unread, the whole run ended early** | A's recipe, from A-⟨A last⟩ | the run has no end seal, so the next run has to bind this one generation by its receipt. The code for that is not written | hard starts, if [HS](2026-12-22-hard-starts-replay.md) says CARRIES OVER. Both questions of VP are still open |
+
+- **First the cause of the end is found and repaired**, because the next run shares A's recipe and most of the code.
+- **HS does not need VP's panel**, but its checks wait for a finished or withdrawn one.
+
+Evidence: `operations/VP-20261221/` and `operations/VP-20261222/` (`start.json`, `stopped.json`, `jobs/`, each generation's manifests, statistics and games), `operations/VP-job/` and `operations/VP-CONT-20261222/` (the drivers' logs, `first.json`).
+⟪index line⟫
+- [2026-12-21 · VP · Does a blended value target, or a deeper search, clearly help the corrected main line?](2026-12-21-rl-scratch-vp-value-blend-and-deeper-search.md#verdict-on-⟨DATE⟩) — 
+⟪index line, panel⟫
+⟦top = neither⟧ **NO ARM ADOPTED (⟨DATE⟩): the main line stays A.**
+
+⟦top = B gain⟧ **CLEAR GAIN for B (⟨DATE⟩): the line with the blended value target becomes the main line.**
+
+⟦top = B point⟧ **B ADOPTED AS A PREFERENCE, NOT RESOLVED (⟨DATE⟩): the line with the blended value target becomes the main line.**
+
+⟦top = H gain⟧ **CLEAR GAIN for H at equal time (⟨DATE⟩): the line that collects with 200 / 32 searches becomes the main line.**
+
+⟦top = H gain, B point⟧ **CLEAR GAIN for H at equal time (⟨DATE⟩): the line that collects with 200 / 32 searches becomes the main line. B's lead is not resolved.**
+
+⟦top = both gain⟧ **CLEAR GAIN for B and for H (⟨DATE⟩): B becomes the main line, and H goes to the owner.**
+
+⟦short = B unread⟧ B − A was not read, which speaks neither for B nor against it.
+
+⟦short = H unread⟧ H − A was not read, which speaks neither for H nor against it.
+
+⟦short = B ended early⟧ B ended early and cannot be the next main line.
+
+⟦short = H ended early⟧ H ended early and cannot be the next main line.
+
+At 256 simulations and equal elapsed time (deciding, registered bound): B − A ⟨B 256 Elo⟩, ⟨B 256 word⟩; H − A ⟨H 256 Elo⟩, ⟨H 256 word⟩. At 100 (reported): ⟨B 100 Elo⟩, ⟨B 100 word⟩, and ⟨H 100 Elo⟩, ⟨H 100 word⟩.
+
+⟦topowner = H ahead⟧ H is ahead but not clearly, so the owner decides about it.
+
+⟦topowner = both gain⟧ The owner decides whether H is tested on top of B.
+
+A generation of H took ⟨H ratio⟩ times one of A, and an equal-time reading charges only a small part of what that costs in the long run. The main line's progress over 48 generations (A − F, reported): ⟨A 256 Elo⟩ at 256, ⟨A 256 word⟩. Three interleaved lines from VO's F-447, all with the corrected search: A unchanged (448–495), B with half the game's result and half the search's own value as the value target, H with 200 / 32 instead of 100 / 16 searches. Runs `VP-20261221` and `VP-20261222`, one run in two directories, because a false alarm stopped the first at A-472. New for the panel: 2,400 unused openings and node-limited Stockfish at both depths, so its scores cannot be set beside VO's.
+⟪index line, no panel⟫
+**UNREAD (⟨DATE⟩): the whole run ended early, so no panel was played; the main line stays A.** Three interleaved lines from VO's F-447: A unchanged, B with half the game's result and half the search's own value as the value target, H with 200 / 32 instead of 100 / 16 searches. Runs `VP-20261221` and `VP-20261222`.
