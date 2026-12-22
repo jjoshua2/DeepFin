@@ -1,12 +1,11 @@
 """The panel of a run in two parts, from the first cell to the decision, with three revisions in play: the first part's, the
 second part's (which plays the games) and the panel code's own. The nets' manifests are synthetic and no GPU is used. One cell
-is played for real by the games runner on the panel's own arguments, with a scripted engine and a scripted player; the record's
-command block runs in bash over stand-in worktrees."""
+is played for real by the games runner on the panel's own arguments, with a scripted engine and a scripted player. The record's
+command block runs in tests/test_vp_record.py."""
 
 from __future__ import annotations
 
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -24,6 +23,7 @@ from scripts import vp_panel as op
 from scripts import vp_values as v
 from scripts.tied_prepare import sha
 from tests.test_vp_panel import _end, _play, _start_record
+from tests.test_vp_record import repo
 
 FIRST, PARENT = "a" * 40, "c" * 40
 SEAM = {"A": 471, "B": 471, "H": 461}
@@ -62,17 +62,6 @@ def _write(path: Path, data: Any) -> None:
     path.write_text(json.dumps(data))
 
 
-def _repo(path: Path, files: dict[str, str]) -> str:
-    """A git worktree with one commit; its HEAD."""
-    for name, text in files.items():
-        (path / name).parent.mkdir(parents=True, exist_ok=True)
-        (path / name).write_text(text)
-    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
-    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", path.name]):
-        subprocess.run([*git, *args], check=True)
-    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
-
-
 def _net(run: Path, line: str, g: int, revision: str) -> str:
     """A net, its manifest and its receipt, as a generation leaves them; the receipt's digest."""
     gen = run / line / f"loop/gen_{g:04d}"
@@ -96,7 +85,7 @@ def panel(tmp_path, monkeypatch) -> SimpleNamespace:
     from scripts.arena_standard import apply_search_overrides, resolve_search_shape
 
     player = tmp_path / "player"
-    second = _repo(player, {"x": "the run's pin"})
+    second = repo(player, {"x": "the run's pin"})
     vo, first, run, bank = (tmp_path / x for x in ("VO", "VP-20261221", "VP-20261222", "bank"))
     end = _end({"B": 26}, ("B",))
     for line, rows in end["generations"].items():
@@ -234,7 +223,7 @@ def test_the_runner_plays_the_panels_own_arguments(panel, monkeypatch, capsys, l
     label = f"pilot_{op.START_RUNG['100']}_{line}_s100_c16"
     cell = panel.out / "pilot" / label
     other = panel.player.with_name("other")
-    _repo(other, {"x": "the panel code's worktree"})
+    repo(other, {"x": "the panel code's worktree"})
     try:
         for worktree in (other, panel.player):
             code, said = _command(monkeypatch, capsys, panel, "argv", "--label", label)
@@ -256,78 +245,3 @@ def test_the_runner_plays_the_panels_own_arguments(panel, monkeypatch, capsys, l
     assert (summary["games"], summary["D"]) == (200, 200)
     assert [kw["device"] for kw in asked] == ["cuda", "cuda"]
     assert all(kw.get("shared_need_mib") is None for kw in asked)
-
-
-# ── The record's command block ─────────────────────────────────────────────
-
-RECORD = Path(__file__).resolve().parents[1] / "docs/experiments/2026-12-21-rl-scratch-vp-value-blend-and-deeper-search.md"
-PANEL_STUB = '''
-import json, sys
-from pathlib import Path
-START_RUNG = {"100": "r1", "256": "r2"}
-def _start(run, rungs, end): return {}
-def search_of(out): return out.name
-def pilot_rows(start, s, rung): return [{"label": f"pilot_{rung}_s{s}_c{k}"} for k in (16, 17)]
-def plan(start, rungs, search): return [{"label": f"{rungs[s]}_s{s}_c0"} for s in rungs]
-def main():
-    a = dict(zip(sys.argv[2::2], sys.argv[3::2])); out = Path(a["--out"]); action = sys.argv[1]
-    d = out / ("pilot" if a.get("--label", "").startswith("pilot_") else "cells") / a.get("--label", "")
-    with (out / "actions").open("a") as f: f.write(action + " " + a.get("--label", "") + "\\n")
-    if action == "argv": print("--out-dir"); print(d); print("--label"); print(a["--label"])
-    if action == "seal":
-        assert (d / "git_head").read_text() == json.loads((Path(a["--run"]) / "start.json").read_text())["revision"]
-        (d / "DONE").write_text("")
-    if action == "pilot":
-        done = {s: all((out / "pilot" / r["label"] / "DONE").exists() for r in pilot_rows({}, s, x)) for s, x in START_RUNG.items()}
-        print(json.dumps({s: {"chosen": START_RUNG[s]} if done[s] else {"next": START_RUNG[s]} for s in done}))
-    if action == "decide": Path(a["--decision-out"]).write_text(a["--rungs"])
-if __name__ == "__main__": main()
-'''
-RUNNER_STUB = '''
-import subprocess, sys
-from pathlib import Path
-a = dict(zip(sys.argv[1::2], sys.argv[2::2])); d = Path(a["--out-dir"]); d.mkdir(parents=True)
-(d / "git_head").write_text(subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
-'''
-
-
-def _blocks() -> list[str]:
-    return [x.split("\n```", 1)[0] for x in RECORD.read_text().split("```bash\n")[1:]]
-
-
-def test_the_amendments_block_is_the_registered_one_with_the_panels_worktree():
-    registered, amended = _blocks()
-    old, new = registered.splitlines(), amended.splitlines()
-    added = [x for x in new if x not in old]
-    assert len(new) == len(old) + 1
-    assert [x for x in old if x not in new] == [x for x in old if '"${W:?}"' in x or "status --porcelain" in x
-                                                or x.startswith(("P() ", '  PYTHONPATH="$W" "$PY" -c'))]
-    assert len(added) == 5
-    assert all('"$T' in x or "${T:?}" in x or "rev-parse HEAD" in x for x in added)
-    assert [x for x in new if "scripts/" + Path(runner.__file__).name in x] == [x for x in old if "scripts/" + Path(runner.__file__).name in x]
-
-
-def test_the_amendments_block_runs(tmp_path):
-    """In bash, over stand-ins for the two worktrees: the runner of ``W`` plays and the panel code of ``T`` does the rest. With
-    ``W`` at another revision nothing is played."""
-    name = "scripts/" + Path(runner.__file__).name
-    never = "raise SystemExit('the wrong worktree')\n"
-    w, t, run, out = (tmp_path / x for x in ("W", "T", "VP-20261222", "panel/fixed"))
-    head = _repo(w, {name: RUNNER_STUB, "scripts/vp_panel.py": never, "scripts/__init__.py": ""})
-    _repo(t, {name: never, "scripts/vp_panel.py": PANEL_STUB, "scripts/__init__.py": ""})
-
-    def block(revision: str) -> subprocess.CompletedProcess:
-        _write(run / "start.json", {"revision": revision})
-        env = {**os.environ, "W": str(w), "T": str(t), "PY": sys.executable, "RUN": str(run), "END": "e" * 64, "BANK": str(tmp_path / "bank"),
-               "O": str(out), "PYTHONDONTWRITEBYTECODE": "1"}
-        return subprocess.run(["bash", "-c", _blocks()[1]], env=env, capture_output=True, text=True, check=False, cwd=tmp_path)
-
-    refused = block(FIRST)
-    assert refused.returncode != 0
-    assert not (out / "actions").exists()
-    done = block(head)
-    assert done.returncode == 0, done.stderr
-    assert json.loads((out / "decision.json").read_text()) == {"100": "r1", "256": "r2"}
-    played = [x.split()[1] for x in (out / "actions").read_text().splitlines() if x.startswith("argv")]
-    assert played == ["pilot_r1_s100_c16", "pilot_r1_s100_c17", "pilot_r2_s256_c16", "pilot_r2_s256_c17", "r1_s100_c0", "r2_s256_c0"]
-    assert [x.split()[1] for x in (out / "actions").read_text().splitlines() if x.startswith("seal")] == played
