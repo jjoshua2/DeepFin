@@ -143,6 +143,8 @@ class Walk:
     """VP's supervisor over the lines of ``replaced``, from the boundary ``bound``. ``child`` runs a generation; ``lost``:
     jobs in which the supervisor dies while the child is at work."""
 
+    LOG = LOG
+
     def __init__(self, tmp: Path, bound: dict, lost: tuple[str, ...] = (), child: Any = None) -> None:
         tmp = tmp.resolve()
         self.run = tmp / "VP-20261221"
@@ -202,10 +204,10 @@ class Walk:
             if label in self.lost:
                 self.lost.discard(label)
                 (self.run / line / f"loop/gen_{int(g):04d}/collect").mkdir(parents=True)
-                log.write_text(LOG)
+                log.write_text(self.LOG)
                 raise SupervisorLost
             code, said = self.child(self.run, line, int(g))
-        log.write_text(said if LOG in said else LOG + said)  # a real child's log holds its gate's lines already
+        log.write_text(said if self.LOG in said else self.LOG + said)  # a real child's log holds its gate's lines already
         (self.run / "active.json").unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(), "done": time.time_ns(),
                 "code": code, "log": sha(log), "interrupted": None, "attempt": request["attempt"]}
@@ -223,19 +225,24 @@ class Walk:
         return vp_control.recount(self.a, sha(self.run / "end.json"))
 
 
-def command(run: Path, line: str, g: int) -> list[str]:
+def command(run: Path, line: str, g: int, phase: Path = vp_control.PHASE) -> list[str]:
     """The arguments the supervisor gave the child of this generation: of the open request, else of its last job record."""
     label = f"{line}-{g}"
     if (run / "active.json").exists():
         argv = read(run / "active.json")["argv"]
     else:
         argv = read(sorted((run / "jobs").glob(f"{label}_a*.json"))[-1])["request"]["argv"]
-    return argv[argv.index(str(vp_control.PHASE)):]
+    return argv[argv.index(str(phase)):]
 
 
-def produce(run: Path, line: str, g: int) -> tuple[int, str]:
-    """The real child's command (scripts/rl_vp_phase.py: rl_vn_phase.main with VP's checks and audit) in this process: (exit
-    code, its log, with what its collect processes wrote). Replaced: the interpreter's name and the GPU gate."""
+def _vps_child() -> int:
+    """scripts/rl_vp_phase.py's command: rl_vn_phase.main with VP's checks and audit."""
+    return rl_vn_phase.main(vp_checks, vp_checks.VpPhase, lambda: print(LOG, end="", flush=True))
+
+
+def produce(run: Path, line: str, g: int, child: Any = _vps_child, phase: Path = vp_control.PHASE) -> tuple[int, str]:
+    """The real child's command in this process: (exit code, its log, with what its collect processes wrote). Replaced: the
+    interpreter's name and the GPU gate."""
     log = run.parent / f"{line}-{g}.child.log"
     log.unlink(missing_ok=True)
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})
@@ -244,8 +251,8 @@ def produce(run: Path, line: str, g: int) -> tuple[int, str]:
         try:
             for x in (1, 2):  # the collect processes inherit these
                 os.dup2(f.fileno(), x)
-            with patch.object(sys, "argv", command(run, line, g)), patch.object(rl_vn_phase, "sys", host):
-                code = rl_vn_phase.main(vp_checks, vp_checks.VpPhase, lambda: print(LOG, end="", flush=True))
+            with patch.object(sys, "argv", command(run, line, g, phase)), patch.object(rl_vn_phase, "sys", host):
+                code = child()
         except SystemExit as exc:
             code = int(exc.code or 0)
         finally:

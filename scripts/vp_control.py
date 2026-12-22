@@ -33,6 +33,9 @@ Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
 Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Every validated generation prints one
 ``health`` JSON line with its line name. Nothing is deleted.
+
+A later run (scripts/run_control.py) shares this walk: what is VP's own is read from ``Run.CHECKS``, and the claim and the recount
+take the later run's class.
 """
 
 from __future__ import annotations
@@ -68,8 +71,8 @@ DRIFT = "value_drift"  # the readings' folder in the run
 DRIFT_AGREES = 1e-3  # a recount on another host may differ in the last digits; the stop is judged on the banked reading
 
 
-def plan_of(si: dict) -> list[dict]:
-    return vo_control.plan_of(si, vp_checks)
+def plan_of(si: dict, checks: Any = vp_checks) -> list[dict]:
+    return vo_control.plan_of(si, checks)
 
 
 def canonical(action: str, permit: str, pin: str, start_sha: str | None = None) -> list[str]:
@@ -81,16 +84,16 @@ def authorization(permit: Path, pin: str) -> dict:
     return {**registered_start(read(permit)), "permit": str(permit), "pin": pin}
 
 
-def registered_start(a: dict) -> dict:
+def registered_start(a: dict, checks: Any = vp_checks, recount: Any = None) -> dict:
     """VO's start fields under this run's table, with the run-level settings and the disk floor. Writes nothing."""
     check(vn_control.OVERLAP_VALIDATION is False, "overlapped validation stays off in this run")
-    return {**vo_control.registered_start(a, vp_checks, recount_decision),
-            "run_collect": dict(v.RUN_COLLECT), "disk_floor": v.DISK_FLOOR_GIB * GIB}
+    return {**vo_control.registered_start(a, checks, recount or recount_decision),
+            "run_collect": dict(checks.LIMITS.RUN_COLLECT), "disk_floor": checks.LIMITS.DISK_FLOOR_GIB * GIB}
 
 
-def claim_need(si: dict, jobs: list[dict]) -> int:
+def claim_need(si: dict, jobs: list[dict], limits: Any = v) -> int:
     """Free space the claim requires: the whole projected use above the run's floor, and never below CLAIM_MIN_GIB."""
-    return max(v.CLAIM_MIN_GIB * GIB, vn_control.projected_bytes(jobs, False, si["lineage_bytes"]) + si["disk_floor"])
+    return max(limits.CLAIM_MIN_GIB * GIB, vn_control.projected_bytes(jobs, False, si["lineage_bytes"]) + si["disk_floor"])
 
 
 class Run(vo_control.Run):
@@ -104,8 +107,8 @@ class Run(vo_control.Run):
         super().__init__(si, live)
         self.resumable = (*self.resumable, vp_checks.GPU_MEMORY)
         self.rejected: dict[str, dict] = {}  # line -> the rejection that ended it
-        self.can_drift = [x for x in si["lines"] if si["table"][x]["train"]]
-        self.drift: dict[str, list[dict]] = {x: [] for x in si["lines"] if x == self.CHECKS.CONTROL or x in self.can_drift}
+        self.drift_limits: dict[str, float | None] = self.CHECKS.drift_limits(si)
+        self.drift: dict[str, list[dict]] = {x: [] for x in self.drift_limits}
         self.net_values: dict[str, Any] = {}  # line -> its last read net's values
 
     @staticmethod
@@ -132,8 +135,8 @@ class Run(vo_control.Run):
             with contextlib.suppress(ValueError):
                 self.evidence(spec, rec, log_text)
                 rec["invalid"] = True
-        state = vp_checks.gpu_state(log_text)
-        if rec["interrupted"] == "failed" and not rec["complete"] and vp_checks.memory_taken(log_text):
+        state = vp_checks.gpu_state(log_text, self.TAG)
+        if rec["interrupted"] == "failed" and not rec["complete"] and vp_checks.memory_taken(log_text, self.TAG):
             rec["interrupted"] = vp_checks.GPU_MEMORY  # a pause each time, and never a failure that is counted
             n = self.memory_pauses(spec["label"]) + 1
             print(f"{spec['label']}: too little GPU memory beside a foreign job, pause {n} of this job for that cause"
@@ -148,11 +151,11 @@ class Run(vo_control.Run):
         end, must agree, and a job on a shared GPU must have said it (VP-20261221's jobs, all on ``OK``, say nothing)."""
         done = super().accept(spec, path, rec, reserve, refusals)
         text = path.with_suffix(".log").read_text()
-        state = vp_checks.gpu_state(text)
+        state = vp_checks.gpu_state(text, self.TAG)
         check((state is not None or f"gpu_gate: {self.TOOL}: OK shared" not in text.splitlines())
               and (rec.get("gpu") == state or rec.get("recovered") is not None), "what the gate saw at the job's start")
         check(rec["interrupted"] != vp_checks.GPU_MEMORY
-              or (self.admitted(text) and vp_checks.memory_taken(text) and rec["complete"] is False), "memory a foreign job took")
+              or (self.admitted(text) and vp_checks.memory_taken(text, self.TAG) and rec["complete"] is False), "memory a foreign job took")
         if state is not None:
             self.trace[-1]["gpu"] = state
         return done
@@ -217,7 +220,9 @@ class Run(vo_control.Run):
             reading = self.read_drift(line, g)
             self.drift[line].append(reading)
             row["value_drift"] = reading
-            if line in self.can_drift and reading["moved"] > v.DRIFT_MAX and line not in self.stopped:
+            limit = self.drift_limits[line]
+            if limit is not None and reading["moved"] > limit and line not in self.stopped:
+                check(line != self.CHECKS.CONTROL, f"value drift stop of the control: {reading}")  # ends the run
                 row["stopped"] = "value drift stop"
                 self.end_line(line, {"generation": g, "value_moved": reading["moved"]})
         return row
@@ -228,7 +233,7 @@ class Run(vo_control.Run):
         loop, label = self.run / line / "loop", job_label(line, g)
 
         def values(k: int) -> Any:
-            return vp_proofs.values(loop / f"gen_{k:04d}/train/model_avg.pt", loop / "probe.npz")
+            return vp_proofs.values(loop / f"gen_{k:04d}/train/model_avg.pt", loop / "probe.npz", self.CHECKS.LIMITS)
 
         before = self.net_values[line] if self.drift[line] else values(fork(self.si, line))
         now = self.net_values[line] = values(g)
@@ -259,27 +264,30 @@ class Run(vo_control.Run):
 # ── Claim and recount ──────────────────────────────────────────────────────
 
 
-def claim(a: dict, argv: list[str]) -> int:
-    check(v.SMOKE_WAIVED is True, "no pre-launch smoke was run and no waiver is recorded (vp_values.SMOKE_WAIVED)")
+def claim(a: dict, argv: list[str], kind: type[Run] = Run) -> int:
+    limits = kind.CHECKS.LIMITS
+    check(limits.SMOKE_WAIVED is True, "no pre-launch smoke was run and no waiver is recorded (vp_values.SMOKE_WAIVED)")
     print("no pre-launch smoke was run: it is waived, and the first generations are read as one (see the record)", flush=True)
-    draws = vp_checks.unused_draws(a["parent"], a["table"])  # refuses before the permit is used
+    draws = kind.CHECKS.unused_draws(a["parent"], a["table"])  # refuses before the permit is used
     print("unused draws " + json.dumps(draws, sort_keys=True), flush=True)
     si = vn_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
-    jobs = plan_of(si)
-    need, free = claim_need(si, jobs), shutil.disk_usage(Path(a["run"]).parent).free
-    print(f"lines {a['lines']} from VO's {a['source']} at {a['bases']}; generations {a['n']}; rates {a['lr']}", flush=True)
+    jobs = kind.planned(si)
+    need, free = claim_need(si, jobs, limits), shutil.disk_usage(Path(a["run"]).parent).free
+    print(f"lines {a['lines']} from {a['parent']['kind']}'s {a['source']} at {a['bases']}; generations {a['n']}; rates {a['lr']}", flush=True)
     print(f"claim needs {need / GIB:.1f} GiB free and {free / GIB:.1f} are: {len(a['lines'])} lineage copies of "
           f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs, the identity collect "
-          f"and the {v.DISK_FLOOR_GIB} GiB floor, and at least {v.CLAIM_MIN_GIB} GiB", flush=True)
+          f"and the {limits.DISK_FLOOR_GIB} GiB floor, and at least {limits.CLAIM_MIN_GIB} GiB", flush=True)
     check(free >= need, f"claim needs {need / GIB:.1f} GiB free")
-    return vn_control.open_run(si, argv, Run)
+    return vn_control.open_run(si, argv, kind)
 
 
-def recount(a: dict, seal: str) -> dict:
-    out = vo_control.recount(a, seal, Run)
+def recount(a: dict, seal: str, kind: type[Run] = Run) -> dict:
+    out, control = vo_control.recount(a, seal, kind), kind.CHECKS.CONTROL
     si, end = (read(Path(a["run"]) / f"{x}.json") for x in ("start", "end"))
     out["elapsed"]["lines"] = vp_checks.elapsed(si, end["jobs"], end["host_losses"])
-    return {**out, "decides": "nothing: B and H are read against A on the registered Stockfish panel after the end seal",
+    arms = [x for x in si["lines"] if x != control]
+    return {**out, "decides": f"nothing: {' and '.join(arms)} {'are' if len(arms) > 1 else 'is'} read against {control} on the "
+                              "registered Stockfish panel after the end seal",
             "rejected": end["rejected"],
             "value_drift": [r["value_drift"] for rows in end["generations"].values() for r in rows if "value_drift" in r]}
 

@@ -448,7 +448,7 @@ class Synthetic(vp_tiny.Walk):
                 raise ValueError("the supervisor's own check")
             return vnt._row(line, g, wrong=(wrong or {}).get(line, 0))
 
-        def values(net: Path, _probe: Path) -> Any:
+        def values(net: Path, *_: Any) -> Any:
             return np.zeros(4) + moves.get(int(net.parent.parent.name[4:]), 0.1)
 
         self.patches += [patch.object(vp_checks, "prepare", prepare), patch.object(vp_checks, "verify_prepared", lambda run: {"ok": 1}),
@@ -808,7 +808,7 @@ def test_the_drift_is_recomputed_and_the_stop_is_judged_on_the_banked_reading(tm
             w.start()
         # another host's last digits: the same stop
         near = {4: 0.3999}
-        with patch.object(vp_proofs, "values", lambda net, _p: np.zeros(4) + near.get(int(net.parent.parent.name[4:]), 0.1)):
+        with patch.object(vp_proofs, "values", lambda net, *_: np.zeros(4) + near.get(int(net.parent.parent.name[4:]), 0.1)):
             assert w.resume() == 0
             assert w.recount()["stopped_lines"] == {"B": 4}
         with patch.object(vp_proofs, "values", lambda *a: np.full(4, 0.2)), pytest.raises(ValueError, match="value drift of A-3"):
