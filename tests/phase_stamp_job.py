@@ -3,6 +3,7 @@ collect processes and a small learn step. Replaced: the GPU gate, the supervisor
 Started by tests/test_simple_rl_phase_stamps.py through the supervisor's own ``launch``."""
 from __future__ import annotations
 
+import contextlib
 import sys
 from pathlib import Path
 from types import SimpleNamespace
@@ -20,6 +21,12 @@ class TinyPhase:
 
     def check_parent(self) -> None:
         pass
+
+    def before_collect(self) -> None:
+        pass
+
+    def beside_collect(self) -> contextlib.AbstractContextManager[None]:
+        return contextlib.nullcontext()
 
     def collect_check(self) -> dict:
         return {}

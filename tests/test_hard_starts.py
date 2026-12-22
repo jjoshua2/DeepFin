@@ -413,13 +413,14 @@ def test_the_settings_name_the_list_by_the_run_folder(walked):
 
 @pytest.fixture
 def copied(walked, vp, tmp_path) -> Iterator[Any]:
-    """Line S's second generation on a copy of the run, for a test to spoil: (run, its folder, what the audit says)."""
+    """Line S's second generation on a copy of the run, for a test to spoil: (run, its folder, what the audit says). The copy is made
+    of links, for a run is large, and is gone after the test; ``_put`` is the only way to write in it."""
     run = tmp_path / walked.run.name
-    shutil.copytree(walked.run, run)
+    shutil.copytree(walked.run, run, copy_function=os.link)
     for p in run.rglob("*.json*"):
         text = p.read_text()
         if str(walked.run) in text:
-            p.write_text(text.replace(str(walked.run), str(run)))
+            _put(p, text.replace(str(walked.run), str(run)))
     checks = Checks(walked.table)
     g = walked.start["bases"]["S"] + 2
     with _around(vp), patch.object(Checks, "registered", lambda *a: True):
@@ -430,14 +431,17 @@ def copied(walked, vp, tmp_path) -> Iterator[Any]:
 
         assert shown()["taken"] == WANTED
         yield SimpleNamespace(run=run, gen=run / f"S/loop/gen_{g:04d}", control=run / f"C/loop/gen_{g:04d}", g=g, shown=shown, checks=checks)
+    shutil.rmtree(run)
+
+
+def _put(path: Path, text: str) -> None:
+    """A new file in place of the old one, whose text the run itself still has."""
+    path.unlink(missing_ok=True)
+    path.write_text(text)
 
 
 def _rewrite(path: Path, change: Any) -> None:
-    if path.suffix == ".json":
-        value = read(path)
-        path.write_text(json.dumps(change(value)))
-    else:
-        path.write_text(change(path.read_text()))
+    _put(path, json.dumps(change(read(path))) if path.suffix == ".json" else change(path.read_text()))
 
 
 def _lines(change: Any) -> Any:
@@ -469,6 +473,15 @@ def test_the_proof_refuses(copied, what):
         copied.shown()
 
 
+def test_the_proof_refuses_other_rows_under_a_seal_of_their_own(copied):
+    """The rows that the collect kept are compared with the list itself, not only with the collect's own digest of them."""
+    used, manifest = copied.gen / "collect/start_lines.jsonl", copied.gen / "collect/manifest.json"
+    _rewrite(used, _lines(lambda x: x[::-1]))
+    _rewrite(manifest, lambda m: {**m, "outputs": {**m["outputs"], "start_lines": {"path": str(used), "sha256": sha(used)}}})
+    with pytest.raises(ValueError, match="are not the list"):
+        copied.shown()
+
+
 def test_the_proof_refuses_another_opening_beside_the_list(copied):
     """A game that is not of the list and has not the control's opening."""
     listed = set(start_proofs.places(read(copied.gen / "collect/manifest.json")))
@@ -487,9 +500,9 @@ def test_the_audit_refuses_a_search_that_was_not_the_planned_one(copied):
     whole, said = path.read_text(), path.with_name("next.json").read_text()
 
     def spoil(change: Any, **more: Any) -> None:
-        path.write_text(whole)
+        _put(path, whole)
         _rewrite(path, _lines(lambda x: [json.dumps(r) for r in change([json.loads(y) for y in x])]))
-        path.with_name("next.json").write_text(json.dumps({**json.loads(said), "sha256": sha(path), **more}))
+        _put(path.with_name("next.json"), json.dumps({**json.loads(said), "sha256": sha(path), **more}))
 
     listed = {(p["gi"], p["ply"]) for p in hs.rows_of(copied.gen / "starts/list.jsonl")}
     spoil(lambda rows: rows[1:])
@@ -501,13 +514,25 @@ def test_the_audit_refuses_a_search_that_was_not_the_planned_one(copied):
     spoil(lambda rows: rows, **{"for": copied.g + 1})
     with pytest.raises(ValueError, match=f"not the search for the list of generation {copied.g}"):
         copied.shown()
-    path.write_text(f"{whole}\n")
+    _put(path, f"{whole}\n")
     with pytest.raises(ValueError, match=f"not the search for the list of generation {copied.g}"):
         copied.shown()
-    path.write_text(whole)
-    path.with_name("next.json").write_text(said)
+    _put(path, whole)
+    _put(path.with_name("next.json"), said)
     assert listed
     assert copied.shown()
+
+
+def test_no_list_repeats_a_line_of_an_earlier_one(copied):
+    """What the choice leaves out is every line from which this line's earlier generations began a game."""
+    lists = copied.checks.phase(copied.run, "S", copied.g).lists
+    assert lists is not None
+    first, second = ({p["line"] for p in hs.rows_of(lists.folder(g) / hs.LIST)} for g in (copied.g - 1, copied.g))
+    assert lists.used(copied.g - 1) == set()
+    assert lists.used(copied.g) == first
+    assert lists.used(copied.g + 1) == first | second
+    with patch.object(hs.Lists, "used", lambda self, g: {min(second)}), pytest.raises(ValueError, match=r"the list is not the choice|a value of the net is missing"):
+        copied.shown()  # a start that an earlier list had
 
 
 def test_a_recount_finds_the_mistakes_again(copied, monkeypatch):
@@ -781,7 +806,7 @@ def test_a_fork_takes_the_rows_of_the_lists_along(copied, monkeypatch):
         _rewrite(collected, lambda m: {**m, "git": {**m["git"], "dirty": False}})
     last = loop / f"gen_{b:04d}/train/snapshots/step_125/snapshot.json"
     last.parent.mkdir(parents=True, exist_ok=True)
-    last.write_text("{}")
+    _put(last, "{}")
     for q in (last.parents[1]).rglob("*"):
         if q.is_file() and q != last:
             q.unlink()
