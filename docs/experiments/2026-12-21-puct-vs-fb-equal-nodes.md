@@ -92,7 +92,12 @@ What follows, fixed now:
   for a difference would be the second chance that this record avoids. Stopping before `P_256` discards nothing and does not look at
   who won. If the futility rule plays `P_256` and a game differs, the launcher ends with **exit 9** and writes no decision. It goes on
   only when `STAGE=run` is started with `P_100_NOTE`, the commit that holds a dated note here on the cause. The launcher checks
-  that this commit changes this record; it cannot check what the note says.
+  that this commit comes after PIN, changes this record, and was named after the outcome that it answers had been shown; it cannot
+  check what the note says.
+- **The cause is looked for whatever the score is.** If the futility rule ends the run, the launcher ends with exit 0 and writes its
+  decision, but the verdict is written here only together with the same dated note, for which the launcher asks. A search for faults
+  that is made only while PUCT is still in the running would let the score decide which readings are doubted. A fault that voids
+  `P_100` voids it here too, and the verdict is then not final, whatever [Recovery](#recovery) says.
 - **The decision says it.** `decision.json`, which the run prints, has beside the word how many of the 50 games differ, 0 included,
   the first different ply of each, and the note after which `P_256` was played. The verdict written here says the same. The word never
   depends on it. If games differ, "the engines choose the same moves" is false, and those are new games on openings for which a
@@ -100,13 +105,16 @@ What follows, fixed now:
 - **Not compared is not a difference, and it also stops before `P_256`.** If the stopped run's files are gone or changed when `P_100`
   ends, the outcome is NOT COMPARED, with exit 9 as above. With the files back, the next start compares them and goes on by itself.
   So the stopped run's directory stays where it is until the verdict.
-- **What voids `P_100`: only a cause which shows that the slots or the new engine code changed a search.** That is a wrong net,
-  book, setting or node budget, state carried over from one game into another, or a slot that got another slot's moves. Then the
-  instrument was broken: a dated amendment calls `P_100` UNREAD and says what is played again. **Any other difference leaves
-  `P_100` standing with the disclosure**, such as a tie that rounding broke the other way, or a difference whose cause is not found.
+- **What voids `P_100`: only one of these faults, shown to be the cause.** A wrong net, book, setting or node budget; state carried
+  over from one game into another; a slot that got another slot's moves; or a defect of the slots or of the code at the new PIN by
+  which a search is not the one that the seat's options and node count ask for. Then the instrument was broken: a dated amendment
+  calls `P_100` UNREAD and says what is played again. **Any other difference leaves `P_100` standing with the disclosure**: a tie
+  that rounding broke the other way, a change of the engine code that was made on purpose or that corrects a defect of
+  `e0f9bc491`, or a difference whose cause is not found.
 - **No cause may be looked for in the results.** The search for it uses the moves, node counts, batch counts, options and logs, never
-  who won a game or what the score would be without it. First step: the first pair that differs once more, in one slot at the same
-  PIN. If it repeats the stopped run, that points to the slots; if not, to the engine code.
+  who won a game or what the score would be without it. First step: the pairs from the first one up to the first that differs once
+  more, in one slot at the same PIN, compared by `pf_tool.py repeat`. As in the stopped run, the engines have then played the same
+  pairs before. If they repeat the stopped run, that points to the slots; if not, to the engine code.
 - The launcher takes the stopped run's directory as `PF1_O`, only reads it, and refuses to start unless its logs of moves and of
   counts have the hashes registered in the launcher.
 - **With `SLOTS=1` nothing is compared**, although the code is new then too. The decision says "not compared".
@@ -160,7 +168,8 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
   `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9`, at PIN `e0f9bc491`. The table under
   [Commands](#commands) gives the files as amended.
 - To try another number of slots, set `SLOTS` and start `STAGE=smoke` again: only the two slots smokes of that number are played.
-- `P_100_NOTE` is set only after exit 9. The launcher refuses it before `P_100` is read.
+- `P_100_NOTE` is set only after exit 9. The launcher refuses it before `P_100` is read, and it does not count for an outcome of
+  the comparison that was not there yet when the stage was started.
 - Setup still refuses unless each book has its registered hash. The stopped cell is not among the four directories from which
   the books exclude played lines.
 - Tests, all with scripted engines and without a GPU:
@@ -413,7 +422,7 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `c346af4dbda8414ff9d86e9b711a126362d978927da6f52b43b2863634ca158d` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `476ae414491c861d41351c93c955246fecb6dad340e7da0ca7e112132a35b3b6` |
 | [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace; as amended, the slots' readings and smokes, and the stopped run's games again) | `1a8fcfea476de60ccbb80706b2a75f3815590c13390bbcfd9277eade62bf27ce` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
@@ -486,7 +495,8 @@ outside the shield; no second reading after a cut one; no `PF_GUARD` before a co
   a cell whose games had all been played: its reading is banked first.
 - If `P_100` is UNREAD, `P_256` is not played: the rule needs both, and what to replay is an amendment's question.
 - If `P_100` fails the futility rule, `P_256` is not played and the verdict is final: NOT CLEARLY AHEAD, not UNREAD. Playing
-  `P_256` afterwards would be a new registration, not part of this one.
+  `P_256` afterwards would be a new registration, not part of this one. In the replay a difference from the stopped run's games
+  comes first ([Amendment 1](#the-stopped-runs-games-again-a-free-check)).
 - Every cell banks its lowest-level observations beside its reading: `games.jsonl` (the resampling unit is `opening_index`),
   `moves.csv` (every move with its node count, time and score), `info.jsonl` (the PUCT counts line of every full move),
   `match.pgn` and `match.log`. A correction re-reads these files and never replays the games.

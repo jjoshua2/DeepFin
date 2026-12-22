@@ -180,9 +180,10 @@ class SlotsRig(Rig):
         assert tool.read_text(encoding="utf-8").count(old) == 1
         tool.write_text(tool.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
 
-    def commit_a_note(self) -> str:
-        """A commit that changes the record, as the dated note's does. The worktree stays at PIN."""
+    def commit_a_note(self, onto: str = "") -> str:
+        """A commit that changes the record, as the dated note's does, on PIN or on another commit. The worktree stays at PIN."""
         tree = Path(self.env["W"])
+        self._git(tree, "reset", "-q", "--hard", onto or self.env["PIN"])
         record = tree / "docs" / "experiments" / f"{NAME}.md"
         record.write_text("the note\n")
         self._git(tree, "add", "-A")
@@ -331,6 +332,7 @@ def test_a_difference_in_p_100_leaves_its_reading_and_the_futility_rule_and_is_d
     assert (again["verdict"], again["games_equal"], list(again["first_differences"])) == ("DIFFERENT", AGAIN - 2, ["5", "6"])
     assert rig.read("readings/P_100.json")["invalid"] == []
     assert "== P_256: skipped by the futility rule" in rig.said
+    assert "a dated note on the cause goes into the record before any verdict" in rig.said
     decision = rig.read("decision.json")
     assert decision["word"] == "NOT CLEARLY AHEAD"
     said = decision["stopped_run_s_games"]
@@ -347,12 +349,15 @@ def test_a_difference_in_p_100_stops_before_p_256_until_a_note_is_named(tmp_path
     assert len(rig.calls()) == 1
     assert rig.said.index("the stopped run's games again: cells/P_100") < rig.said.index("stopped before P_256")
     assert rig.read("readings/P_100.json")["invalid"] == []
-    # Nothing but a commit that changes the record lets it go on: not the same again, one slot, PIN itself or an unknown commit.
-    for change in ({}, {"SLOTS": "1"}, {"P_100_NOTE": rig.env["PIN"]}, {"P_100_NOTE": "0123456789"}, {"P_100_NOTE": "yes"}):
+    # Nothing but a later commit that changes the record lets it go on: not the same again, one slot, PIN itself, an unknown
+    # commit, or one that has another record but does not come after PIN, as the PIN of the stopped run.
+    aside = rig.commit_a_note(rig.env["PIN"] + "~1")
+    for change in ({}, {"SLOTS": "1"}, {"P_100_NOTE": rig.env["PIN"]}, {"P_100_NOTE": "0123456789"}, {"P_100_NOTE": "yes"},
+                   {"P_100_NOTE": aside}):
         before, rig.env = rig.env, {**rig.env, **change}
         assert rig.stage("run") == 9, change
         assert rig.played() == []
-        assert ("is no known commit that changes" in rig.said) == ("P_100_NOTE" in change)
+        assert ("is no commit after PIN that changes" in rig.said) == ("P_100_NOTE" in change)
         rig.env = before
     assert not (rig.out / "decision.json").exists()
     assert not (rig.out / "cells" / "P_256").exists()
@@ -404,6 +409,26 @@ def test_a_stopped_run_lost_during_p_100_is_not_compared_which_also_stops_before
     kept.rename(away)
     assert rig.stage("run") == 0, rig.said
     assert rig.read("decision.json")["stopped_run_s_games"] == said
+
+
+def test_a_note_does_not_answer_an_outcome_that_came_after_it(tmp_path: Path, smoked: SlotsRig, stopped: Path) -> None:
+    """The stopped run is lost, and a note says so. Its files come back, and now the games are seen to differ."""
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.play_p_256()
+    rig.engines(other={rig.first_moves("100", 2): "x"})
+    kept, away = tmp_path / "stopped", tmp_path / "away"
+    shutil.copytree(stopped, kept)
+    guard = tmp_path / "guard"
+    guard.write_text(f"#!/bin/sh\n[ $1 != P_100 ] || mv {kept} {away}\n")
+    guard.chmod(0o755)
+    rig.env |= {"PF1_O": str(kept), "PF_GUARD": str(guard)}
+    assert rig.stage("run") == 9
+    assert rig.read("cells/P_100/repeat.json")["verdict"] == "NOT COMPARED"
+    rig.env["P_100_NOTE"] = rig.commit_a_note()
+    away.rename(kept)
+    assert rig.stage("run") == 9
+    assert rig.read("cells/P_100/repeat.json")["verdict"] == "DIFFERENT"
+    assert rig.played() == []
 
 
 def test_a_note_named_before_p_100_is_read_is_refused(tmp_path: Path, smoked: SlotsRig) -> None:

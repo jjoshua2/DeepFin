@@ -108,10 +108,17 @@ repeats() {  # repeats <smoke|cells>/<name>: are this cell's first games those o
   says "$out" verdict SAME
 }
 to_compare() { (( SLOTS > 1 )) || grep -qs '^ "slots": ' "$O/readings/P_100.json"; }   # several slots now, or when P_100 was played
-compare_p100() { if to_compare; then repeats cells/P_100 || true; fi; }   # whenever P_100 has a banked reading, before anything else
-noted() {  # is P_100_NOTE a commit whose record differs from PIN's? That a note is there is checked; what it says is not.
+compare_p100() {  # whenever P_100 has a banked reading, before anything else
+  if to_compare && ! repeats cells/P_100; then
+    echo "== P_100's games are not shown to be the stopped run's: a dated note on the cause goes into the record before any verdict"
+  fi
+}
+outcome() { grep -sm1 '"verdict"' "$O/cells/P_100/repeat.json" || true; }
+noted() {  # is P_100_NOTE a commit after PIN that changes the record, and was the outcome that it answers there when this start
+  # began (SHOWN)? That a note is there is checked; what it says is not.
   local r=0
-  [[ ${P_100_NOTE:-} =~ ^[0-9a-f]{7,40}$ ]] || return 1
+  [[ ${P_100_NOTE:-} =~ ^[0-9a-f]{7,40}$ && -n $SHOWN && $(outcome) == "$SHOWN" ]] || return 1
+  git merge-base --is-ancestor "$PIN" "$P_100_NOTE" 2>/dev/null || return 1
   git diff --quiet "$PIN" "$P_100_NOTE" -- "$RECORD" 2>/dev/null || r=$?
   (( r == 1 ))
 }
@@ -245,6 +252,7 @@ elif [[ $STAGE == run ]]; then
     smoked "N100_$SLOTS" && smoked "N256_$SLOTS" || die "the smoke has not passed with $SLOTS slots: run STAGE=smoke first"
   fi
   mkdir -p "$O/readings"
+  SHOWN=$(outcome)   # before this start compares anything
   for spec in "${CELLS[@]}"; do
     read -r name nodes book pairs floor limit <<< "$spec"
     if [[ -e "$O/readings/$name.json" ]]; then
@@ -259,7 +267,7 @@ elif [[ $STAGE == run ]]; then
       if to_compare && ! says "$O/cells/P_100/repeat.json" verdict SAME; then
         noted || RC=9 die "stopped before P_256: P_100's games are not shown to be the stopped run's (cells/P_100/repeat.json). P_100's" \
           "reading stands. Find the cause, put a dated note into the record's amendment, and start STAGE=run again with" \
-          "P_100_NOTE=<the commit that holds the note>${P_100_NOTE:+ (P_100_NOTE=$P_100_NOTE is no known commit that changes $RECORD)}"
+          "P_100_NOTE=<the commit that holds the note>${P_100_NOTE:+ (P_100_NOTE=$P_100_NOTE is no commit after PIN that changes $RECORD, or this outcome had not been shown when it was named)}"
         echo "$P_100_NOTE" > "$O/cells/P_100/repeat.note"
         echo "== P_256: played after the note in $P_100_NOTE; the decision says what was compared"
       fi
