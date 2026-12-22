@@ -788,7 +788,8 @@ def test_the_claim_needs_the_waiver_and_the_room(vp, tmp_path, capsys):
 
 class Made(rt.Walk):
     """The table's supervisor over made-up generations of a made-up parent. ``moves``: the nets' value by (line, generation), 0.1 where
-    not given; ``says``: what the child of the control's generation 10 prints and how it exits, one entry a launch; ``chain``: what a first
+    not given; ``says``: what the child of the control's generation 10 prints and how it exits, one entry a launch (without a word it
+    ends before its gate); ``chain``: what a first
     link's start record holds of its line; ``wrong``: a generation's false resignations of 100 games played out."""
 
     def __init__(self, tmp: Path, table: dict, moves: dict | None = None, says: list[tuple[str, int]] | None = None, chain: dict | None = None,
@@ -829,9 +830,12 @@ class Made(rt.Walk):
 
     def generation(self, run: Path, line: str, g: int) -> tuple[int, str]:
         d = run / line / f"loop/gen_{g:04d}"
+        said, code = self.says.pop(0) if (line, g) == self.first and self.says else ("", 0)
+        if code and not said:
+            self.LOG = "Killed\n"  # before the gate let it in: no word of the gate, and no directory
+            return code, said
         (d / "collect").mkdir(parents=True)
         (d / "collect/games.jsonl").write_text(json.dumps({"g": g}) + "\n")
-        said, code = self.says.pop(0) if (line, g) == self.first and self.says else ("", 0)
         if code == 0:
             (d / "phase.json").write_text(json.dumps({"line": line, "g": g}))
         beside = rt.Walk.LOG.replace('"OK"', '"OK shared"').replace("phase: OK", "phase: OK shared")

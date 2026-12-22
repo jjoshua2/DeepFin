@@ -1171,6 +1171,7 @@ def resume(a: dict, start_sha: str, argv: list[str], kind: type[Run] = Run) -> i
         raise ValueError("another supervisor holds the run") from exc
     check(not survivors(run), "a process from an earlier attempt still names the run")
     k = len(attempts(run))
+    check(k < 100, "the run has used its 100 attempts")  # a hundred-and-first record would leave a roster that nothing reads any more
     check(time.time_ns() + RESERVE_S["generation"] * NS < si["deadline"], "budget exhausted")
     aside = move_aside(run, k, kind)
     write(run / "attempts" / f"{k:02d}.json", new_attempt(k, argv, start_sha, aside))

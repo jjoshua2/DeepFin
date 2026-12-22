@@ -6,14 +6,17 @@ numbering of the line it was forked from. Here is what one link knows of the one
 
   - ``parent.chain`` in its start record: the fork, every link so far with its end seal, and every reading held. It is read from the
     parent link's sealed start record and grows by one entry, so that the last end seal vouches for all of it.
-  - The permit of the line, one file for all links: the table, the pin, how many links, how many days since the first claim. Each
-    link's own permit names it by its digest. A file ``<permit>.revoked`` beside it stops every later claim, and nothing that runs.
+  - The permit of the line, one file for all links: the table, the pin, the folder in which the links lie, how many links, how many
+    days since the first claim. Each link's own permit names it by its digest, so a change of it is a new file, never a change of the
+    old one. A file ``<NAME>-REVOKED`` beside the links stops every later claim under any permit, and nothing that runs.
   - The readings: a panel of the newest four nets against the four of the last reading (of the fork at first) is due at the first
     change of link after so many generations, and its decision file must say that the line goes on. A reading that could not be
     read (``goes_on`` null) stops nothing and is due again at the next change; the second one in a row needs the line's permit.
-  - A closed link (scripts/run_close.py) ends at its last sound generation, and the next one counts its false resignations on.
-  - A link that ended before its first sealed generation is skipped: the next one continues the same parent, and the line's permit
-    names the skipped one. No other directory of the line may stand beside a claim, so two links cannot continue one parent.
+  - A closed link (scripts/run_close.py) ends at its last sound generation, and the next one counts its false resignations on. It
+    runs at the pin that the close's permit named, or the line's permit names the closed link in ``repinned``.
+  - A link that made no generation is skipped: the next one continues the same parent, and the line's permit names the skipped one,
+    which must be closed too, unless it ended in its claim. No other directory of the line may stand beside a claim, so two links
+    cannot continue one parent.
 
 CPU only.
 """
@@ -32,7 +35,7 @@ from scripts.tied_prepare import check, read, sha
 NAME = re.compile(r"(?P<table>[A-Z]{2})-(?P<link>\d{2})-\d{8}")
 CLOSED = "closed.json"  # a closed link's record of it (scripts/run_close.py)
 DAY_NS = 86400 * 10**9
-PERMIT = {"line", "table", "revision", "links", "days", "skipped", "goes_on_unread"}
+PERMIT = {"line", "table", "revision", "folder", "links", "days", "skipped", "repinned", "goes_on_unread"}
 
 
 def named(run: str) -> tuple[str, int | None]:
@@ -65,7 +68,7 @@ def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:
              "n": pst["n"][line], "closed": None, "resignations": None}
     if "closed" in end:
         rows, before = end["generations"][line], carried(chain)
-        entry["closed"] = {k: end["closed"][k] for k in ("cause", "last", "amendment")}
+        entry["closed"] = {k: end["closed"][k] for k in ("cause", "last", "amendment", "revision", "rejected")}
         entry["resignations"] = {k: sum(r[k] for r in [*before, *rows]) for k in ("played_out", "wrong")}
     return {**chain, "links": [*chain["links"], entry]}
 
@@ -122,8 +125,8 @@ def permitted(entry: Any, revision: str, t: Table, definition: dict, link: int) 
     path = Path(str(entry["file"]))
     check(path.is_absolute() and sha(path) == entry["sha256"], "the line's permit digest")
     p = read(path)
-    check(set(p) == PERMIT and type(p["links"]) is int and type(p["days"]) is int and isinstance(p["skipped"], list)
-          and isinstance(p["goes_on_unread"], list), "the line's permit fields")
+    check(set(p) == PERMIT and type(p["links"]) is int and type(p["days"]) is int
+          and all(isinstance(p[k], list) for k in ("skipped", "repinned", "goes_on_unread")), "the line's permit fields")
     check((p["line"], p["table"], p["revision"]) == (t.name, definition["sha256"], revision),
           "the line's permit is for another table or another pin")
     assert t.chain is not None
@@ -138,7 +141,12 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     asks none of it again."""
     file, run, chain = Path(a["line_permit"]["file"]), Path(a["run"]), a["parent"]["chain"]
     p = read(file)
-    check(not os.path.lexists(file.with_name(file.name + ".revoked")), "the line's permit is revoked")
+    check(not os.path.lexists(run.parent / f"{t.name}-REVOKED"), "the line's permit is revoked")
+    check(p["folder"] == str(run.parent), f"the line's permit is for links in {p['folder']}")
+    closes = closes_before(run, chain, p["skipped"])
+    for name, closed, _ in closes[-1:]:
+        check(a["revision"] == closed["revision"] or name in p["repinned"], f"{name} was closed for the pin {closed['revision']}, and this is {a['revision']}")
+    check(all(not closed["rejected"] or a["revision"] != pin for _, closed, pin in closes), "a rejected generation is not played again at the same pin")
     starts = [run.parent / x / "start.json" for x in p["skipped"]]
     since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
     check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
@@ -148,12 +156,21 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")
     for x in p["skipped"]:
-        check(not own_generations(run.parent / x), f"{x} sealed generations of its own: it is closed or continued, and not skipped")
+        check(not own_generations(run.parent / x), f"{x} sealed generations of its own: it is continued, and not skipped")
     numbers = [named(x)[1] for x in (*sorted(beside), run.name)]
     check(numbers == list(range(1, len(numbers) + 1)), f"the links' numbers {numbers} do not follow on")
     unread = unread_in_a_row(chain)
     check(len(unread) < 2 or unread[-1] in p["goes_on_unread"], f"the readings at generations {unread} could not be read: the line's permit "
                                                                 "must name the last one to go on")
+
+
+def closes_before(run: Path, chain: dict, skipped: list[str]) -> list[tuple[str, dict, str]]:
+    """(link, its close, the pin it ran at) of the closed links whose place this one takes or whose end it continues, the newest last."""
+    last = chain["links"][-1:]
+    out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x["closed"] is not None]
+    after = max((named(Path(x["run"]).name)[1] or 0 for x in last), default=0)
+    return out + [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")["revision"]) for x in sorted(skipped)
+                  if (named(x)[1] or 0) > after and os.path.lexists(run.parent / x / CLOSED)]
 
 
 def own_generations(run: Path) -> list[str]:

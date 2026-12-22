@@ -180,8 +180,9 @@ class Table:
             self.lines[x] = self._line(r, x)
         self.arms = tuple(names[1:])
         if self.chain is not None:
-            read_at, most = sum(x["generations"] for x in self.chain.readings), self.chain.links * self.lines[self.control].n
-            check(read_at <= most, f"chain.readings: the last one comes after {read_at} generations, and the links have {most}")
+            each = self.lines[self.control].n  # a reading is held at the first end of a link that is far enough
+            last = sum(-(-x["generations"] // each) for x in self.chain.readings)
+            check(last <= self.chain.links, f"chain.readings: the last one is held at the end of link {last}, and there are {self.chain.links}")
         check(all(x.n <= self.lines[self.control].n for x in self.lines.values()), "a line has more generations than the control")
         changes = [json.dumps(self.lines[x].change, sort_keys=True) for x in self.arms]
         check(len(set(changes)) == len(changes), "two arms make the same change")

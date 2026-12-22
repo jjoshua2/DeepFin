@@ -9,6 +9,7 @@ import contextlib
 import fcntl
 import json
 import re
+import shutil
 import sys
 import time
 from collections.abc import Iterator
@@ -24,6 +25,7 @@ from scripts import (
     run_checks,
     run_close,
     run_control,
+    run_reading,
     run_table,
     vm_control,
     vn_control,
@@ -38,7 +40,7 @@ from tests import vp_tiny
 from tests.run_tiny import changed
 
 MOVED = "[simple_rl] stamp collect_first_move generation=8 mono_ns=1 wall_ns=1 pid=1 proc=0/1\n"
-NEXT_PIN = "f" * 40
+NEXT_PIN, OLD_PIN = "f" * 40, "d" * 40
 
 
 @pytest.fixture(autouse=True)
@@ -96,7 +98,7 @@ def line(vp, tmp_path_factory) -> SimpleNamespace:
         with rt.Walk(tmp, out.table, w.run, link=2, reading=_reading(w.run, 6, 1), child=_fails({7: ["no CUDA-capable device\n"], 8: [died, died]})) as w:
             w.command.only_a_claim(w.a)
             assert [w.start(), w.resume(), w.resume()] == [EXIT_PAUSED, EXIT_PAUSED, EXIT_STOPPED]
-            permit = _permit(w, "failures")
+            permit = _permit(w, "failures", revision=vp_tiny.REVISION["sha"])
             with patch.object(run_control.Run, "finish", side_effect=KeyboardInterrupt), pytest.raises(KeyboardInterrupt):
                 _close(w, permit)  # everything lies aside, and nothing is sealed
             with pytest.raises(ValueError, match="finished run") as exc:
@@ -156,7 +158,8 @@ def test_a_closed_link_ends_at_its_last_sound_generation_and_says_what_it_set_as
     assert {"A/loop/gen_0008", "stopped.json", "jobs/A-8_a01_0.json", "jobs/A-8_a02_0.log"} <= set(closed["aside"])
     assert all((run / "closed" / x).exists() and not (run / x).exists() for x in closed["aside"])
     assert "closed.json" in line.refused  # between the two tries no resume could take it up
-    assert read(line.walks[2].run / "start.json")["parent"]["chain"]["links"][1]["closed"] == {"cause": "failures", "last": 7, "amendment": None}
+    assert read(line.walks[2].run / "start.json")["parent"]["chain"]["links"][1]["closed"] == \
+        {"cause": "failures", "last": 7, "amendment": None, "revision": vp_tiny.REVISION["sha"], "rejected": False}
 
 
 def test_the_link_after_a_close_counts_its_false_resignations_on(line):
@@ -222,10 +225,11 @@ class Beside:
         for run in self.runs:
             run.mkdir()
         self.file = tmp / "line.json"
-        write(self.file, {"line": "LL", "table": "", "revision": "", "links": 3, "days": 2, "skipped": [], "goes_on_unread": [], **permit})
-        claimed = self.now - 86400 * NS
-        chain = {"fork": {"base": 4}, "readings": [], "links": [{"run": str(x), "claimed": claimed} for x in self.runs if x.name not in permit.get("skipped", [])]}
-        self.a: dict[str, Any] = {"run": str(tmp / f"LL-{link:02d}-20261231"), "line_permit": {"file": str(self.file)}, "parent": {"chain": chain}}
+        write(self.file, {"line": "LL", "table": "", "revision": "", "folder": str(tmp), "links": 3, "days": 2, "skipped": [], "repinned": [],
+                          "goes_on_unread": [], **permit})
+        chain = {"fork": {"base": 4}, "readings": [], "links": [{"run": str(x), "claimed": self.now - 86400 * NS, "closed": None, "revision": OLD_PIN}
+                                                                for x in self.runs if x.name not in permit.get("skipped", [])]}
+        self.a: dict[str, Any] = {"run": str(tmp / f"LL-{link:02d}-20261231"), "line_permit": {"file": str(self.file)}, "parent": {"chain": chain}, "revision": OLD_PIN}
 
     def claim(self, now: int | None = None) -> None:
         run_chain.may_claim(self.a, self.table, now or self.now)
@@ -237,8 +241,47 @@ def test_a_claim_ends_with_the_permits_days_or_its_revocation(tmp_path):
     x.claim(x.now + 86400 * NS)
     with pytest.raises(ValueError, match="the line's permit ended 2 days after the first link's claim"):
         x.claim(x.now + 86401 * NS)
-    (tmp_path / "line.json.revoked").touch()
+    (tmp_path / "LL-REVOKED").touch()  # beside the links, for every permit file of the line
     with pytest.raises(ValueError, match="the line's permit is revoked"):
+        x.claim()
+
+
+def test_a_lines_permit_is_for_links_in_one_folder(tmp_path):
+    """Else two first links in two folders could both continue the fork."""
+    x = Beside(tmp_path, links=0, link=1)
+    x.claim()
+    (tmp_path / "other").mkdir()
+    x.a["run"] = str(tmp_path / "other/LL-01-20261231")
+    with pytest.raises(ValueError, match="the line's permit is for links in"):
+        x.claim()
+
+
+@pytest.mark.parametrize("cause", ["failures", "budget", "rejection"])
+@pytest.mark.parametrize("skipped", [False, True])
+def test_the_link_after_a_close_runs_at_the_pin_that_the_close_named(tmp_path, cause, skipped):
+    """Whether it continues the closed link or takes its place."""
+    name = "LL-02-20261231"
+    x = Beside(tmp_path, links=2, link=3, **({"skipped": [name]} if skipped else {}))
+    closed = {"cause": cause, "revision": NEXT_PIN, "rejected": cause == "rejection"}
+    if skipped:
+        write(x.runs[1] / "closed.json", closed)
+        write(x.runs[1] / "start.json", {"lines": ["A"], "bases": {"A": 6}, "wall": x.now - 1, "revision": OLD_PIN})
+    else:
+        x.a["parent"]["chain"]["links"][1]["closed"] = closed
+    with pytest.raises(ValueError, match=f"{name} was closed for the pin {NEXT_PIN}, and this is {OLD_PIN}"):
+        x.claim()
+    x.a["revision"] = NEXT_PIN
+    x.claim()
+    x.a["revision"] = "e" * 40
+    with pytest.raises(ValueError, match="was closed for the pin"):
+        x.claim()
+    x.file.write_text(json.dumps({**read(x.file), "repinned": [name]}))  # the coordinator's word for a third pin
+    x.claim()
+    x.a["revision"] = OLD_PIN
+    if cause == "rejection":
+        with pytest.raises(ValueError, match="a rejected generation is not played again at the same pin"):
+            x.claim()
+    else:
         x.claim()
 
 
@@ -253,6 +296,60 @@ def test_two_links_cannot_continue_one_parent(tmp_path):
         x.claim()
 
 
+def test_the_links_of_a_line_lie_side_by_side(tmp_path):
+    x = Beside(tmp_path)
+    x.a["parent"]["chain"]["links"][0]["run"] = "/elsewhere/LL-01-20261231"  # where no look at the neighbours would find a second one
+    with pytest.raises(ValueError, match="the links of a line lie side by side"):
+        x.claim()
+
+
+def test_the_command_refuses_before_the_permit_is_used(tmp_path, monkeypatch):
+    """Everything above through the command that the operator gives: the revocation, a neighbour, a skipped link that could go on."""
+    opened: list[str] = []
+    monkeypatch.setattr(vn_control, "open_run", lambda si, argv, kind: opened.append(si["run"]) or 0)
+    for name in ("fits_the_card", "say_hours", "unused_draws"):  # these read the parent's files, which are made up here
+        monkeypatch.setattr(Checks, name, lambda *a: {})
+    with _made(tmp_path) as w:
+        beside, used = w.run.parent, w.permit.with_suffix(".used")
+        (beside / "LL-REVOKED").touch()
+        with pytest.raises(ValueError, match="the line's permit is revoked"):
+            w.command.claim(w.a, [])
+        (beside / "LL-REVOKED").unlink()
+        (beside / "LL-01-20261230").mkdir()
+        with pytest.raises(ValueError, match="beside this link lie"):
+            w.command.claim(w.a, [])
+        permit = Path(w.a["line_permit"]["file"])
+        whole = permit.read_text()
+        permit.write_text(json.dumps({**json.loads(whole), "skipped": ["LL-01-20261230"]}))
+        (beside / "LL-01-20261230/attempts").mkdir()
+        (beside / "LL-01-20261230/attempts/00.json").touch()
+        with patch.object(run_chain, "named", lambda x, real=run_chain.named: ("LL", 2) if x == w.run.name else real(x)), \
+                pytest.raises(ValueError, match="LL-01-20261230 got further than its claim: it is closed first"):
+            w.command.claim(w.a, [])
+        assert (opened, used.exists(), w.run.exists()) == ([], False, False)
+        shutil.rmtree(beside / "LL-01-20261230")
+        permit.write_text(whole)
+        assert w.command.claim(w.a, []) == 0
+        assert opened == [str(w.run)]
+
+
+def test_the_false_resignations_of_closed_links_in_a_row_add_up():
+    def end(played: int, wrong: int) -> dict:
+        return {"closed": {"cause": "failures", "last": 7, "amendment": None, "revision": NEXT_PIN, "rejected": False},
+                "generations": {"A": [{"played_out": played, "wrong": wrong}] * 2}}
+
+    chain: dict[str, Any] = {"fork": {"base": 4}, "links": [], "readings": []}
+    totals = []
+    pst: dict[str, Any] = {"revision": OLD_PIN, "wall": 1, "bases": {"A": 4}, "n": {"A": 2}}
+    for k, (played, wrong) in enumerate([(100, 1), (50, 2)]):
+        chain = run_chain.grown(Path(f"/x/LL-0{k + 1}-20261231"), "e", "A", {**pst, "parent": {"chain": chain}}, end(played, wrong))
+        totals.append(run_chain.carried(chain))
+    assert totals == [[{"played_out": 200, "wrong": 2}], [{"played_out": 300, "wrong": 6}]]
+    full = {k: x for k, x in end(9, 9).items() if k != "closed"}
+    chain = run_chain.grown(Path("/x/LL-03-20261231"), "e", "A", {**pst, "parent": {"chain": chain}}, full)
+    assert run_chain.carried(chain) == []  # a full link hands on none
+
+
 def test_a_link_without_a_generation_is_skipped_by_the_lines_permit(tmp_path):
     x = Beside(tmp_path, links=2, link=3, skipped=["LL-02-20261231"])
     x.claim()  # it ended before its start record
@@ -263,8 +360,33 @@ def test_a_link_without_a_generation_is_skipped_by_the_lines_permit(tmp_path):
     (lost / "A/loop/gen_0006/phase.json").touch()
     x.claim()
     (lost / "A/loop/gen_0007/phase.json").touch()
-    with pytest.raises(ValueError, match="LL-02-20261231 sealed generations of its own: it is closed or continued, and not skipped"):
+    with pytest.raises(ValueError, match="LL-02-20261231 sealed generations of its own: it is continued, and not skipped"):
         x.claim()
+
+
+def test_a_link_is_skipped_when_nothing_can_take_it_up_again(tmp_path):
+    lost = tmp_path / "LL-02-20261231"
+    lost.mkdir()
+    run_close.may_skip(lost)  # it ended in its claim
+    (lost / "supervisor.lock").touch()
+    with (lost / "supervisor.lock").open("r") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(ValueError, match="a supervisor holds LL-02-20261231"):
+            run_close.may_skip(lost)
+    with patch.object(run_close, "survivors", lambda run: [77]), pytest.raises(ValueError, match=re.escape("processes [77] name LL-02-20261231")):
+        run_close.may_skip(lost)
+    run_close.may_skip(lost)
+    write(lost / "start.json", {"bases": {"A": 6}})
+    (lost / "attempts").mkdir()
+    (lost / "attempts/00.json").touch()  # from here on a resume could take it up
+    with pytest.raises(ValueError, match="got further than its claim: it is closed first"):
+        run_close.may_skip(lost)
+    write(lost / "closed.json", {"line": "A", "last": 6})
+    run_close.may_skip(lost)
+    (lost / "closed.json").unlink()
+    write(lost / "closed.json", {"line": "A", "last": 7})
+    with pytest.raises(ValueError, match="it is closed first"):
+        run_close.may_skip(lost)
 
 
 def test_a_skipped_first_link_began_the_lines_days(tmp_path):
@@ -304,7 +426,8 @@ def test_a_reading_is_due_by_the_generations_since_the_last_one_held(readings, n
 @pytest.mark.parametrize(("path", "value", "why"), [
     (("control",), "B", "the control must be the first line"), (("parent", "line"), "B", "a chain is one line, which keeps the parent's letter B"),
     (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing"), (("chain", "links"), 1, "chain.links: 1 is no value"),
-    (("chain", "band"), [0.45, 0.8], "chain.band"), (("chain", "readings"), [{"generations": 7, "least": 40.0}], "comes after 7 generations, and the links have 6"),
+    (("chain", "band"), [0.45, 0.8], "chain.band"), (("chain", "readings"), [{"generations": 7, "least": 40.0}], "the last one is held at the end of link 4, and there are 3"),
+    (("chain", "readings"), [{"generations": 3, "least": 40.0}] * 2, "the last one is held at the end of link 4, and there are 3"),
     (("chain", "readings"), [{"generations": 4, "least": 40}], "chain.readings"), (("chain",), None, "a run needs a line beside its control"),
     (("chain", "days"), KeyError, "the table gives no chain.days"), (("chain", "more"), 1, "nothing reads chain.more")])
 def test_a_chain_that_cannot_be_is_refused(path, value, why):
@@ -329,18 +452,21 @@ CAP, REJECTED = "A-8: failure cap (2 for the job, 2 in the run)", "A-8: the chil
 class Stopped:
     """A link that stopped for good at generation 8, whose first own one is 7."""
 
-    def __init__(self, tmp: Path, reason: str | None, invalid: str = "ValueError: another scale", hours_left: float = 9.0, closed: str | None = None) -> None:
+    def __init__(self, tmp: Path, reason: str | None, invalid: str | None = None, hours_left: float = 9.0, closed: str | None = None) -> None:
         self.run = tmp / "LL-02-20261231"
         gen = self.run / "A/loop/gen_0008"
         gen.mkdir(parents=True)
-        write(gen / "invalid.json", {"reason": invalid})
+        if invalid is None and "rejected" in str(reason):
+            invalid = "ValueError: another scale"
+        if invalid is not None:
+            write(gen / "invalid.json", {"reason": invalid})
         if reason is not None:
             write(self.run / "stopped.json", {"reason": reason})
         before = [] if closed is None else [{"closed": {"cause": closed}}]
-        self.si = {"revision": "d" * 40, "bases": {"A": 6}, "n": {"A": 120}, "deadline": time.time_ns() + round(hours_left * 3600 * NS),
+        self.si = {"revision": OLD_PIN, "bases": {"A": 6}, "n": {"A": 120}, "deadline": time.time_ns() + round(hours_left * 3600 * NS),
                    "parent": {"chain": {"links": [{"closed": None}, *before]}}}
         self.kind = SimpleNamespace(CHECKS=SimpleNamespace(CONTROL="A"))
-        self.failed = {"kind": "generation", "line": "A", "generation": 8, "label": "A-8"}
+        self.failed: dict[str, Any] = {"kind": "generation", "line": "A", "generation": 8, "label": "A-8"}
 
     def close(self, cause: str, **more: Any) -> dict:
         stop = self.run / "stopped.json"
@@ -368,7 +494,7 @@ def test_every_other_stop_is_final(tmp_path, reason, cause):
     (CAP, "budget", {}, "is refused"), (CAP, "rejection", {}, "is refused"), (REJECTED, "failures", {}, "is refused"),
     (CAP, "failures", {"stopped_sha256": "0" * 64}, "the permit is for another stop"), (CAP, "failures", {"run": "/x"}, "close permit fields"),
     (CAP, "failures", {"revision": "main"}, "close permit fields"), (CAP.replace("A-8", "A-9"), "failures", {}, "the stop is not that of A-8"),
-    (REJECTED, "rejection", {"revision": "d" * 40}, "for a new pin only")])
+    (REJECTED, "rejection", {"revision": OLD_PIN}, "for a new pin only")])
 def test_a_close_needs_the_permit_for_this_stop(tmp_path, reason, cause, more, why):
     with pytest.raises(ValueError, match=why):
         Stopped(tmp_path, reason).close(cause, **more)
@@ -378,6 +504,17 @@ def test_a_close_needs_the_permit_for_this_stop(tmp_path, reason, cause, more, w
 def test_a_child_that_rejected_a_runs_own_stop_closes_nothing(tmp_path, invalid):
     with pytest.raises(ValueError, match="a close is refused after"):
         Stopped(tmp_path, REJECTED, invalid=invalid).close("rejection")
+
+
+@pytest.mark.parametrize("reason", ["budget", None])
+def test_a_rejection_that_nobody_judged_is_not_closed_as_the_end_of_the_hours(tmp_path, reason):
+    """The supervisor was lost after the child had rejected the generation, and then the hours ran out."""
+    x = Stopped(tmp_path / "a", reason, invalid="ValueError: another scale", hours_left=0.4)
+    with pytest.raises(ValueError, match="a rejection is closed for a new pin only"):
+        x.close("budget", revision=OLD_PIN)
+    assert x.close("budget")["rejected"] is True  # so that the next claim keeps the old pin out, whatever its permit says
+    with pytest.raises(ValueError, match="a close is refused after"):
+        Stopped(tmp_path / "b", reason, invalid="ValueError: VTP fork: false resignation stop", hours_left=0.4).close("budget")
 
 
 def test_a_link_whose_hours_ended_while_it_was_paused_is_closed_for_that_alone(tmp_path):
@@ -433,6 +570,52 @@ def test_a_close_holds_the_link_and_takes_its_permit_once(tmp_path):
             w.recount()
 
 
+def test_a_close_clears_what_a_lost_supervisor_had_not_finished_writing(tmp_path):
+    """B's line: the value drift reading of its last sealed generation is torn. A resume would make it again, and there is none any more."""
+    from tests.test_run_table import Made
+
+    table = rt.a_chain(n=4, base=rt.BASE_B, line="B")
+    w: Any = Made(tmp_path, table, chain={"fork": {"base": 9}, "links": [], "readings": []}, says=[(MOVED + "died\n", 1)] * 2)
+    with w:
+        w.first = ("B", 12)
+        assert [w.start(), w.resume()] == [EXIT_PAUSED, EXIT_STOPPED]
+        folder = w.run / "value_drift"
+        whole = read(folder / "B-11.json")
+        (folder / "B-11.json").rename(folder / "B-11.json.pending")
+        assert _close(w, _permit(w, "failures")) == 0
+        assert read(folder / "B-11.json") == whole
+        assert "value_drift/B-11.json.pending" in read(w.run / "end.json")["closed"]["aside"]
+        assert w.recount()["generation"] == 11
+
+
+def test_the_first_claim_looks_for_the_nets_that_the_first_reading_plays(vp, tmp_path):
+    run = tmp_path / vp.run.name
+    shutil.copytree(vp.run, run)
+    made = [r["generation"] for r in read(run / "end.json")["generations"]["A"]]
+    home = {"run": str(run), "end_sha256": sha(run / "end.json"), "line": "A", "revision": vp_tiny.REVISION["sha"]}
+    run_reading.nets_there(home, made)
+    net = run / f"A/loop/gen_{made[0]:04d}/train/model_avg.pt"
+    data = net.read_bytes()
+    net.write_bytes(data[:-1] + b"?")
+    with pytest.raises(ValueError, match=f"the fork's net A-{made[0]} is not as it was sealed"):
+        run_reading.nets_there(home, made)
+    net.unlink()
+    with pytest.raises(ValueError, match=f"the fork's net A-{made[0]} is not there, and the first reading plays it"):
+        run_reading.nets_there(home, made)
+
+
+def test_only_the_first_claim_of_a_chain_with_readings_asks_for_them(line, monkeypatch):
+    """Through the command: the four nets up to the fork, for the first link; none for a later one."""
+    asked: list[list[int]] = []
+    monkeypatch.setattr(run_reading, "nets_there", lambda home, generations: asked.append(generations))
+    monkeypatch.setattr(run_chain, "may_claim", lambda *a: None)
+    monkeypatch.setattr(Checks, "fits_the_card", lambda *a: None)
+    monkeypatch.setattr(Checks, "say_hours", lambda *a: None)
+    for w in line.walks[:2]:
+        run_control.Command(Checks(line.table, 1)).only_a_claim({**w.a, "table": {}})
+    assert asked == [[1, 2, 3, 4]]
+
+
 def test_a_close_checks_every_generation_that_it_seals(tmp_path):
     """One that no longer passes its audit leaves the link without an end seal."""
     with _made(tmp_path, says=[(MOVED + "died\n", 1)] * 2) as w:
@@ -447,11 +630,31 @@ def test_a_close_checks_every_generation_that_it_seals(tmp_path):
         assert not (w.run / "end.json").exists()
 
 
-def test_a_link_without_a_sealed_generation_is_not_closed(tmp_path):
-    x = Stopped(tmp_path, CAP.replace("A-8", "A-7"))
+@pytest.mark.parametrize(("reason", "cause"), [(CAP, "failures"), (REJECTED, "rejection")])
+def test_a_link_without_a_generation_is_closed_for_the_same_causes_only(tmp_path, reason, cause):
+    x = Stopped(tmp_path / "a", reason.replace("A-8", "A-7"))
+    (x.run / "A/loop/gen_0008").rename(x.run / "A/loop/gen_0007")
     x.failed = {**x.failed, "generation": 7, "label": "A-7"}
-    with pytest.raises(ValueError, match="the link has no sealed generation: it is skipped"):
+    assert x.close(cause)["last"] == 6
+    if cause == "rejection":
+        with pytest.raises(ValueError, match="for a new pin only"):
+            x.close(cause, revision=OLD_PIN)
+    y = Stopped(tmp_path / "b", "I: VTP fork: identity differs from VSC: x")
+    y.failed = {"kind": "identity", "label": "I"}
+    with pytest.raises(ValueError, match="is refused: the link stopped with"):
+        y.close(cause)
+    z = Stopped(tmp_path / "c", "I: failure cap (2 for the job, 2 in the run)")
+    z.failed = {"kind": "identity", "label": "I"}
+    assert z.close("failures")["last"] == 6
+
+
+def test_a_skipped_links_close_counts_for_the_amendment_too(tmp_path):
+    x = Stopped(tmp_path, CAP)
+    (tmp_path / "LL-01-20261230").mkdir()
+    write(tmp_path / "LL-01-20261230/closed.json", {"cause": "failures"})
+    with pytest.raises(ValueError, match="the line was closed for failures before"):
         x.close("failures")
+    assert x.close("failures", amendment="Amendment 2")["last"] == 7
 
 
 def test_a_generation_that_was_complete_without_a_record_is_named(tmp_path):
@@ -474,14 +677,54 @@ def _lines(text: str, word: str) -> list[str]:
 
 
 def test_a_job_that_never_begins_is_tried_three_times_and_then_ends_the_link(tmp_path, capsys):
-    with _made(tmp_path, says=[("no CUDA-capable device\n", 1)] * 9) as w:
+    said = MOVED.replace("collect_first_move", "gate_passed") + "no CUDA-capable device\n"  # every child stamps that much
+    with _made(tmp_path, says=[(said, 1)] * 9) as w:
         assert [w.start(), *(w.resume() for _ in range(3))] == [EXIT_PAUSED] * 3 + [EXIT_STOPPED]
         assert read(w.run / "stopped.json")["reason"] == "A-10: failure cap (1 for the job, 1 in the run)"
-        with pytest.raises(ValueError, match="no sealed generation: it is skipped"):
+        with pytest.raises(ValueError, match="got further than its claim: it is closed first"):
+            run_close.may_skip(w.run)
+        assert _close(w, _permit(w, "failures")) == 0  # no end seal, for there is nothing to seal
+        assert (read(w.run / "closed.json")["last"], (w.run / "end.json").exists()) == (9, False)
+        run_close.may_skip(w.run)
+        with pytest.raises(ValueError, match="finished run"):
+            w.resume()
+        with pytest.raises(ValueError, match="made no generation and is closed: the line's permit names it as skipped"):
             _close(w, _permit(w, "failures"))
     said = capsys.readouterr().out
     assert [x.rpartition(", ")[2] for x in _lines(said, "A-10 ended")] == [f"{n} of at most 3 times" for n in (1, 2, 3)]
     assert len(_lines(said, f"paused: {run_control.NOT_PLAYED};")) == 3
+
+
+def test_a_resume_never_writes_an_attempt_that_no_reader_takes(tmp_path):
+    with _made(tmp_path, says=[("", 1)]) as w:
+        assert w.start() == EXIT_PAUSED
+        real = vn_control.attempts(w.run)
+        with patch.object(vn_control, "attempts", lambda run: real * 100), pytest.raises(ValueError, match="has used its 100 attempts"):
+            w.resume()
+        assert len(list((w.run / "attempts").iterdir())) == 1
+        assert w.resume() == 0
+
+
+@pytest.mark.parametrize("code", [1, -9])
+def test_a_child_that_ended_before_its_gate_is_tried_three_times_too(tmp_path, code):
+    """Killed for memory or by a failed import: no word of the gate, no directory. It ended the link for good, and no close could help."""
+    with _made(tmp_path / "a", says=[("", code)] * 3) as w:
+        assert [w.start(), w.resume(), w.resume(), w.resume()] == [EXIT_PAUSED] * 3 + [0]
+        assert w.recount()["replays"] == 0
+    with _made(tmp_path / "b", says=[("", code)] * 9) as w:
+        assert [w.start(), *(w.resume() for _ in range(3))] == [EXIT_PAUSED] * 3 + [EXIT_STOPPED]
+        assert read(w.run / "stopped.json")["reason"] == "A-10: failure cap (1 for the job, 1 in the run)"
+
+
+def test_a_child_without_a_word_of_the_gate_that_left_something_ends_the_link(tmp_path):
+    def child(run: Path, line: str, g: int) -> tuple[int, str]:
+        (run / line / f"loop/gen_{g:04d}/collect").mkdir(parents=True)
+        return 1, ""
+
+    with _made(tmp_path) as w:
+        w.LOG, w.child = "", child
+        assert w.start() == EXIT_STOPPED
+        assert "no fresh admission" in read(w.run / "stopped.json")["reason"]
 
 
 @pytest.mark.parametrize("first", [0, 2])

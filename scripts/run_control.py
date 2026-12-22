@@ -15,7 +15,8 @@ What waits and what ends, beside VP's rules:
   - While ``<NAME>-HOLD`` lies beside the run's directory, no job starts and the run stays as it is: a job that plays goes on to
     its end. (``PAUSE`` in the run's directory ends the job at once, and the run needs a resume.)
   - A child that ended before its first move (no GPU, no memory) is a pause and no failure, NOT_PLAYED_TRIES times a job. The next
-    one is the job's last. A child that fails after it has played is counted as in every run before.
+    one is the job's last. So is one that ended before the gate let it in and left nothing (a kill, a failed import). A child that
+    fails after it has played is counted as in every run before.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
@@ -43,6 +44,7 @@ from chess_anti_engine.simple_rl.phase_stamps import PREFIX
 from scripts import run_chain, run_checks, run_close, run_panel, run_reading, run_table, vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
+from scripts.vlc_checks import EXIT_INVALID
 from scripts.vm_control import NS, halt
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -78,6 +80,7 @@ class Run(vp_control.Run):
         self.resumable = (*self.resumable, NOT_PLAYED)
         self.out_of_tries: str | None = None  # the job whose child ended before its first move once too often
         self.said_ns = 0  # how long the present wait had lasted when the log last spoke of it
+        self.closing = False  # run_close.close checks what it seals, with this walk
 
     @staticmethod
     def of(checks: Checks) -> type[Run]:
@@ -130,6 +133,8 @@ class Run(vp_control.Run):
 
     def classify(self, spec: dict, rec: dict, log_text: str) -> None:
         super().classify(spec, rec, log_text)
+        if rec["interrupted"] is None and rec["code"] not in (0, 8, EXIT_INVALID) and not self.admitted(log_text) and not os.path.lexists(self.dest(spec)):
+            rec.update(interrupted="failed", output=False, complete=False)  # it ended before the gate let it in, and left nothing
         if rec["interrupted"] != "failed" or rec["complete"] or played(log_text):
             return
         n = self.unplayed(spec["label"]) + 1
@@ -146,9 +151,19 @@ class Run(vp_control.Run):
         done = super().accept(spec, path, rec, reserve, refusals)
         if rec["interrupted"] == NOT_PLAYED:
             text = path.with_suffix(".log").read_text()
-            check(self.admitted(text) and not played(text) and rec["complete"] is False and self.unplayed(spec["label"]) <= NOT_PLAYED_TRIES,
-                  "a child that ended before its first move")
+            check((self.admitted(text) or rec["output"] is False) and not played(text) and rec["complete"] is False
+                  and self.unplayed(spec["label"]) <= NOT_PLAYED_TRIES, "a child that ended before its first move")
+            later = self.attempts[rec["attempt"] + 1:]
+            check(not later or rec["output"] is (str(self.dest(spec).relative_to(self.run)) in later[0]["aside"]), "its output was not moved aside")
         return done
+
+    def read_drift(self, line: str, g: int) -> dict:
+        """A close also makes the reading that a lost supervisor had not written: nobody can resume the link for it any more."""
+        live, self.live = self.live, self.live or self.closing
+        try:
+            return super().read_drift(line, g)
+        finally:
+            self.live = live
 
     # The chain
     def carried(self) -> list[dict]:
@@ -208,6 +223,11 @@ class Command:
         checks.say_hours(a["parent"])
         if checks.link is not None:
             run_chain.may_claim(a, checks.t, time.time_ns())
+            chain = a["parent"]["chain"]
+            if not chain["links"] and checks.t.chain is not None and checks.t.chain.readings:
+                run_reading.nets_there(chain["fork"], [chain["fork"]["base"] - 3 + j for j in range(4)])
+            for x in read(Path(a["line_permit"]["file"]))["skipped"]:
+                run_close.may_skip(Path(a["run"]).parent / x)
 
     def claim(self, a: dict, argv: list[str]) -> int:
         self.only_a_claim(a)

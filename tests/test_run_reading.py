@@ -234,6 +234,31 @@ def test_missing_cells_leave_a_reading_unread_and_it_is_due_again(tmp_path, monk
     assert r2.decide()["point"] == pytest.approx(70.0, abs=2.0)
 
 
+@pytest.mark.parametrize("pilot", [True, False])
+def test_cells_lost_at_100_searches_do_not_cost_the_reading(tmp_path, monkeypatch, pilot):
+    """The reading decides at 256. The rest is played there, and nothing more at 100."""
+    line = Line(tmp_path, monkeypatch, {BASE + 480: 60.0})
+    r, out = _read(line, 1)
+    while not pilot and all(x.startswith("pilot_") for x in r.to_play()):
+        line.play(r, most=1)
+    lost = next(x for x in r.to_play() if "_s100_" in x)
+    while labels := r.to_play((lost,)):
+        assert not [x for x in labels if "_s100_" in x]
+        for x in labels:
+            d = out / ("pilot" if x.startswith("pilot_") else "cells") / x
+            d.mkdir(parents=True)
+            (d / "DONE").write_text(r.run.name)
+    d = r.decide("a cell failed three times")
+    assert (d["goes_on"], d["point"], d["at"]["100"]["readable"]) == (True, pytest.approx(60.0, abs=1.5), False)
+
+
+def test_a_cell_lost_at_256_searches_ends_the_reading(tmp_path, monkeypatch):
+    r, _ = _read(Line(tmp_path, monkeypatch, {BASE + 480: 60.0}), 1)
+    lost = next(x for x in r.to_play() if "_s256_" in x)
+    assert r.to_play((lost,)) == []
+    assert r.decide("a cell failed three times")["goes_on"] is None
+
+
 def test_a_closing_reading_covers_any_distance_and_lets_nothing_start(tmp_path, monkeypatch):
     line = Line(tmp_path, monkeypatch, {BASE + 480: 60.0, BASE + 600: 66.0})
     r, out = _read(line, 1)

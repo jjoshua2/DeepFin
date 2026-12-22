@@ -187,8 +187,8 @@ class Walk(vp_tiny.Walk):
         if link is not None:
             self.line_permit = tmp / f"line-{link:02d}.json"
             chain = table_["chain"]
-            write(self.line_permit, {"line": table_["name"], "table": run_table.Table(table_).digest, "revision": vp_tiny.REVISION["sha"],
-                                     "links": chain["links"], "days": chain["days"], "skipped": [], "goes_on_unread": [], **(line_permit or {})})
+            write(self.line_permit, {"line": table_["name"], "table": run_table.Table(table_).digest, "revision": vp_tiny.REVISION["sha"], "folder": str(tmp),
+                                     "links": chain["links"], "days": chain["days"], "skipped": [], "repinned": [], "goes_on_unread": [], **(line_permit or {})})
             more["line_permit"] = {"file": str(self.line_permit), "sha256": sha(self.line_permit)}
             if parent.name.startswith(table_["name"]) and reading is None:
                 more["parent"] = {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": None}

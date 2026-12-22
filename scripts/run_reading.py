@@ -20,14 +20,16 @@ limit and without ``goes_on``. No permit is looked at here, so it can be played 
 
     python scripts/run_reading.py ACTION --run R --bank B --out O --end-sha256 E [--closing] ..
 
-    next                         the cells to play now, one label a line, none when the reading can be decided. Give it again after them:
-                                 the pilot's next step and the second opponent follow from the scores
+    next   [--lost L ..]         the cells to play now, one label a line, none when the reading can be decided. Give it again after them:
+                                 the pilot's next step and the second opponent follow from the scores. ``--lost``: cells that will not be
+                                 played. Their depth is given up, and everything if it is 256 searches, where the reading decides
     argv   --label L             the arguments of the match program for one cell, one a line
     seal   --label L             checks one played cell and seals it
     decide --decision-out D [--unread WHY]    writes the decision. WHY: cells are missing and will not be played
     check  --decision-out D      recounts it
 
-``O`` is the reading's own directory. CPU only; the match program plays the games.
+``O`` is the reading's own directory. CPU only; the match program plays the games. A reading belongs to the pin of the link at whose end
+it is due: this program and the match program run from a worktree of that pin, also when the next link gets another one.
 """
 
 from __future__ import annotations
@@ -76,6 +78,24 @@ def second(scores: dict[str, float], rung: str, ladder: list[str]) -> str | None
     high, low = max(scores.values()) > READABLE[1], min(scores.values()) < READABLE[0]
     i = ladder.index(rung) + int(high) - int(low)
     return ladder[i] if high is not low and 0 <= i < len(ladder) else None
+
+
+def nets_there(home: dict, generations: list[int]) -> None:
+    """The averaged nets that a later reading plays lie where ``home``, a chain's fork, sealed them. The first claim asks it, days before."""
+    run, line = Path(home["run"]), home["line"]
+    tm._need(tm._sha(run / "end.json") == home["end_sha256"], "the fork's end seal")
+    seals = {r["generation"]: r["seal"] for r in tm._json(run / "end.json")["generations"][line]}
+    start = {**tm._json(run / "start.json"), "revision": home["revision"]}
+    for g in generations:
+        made, _ = vp_panel._made_by(run, start, line, g)
+        gen = made / line / f"loop/gen_{g:04d}"
+        try:
+            manifest = tm._json(gen / "train/manifest.json")
+            whole = (tm._sha(gen / "phase.json") == seals.get(g) and tm._json(gen / "phase.json")["train_sha"] == tm._sha(gen / "train/manifest.json")
+                     and tm._sha(gen / "train/model_avg.pt") == manifest["outputs"]["model_avg"]["sha256"])
+        except (OSError, ValueError) as exc:  # _sha refuses a missing file, and one behind a link
+            raise ValueError(f"the fork's net {line}-{g} is not there, and the first reading plays it: {exc}") from exc
+        tm._need(whole, f"the fork's net {line}-{g} is not as it was sealed")
 
 
 class Reading:
@@ -227,9 +247,12 @@ class Reading:
             opponents, got = [step["chosen"], more], self.at(s, more)
         return {"pilot": step, "opponents": opponents, "first_scores": first, **got}
 
-    def to_play(self) -> list[str]:
-        """The labels to play now: the pilots first, then the panels, depth beside depth in the order of the openings' blocks."""
-        depths = {s: self.depth(s) for s in DEPTHS}
+    def to_play(self, lost_cells: tuple[str, ...] = ()) -> list[str]:
+        """The labels to play now: the pilots first, then the panels, depth beside depth in the order of the openings' blocks.
+        ``lost_cells`` will not be played: nothing more at their depth, and nothing at all when 256 searches cannot be read."""
+        depths = {s: d for s in DEPTHS if not set((d := self.depth(s))["missing"]) & set(lost_cells)}
+        if "256" not in depths:
+            return []
         lost = {x for d in depths.values() for x in d["missing"]}
         pilots = [x for d in depths.values() if not d["opponents"] for x in d["missing"]]
         if pilots:
@@ -305,10 +328,11 @@ def main() -> int:
     p.add_argument("--label")
     p.add_argument("--decision-out", type=Path)
     p.add_argument("--unread")
+    p.add_argument("--lost", nargs="+", default=[])
     a = p.parse_args()
     r = Reading(a.run, a.bank, a.out, a.end_sha256, a.closing)
     if a.action == "next":
-        print("\n".join(r.to_play()))
+        print("\n".join(r.to_play(tuple(a.lost))))
     elif a.action == "argv":
         print("\n".join(r.argv(a.label)))
     elif a.action == "seal":
