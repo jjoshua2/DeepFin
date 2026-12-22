@@ -4,6 +4,7 @@ enters the tiny run's replacements by itself, from the file that ``RUN_TINY`` na
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import multiprocessing
 import os
@@ -19,7 +20,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_ahead, run_table, vm_control, vo_search, vp_proofs
+from scripts import run_ahead, run_checks, run_table, vm_control, vo_search, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_prepare import read, sha
 from scripts.vm_control import EXIT_PAUSED, Interrupted
@@ -184,6 +185,7 @@ def test_a_process_that_dies_refuses_the_resume_and_skips_nothing(sealed, tells,
     assert not (sealed.run / "stopped.json").exists()
     assert len(vm_control.attempts(sealed.run)) == before + 1
     assert not multiprocessing.active_children()
+    gc.collect()  # the refusal's traceback holds this supervisor's lock file open: here the next one lives in the same process
 
 
 @pytest.mark.usefixtures("tells")
@@ -198,8 +200,8 @@ def test_the_two_proofs_that_need_the_visits_read_them_once(sealed, monkeypatch)
     real = vo_search._visits
     monkeypatch.setattr(vo_search, "_visits", lambda shard: reads.append(shard) or real(shard))
     collect = sealed.run / "C/loop/gen_0005/collect"
-    with tiny(sealed.told), sealed.walk:
-        sealed.walk.command.Run.CHECKS.check_generation(sealed.run, "C", 5)
+    with tiny(sealed.told):
+        run_checks.of_run(sealed.run).check_generation(sealed.run, "C", 5)
     assert sorted(reads) == vp_proofs._shards(collect)
     roots = [real(x) for x in vp_proofs._shards(collect)]
     lax: Any = SimpleNamespace(FULL_VISITS_MIN=0.0)
