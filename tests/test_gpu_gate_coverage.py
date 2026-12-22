@@ -143,7 +143,7 @@ def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
             asks[str(path.relative_to(REPO))] = re.findall(r"require_gpu_idle\((?:[^()]|\([^()]*\))*shared_need_mib=([\w.]+)", text)
     assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"]}
     flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
-    assert sorted(flagged) == ["bt4_node_odds_match.py", "vp_panel.py"]
+    assert flagged == ["bt4_node_odds_match.py"]
 
 
 def test_only_vps_child_takes_a_shared_card_of_those_that_ask_for_the_gates_word():

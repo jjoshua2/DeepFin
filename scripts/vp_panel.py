@@ -14,7 +14,9 @@ command block in docs/experiments/2026-12-21-rl-scratch-vp-value-blend-and-deepe
     python scripts/vp_panel.py check  --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
 
 Every action requires the VP run's end seal (``E``, the digest ``vp_control.py verify`` was given). ``--run`` of a continued
-run is its second part (scripts/vp_continue.py); a net that its first part made is read from there.
+run is its second part (scripts/vp_continue.py); a net that its first part made is read from there. The games are played by the
+runner of a worktree at the revision in ``--run``'s start record, whatever revision this module has: the audit refuses a cell
+whose settings name another one, and the decision says it (``played_at``). They have the GPU to themselves.
 
 Deciding contrasts, at 256 simulations, arm minus A at equal elapsed job time (VN's rule), with standard error SE (Elo) and
 bound = 1.96 * sqrt(SE^2 + 50): CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN otherwise; UNREAD
@@ -188,9 +190,7 @@ def _cell(row: dict) -> dict:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = _inputs(run, bank, start, _cell(row))
-    # A cell may be played beside a foreign GPU job while the owner allows it: its score is a count of games at fixed simulations
-    # and nodes, which a slower card does not change.
-    return [*tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}"), "--share-gpu"]
+    return tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}")
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:
@@ -260,7 +260,7 @@ def pooled_h(h: dict) -> dict | None:
 
 def decision(arms: dict[str, dict], progress: dict, chosen: dict, start: dict) -> dict:
     line, basis, on_top = next_main_line(arms, start["ended"])
-    return {"arms": arms, "search": {"name": DECIDES, "overrides": SEARCH}, "openings": list(v.BOOK),
+    return {"arms": arms, "search": {"name": DECIDES, "overrides": SEARCH}, "openings": list(v.BOOK), "played_at": start["revision"],
             "next_main_line": line, "basis": basis, "test_on_top": on_top, "owner_decides": owner_decides(arms, start["ended"]),
             "clear_gains": [x for x in arms if clear(arms[x])],
             "unread_arms": [x for x in arms if arms[x]["verdict"] == "UNREAD"],

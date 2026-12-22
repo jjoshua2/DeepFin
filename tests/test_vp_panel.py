@@ -313,22 +313,25 @@ def test_another_runs_cells_keep_their_book():
     assert op.tm.book_of(op._cell({"label": "x"})) == v.BOOK
 
 
-def _play(bank: Path, argv: list[str], book: str, **gpu: Any) -> None:
+def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", base: Any = None,
+          **gpu: Any) -> None:
     """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
-    drawn but the first, which the net won as White. ``gpu``: what the gate saw, of a cell that started on a shared card."""
+    drawn but the first, which the net won as White. ``base``: the search that the
+    bank's reference holds already. ``gpu``: what the gate saw, of a cell that started on a shared card."""
     from scripts.arena_standard import SideSearch, apply_search_overrides
 
-    assert argv[-1] == "--share-gpu"  # the one flag without a value: a cell may be played beside a foreign GPU job
-    pairs = list(zip(argv[:-1:2], argv[1:-1:2], strict=True))
+    assert "--share-gpu" not in argv  # the panel has the card to itself, and the runner at VP's pin does not know the flag
+    pairs = list(zip(argv[::2], argv[1::2], strict=True))
     said = dict(pairs)
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
-    base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
-    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
-    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": apply_search_overrides(base, spec=op.tm.GUMBEL).as_record()}) + "\n")
+    if base is None:
+        base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
+        (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
+        (bank / op.tm.REF).write_text(json.dumps({"search_candidate": apply_search_overrides(base, spec=op.tm.GUMBEL).as_record()}) + "\n")
     side = apply_search_overrides(base, spec=said["--gumbel"])
     settings = {
-        "label": label, "git_head": "d" * 40, "torch": "t", "draw_rule": "threefold", "max_plies": 600,
+        "label": label, "git_head": revision, "torch": torch, "draw_rule": "threefold", "max_plies": 600,
         "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
         "openings": {"file": str(bank / book), "sha256": dict([(op.tm.BOOK, op.tm.BOOK_SHA), v.BOOK])[book], "pair_offset": lo,
                      "pairs": 100, "ids": [x["id"] for x in openings]},
