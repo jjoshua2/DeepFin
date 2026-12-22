@@ -46,6 +46,7 @@ GATED_PY = {
     "scripts/rl_vk_phase.py": False,
     "scripts/rl_vn_phase.py": False,
     "scripts/rl_vo_phase.py": False,
+    "scripts/rl_vp_phase.py": False,
     "scripts/head_timing.py": False,
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):

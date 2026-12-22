@@ -3780,6 +3780,11 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         "value_head_lr": value_head_record,
         "realised_optimizer": realised_opt, "optimizer_continue_check": optimizer_check,
         "realised_search_wdl_frac": float(trainer._loss_kwargs["search_wdl_frac"]),
+        # The loss's own count: the share of its rows whose value target held the search's value, 0 when the batches carried
+        # no such column (the fraction above says only what the loss was asked for). Only with a search share, so the default
+        # path's record is unchanged.
+        **({} if settings.search_wdl_frac() <= 0 else {
+            "realised_search_wdl_effective_frac": merged_losses(chunks, ("search_wdl_effective_frac",)).get("search_wdl_effective_frac")}),
         "realised_w_wdl": float(trainer._loss_kwargs["w_wdl"]),
         "realised_policy_target_temp": float(trainer._loss_kwargs["policy_target_temp"]),
         "targets": target_info,

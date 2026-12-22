@@ -41,6 +41,7 @@ import math
 import statistics
 import sys
 from pathlib import Path
+from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
@@ -91,12 +92,13 @@ def pilot_rows(start: dict, s: str, rung: str) -> list[dict]:
              "rung": rung, "chunk": chunk} for chunk in PILOT_CHUNKS for line in lines(start)]
 
 
-def next_rung(s: str, tried: dict[str, dict[str, float]]) -> dict:
+def next_rung(s: str, tried: dict[str, dict[str, float]], ladder: list[str] | None = None,
+              first: str | None = None) -> dict:
     """VM's pilot rule over every line's score. ``tried``: rung -> {line: pilot score}, in the order played.
-    Returns the chosen rung or the next one to play."""
-    ladder = LADDER[s]
+    Returns the chosen rung or the next one to play. ``ladder``, ``first``: a later run's own rungs and start."""
+    ladder, first = ladder or LADDER[s], first or START_RUNG[s]
     order = list(tried)
-    tm._need(bool(order) and order[0] == START_RUNG[s] and all(r in ladder for r in order), "pilot order")
+    tm._need(bool(order) and order[0] == first and all(r in ladder for r in order), "pilot order")
     for rung in order:
         if all(PILOT_BAND[0] <= v <= PILOT_BAND[1] for v in tried[rung].values()):
             return {"chosen": rung, "status": "in band"}
@@ -150,7 +152,8 @@ def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
 
 
 def _inputs(run: Path, bank: Path, start: dict, row: dict) -> tuple[Path, str, Path, str]:
-    tm._need(tm._sha(bank / tm.SF) == tm.SF_SHA and tm._sha(bank / tm.BOOK) == tm.BOOK_SHA
+    book, book_sha = tm.book_of(row)
+    tm._need(tm._sha(bank / tm.SF) == tm.SF_SHA and tm._sha(bank / book) == book_sha
              and tm._sha(bank / tm.REF) == tm.REF_SHA, "opponent, book or reference digest")
     return _source(run, start, row)
 
@@ -160,12 +163,14 @@ def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     return tm.match_argv(bank, cells_dir(out, row), row, model, digest, start["syzygy"], EVENT)
 
 
-def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:
-    source = _inputs(run, bank, start, row)
+def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool,
+           inputs: Any = None) -> tuple[dict, dict]:
+    """``inputs``: in place of ``_inputs``, for a row whose net another run sealed (scripts/vp_panel.py)."""
+    source = (inputs or _inputs)(run, bank, start, row)
     label = row["label"]
     directory = cells_dir(out, row) / label
     lo = 100 * row["chunk"]
-    book = [json.loads(x) for x in tm._read(bank / tm.BOOK).splitlines()[lo: lo + 100]]
+    book = [json.loads(x) for x in tm._read(bank / tm.book_of(row)[0]).splitlines()[lo: lo + 100]]
     names = [f"settings_{label}.json", f"games_{label}.jsonl", f"summary_{label}.json"]
     data = {name: tm._read(directory / name) for name in names}
     settings, games, summary = data.values()

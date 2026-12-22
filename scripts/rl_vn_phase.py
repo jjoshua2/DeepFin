@@ -122,7 +122,7 @@ def settings(phase: VnPhase) -> tuple[Any, Any]:
     require(c.search_heads_only is True and asdict(c) == {**collect.COLLECT_OFF_SETTINGS, **phase.collect}
             and c.recorded_settings() == phase.collect, "collect settings")
     # The collect settings object holds the line's registered collect lever and no other.
-    require({k: getattr(c, k) for k in DEEP} == (DEEP if phase.line == "H" else PARENT_COLLECT)
+    require({k: getattr(c, k) for k in DEEP} == (phase.shape or (DEEP if phase.line == "H" else PARENT_COLLECT))
             and getattr(c, SHORT_COLLECT) == (HORIZONS if phase.line == "T" else ""),
             f"collect lever settings of line {phase.line}")
     t = train_settings(phase)

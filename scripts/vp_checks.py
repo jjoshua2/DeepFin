@@ -1,0 +1,302 @@
+"""VP: the run after VO. VO's line F, the main line, continued from its own last generation in three interleaved lines.
+
+  A  F's recipe unchanged (the control and main line): 48 generations.
+  B  A with the value target half the game's outcome, half the search's survivor Q: 48 generations.
+  H  A collecting at 32 / 200 searches with four processes: 29 generations.
+
+A thin layer over scripts/vo_checks.py: the table, the parent and what a generation must show are VP's own, everything else
+is VO's or VN's code. Every registered number is in scripts/vp_values.py. The parent is a sealed VO run, named in the permit
+with its end seal and the decision file of its deciding panel, which must name F as the next main line. All three lines
+fork from the same boundary, so elapsed job time is counted from it and no earlier job time is read.
+
+What changed against F is set at run level for every line alike (``RUN_COLLECT``) or is one line's own change; each must be
+seen to have acted in the sealed files of every generation (scripts/vp_proofs.py, scripts/vo_search.py). CPU only.
+"""
+
+from __future__ import annotations
+
+import json
+import math
+import re
+import sys
+from pathlib import Path
+from typing import Any
+
+from scripts import vm_checks, vn_checks, vo_checks, vo_search, vp_proofs
+from scripts import vp_values as v
+from scripts.tied_phase_checks import require
+from scripts.tied_prepare import check, read, sha
+from scripts.vm_checks import LR
+from scripts.vn_checks import DEEP
+from scripts.vo_checks import VoPhase, rate, row
+from scripts.vp_values import CARRY_GAMES, SKIP_RESUME_FILES, SMOKE_WAIVED
+
+RUN_PREFIX = "VP"
+PARENT_KIND = "VO"
+PARENT_LINE = "F"  # the VO line every line of this run continues
+CONTROL = "A"
+
+__all__ = ["CARRY_GAMES", "SKIP_RESUME_FILES", "SMOKE_WAIVED", "boundary_carry", "lineage_bytes", "rate", "unused_draws"]
+boundary_carry = vo_checks.boundary_carry
+lineage_bytes = vo_checks.lineage_bytes
+unused_draws = vo_checks.unused_draws
+
+# ── The lines table ────────────────────────────────────────────────────────
+
+# Where a changed collect setting shows in the collect manifest's dataclasses: setting -> (section, field). The process
+# count shows in none; the audit reads it off the workers.
+RECORDED = {"sims": ("search", "simulations"), "fast_sims": ("search", "fast_simulations"),
+            "sf_labels": ("game", "sf_labels"), "resign_threshold": ("game", "resign_threshold"),
+            "gumbel_leaf_cache_entries": ("search", "gumbel_leaf_cache_entries"),
+            "gumbel_per_board_rounds": ("search", "gumbel_per_board_rounds"),
+            "q_spread_floor": ("search", "gumbel_q_spread_floor"), "gumbel_target_batch": ("search", "gumbel_target_batch"),
+            "topk": ("search", "gumbel_topk")}
+# The settings a manifest leaves out at these values (collect.COLLECT_OFF_SETTINGS, which the claim compares).
+OFF = {"sf_labels": True, "gumbel_leaf_cache_entries": 0, "gumbel_per_board_rounds": False}
+
+
+def recorded(collect: dict) -> dict[str, dict]:
+    """``collect``'s changes as the recorded dataclasses must show them."""
+    out: dict[str, dict] = {}
+    for k, x in collect.items():
+        if k in RECORDED:
+            section, field = RECORDED[k]
+            out.setdefault(section, {})[field] = x
+    return out
+
+
+TABLE: dict[str, dict] = {  # in the order of a round; H is placed by the schedule
+    "A": row(PARENT_LINE, v.N),
+    "B": row(PARENT_LINE, v.N, train=v.B_TRAIN),
+    "H": row(PARENT_LINE, v.N_H, collect=v.H_COLLECT, recorded=recorded(v.H_COLLECT)),
+}
+LINES: tuple[str, ...] = tuple(TABLE)
+
+
+def roster() -> dict[str, dict]:
+    return {k: json.loads(json.dumps(x)) for k, x in TABLE.items()}
+
+
+N_MIN = 4  # the panel reads a line at four generations
+
+
+def _whole(x: object, least: int) -> bool:
+    return isinstance(x, int) and not isinstance(x, bool) and x >= least
+
+
+def admissible(table: dict[str, dict]) -> bool:
+    """A table this module can run and audit: the unchanged control first, every line from the parent's line, counts the
+    schedule can place and the panel can read, and for every other line a change that a proof here can see."""
+    def value_change(t: dict) -> bool:
+        w = t.get("value_search_weight")
+        return (set(t) == set(v.B_TRAIN) and type(w) is float and math.isfinite(w) and w > 0
+                and t["value_search_source"] == "survivor_q" and t["value_draw_source"] == "net")
+
+    def search_change(x: dict) -> bool:
+        c = x["collect"]
+        return (set(c) == set(DEEP) and all(_whole(n, 1) for n in c.values()) and c["sims"] > c["fast_sims"]
+                and 3840 % c["collect_procs"] == 0 and x["recorded"] == recorded(c))
+
+    return (next(iter(table), None) == CONTROL and table[CONTROL] == row(PARENT_LINE, table[CONTROL]["n"])
+            and all(re.fullmatch("[A-Z]", k) and k != "I" and x["source"] == PARENT_LINE for k, x in table.items())
+            and all(_whole(x["n"], N_MIN) and x["n"] <= table[CONTROL]["n"] for x in table.values())
+            and all(value_change(x["train"]) if x["train"] else not x["collect"] or search_change(x) for x in table.values())
+            and all(not (x["train"] and x["collect"]) for x in table.values())
+            and all(k == CONTROL or x["train"] or x["collect"] for k, x in table.items()))
+
+
+def admissible_run(collect: dict) -> None:
+    """The run-level settings the proofs cover. Refuses per-board rounds, which no registered band of calls tells apart."""
+    require(collect["gumbel_per_board_rounds"] is False,
+            "per-board rounds need a target batch of 1 and their own registered band of evaluator calls (vp_values.CALLS_SAME)")
+    require(collect["sf_labels"] is False and collect["sf_nodes"] == 1 and _whole(collect["gumbel_leaf_cache_entries"], 0)
+            and type(collect["resign_threshold"]) is float and -1 < collect["resign_threshold"] < 0
+            and vo_search.tellable({k: collect[k] for k in ("q_spread_floor", "gumbel_target_batch")})
+            and collect["topk"] == vo_search.M_TOPK, "run-level collect settings")
+
+
+def mix(line: dict, train: dict) -> float:
+    """The share of the search's value in the line's value target, from the settings its generations record."""
+    own = {**train, **line["train"]}
+    return own["value_search_weight"] / (own["value_outcome_weight"] + own["value_search_weight"])
+
+
+def line_settings(line: dict, collect: dict, train: dict) -> tuple[dict, dict]:
+    """(collect, train) settings every generation of a line records: its fork boundary's, the run's, then the row's."""
+    own = {k: x for k, x in {**collect, **v.RUN_COLLECT, **line["collect"]}.items()
+           if k != "carry_games" and (k not in OFF or x != OFF[k])}
+    return own, {**train, **line["train"]}
+
+
+def expected_dataclasses(line: dict, parent: dict) -> dict:
+    """The collect manifest's recorded dataclasses for a line: the fork boundary's with the run's and the row's changes,
+    written out here and not rebuilt from the settings object the child checks against them."""
+    out = json.loads(json.dumps(parent))
+    changed = {k: x for k, x in v.RUN_COLLECT.items() if k in RECORDED and (k not in OFF or x != OFF[k])}
+    for section, fields in (*recorded(changed).items(), *line["recorded"].items()):
+        out[section].update(fields)
+    return out
+
+
+def schedule(table: dict[str, dict], bases: dict[str, int]) -> list[tuple[str, int]]:
+    """VO's order (vo_checks.interleave): a round is a generation of A and one of B; H's k-th follows the round in which
+    they have completed that share of theirs. An ended line's jobs are skipped by the walk: this order never changes."""
+    require(admissible(table) and set(bases) == set(table), "lines table")
+    return vo_checks.interleave(table, bases, table[CONTROL]["n"])
+
+
+# ── The parent ─────────────────────────────────────────────────────────────
+
+
+def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str) -> dict:
+    """VO's decision, recounted from the cells of its deciding panel (the files beside it) against the parent run."""
+    from scripts import vo_panel
+
+    check(decision.parent.name == vo_panel.DECIDES, f"the decision must be the {vo_panel.DECIDES} panel's own")
+    d = read(decision)
+    rungs = {s: d["pilot"][s]["chosen"] for s in ("100", "256")}
+    recount = json.loads(json.dumps(vo_panel.decide(run, bank, decision.parent, rungs, end_sha)))
+    check(vm_checks.same_decision(recount, d), "decision does not recount")
+    return d
+
+
+def line_boundary(run: Path, pst: dict, end: dict) -> dict:
+    """The parent line's last generation: every generation's seal and producer and the opening cursor's chain, then VO's
+    own audit of the last one (its registered settings, its live proofs, its rates, its outputs' digests)."""
+    line = PARENT_LINE
+    check(line in pst["lines"] and line not in end["stopped"], f"parent line {line}")
+    b0, n = pst["bases"][line], pst["n"][line]
+    b, loop = b0 + n, run / line / "loop"
+    c, t = vo_checks.sealed_generations(run, pst, end, line, b0, n)
+    try:
+        vo_checks.check_generation(run, line, b)
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(f"VTP fork: parent line {line}: not live at the boundary ({exc})") from exc
+    gen, o, opening = loop / f"gen_{b:04d}", t["outputs"], c["inputs"]["train_openings"]
+    return {"source": line, "vk_source": pst["parent"]["lines"][line]["vk_source"], "base": b, "loop": str(loop),
+            "seal": end["generations"][line][-1]["seal"],
+            "collect_manifest": sha(gen / "collect/manifest.json"), "train_manifest": sha(gen / "train/manifest.json"),
+            "raw": o["model"]["sha256"], "average": o["model_avg"]["sha256"],
+            "carry": o["weight_average_state"]["sha256"], "w_wdl": pst["w_wdl"][line],
+            "train_jsonl": opening["path"], "train_sha256": opening["sha256"],
+            "syzygy": c["config"]["settings"]["syzygy"],
+            # Time is counted from this boundary: no line carries job time or losses into this run.
+            "history_ns": [], "history_lost_ns": [], "history_unrecorded": []}
+
+
+def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
+    """Authenticate the permitted parent (a sealed VO run and its deciding panel's decision) and return, per line of this
+    run, the boundary it forks: F's last generation for every one."""
+    run, end, pst, decision = vo_checks.sealed_parent(p, PARENT_KIND, vo_checks.registered)
+    d = recount(run, bank, decision, p["end_sha256"])
+    check(d["next_main_line"] == PARENT_LINE, f"VO's decision does not name {PARENT_LINE} as the next main line")
+    require(admissible(table), "lines table")
+    admissible_run(v.RUN_COLLECT)
+    bound = line_boundary(run, pst, end)
+    return {"kind": PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
+            "main_line": d["next_main_line"], "unread_arms": d["unread_arms"], "origin": bound["base"],
+            "revision": pst["revision"], "train_jsonl": bound["train_jsonl"], "train_sha256": bound["train_sha256"],
+            "syzygy": bound["syzygy"], "lines": {line: dict(bound) for line in table}}
+
+
+def settings_round_trip(parent: dict, table: dict[str, dict]) -> None:
+    """At the claim: this revision's settings classes record the boundary's settings unchanged (VM's check), and every
+    line's settings validate, record themselves unchanged, hold no lever of an earlier run, realise the registered value
+    target and build the expected dataclasses."""
+    from dataclasses import asdict
+
+    from chess_anti_engine.simple_rl import collect, learn
+
+    check(all(collect.COLLECT_OFF_SETTINGS[k] == x for k, x in OFF.items()), "the collect's off values")
+    for line, p in parent["lines"].items():
+        gen = Path(p["loop"]) / f"gen_{p['base']:04d}"
+        c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")
+        vm_checks.settings_round_trip(c, t)
+        cs, ts = line_settings(table[line], c["config"]["settings"], t["config"]["settings"])
+        built = learn.TrainSettings(**ts)
+        built.validate()
+        want = v.B_MIX if table[line]["train"] else 0.0
+        check(learn.recorded_settings(built) == ts and built.lr == rate(table[line]) == LR
+              and {k: asdict(built)[k] for k in learn.LEVER_OFF_SETTINGS} == vn_checks.lever_values(line, p["vk_source"])
+              and built.search_wdl_frac() == mix(table[line], t["config"]["settings"]) == want,
+              f"train settings of line {line} do not round-trip")
+        cbuilt = collect.CollectSettings(**cs)
+        collect.validate_settings(cbuilt)
+        check(cbuilt.recorded_settings() == cs, f"collect settings of line {line} do not round-trip")
+        configs = collect.build_configs(cbuilt, t["config"]["arch"], gen / "collect/starts.txt")
+        check(json.loads(json.dumps(collect.recorded_dataclasses(configs)))
+              == expected_dataclasses(table[line], c["config"]["dataclasses"]), f"recorded dataclasses of line {line}")
+
+
+# ── Preparation ────────────────────────────────────────────────────────────
+
+
+def registered(si: dict) -> bool:
+    """The start record carries exactly the registered table and run-level settings over its parent's boundary."""
+    table, p = roster(), si["parent"]
+    return (admissible(table) and si["table"] == table and si["lines"] == list(table)
+            and si["n"] == {k: x["n"] for k, x in table.items()} and si["source"] == {k: x["source"] for k, x in table.items()}
+            and si["lr"] == {k: rate(x) for k, x in table.items()}
+            and si["run_collect"] == v.RUN_COLLECT and si["disk_floor"] == v.DISK_FLOOR_GIB * 2**30
+            and si["bases"] == {k: p["lines"][k]["base"] for k in table} == dict.fromkeys(table, p["origin"])
+            and si["origin"] == p["origin"] and "carry_games" not in si and si.get("skip_resume_files", False) is SKIP_RESUME_FILES
+            and set(p["lines"]) == set(table) and all(x["source"] == PARENT_LINE for x in p["lines"].values()))
+
+
+def prepare(run: Path, ready=lambda: None) -> dict:
+    return vn_checks.prepare(run, ready, registered)
+
+
+def verify_prepared(run: Path, *, quick: bool = False) -> dict:
+    return vn_checks.verify_prepared(run, quick=quick, table=registered)
+
+
+# ── One generation ─────────────────────────────────────────────────────────
+
+
+class VpPhase(VoPhase):
+    """VO's generation audit under this run's table and settings, with this run's proofs."""
+
+    SCHEMA = "VP_PHASE_V1"
+
+    def checks(self) -> Any:
+        return sys.modules[__name__]
+
+    def __init__(self, run: Path, line: str, generation: int) -> None:
+        super().__init__(run, line, generation)
+        own = read(run / "start.json")["table"][line]
+        self.shape = {k: self.collect[k] for k in DEEP}
+        self.RESIGN_AT = self.collect["resign_threshold"]
+        self.deeper = bool(own["collect"])
+        self.mix = v.B_MIX if own["train"] else 0.0
+        self.value_target: dict = {}
+
+    def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
+        d = self.d / "collect"
+        visits = vp_proofs.visits_shown(self.line, d, self.collect["sims"])  # first: the calls' refusal quotes it
+        return {"visits": visits, "scale": vo_search.scale_shown(self.line, d, self.collect["q_spread_floor"]),
+                "width": vo_search.width_shown(self.line, d, topk),
+                "calls": vp_proofs.calls_shown(self.line, stats, fork_stats, visits, deeper=self.deeper),
+                "cache": vp_proofs.cache_shown(self.line, stats, self.collect.get("gumbel_leaf_cache_entries", 0))}
+
+    def check_train_extra(self, s: dict) -> None:
+        super().check_train_extra(s)
+        self.value_target = vp_proofs.value_mix_shown(
+            self.line, self.mix, s, [x / "collect" for x in (self.prev, self.d)], self.train["holdout_frac"])
+        if self.mix and self.g == vn_checks.fork(self.start, self.line) + 1:
+            control = self.run / CONTROL / f"loop/gen_{self.g:04d}"  # A's comes first in the order
+            self.value_target.update(vp_proofs.differs_from_control(self.line, self.d, control))
+
+    def train_check(self, games: dict) -> dict:
+        out = super().train_check(games)
+        out["lever"]["value_target"] = self.value_target
+        return out
+
+
+def check_generation(run: Path, line: str, generation: int) -> dict:
+    """Recheck one sealed generation: parent, collect, train (this run's proofs included) and receipt."""
+    phase = VpPhase(run, line, generation)
+    phase.check_parent()
+    result = phase.train_check(phase.collect_check())
+    require(read(phase.d / "phase.json") == phase.receipt(None), "phase receipt")
+    return result

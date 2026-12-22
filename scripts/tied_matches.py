@@ -157,6 +157,11 @@ def argv(run: Path, bank: Path, row: dict) -> list[str]:
     return match_argv(bank, run / "cells", row, model, digest, start["syzygy"], "scratch-vtp")
 
 
+def book_of(row: dict) -> tuple[str, str]:
+    """(path under the bank, sha256) of a cell's openings: ladder3, unless the row names its own (``book``; run VP's)."""
+    return row.get("book", (BOOK, BOOK_SHA))
+
+
 def _spec(row: dict) -> str:
     """The player's ``--gumbel`` spec: the stock search, with the overrides a row carries (``gumbel``; run VO's)."""
     return ",".join([GUMBEL, *(f"{k}={v}" for k, v in row.get("gumbel", {}).items())])
@@ -166,15 +171,16 @@ def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb:
     """One registered cell against the fixed book, opponent and search. Shared with VLC."""
     label, rung = row["label"], row["rung"]
     nodes, opts = _opponent(rung, tb)
+    book, book_sha = book_of(row)
     return [
         "--checkpoint",
         str(model),
         "--checkpoint-sha256",
         digest,
         "--openings",
-        str(bank / BOOK),
+        str(bank / book),
         "--openings-sha256",
-        BOOK_SHA,
+        book_sha,
         "--pair-offset",
         str(100 * row["chunk"]),
         "--pairs",
@@ -235,8 +241,8 @@ def _settings(bank, row, start, source, st, book):
     _need(
         st["openings"]
         == {
-            "file": str(bank / BOOK),
-            "sha256": BOOK_SHA,
+            "file": str(bank / book_of(row)[0]),
+            "sha256": book_of(row)[1],
             "pair_offset": offset,
             "pairs": 100,
             "ids": [o["id"] for o in book],
