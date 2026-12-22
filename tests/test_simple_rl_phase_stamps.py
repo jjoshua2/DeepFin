@@ -2,6 +2,7 @@
 one and what it means, and a parser that gives a table adding up to the job's own total or refuses."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import os
@@ -264,6 +265,7 @@ def test_the_receipt_stamp_follows_the_synced_receipt(tmp_path: Path, monkeypatc
     monkeypatch.setattr(learn, "train_generation", train)
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
                             start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=True,
+                            before_collect=lambda: None, beside_collect=contextlib.nullcontext,
                             train_check=lambda games: seen.append("checked") or {"ok": 1},
                             receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]

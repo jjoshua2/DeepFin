@@ -39,7 +39,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -163,7 +163,7 @@ class Engine:
         # SimpleEngine starts it from its own thread, which lives until ``close``: the guard follows that thread.
         self.engine = chess.engine.SimpleEngine.popen_uci(path, preexec_fn=functools.partial(_child_reap_guard, os.getpid()))
         self.engine.configure({"Threads": 1, "Hash": HASH_MB, "SyzygyPath": syzygy})
-        self.limit = chess.engine.Limit
+        self.limit, self.failure = chess.engine.Limit, chess.engine.EngineError
 
     def close(self) -> None:
         self.engine.close()
@@ -171,9 +171,12 @@ class Engine:
     def search(self, task: dict[str, Any]) -> dict[str, Any]:
         game = object()
 
-        def look(board: Any, _ply: int, nodes: int) -> tuple[int, str]:
+        def look(board: Any, ply: int, nodes: int) -> tuple[int, str]:
             r = self.engine.analyse(board, self.limit(nodes=nodes), game=game)
-            return max(-2000, min(2000, r["score"].relative.score(mate_score=100000))), r["pv"][0].uci()
+            value, line = r.get("score"), r.get("pv")
+            if value is None or not line:
+                raise self.failure(f"ply {ply}: no score or no move at {nodes} nodes")
+            return max(-2000, min(2000, value.relative.score(mate_score=100000))), line[0].uci()
 
         return mistakes(task, look)
 
@@ -202,12 +205,11 @@ def find(tasks: Sequence[dict[str, Any]], engine: str, syzygy: str) -> Iterator[
 # ── The finder's processes ─────────────────────────────────────────────────
 
 
-def _begin(parent: int) -> None:
-    """In a finder process before it runs: behind everything else for the CPU, and it dies with the process that started it."""
-    from chess_anti_engine.stockfish.uci import _child_reap_guard
-
+def _begin(guard: Callable[[int], None], parent: int) -> None:
+    """In a finder process before it runs: behind everything else for the CPU, and it dies with the process that started it.
+    ``guard``: imported before the fork, since an import here could wait for a lock of a thread that is not there."""
     os.nice(NICE)
-    _child_reap_guard(parent)
+    guard(parent)
 
 
 class Search:
@@ -224,7 +226,7 @@ class Search:
         self.began = 0.0
 
     def __enter__(self) -> Search:
-        import chess_anti_engine.stockfish.uci  # noqa: F401  (loaded here: nothing may be imported between fork and exec)
+        from chess_anti_engine.stockfish.uci import _child_reap_guard
 
         if threading.current_thread() is not threading.main_thread():
             raise RuntimeError("the finder's processes must be started from the main thread")
@@ -232,10 +234,11 @@ class Search:
         env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "OPENBLAS_NUM_THREADS": "1"}
         try:
             for w in range(self.procs):
-                work, out = (tempfile.TemporaryFile("w+") for _ in range(2))
+                work, out = (tempfile.TemporaryFile("w+") for _ in range(2))  # noqa: SIM115 - closed in __exit__
                 work.write(text_of(self.tasks[w::self.procs]))
                 work.seek(0)
-                child = subprocess.Popen(self.argv, stdin=work, stdout=out, env=env, preexec_fn=functools.partial(_begin, os.getpid()))
+                child = subprocess.Popen(self.argv, stdin=work, stdout=out, env=env,
+                                         preexec_fn=functools.partial(_begin, _child_reap_guard, os.getpid()))  # noqa: PLW1509
                 self.running.append((child, work, out))
         except BaseException:
             self.__exit__()
@@ -309,7 +312,7 @@ def raw_values(net: Path) -> Callable[[list[str]], list[float]]:
 
 
 @contextlib.contextmanager
-def _threads(n: int) -> Iterator[None]:
+def _threads(n: int) -> Generator[None, None, None]:
     """``n`` CPU threads for torch, and the number from before afterwards."""
     import torch
 
@@ -384,7 +387,7 @@ class Lists:
             raise ValueError("the finder's Stockfish is not the registered binary")
 
     @contextlib.contextmanager
-    def beside(self, g: int) -> Iterator[None]:
+    def beside(self, g: int) -> Generator[None, None, None]:
         """While generation ``g`` is collected and trained: search the games of ``g - 1`` for the list of ``g + 1``. Waits for the
         search at the end. One that failed leaves nothing, and the next job searches before its collect."""
         self._own_engine()

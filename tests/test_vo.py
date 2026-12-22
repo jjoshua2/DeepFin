@@ -1447,6 +1447,7 @@ def test_the_nets_are_on_the_disk_before_the_generations_receipt(tmp_path, monke
     monkeypatch.setattr(collect, "_make_durable", durable)
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
                             start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=True,
+                            before_collect=lambda: None, beside_collect=contextlib.nullcontext,
                             train_check=lambda games: seen.append("checked") or {"ok": 1}, receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
     assert seen == ["checked", ("durable", d, [d], ["model.pt", "model_avg.pt", "train", "weight_average_state.pt"])]

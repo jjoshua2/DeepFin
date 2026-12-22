@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import copy
+import dataclasses
 import json
 import os
 import shutil
@@ -82,7 +83,7 @@ def test_a_mistake_loses_a_tenth_and_two_of_a_game_lie_apart():
     assert _scored(LONG, 4, {8: (100, "d2d4")})["picks"] == []  # 0.091 of a point
     assert _scored(LONG, 4, {8: (300, "e1g1")})["picks"] == []  # Stockfish would play it too
     assert _scored(LONG, 10, {8: (300, "d2d4")})["picks"] == []  # a move of the opening
-    assert [p["ply"] for p in _scored(LONG, 4, {x: (300, "d2d4") for x in (6, 12, 14, 18)})["picks"]] == [6, 14]
+    assert [p["ply"] for p in _scored(LONG, 4, dict.fromkeys((6, 12, 14, 18), (300, "d2d4")))["picks"]] == [6, 14]
     calls: list[tuple[int, int]] = []
     _scored(LONG, 4, {8: (300, "d2d4")}, calls)
     # The score before White's mistake makes Black's move at 7 look like one too; Stockfish would have played that. Nothing is asked twice.
@@ -108,7 +109,8 @@ def test_positions_with_few_men_are_left_out():
     """Neither searched, nor given to a list: the better move here would take the seventh man, or leaves all seven."""
     line, root = "h2h3 h7h6 a1a5 g7g6 h3h4", "7k/6pp/8/p7/8/8/7P/R3K3 w - - 0 1"
     row = _scored(line, 0, {0: (300, "h2h4")}, root=root)
-    assert (row["plies"], [p["men"] for p in row["picks"]]) == (3, [7]) and _scored(line, 0, {0: (300, "a1a5")}, root=root)["picks"] == []
+    assert (row["plies"], [p["men"] for p in row["picks"]]) == (3, [7])
+    assert _scored(line, 0, {0: (300, "a1a5")}, root=root)["picks"] == []
 
 
 def _picks(n: int) -> list[dict[str, Any]]:
@@ -126,7 +128,10 @@ def test_the_list_holds_the_first_ones_that_the_net_rates_too_low():
     picks = _picks(600)
     got, read_ = hs.choose([picks[0], *picks], 200, {"line 3"}, raw, rate)
     assert [p["id"] for p in got] == [f"m{i}" for i in range(1, 402, 2) if i != 3][:200]
-    assert got[0] == {**picks[1], "raw": 0.45} and len(asked) == 2 and sorted(len(a) for a in asked) == [256, 256] and len(raw) == 512
+    assert got[0] == {**picks[1], "raw": 0.45}
+    assert len(asked) == 2
+    assert sorted(len(a) for a in asked) == [256, 256]
+    assert len(raw) == 512
     assert read_ == int(got[-1]["id"][1:])  # one line used before is not asked for, and one that comes twice is asked for once
     again, _ = hs.choose([picks[0], *picks], 200, {"line 3"}, raw, lambda lines: pytest.fail("every value is there"))
     assert again == got
@@ -160,7 +165,9 @@ def test_the_finds_do_not_depend_on_the_number_of_processes(stub, tmp_path):
         with hs.Search(tasks, stub, "", procs, tmp_path) as search:
             assert len(search.running) == min(procs, 7)
             found.append(search.rows())
-    assert found[0] == found[1] == found[2] and [r["gi"] for r in found[0]] == list(range(7)) and sum(len(r["picks"]) for r in found[0]) > 7
+    assert found[0] == found[1] == found[2]
+    assert [r["gi"] for r in found[0]] == list(range(7))
+    assert sum(len(r["picks"]) for r in found[0]) > 7
     assert all(hs.mistakes(t, hs.banked(r)) == r for t, r in zip(tasks, found[0], strict=True))
 
 
@@ -177,7 +184,8 @@ def test_a_game_on_which_the_engine_dies_is_left_out_and_said(stub, tmp_path, mo
     monkeypatch.setattr(hs, "FAILED_MAX", 0.5)
     with hs.Search(tasks, stub, "", 1, tmp_path) as search:
         rows = search.rows()
-    assert "EngineTerminatedError" in rows[1].pop("failed") and rows == [whole[0], {"gen": 1, "gi": 1, "plies": 0, "picks": []}, whole[2]]
+    assert "EngineTerminatedError" in rows[1].pop("failed")
+    assert rows == [whole[0], {"gen": 1, "gi": 1, "plies": 0, "picks": []}, whole[2]]
 
 
 def test_a_search_that_hangs_or_dies_is_not_taken_for_one_that_ended(stub, tmp_path, monkeypatch):
@@ -212,8 +220,19 @@ def _waited(ready: Any, seconds: float = 20.0) -> Any:
     return out
 
 
-SLOW = "import time, json, sys\nfor x in sys.stdin:\n    w = x.split()\n    if w and w[0] == 'uci': print('option name Threads type spin default 1 min 1 max 8\\noption name Hash type spin " \
-       "default 16 min 1 max 64\\noption name SyzygyPath type string default <empty>\\nuciok', flush=True)\n    elif w and w[0] == 'isready': print('readyok', flush=True)\n    elif w and w[0] == 'go': time.sleep(120)\n"
+SLOW = """import sys, time
+for x in sys.stdin:
+    w = x.split()
+    if w and w[0] == 'uci':
+        print('option name Threads type spin default 1 min 1 max 8')
+        print('option name Hash type spin default 16 min 1 max 64')
+        print('option name SyzygyPath type string default <empty>')
+        print('uciok', flush=True)
+    elif w and w[0] == 'isready':
+        print('readyok', flush=True)
+    elif w and w[0] == 'go':
+        time.sleep(120)
+"""
 
 
 def _slow(tmp: Path) -> str:
@@ -244,7 +263,8 @@ def test_the_finder_and_its_engine_hold_no_device_and_no_torch(tmp_path, monkeyp
             both = [_waited(lambda c=c: len(_family(c.pid)) == 1 and [c.pid, *_family(c.pid)]) for c, _, _ in search.running]
             time.sleep(0.3)
             for finder, engine in both:
-                assert str(device) in _open_files(os.getpid()) and not {str(device)} & (_open_files(finder) | _open_files(engine))
+                assert str(device) in _open_files(os.getpid())
+                assert not {str(device)} & (_open_files(finder) | _open_files(engine))
                 mapped = {x.split()[-1] for x in Path(f"/proc/{finder}/maps").read_text().splitlines()}
                 assert [x for x in mapped if "torch" in x or "cuda" in x] == []
                 assert os.getpriority(os.PRIO_PROCESS, finder) == os.getpriority(os.PRIO_PROCESS, engine) == min(19, os.getpriority(os.PRIO_PROCESS, 0) + 15)
@@ -262,7 +282,8 @@ def test_the_finder_and_its_engine_end_with_the_job_that_is_killed(tmp_path):
                       f"with hs.Search(json.loads({json.dumps(json.dumps(_tasks(2)))}), {_slow(tmp_path)!r}, '', 2, Path({str(tmp_path)!r})):\n    print('up', flush=True)\n    time.sleep(120)\n")
     job = subprocess.Popen([sys.executable, "-IB", str(script)], stdout=subprocess.PIPE)
     try:
-        assert job.stdout is not None and job.stdout.readline() == b"up\n"
+        assert job.stdout is not None
+        assert job.stdout.readline() == b"up\n"
         family = _waited(lambda: len(_family(job.pid)) == 4 and _family(job.pid))
         assert family
     finally:
@@ -331,7 +352,16 @@ def _walk(vp: SimpleNamespace, tmp: Path, table: dict) -> SimpleNamespace:
     with rt.Walk(tmp, table, vp.run) as w:
         code = w.start()
         said = {k: read(w.run / f"{k}.json") if (w.run / f"{k}.json").exists() else {} for k in ("end", "stopped")}
-        return SimpleNamespace(run=w.run, code=code, table=table, start=dict(w.a), recount=w.recount() if code == 0 else None, **said)
+        again: list[int] = []
+        real = hs.Lists.audit
+
+        def audit(self: hs.Lists, g: int, *, full: bool = False) -> dict[str, Any]:
+            again.extend([g] if full else [])
+            return real(self, g, full=full)
+
+        with patch.object(hs.Lists, "audit", audit):
+            recount = w.recount() if code == 0 else None
+        return SimpleNamespace(run=w.run, code=code, table=table, start=dict(w.a), recount=recount, again=again, **said)
 
 
 @pytest.fixture(scope="module")
@@ -345,25 +375,30 @@ def walked(vp, tmp_path_factory) -> SimpleNamespace:
 def test_a_line_plays_its_own_mistakes_and_shows_it(walked):
     base = walked.start["bases"]["S"]
     rows = {r["generation"]: r["lever"]["collect"]["starts"] for r in walked.end["generations"]["S"]}
-    assert list(rows) == [base + 1, base + 2]
+    assert list(rows) == walked.again == [base + 1, base + 2]  # and the offline recount found every mistake again
     for g, shown in rows.items():
         gen = walked.run / f"S/loop/gen_{g:04d}"
         games, book = hs.rows_of(gen / "collect/games.jsonl"), hs.rows_of(walked.run / f"C/loop/gen_{g:04d}/collect/games.jsonl")
         listed = hs.rows_of(gen / "starts/list.jsonl")
         assert (shown["taken"], shown["share_of_games"], len(listed), sum(x["start_source"] == "list" for x in games)) == (3, 0.25, 3, 3)
         assert {x["opening_id"] for x in games if x["start_source"] == "list"} == {p["id"] for p in listed}
-        assert {p["gen"] for p in listed} == {g - 2} and all(p["sf"] - p["raw"] >= hs.VET and p["loss"] >= hs.LOSS for p in listed)
+        assert {p["gen"] for p in listed} == {g - 2}
+        assert all(p["sf"] - p["raw"] >= hs.VET and p["loss"] >= hs.LOSS for p in listed)
         # Every other game has the control's opening, at the control's place.
         theirs = {x["dole_index"]: x["opening_id"] for x in book}
         assert {x["dole_index"]: x["opening_id"] for x in games if x["start_source"] == "book"}.items() < theirs.items()
-        assert 0 < shown["share_of_rows"] < 1 and 0 < shown["share_of_value_loss"] < 1
+        assert 0 < shown["share_of_rows"] < 1
+        assert 0 < shown["share_of_value_loss"] < 1
         assert shown["list"]["rows"] + shown["book"]["rows"] == sum(x["rows"] for x in games)
     first, second = rows.values()
-    assert (first["made"]["games_beside"], second["made"]["games_beside"]) == (0, 4) and first["made"]["games_before"] >= 4
-    assert first["searched_beside"]["games"] == 4 and "searched_beside" not in second  # no job of this run plays a third list
+    assert (first["made"]["games_beside"], second["made"]["games_beside"]) == (0, 4)
+    assert first["made"]["games_before"] >= 4
+    assert first["searched_beside"]["games"] == 4
+    assert "searched_beside" not in second
     lines = [p["line"] for g in rows for p in hs.rows_of(walked.run / f"S/loop/gen_{g:04d}/starts/list.jsonl")]
     assert len(set(lines)) == 6
-    assert "starts" not in walked.end["generations"]["C"][0]["lever"]["collect"] and not list((walked.run / "C").rglob("starts"))
+    assert "starts" not in walked.end["generations"]["C"][0]["lever"]["collect"]
+    assert not list((walked.run / "C").rglob("starts"))
 
 
 def test_the_settings_name_the_list_by_the_run_folder(walked):
@@ -471,7 +506,8 @@ def test_the_audit_refuses_a_search_that_was_not_the_planned_one(copied):
         copied.shown()
     path.write_text(whole)
     path.with_name("next.json").write_text(said)
-    assert listed and copied.shown()
+    assert listed
+    assert copied.shown()
 
 
 def test_a_recount_finds_the_mistakes_again(copied, monkeypatch):
@@ -532,7 +568,7 @@ def test_a_line_without_enough_starts_ends_alone(vp, tmp_path, capsys):
     assert "PAUSE" in capsys.readouterr().out  # the first rounds' restart rule, as for every rejection
 
 
-def test_a_search_that_failed_beside_the_collect_is_made_up_by_the_next_job(vp, tmp_path, monkeypatch, capfd):
+def test_a_search_that_failed_beside_the_collect_is_made_up_by_the_next_job(vp, tmp_path, monkeypatch):
     real, calls = hs.Search.rows, []
 
     def rows(self: Any) -> Any:
@@ -547,7 +583,8 @@ def test_a_search_that_failed_beside_the_collect_is_made_up_by_the_next_job(vp, 
     assert out.code == 0, out.stopped
     base = out.start["bases"]["S"]
     first, second = (r["lever"]["collect"]["starts"] for r in out.end["generations"]["S"])
-    assert "searched_beside" not in first and (second["made"]["games_beside"], second["made"]["games_before"]) == (0, 4 + 3 * ((second["made"]["games_before"] - 4) // 3))
+    assert "searched_beside" not in first
+    assert (second["made"]["games_beside"], second["made"]["games_before"]) == (0, 4 + 3 * ((second["made"]["games_before"] - 4) // 3))
     log = (out.run.parent / f"S-{base + 1}.child.log").read_text()
     assert f"the search beside generation {base + 1} failed, the next job searches before its collect: a finder process was killed" in log
 
@@ -568,7 +605,8 @@ def test_the_held_out_reading_is_of_book_games_only(walked):
     train, holdout, _, row_ids = learn.load_window(loop, g, settings)
     every = {h: learn._generation_meta(loop, h)["game_id"] for h in (g - 1, g)}
     trained = np.concatenate([every[h][row_ids[row_ids[:, 0] == h, 1]] for h in (g - 1, g)])
-    assert not any(learn.is_holdout_game(int(x), 0.25) for x in np.unique(trained)) and len(train["x"]) == len(trained)
+    assert not any(learn.is_holdout_game(int(x), 0.25) for x in np.unique(trained))
+    assert len(train["x"]) == len(trained)
     assert len(holdout["x"]) == rows["book"]
     # With every game held out nothing hides behind the ids that this seed drew: the listed games' rows are the ones left out.
     with patch.object(learn, "is_holdout_game", lambda gid, frac: True):
@@ -579,9 +617,12 @@ def test_the_held_out_reading_is_of_book_games_only(walked):
     # A hold-out that took listed games only leaves nothing to read, and says so before the phase trains.
     with patch.object(learn, "holdout_mask", lambda meta, frac: np.isin(meta["game_id"], sorted(ids))):
         said = learn.check_holdout_split(loop, g, settings)
-        assert said is not None and "no book game was held out" in said and "neither trained on nor read" in said
+        assert said is not None
+        assert "no book game was held out" in said
+        assert "neither trained on nor read" in said
         said = learn.check_holdout_split(walked.run / "C/loop", g, settings)  # the control has none of those games
-        assert said is not None and "no game was held out" in said
+        assert said is not None
+        assert "no game was held out" in said
     with patch.object(learn, "holdout_mask", lambda meta, frac: np.isin(meta["game_id"], [x["game_id"] for x in games[:4]])):
         assert learn.check_holdout_split(loop, g, settings) is None  # of four games one is not the list's
     assert "holdout_start_rows" not in read(walked.run / f"C/loop/gen_{g:04d}/train/manifest.json")["summary"]
@@ -612,7 +653,8 @@ def test_the_oldest_audit_counts_the_same_rows(tmp_path, monkeypatch):
     monkeypatch.setattr(tied_phase_checks, "require", lambda ok, what: ok or what == "resignation share or playthrough rate" or pytest.fail(what))
     plain, listed = counted(lambda i: None), counted(lambda i: "list" if i % 4 == 0 else "book")
     held = [i for i in range(3840) if learn.is_holdout_game(i, 0.05)]
-    assert "holdout_starts" not in plain and plain["holdout"] == sum(1 + i % 3 for i in held)
+    assert "holdout_starts" not in plain
+    assert plain["holdout"] == sum(1 + i % 3 for i in held)
     assert listed == {**plain, "holdout": sum(1 + i % 3 for i in held if i % 4), "holdout_starts": sum(1 + i % 3 for i in held if i % 4 == 0)}
     assert listed["holdout_starts"] > 0
 
@@ -632,8 +674,10 @@ def test_after_a_blend_the_listed_games_learn_from_the_result_alone(blended):
         t = read(blended.run / f"S/loop/gen_{r['generation']:04d}/train/manifest.json")
         assert t["config"]["settings"]["start_rows_result_only"] is True
         target, counts = r["lever"]["value_target"], t["summary"]["targets"]
-        assert target["mix"] == 0.5 and target["result_only_rows"] == counts["value_start_rows_result_only"] > 0
-        assert target["effective"] == pytest.approx(1 - target["result_only_rows"] / target["rows"], abs=0.02) and target["effective"] < 0.98
+        assert target["mix"] == 0.5
+        assert target["result_only_rows"] == counts["value_start_rows_result_only"] > 0
+        assert target["effective"] == pytest.approx(1 - target["result_only_rows"] / target["rows"], abs=0.02)
+        assert target["effective"] < 0.98
     assert "start_rows_result_only" not in read(blended.run / f"C/loop/gen_{base + 1:04d}/train/manifest.json")["config"]["settings"]
     assert "result_only_rows" not in blended.end["generations"]["C"][0]["lever"]["value_target"]
 
@@ -649,22 +693,25 @@ def test_the_rows_of_listed_games_are_the_ones_that_lose_the_search(blended):
     ids = {h: learn._generation_meta(loop, h)["game_id"] for h in (g - 1, g)}
     listed = {h: {x["game_id"] for x in hs.rows_of(loop / f"gen_{h:04d}/collect/games.jsonl") if x.get("start_source") == "list"} for h in ids}
     mine = np.asarray([int(ids[h][i]) in listed[h] for h, i in row_ids.tolist()])
-    assert mine.any() and not mine.all() and n == int(before["has_search_wdl"][mine].astype(bool).sum())
-    assert not rows["has_search_wdl"][mine].any() and np.array_equal(rows["has_search_wdl"][~mine], before["has_search_wdl"][~mine])
+    assert mine.any()
+    assert not mine.all()
+    assert n == int(before["has_search_wdl"][mine].astype(bool).sum())
+    assert not rows["has_search_wdl"][mine].any()
+    assert np.array_equal(rows["has_search_wdl"][~mine], before["has_search_wdl"][~mine])
     assert all(np.array_equal(rows[k], before[k]) for k in before if k != "has_search_wdl")
     control = blended.run / "C/loop"
     theirs, _, _, their_ids = learn.load_window(control, g, settings)
     with pytest.raises(ValueError, match="no row of this phase comes from a game of a start list"):
         learn.result_only_start_rows(control, their_ids, theirs)
     with pytest.raises(ValueError, match="would change nothing"):
-        learn.TrainSettings(**{**learn.recorded_settings(settings), "value_search_weight": 0.0}).validate()
+        dataclasses.replace(settings, value_search_weight=0.0).validate()
 
 
 @pytest.mark.parametrize(("said", "why"), [
     ({"realised_search_wdl_effective_frac": 1.0}, "proof of the listed games' target"),
     ({"targets": {"value_start_rows_result_only": 0}}, "proof of the value target's sources"),
     ({"targets": {"value_start_rows_result_only": None}}, "proof of the value target's sources")])
-def test_the_proof_of_the_target_refuses_listed_rows_that_kept_the_search(blended, vp, said, why):
+def test_the_proof_of_the_target_refuses_listed_rows_that_kept_the_search(blended, said, why):
     g, loop = blended.start["bases"]["S"] + 1, blended.run / "S/loop"
     t = read(loop / f"gen_{g:04d}/train/manifest.json")
     limits = Checks(blended.table).t.lines["S"].limits
@@ -762,7 +809,8 @@ def test_a_job_without_the_lever_does_what_it_did(walked):
     assert control.lists is None
     assert "hard starts" not in (walked.run.parent / f"C-{base + 1}.child.log").read_text()
     said = (walked.run.parent / f"S-{base + 1}.child.log").read_text()
-    assert said.count("hard starts {") == 1 and '"taken": 3' in said
+    assert said.count("hard starts {") == 1
+    assert '"taken": 3' in said
 
 
 def test_the_example_table_is_not_changed_by_its_use():

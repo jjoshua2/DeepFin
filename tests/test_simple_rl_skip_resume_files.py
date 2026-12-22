@@ -5,6 +5,7 @@ and the generation check takes that from the run's start record. The run-level s
 tests/test_vo.py."""
 from __future__ import annotations
 
+import contextlib
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -172,6 +173,7 @@ def test_the_child_hands_its_phase_setting_to_the_learn_step(
     d = tmp_path / "gen_0005"
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
                             start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=resume_files,
+                            before_collect=lambda: None, beside_collect=contextlib.nullcontext,
                             train_check=lambda games: {"ok": 1}, receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
     assert got == [resume_files]
