@@ -208,7 +208,10 @@ def test_no_probe_in_flight_means_no_wait_and_no_note(engine, out, monkeypatch) 
 
 def test_the_same_path_again_keeps_the_tables_and_never_waits(engine, out, monkeypatch) -> None:
     """The same path again keeps the loaded set (no write lock): it must not
-    wait on, or be refused behind, an in-flight probe."""
+    wait on, or be refused behind, an in-flight probe. A wait would last the
+    whole budget, set here far above what the process itself can stall: one full
+    garbage collection in a long test session takes longer than ``_BOUND_S``."""
+    monkeypatch.setattr(engine_module, "_SYZYGY_PATH_PROBE_WAIT_S", 30.0)
     monkeypatch.setattr(tb_root, "changes_tables", lambda _path: False)
     probe = engine._tb_gate.reserve()
     assert probe is not None
@@ -222,7 +225,7 @@ def test_the_same_path_again_keeps_the_tables_and_never_waits(engine, out, monke
     try:
         t0 = time.monotonic()
         engine.dispatch(parse_command("setoption name SyzygyPath value /tb/same"))
-        assert time.monotonic() - t0 < _BOUND_S
+        assert time.monotonic() - t0 < 15.0
         assert calls == ["/tb/same"]
         assert "waiting up to" not in out.text()
     finally:
