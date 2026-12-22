@@ -1,0 +1,323 @@
+# 2026-12-22 · HS · Does self-play from Stockfish's move at our own mistakes teach a correction that carries over?
+
+**Registration, before any training. Not launched.** A coordinator who did not write this record reviews it, merges it and
+starts it. It changes no setting of any run. It plays short games with nets that already exist and trains copies of one of
+them. Nothing it makes enters the main line.
+
+## Why
+
+- A CPU study of 2026-12-21 and its independent review looked at line F's own mistakes. After the move that Stockfish prefers, F's
+  net rates the side that made it too low, by 0.13 in expected score. New self-play games from there end as Stockfish says, not
+  as the net says.
+- Ordinary self-play does not correct this. In 15 generations F closed 0.004 [−0.006, +0.015] of that gap. It rarely plays the
+  better move, so it rarely sees the result.
+- An arm that starts part of its games right after the better move would show the net those results. The review found the open
+  question: **does the net learn from them, and does the correction hold at positions that it never visited?** Training on the
+  banked games moved the value at their own mistakes by only 2.7% [0.3, 6.0] of the way to the result.
+- A live arm would answer that late and in Elo. This test asks it directly, for about 2.5 GPU-hours.
+
+**Hypothesis.** A net trained with such games separates the better move from the wrong one, at mistakes from other games, by at
+least 0.010 more in expected score than a net trained with equally many games that began after sound moves.
+
+## Design
+
+| | S | P (placebo) |
+|---|---|---|
+| Start | line F's generation 435, raw weights | the same |
+| Ordinary rows | F's banked generations 436 to 447, five of the six shards of each | the same rows |
+| The sixth shard | games that began right after **Stockfish's better move at a mistake** | games that began right after **Stockfish's move at a sound move** |
+| Rows, updates, order | 12 windows of the loop's own training phase | equal, window by window |
+| Runs | five, seeds 2026122201, 2026122202, 2026122203, 2026122204, 2026122205 | five, the same seeds |
+
+- **One in six rows is replaced** (about 17%), another shard each generation. The live arm would give a quarter of its games to
+  the list, and such games are shorter, so about the same share of rows.
+- **They weigh more than their rows.** F's recipe weighs a game in the value loss by the square root of its rows, so short games count
+  for more. By F's game lengths the start games will carry about 21% of the value loss in S and 20% in P. The mixing step measures this in both groups. If
+  S and P differ by more than 0.03, it stops before any training.
+- **Same places.** The new shard holds exactly as many training rows in S as in P. At one seed both groups therefore fill the same
+  places of every batch, and all other rows are identical. Without that, two groups could differ by the order of rows alone.
+- **Settings:** line F's own, as in [run GR](2026-12-21-grow-12-blocks-replay.md), whose tool this one uses for them. The
+  optimizer starts fresh in every run, with the usual 500 warm-up updates. The first window holds one generation.
+- **Line F's net of generation 447 is shown beside the result and decides nothing.** It trained on F's own sixth shard, and with an
+  optimizer that went on, so it differs from S in more than the starts.
+
+### The start lists
+
+Both lists are made on the CPU before the run, from F's banked games of the two generations before the one that is replaced.
+
+1. **Search.** Stockfish looks at every ply after the opening with 2,000 nodes. Where the move played seems to lose 0.08 or more, it
+   looks again with 20,000. A **mistake** loses 0.10 or more there. A **sound move** is a randomly drawn one that is not
+   Stockfish's first choice and loses at most 0.02 in both looks. Two starts from one game lie at least 8 plies apart.
+2. **S.** The game's moves up to the mistake, then Stockfish's move. A start is kept if the net that will play it still rates that
+   move at least 0.10 below Stockfish (53% are).
+3. **P.** For each S start, the unused sound move of the same phase (at least 23 men, 13 to 22, 7 to 12) with the nearest Stockfish
+   value. It also begins right after Stockfish's move. It is not vetted.
+4. At most 1,500 starts a group and generation, 1,368 to 1,500 in fact. No line is used twice, and no game gives starts to two lists.
+   Every start has passed the collector's own check of a line, so no bad row can stop the collection.
+
+**The list files.** One file a generation holds every start with its group, the banked game it comes from, the ply, the move played,
+Stockfish's move, the value and the loss at 20,000 nodes, and the net's raw value. Their hashes are below. The deciding positions are kept apart: no list takes a
+game that gave one, or a start that reaches the same position.
+
+**The study chose its mistakes differently**, by a jump in the net's own search value that Stockfish then confirmed. Line F banked no
+search values for its fast moves, and its raw values do not find the same moves: of 64 picks only 21 were the same. Stockfish alone finds
+56% of the clear errors, and 87% of its picks are right. The study's selector found 24%, with 86% right, for twice the CPU time
+a right pick. What this means for a live arm is [below](#after-a-pass-what-a-live-arm-still-needs).
+
+### The games are played once
+
+F's own nets play both lists, each generation's list by the net that played that generation, with F's own settings (play seed 2026122200). S and P games are
+played side by side in one collection. All five seeds of a group train on the same games.
+
+- **What it saves:** about 3.4 GPU-hours, against ten lines that play their own start games.
+- **What it changes against a live arm:** the starts are F's mistakes and not the trained net's own; no run plays with what it has
+  learned, so nothing can build up over generations; and all five seeds share one draw of games. **Luck in that draw is not in
+  the interval, and nothing here measures it** (see the interval below).
+
+## The deciding yardstick
+
+**The margin:** the net's raw value after Stockfish's better move minus its raw value after the wrong move, for the side that
+moves, in expected score (0 to 1). No search is involved. It is read at **596 mistakes from F's generations 428 to 433**, one a game.
+
+**D** is the margin of S minus the margin of P after window 12, averaged over the five seeds, with the nets' weight averages. The command, on the CPU:
+
+```bash
+python -IBu hs_tool.py read --bank <bank> --out <bank>/run/decision.json
+```
+
+- **The interval** is run GR's: 1.96 sampling errors from 10,000 resamples of whole games, and the scatter between runs of one
+  group times 2.306 × √(2/5), added in quadrature. Always five seeds a group, so the plain t value for eight degrees of freedom
+  holds. GR's 3.6 pays for choosing the third pair by the scatter, which this test does not do.
+- **The interval leaves out the draw of the start games**, which all five seeds share. Without that effect a true gain of zero passes in 0 to 2% of
+  runs. If two draws differed by 0.002 (standard deviation, for each group), it would pass in 1 to 3%; by 0.003, in 3 to 5%; by 0.004, in 6 to 7% (the review's
+  simulation). How large the effect is, is unknown.
+- **Why not "repeats fewer old errors".** The review showed that any change of the net lowers that number, also a change for the
+  worse. On the margin the weaker sibling line M and F are close (M +0.003 [−0.003, +0.008]).
+- **For scale.** At F-435 the margin is −0.052 and Stockfish's is +0.216. The net rates the better move 0.113 too low and the wrong one 0.154 too
+  high, and has the order right at 30% of these mistakes. A margin higher by 0.010 everywhere would make that 35%, by 0.020 41%. Line F's
+  own margin rose by 0.010 from generation 431 to 447, but only by 0.003 [−0.001, +0.007] over the generations replayed here, 435 to 447.
+
+### The deciding positions were confirmed by other judges
+
+The selector is Stockfish, so a second look by the same search would confirm little. Each drawn pick was therefore searched again:
+
+1. by the same Stockfish in a process of its own, with an empty 256 MB hash before every search and a million nodes, 50 times the selector's: once
+   freely, once for each of the two moves alone. The wrong move had to lose 0.10 or more, and Stockfish's first choice at most 0.03;
+2. at mistakes also by **Stockfish 14.1**, a 2021 version with another net, with a million nodes for each move. It had to put the better move
+   above the wrong one.
+
+| Of the 746 mistakes drawn | |
+|---|---:|
+| confirmed, and used | 596 (80%) |
+| the move played loses less than 0.10 | 96 (13%); in 73 of them it still loses 0.05 or more |
+| Stockfish's first choice turns out more than 0.03 below the best | 54 (7%) |
+| Stockfish 14.1 disagrees about the order | 0 of the 596 |
+
+Of the 758 sound moves drawn 605 were confirmed, with at most 0.03 lost by either move. 494 of them are used, each matched to a mistake of the
+same phase; their Stockfish values differ by 0.019 on average.
+
+### Guards against harm
+
+The first three are S minus P after window 12, the fourth is S against the start, F-435. They are read before D.
+
+| Guard | Read on | Broken when the difference |
+|---|---|---|
+| Policy loss | ordinary held-out rows of generations 440 to 447 | reaches +0.0075 nats |
+| Value loss | the same rows | reaches +0.0075 nats |
+| Mean raw value | the same rows | reaches ±0.005 expected score |
+| Distance from Stockfish at sound moves | 494 sound moves from generations 428 to 433, matched to the mistakes | reaches +0.005 more than F-435's (below) |
+
+- The third asks whether the net has become too optimistic for one side in general.
+- **The fourth asks whether the net has lost its judgement of sound moves.** At each of them it takes the distance between S's margin and Stockfish's, and
+  compares the mean with F-435's (0.053). Today's nets rate Stockfish's move too low there as well, by 0.03 on average, so a rise first brings them nearer. Past
+  Stockfish's margin, or with values that scatter more, the distance grows. S minus P would be the wrong measure: P trains on just such moves and may improve there
+  without any fault in S. It is reported.
+- **They can be resolved.** 0.0075 nats is the policy loss that F gained on these rows in its last eight generations. Between F's nets of
+  generations 423, 431, 439 and 447 the value loss varied by 0.002 (standard deviation) and the mean raw value by 0.001. The distance of F's and M's later nets differs from
+  F-435's by −0.004 to +0.001, with a sampling error of 0.002. F-435 would reach the limit if every margin rose by about 0.06, or if each of its values got a fresh error of about 0.02 (standard deviation).
+- The difference counts. For the first three its interval is shown beside it. An interval that has to stay inside the limit would raise false alarms at the
+  scatter expected here.
+- **The rows are ordinary games only**, from the five shards that both groups kept. Start games that the loop would hold out are left out of
+  the rows altogether, so no held-out loss here includes them.
+
+## Outcomes
+
+Read from the top; the first rule that fits gives the word.
+
+| Word | Rule | What it leads to |
+|---|---|---|
+| **INVALID** | a check below fails | No reading: D is neither printed nor written. Find the cause first. |
+| **HARM** | a guard is broken | No arm in this form, whatever D says. The broken guard says what to change first: the share, or the vet that keeps only positions rated too low. |
+| **CARRIES OVER** | the interval lies above zero, and D is at least +0.010 | Measure what the lists cost a running collector (below). If that is at most 10%, register a live arm. |
+| **DOES NOT** | the interval's upper end is below +0.010 | No arm. |
+| **UNRESOLVED** | everything else | No second draw by rule. The numbers go to the owner with a recommendation. |
+
+- **Why +0.010 and not more.** The first draft asked for +0.020 as a point limit, which would have turned down half of all runs with a true gain of
+  exactly +0.020. It was lowered before anything was read. A wrong "no" drops a promising idea; a wrong "yes" only costs a live arm that is judged on
+  its own.
+- **A pass that does not improve the order counts as a change of calibration.** Pulling every value towards 0.5 raises D without putting one pair of moves in the right
+  order. At D = +0.010 that would cost about 0.014 nats of value loss, so the guard stops it, but up to about +0.006 of a pass could come from it. So if the interval of "order right"
+  (S minus P) does not lie above zero, the word stays, the tool says so beside it, and the arm goes to the owner for a decision instead of being recommended.
+- **A pass is not a strength claim.** It says that the correction reaches positions that were not visited. The live arm still has to
+  show Elo, and by the review's figures a panel of the usual size finds a true +20 in only 46% of cases.
+
+**Power**, simulated with a sampling error of 0.0025. Each cell gives CARRIES OVER / UNRESOLVED / DOES NOT in percent.
+
+| True gain | scatter 0.004 | 0.006 | 0.009 |
+|---:|---:|---:|---:|
+| 0 | 0 / 25 / 75 | 1 / 47 / 52 | 2 / 68 / 30 |
+| +0.010 | 50 / 48 / 2 | 44 / 54 / 2 | 29 / 68 / 2 |
+| +0.020 | 100 / 0 / 0 | 98 / 2 / 0 | 82 / 18 / 0 |
+| +0.030 | 100 / 0 / 0 | 100 / 0 / 0 | 99 / 1 / 0 |
+
+**Why five seeds and not three.** The start games are played only once, so two more seeds cost about 45 minutes. The interval shrinks to about
+0.7 of its width. Three seeds gave, at a scatter of 0.006, 1 / 69 / 30 for no gain and 81 / 19 / 0 for +0.020.
+
+The scatter between runs is unknown until the run. No two runs of one recipe exist to measure it on. Two readings bound the guess: lines F and M, which trained apart
+for 24 generations with different searches, differ by 0.003 to 0.004 on this yardstick; and F's own margin varied by 0.004 (standard deviation)
+between nets four generations apart. My guess is 0.003 to 0.006, where a true +0.020 is found in at least 98% of runs. **A true gain of exactly
++0.010 passes in at most half of all runs, with any number of seeds**, because the estimate has to reach the same number.
+
+**Checks before D is read.** Every run has 12 sealed windows with the planned and equal updates and a carried optimizer. At each seed
+S and P filled the same places in the same order, and the seeds in five orders. No held-out row was presented. All runs started at the
+same held-out loss. The scorer reproduces the loop's own held-out reading to 0.001. The deciding positions are the pinned ones. And P
+learned: on the ordinary held-out rows it covers at least half of F's way from 435 to 447.
+
+After INVALID: repair the fault, note it in the bank with the date, move `run/decision.json` aside under a name that says INVALID, launch
+again. Only an INVALID file may be moved.
+
+**Reported, not deciding:** the values after the better and after the wrong move separately, the share of mistakes at which the
+order is right, S minus P of the margin at the sound moves, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish. Also
+the raw value at 480 starts of each group whose games were played for training, which helps to tell "not learned" from "learned, but not carried over". The
+start position itself is often not among the training rows: some of the games are held out, and only part of the plies become rows.
+
+## Stops
+
+- `HOLD` in the bank keeps the run from starting. Only the coordinator removes it.
+- `STOP` in the bank ends it at the next generation or window. The same launch command goes on from there.
+- The driver stops by itself when a stage fails, when the start games fill less than 80% of the places, or when a stage passes its wall limit
+  (play 90 minutes, an arm 30, the scoring 20).
+- Another GPU job makes a stage wait: ten minutes a try, 18 tries.
+
+## Cost
+
+| Stage | Where | Expected |
+|---|---|---|
+| Lists and deciding positions | one CPU core, before the run | about 7 core-hours |
+| Start games, 12 generations | GPU | about 30 min |
+| The two groups' rows | CPU | about 6 min |
+| Ten runs of 12 windows | GPU | about 112 min |
+| Scoring | GPU | about 5 min |
+
+**About 2.5 GPU-hours** (range 2.0 to 3.5). F's own phases on these generations are the basis: a collection took 308 s for 3,840 games, a training phase 67 s (median, 160 s at worst), of which this run leaves
+out the process start, the snapshot and the gradient probe. So about 55 s a window is expected. Disk: about 7 GB. Start nothing
+else on the GPU meanwhile: `hs_tool.py` is not in the GPU gate's list of entry points, so another launcher cannot see it while a stage loads.
+
+## Commands
+
+The tool is [`hs_tool.py.txt`](source/2026-12-22-hard-starts-replay/hs_tool.py.txt). The bank `HARD-REPLAY-20261222` runs a byte-identical
+copy, beside a byte-identical copy of GR's [`gr_tool.py.txt`](source/2026-12-21-grow-12-blocks-replay/gr_tool.py.txt).
+
+| Step | Command |
+|---|---|
+| Before the run, CPU (done) | `cpu.sh find --only deciding`, `cpu.sh deciding`, `cpu.sh find`, `cpu.sh lists` |
+| The plan, the hashes and a dry check, once run VP has ended | `bash <bank>/finish.sh` |
+| Check without starting | `DRY=1 bash <bank>/launch.sh` |
+| Start, or go on after a stop | `bash <bank>/launch.sh` |
+| What it runs, in order | `hs_tool.py play`, `mix`, `setup` for ten arms, `train` S_1, P_1, S_2, P_2 and so on to P_5, `score`, `read` |
+
+## After a pass: what a live arm still needs
+
+- **Its price in CPU time, which this selector changes.** Stockfish alone, looking for mistakes only, takes 0.65 core-seconds a banked game and finds 1.74 mistakes in each (120 games of generation
+  446). With half of them passing the vet, 960 starts (a quarter of a generation) need about 1,100 games and **720 core-seconds a generation**, 480
+  starts 360. A generation lasts about 374 s, so that is two cores, or one, kept busy. The study's selector was priced at 1,700 to 3,000 core-seconds for
+  960 starts.
+- **No search values from the collector.** The study's selector needed the search value of every move in the game record. Stockfish alone
+  needs only the moves, which are there already.
+- **A measurement beside a running collector**, after run VP or in a quiet stretch: six collections of 1,920 games by F-447, in turn with and
+  without the list maker on the free cores beside them, about 18 GPU-minutes. If the collector gets more than 10% slower, halve the share or stop.
+- **A start list in the collector:** built and merged (#2115). The review of that change left four points for the arm's record: state
+  the start games' share of the value loss beside their share of the rows; compare held-out losses on book games only; say which count the
+  false-resignation stop reads, since list games may resign wrongly more often; and require that each generation took as many
+  starts as it wanted.
+
+**Starting after both moves** is a possible later test and is left out here. After the wrong move the net is off by more
+(0.154 against 0.113 after the better one, at the deciding positions). But ordinary games do play that move, and F does correct it there, by 0.033 in 15
+generations. And self-play from there punishes the mistake only in part, so its results teach a weaker lesson. It is worth a test
+only if S passes and the wrong move turns out to be what still keeps the order wrong.
+
+## The frozen inputs
+
+The twelve lists were finished on 2026-12-22 at 09:30, before anything of this run had been played or trained.
+
+| File | Pairs | sha256 |
+|---|---:|---|
+| `starts_436.jsonl` | 1,497 | `02cace60bcd558e1e2ade86085773aff9d13c5554572d0327c14c0f912d5c118` |
+| `starts_437.jsonl` | 1,500 | `93391a6d6aa9b525536a5c99655f95efc540d15b4ec00a13d86ce82bca3791e9` |
+| `starts_438.jsonl` | 1,500 | `7a717276f9faf55fed8975c7b3fe858abda0b5021524394dc054f4722180b199` |
+| `starts_439.jsonl` | 1,500 | `d4da57b186b7af9210b714f0e4a918978668b90b006e831c7b7be14d7d4b3365` |
+| `starts_440.jsonl` | 1,492 | `6d1b2cdf6c9b51c07154f84a329806dcfe8d4d4178b76368dd38fe47fac59cd5` |
+| `starts_441.jsonl` | 1,459 | `231274261ccd9e3ebbdddd9edaa32b2f76b97699e4572454ac8ae78214382343` |
+| `starts_442.jsonl` | 1,454 | `6665406de8df0af34f0a8ad373b88f842cde225dfde52cc05a34a94ade3ca59e` |
+| `starts_443.jsonl` | 1,412 | `162ac4e09adacc98ea5b05314fdab492af615917a33e184cd14b33069b717e1d` |
+| `starts_444.jsonl` | 1,458 | `21525a4a320c7761339f546006662d162dc74b059b936d1018146d40be2accf6` |
+| `starts_445.jsonl` | 1,470 | `82355e3c98dbb716b8bb58a626e6ace67be7699174b23922a855a913ea30a523` |
+| `starts_446.jsonl` | 1,368 | `b0aa06f27932def6e7c9872e233cfcdf97472a34a2d322bd9703674089176bbc` |
+| `starts_447.jsonl` | 1,500 | `3586bfe483c9b403f30a373dc8e27983a6f918e34f4ca80f02ae39c9ca2e1e36` |
+| `deciding.jsonl` | 596 mistakes, 494 sound moves | `52da17b13453eac438a252b82c2a564289de4c911c61e240e372d9b8d4b3efdc` |
+
+- **The two groups' starts, on average:** Stockfish's value 0.500 (S) and 0.502 (P), 19.3 and 19.8 men, ply 63 and 59. The matched values differ by 0.014 on
+  average and by 0.150 at most. The net's raw value is 0.292 at S's starts and 0.449 at P's: that is the vet at work.
+- **S's games will probably be shorter.** In the banked games 37 plies followed S's starts and 45 followed P's. If the new games are as long, S needs about 1,280 games
+  for the shard's rows and P about 1,050. The lists then suffice in every generation (S reaches 108% to 122% of the places), and the start games carry 21% of the
+  value loss in S and 20% in P.
+- **Left out:** five starts that share a game or a position with the deciding set.
+- **Checked by a separate script:** the vet at every S start, the pairing, the deciding set's games and positions, no line used twice, and no game in two
+  lists. Eight positions occur two or three times, reached by different moves.
+- **`plan.json` is still to be made.** It holds these hashes, the constants of the registered plan, and the hashes of F's banked rows and nets. Making it reads all those
+  rows, about 190,000 small files, which the rules of run VP do not allow while VP plays. `finish.sh` makes it when VP has ended, and stops if one of its
+  hashes differs from this table. The launch refuses without it, and checks every hash in it again.
+- **The review's second look** checked all pairs and hashes with code of its own, and recomputed the raw values of 320 starts with a separate implementation of the net. In a deeper search (200,000
+  nodes) of a random sample the move played still loses 0.10 or more at 88% of 94 S starts, and at none of 93 P starts.
+
+## Recovery
+
+Nothing live depends on this run, so there is nothing to roll back. At most one generation of games or one window is lost by a stop. The
+per-row losses and per-position values of every scored net are banked, so a corrected reading needs no new training.
+
+## Limits
+
+- **Fit is not strength.** A better ordered pair of values need not change a move at 256 searches.
+- **Twelve generations without feedback.** An effect that needs longer, or needs the net's own new mistakes, is not seen.
+- **Stockfish names and confirms the mistakes.** Two versions with different nets are better than one, but both are Stockfish. The results
+  of the review's 118 new games, which agree with it, are support of another kind.
+- **S differs from P in two ways:** its games follow mistakes, and it holds only starts that the net rates too low, as the live arm would. A pass cannot say
+  whether the mistake or the underrated start matters. The guards look for the optimism that the second could cause.
+- **P teaches some of the same correction.** 34% of P's starts are also rated at least 0.10 too low. The mean gap to Stockfish is 0.208 at S's starts and 0.054 at P's. So D probably
+  understates what S would do against ordinary games: a pass is safer for it, and a DOES NOT is weaker.
+- **One draw of start games serves all seeds**, and its luck is outside the interval.
+- The sixth shard of F's rows is missing from both groups, and both saw slightly fewer ordinary rows than F did.
+
+## Proven before launch, on the CPU
+
+**The whole path with a tiny net** (two blocks), every stage with this tool: 8,069 real rows (part of two shards from each of generations 436 to
+439), real games for the lists, four generations. It ran twice from the start with three
+seeds a group. The fourth and fifth seed were added to the second pass when the design went from three to five.
+
+- **Rows.** Each of the 3,496 new rows equals the row that was played: input, policy target and result. S holds only games from S starts and P only
+  games from P starts. No start game of the held-out 5% is among them, and the kept shard is line F's own.
+- **Equal terms.** S and P had the same number of new rows in every generation and 21 updates in every run. At each seed they filled the same places
+  in the same order, and the five seeds gave five orders. All ten runs began at the same held-out loss.
+- **Weight in the value loss:** 27.5% for S and 27.4% for P, at 30% of the rows.
+- **Stops.** The games were killed in their second generation and one run in its third window; both went on from what was sealed. The two passes, killed
+  at different moments, ended with the same games and the same weights in all six runs that both had, bit for bit.
+- **The brake works.** With lists too short for the places, `mix` stopped before any training.
+- **Scorer.** It reproduces the loop's own held-out reading of all 20 nets to 2e-7.
+- **The reader** gave a word and an interval, marked as a proof run without a decision. The repository's test plants each failure and each broken guard, and covers the choice of the
+  starts and which games reach which group.
+
+**The real inputs.** The deciding positions and the start lists were made with this tool. The settings check found no difference from generation 447's
+training beyond those that run GR allows.
+
+**Not proven.** Nothing ran on a GPU: speed, memory and mixed precision are taken from line F, whose collection and training these are. The GPU's
+Python 3.10 has only compiled the tool. The scatter of real runs is unknown.
