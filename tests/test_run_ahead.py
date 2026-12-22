@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_ahead, run_checks, run_table, vm_control, vn_control, vo_search, vp_proofs
+from scripts import run_ahead, run_checks, run_table, vm_control, vn_control, vo_search, vp_control, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_prepare import read, sha
 from scripts.vm_control import EXIT_PAUSED, Interrupted
@@ -165,11 +165,17 @@ def _walk(sealed: SimpleNamespace, *, parallel: bool, pause: str = "a job would 
 
 
 @pytest.mark.usefixtures("tells")
-def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys):
+def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys, monkeypatch):
+    own: list[str] = []  # what the walk's own process works out
+    for name in ("audit", "values"):
+        monkeypatch.setattr(vp_control.Run, name, lambda self, *a, name=name, real=getattr(vp_control.Run, name): own.append(name) or real(self, *a))
     alone = _walk(sealed, parallel=False)
+    assert (own.count("audit"), own.count("values")) == (3, 3)
+    own.clear()
     assert not list(sealed.seen.iterdir())
     assert "sealed generations with" not in capsys.readouterr().out
     assert _walk(sealed, parallel=True) == alone
+    assert own == []
     assert alone[1] == ["I", "C-5", "C-6", "D-5"]
     # every row, and every net of the control whose value drift is read, its fork's too
     made = {q.name: q.read_text() for q in sealed.seen.iterdir() if not q.name.startswith("answered")}
