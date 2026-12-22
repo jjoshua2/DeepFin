@@ -75,16 +75,17 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
     every run before VN; a line that collects at another budget passes its own). ``carried``: the checked
     ``stats.carried`` of a collect with carried games (scripts/carry_checks.py), which is charged the plies it played.
     ``resign_at``: the resignation threshold the collect was set to (-0.9 in every run before VP)."""
-    seen = set()
-    wrong = played = triggered = rows = held = plies = 0
+    seen: dict[int, set] = {}
+    lines = wrong = played = triggered = rows = held = plies = 0
     with path.open() as games:
         for row in games:
             game = json.loads(row)
             gid = game["game_id"]
             # A hash of the moves: a short game played twice alike has one id, but two places in the deal.
-            key = gid, game.get("dole_index")
-            require(key not in seen, "duplicate game")
-            seen.add(key)
+            place, before = game.get("dole_index"), seen.setdefault(gid, set())
+            require(not before or (place is not None and None not in before and place not in before), "duplicate game")
+            before.add(place)
+            lines += 1
             rows += game["rows"]
             plies += game["total_plies"] - game["start_ply"]
             split = hashlib.sha256(f"holdout:{gid}".encode()).digest()
@@ -108,7 +109,7 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
             else:
                 require(lost, "incorrect resignation result")
     require(
-        len(seen) == 3840 and plies > 0 and 0.235 <= rows / plies <= 0.265,
+        lines == 3840 and plies > 0 and 0.235 <= rows / plies <= 0.265,
         "game or row count",
     )
     expect(
