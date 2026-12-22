@@ -76,12 +76,35 @@ def test_the_book_is_the_first_lines_of_the_ranking_that_pass(tmp_path, monkeypa
         vo.build(raw, _split(tmp_path / "more", [_line(QGD).line], [_line(SLAV).line]))
 
 
+def test_a_later_book_meets_no_avoided_one_and_has_an_order_of_its_own(tmp_path, monkeypatch):
+    raw, none = _raw(tmp_path / "raw.zip", [(1, RUY), (2, QGD), (3, SLAV), (4, ENGLISH)]), _split(tmp_path / "s", [], [])
+    monkeypatch.setattr(vo, "LINES", 1)
+    first, _ = vo.build(raw, none)
+    used = tmp_path / "used.jsonl"
+    used.write_text(json.dumps({"id": "x", "book": 3, "line": first[0].line}) + "\n")
+    bare = tmp_path / "bare.txt"  # the same position in another order, as a match's list writes it
+    bare.write_text(_line(LATE_RUY).line + "\n")
+    monkeypatch.setattr(vo, "LINES", 4)
+    monkeypatch.setattr(vo, "POOL", 4)
+    orders = {tuple(x.line for x in vo.build(raw, none, salt)[0]) for salt in ("a", "b", "c", vo.SALT)}
+    assert len(orders) > 1
+    want = {_line(x).line for x in (RUY, QGD, SLAV, ENGLISH)} - {first[0].line, _line(RUY).line}
+    monkeypatch.setattr(vo, "LINES", len(want))
+    later, count = vo.build(raw, none, "another", [used, bare])
+    assert {x.line for x in later} == want
+    assert "meets_the_split" not in count
+    for text in ("", "no opening\n", "fen | \n"):
+        bare.write_text(text)
+        with pytest.raises(ValueError, match="holds"):
+            vo.build(raw, none, "another", [bare])
+
+
 def test_the_command_refuses_other_inputs_and_writes_the_same_bytes(tmp_path, monkeypatch, capsys):
     raw, split = _raw(tmp_path / "raw.zip", [(1, RUY), (2, QGD), (3, SLAV)]), _split(tmp_path / "s", [], [])
     monkeypatch.setattr(vo, "LINES", 2)
 
-    def run(name: str) -> dict:
-        monkeypatch.setattr("sys.argv", ["vp_openings.py", "--raw", str(raw), "--split", str(split), "--out", str(tmp_path / name)])
+    def run(name: str, *more: str) -> dict:
+        monkeypatch.setattr("sys.argv", ["vp_openings.py", "--raw", str(raw), "--split", str(split), "--out", str(tmp_path / name), *more])
         assert vo.main() == 0
         return json.loads(capsys.readouterr().out)
 
@@ -96,3 +119,17 @@ def test_the_command_refuses_other_inputs_and_writes_the_same_bytes(tmp_path, mo
     assert [set(x) for x in rows] == [{"id", "book", "line"}] * 2
     with pytest.raises(FileExistsError):  # an existing book is never written over
         run("a.jsonl")
+    assert set(said[0]) & {"salt", "avoided"} == set()  # VP's own output is as it was
+    used = tmp_path / "used.jsonl"
+    used.write_text(json.dumps({"line": _line(ENGLISH).line}) + "\n")
+    for wrong in (["--salt", "x"], ["--avoid", str(used)]):  # a new order over old openings; VP's order over others
+        with pytest.raises(ValueError, match="another salt than VP's needs --avoid"):
+            run("c.jsonl", *wrong)
+    orders = {salt: [x.line for x in vo.build(raw, split, salt, [used])[0]] for salt in ("a", "b", "c", "d", vo.SALT)}
+    salt = next(x for x in orders if orders[x] != orders[vo.SALT])
+    (tmp_path / "more").mkdir()
+    same_name = tmp_path / "more/used.jsonl"  # both stand in the output
+    same_name.write_text(_line(ENGLISH).line + "\n")
+    later = run("c.jsonl", "--salt", salt, "--avoid", str(used), "--avoid", str(same_name))
+    assert (later["salt"], later["avoided"], later["lines"]) == (salt, [["used.jsonl", vo.sha(used)], ["used.jsonl", vo.sha(same_name)]], 2)
+    assert [json.loads(x)["line"] for x in (tmp_path / "c.jsonl").read_text().splitlines()] == orders[salt]
