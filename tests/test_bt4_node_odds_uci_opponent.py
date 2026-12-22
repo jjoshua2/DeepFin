@@ -181,6 +181,16 @@ def test_without_gumbel_our_side_is_the_plain_training_shape(harness) -> None:
     assert '[Black "BT4_n1"]' in got["pgn"]
 
 
+def test_a_q_scale_nobody_named_is_said(harness, capsys: pytest.CaptureFixture[str]) -> None:
+    run, calls, *_ = harness
+    run(*SF_OPTS, "--gumbel", SPEC)
+    assert calls[-1]["gumbel_overrides"]["q_spread_floor"] == 1e-8
+    assert "names no q_spread_floor: our side plays at the training shape's 1e-08" in capsys.readouterr().err
+    run(*SF_OPTS, "--gumbel", f"{SPEC},q_spread_floor=2.0", label="F")
+    assert calls[-1]["gumbel_overrides"]["q_spread_floor"] == 2.0
+    assert "names no q_spread_floor" not in capsys.readouterr().err
+
+
 def test_an_option_the_engine_does_not_advertise_is_refused(harness) -> None:
     run, calls, *_ = harness
     with pytest.raises(RuntimeError, match=r"does not advertise option\(s\) \['NNCacheSize'\]"):

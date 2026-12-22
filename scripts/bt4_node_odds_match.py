@@ -403,6 +403,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     refuse_match_owned_gumbel_keys(args.gumbel)
     side = apply_search_overrides(resolve_search_shape("training"), spec=args.gumbel)
     overrides = overrides_with_volatility(side, {})
+    if "q_spread_floor" not in [part.split("=", 1)[0].strip() for part in (args.gumbel or "").split(",")]:
+        # Not refused: the registered commands of the panels before run VO, and VO's `stock` one, do not name it.
+        print(f"[search] --gumbel names no q_spread_floor: our side plays at the training shape's "
+              f"{overrides['q_spread_floor']!r} (1e-08 is the old min-max Q scale; the scratch loop's runs default to "
+              "2.0)", file=sys.stderr, flush=True)
     volatility = _searches_on_python_path(overrides)
     if args.search_heads_only and volatility:
         raise SystemExit("--search-heads-only cannot serve a volatility search")

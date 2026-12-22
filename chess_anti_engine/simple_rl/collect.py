@@ -117,7 +117,9 @@ class CollectSettings:
     root_full_width: bool = False
     # Search-time twofold rule (#1581), GumbelConfig.repetition_draw.
     repetition_draw: str = "any_twofold"
-    # Floor on the completed-Q spread (#1582), GumbelConfig.q_spread_floor.
+    # Floor on the completed-Q spread (#1582), GumbelConfig.q_spread_floor. The default is what a record without the
+    # key ran at (COLLECT_SETTINGS_ADDED_SINCE), not what a new run gets: the driver gives a new run that names none
+    # common.NEW_RUN_Q_SPREAD_FLOOR (2.0, a fixed scale).
     q_spread_floor: float = 1e-8
     vloss_weight: int = 1
     temp_start: float = 0.5
