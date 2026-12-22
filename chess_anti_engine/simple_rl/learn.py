@@ -1408,6 +1408,37 @@ def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.nda
             "sum_grad_norm": summed}
 
 
+def check_holdout_split(run_dir: Path, generation: int, settings: TrainSettings) -> str | None:
+    """Refuse a phase whose own collect lies wholly in the hold-out: none of its rows would ever be trained on (with no
+    older generation in the phase there is no update at all). Read from the game ids alone, so it costs nothing to run
+    first. Returns a notice when ``holdout_frac`` > 0 held out no game: that phase trains as it should, but it has no
+    held-out reading. None otherwise, and for a collect that is unsealed or lists no row (refused where it is read)."""
+    if not (Path(run_dir) / f"gen_{generation:04d}" / "collect" / "manifest.json").is_file():
+        return None
+    ids = _generation_meta(run_dir, generation)["game_id"]
+    if not ids.size:
+        return None
+    frac = float(settings.holdout_frac)
+    held = holdout_mask({"game_id": ids}, frac)
+    games = f"{np.unique(ids).size} game(s) with {ids.size} rows"
+    if held.all():
+        # A phase that also presents the previous generation cannot take a new split: rows held out under the old one
+        # were never presented, and the presentation ledger refuses them.
+        fixed = int(generation) > 1 and not settings.sample_with_replacement and int(settings.presentations) > 1
+        raise ValueError(
+            f"generation {generation}: nothing to train on. Its collect has {games}, and holdout_frac {frac} holds "
+            "out every one of them. A game's side follows from its id alone, so training again gives the same split. "
+            "Redo the collect with more games (--games)" + ("" if fixed else ", or lower --holdout-frac")
+            + "; a pinned run needs --allow-config-change for that")
+    if frac > 0 and not held.any():
+        return (f"generation {generation}: no game was held out. Its collect has {games}, and holdout_frac {frac} "
+                "picked none, so the phase trains on all of them and has no held-out reading: heldout_before and "
+                "heldout_after say 0 rows, a policy-entropy tripwire will find no value, and a run without a "
+                "probe.npz fixes its probe on training rows. More games avoid this; --holdout-frac 0 is the way to "
+                "ask for it")
+    return None
+
+
 def planned_phase_updates(run_dir: Path, generation: int, settings: TrainSettings) -> int | None:
     """The exact-once phase's update count, from the sealed collects' row
     metadata alone (no shard is loaded); None while any of them is unsealed."""
@@ -3331,6 +3362,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     settings.validate()
     if ahead is not None:
         ahead.check(run_dir, generation, settings)
+    # First of all: the snapshot plan below would refuse the same empty phase for a less useful reason.
+    notice = check_holdout_split(run_dir, generation, settings)
+    if notice is not None:
+        print(f"[simple_rl] {notice}", file=sys.stderr, flush=True)
     planned = planned_phase_updates(run_dir, generation, settings)
     if settings.snapshot_updates or settings.snapshot_rows:
         # Before ANY write (stage dir, run-level probe.npz): a refused plan leaves the run as it was.

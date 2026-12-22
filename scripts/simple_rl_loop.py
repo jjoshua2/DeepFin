@@ -64,7 +64,7 @@ from chess_anti_engine.simple_rl.evaluate import (
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
-    check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
+    check_holdout_split, check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
 )
@@ -879,6 +879,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
                 # later stages before train_generation gets to load_window.
                 if a.command == "train" and a.redo:
                     preflight_train_redo(run_dir, g, settings)
+                check_holdout_split(run_dir, g, settings)  # its notice is train_generation's to print
                 # Knowable only once the phase's collects are sealed; otherwise
                 # train_generation refuses before its first update.
                 planned = planned_phase_updates(run_dir, g, settings)

@@ -251,6 +251,13 @@ the previous generation's net are measured on a fixed probe set. `metrics.json`
 also records the realised LR, value-target mix, target temperature, SL fraction
 and anchor diagnostics read off the objects that consumed them.
 
+In a very small run every game of a collect can land on one side. If all of them
+are held out, the phase is refused before anything is loaded or written, with the
+game and row counts; collect more games. If none is, the phase trains as usual and
+says on stderr that it has no held-out reading (`heldout_after` has 0 rows, so a
+policy-entropy tripwire finds no value). `--holdout-frac 0` asks for that and is
+silent.
+
 **evaluate.** `arena_standard --mode matched_sims --search-shape training` on
 `eval.pgn`, fixed seed, fixed N, no SPRT and (by default) no root noise, for
 new-vs-previous and new-vs-reference (default reference: generation 0). The arena
