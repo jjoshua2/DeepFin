@@ -70,27 +70,38 @@ class Run(vp_control.Run):
     def parallel(self) -> bool:
         return self.live
 
+    def asked_to_pause(self) -> str | None:
+        """What also pauses a run before a job: a signal or a marker. The clocks, the disk and the memory are judged there only."""
+        if vn_control._signals:
+            return "signal"
+        return "marker" if any(os.path.lexists(p) for p in vn_control.markers(self.si)) else None
+
     def finish(self) -> dict:
-        """VP's walk. The rows that it will ask for first are worked out side by side (scripts/run_ahead.py)."""
+        """VP's walk. The rows that it will ask for first are worked out side by side (scripts/run_ahead.py), in the walk's order."""
         jobs = self.sealed_jobs() if self.parallel() else []
         count = min(run_ahead.processes(), len(jobs))
+        if count > 1 and vn_control.mem_available_kib() < vn_control.MEMORY_KIB:
+            print("too little memory for a parallel audit (a job needs as much): the walk audits by itself", flush=True)
+            count = 1
         if count > 1:
-            work = [(run_ahead.audit, s["line"], s["generation"]) for s in jobs]
-            firsts = [(x, vn_checks.fork(self.si, x)) for x in dict.fromkeys(s["line"] for s in jobs) if x in self.drift]
-            work += [(run_ahead.values, x, g) for x, g in [*firsts, *((s["line"], s["generation"]) for s in jobs if s["line"] in self.drift)]]
+            work: list[tuple] = []
+            for line, g in ((s["line"], s["generation"]) for s in jobs):
+                work.append((run_ahead.audit, line, g))
+                nets = (vn_checks.fork(self.si, line), g) if line in self.drift else ()
+                work += [w for k in nets if (w := (run_ahead.values, line, k)) not in work]
             print(f"auditing {len(jobs)} sealed generations with {count} processes", flush=True)
-            self.ahead = run_ahead.Ahead(self.run, work, count)
+            self.ahead = run_ahead.Ahead(self.run, work, count, self.asked_to_pause)
         try:
             return super().finish()
         finally:
             if self.ahead is not None:
-                self.ahead.pool.shutdown(wait=True, cancel_futures=True)
+                self.ahead.end()
 
     def end_ahead(self) -> None:
         if self.ahead is not None:
-            self.ahead.close()
-            print(f"the parallel audit took {self.ahead.took():.0f} s, and all its processes have ended", flush=True)
-            self.ahead = None
+            ahead, self.ahead = self.ahead, None
+            ahead.close()
+            print(f"the parallel audit took {ahead.took():.0f} s, and all its processes have ended", flush=True)
 
     def launch(self, request: dict, log: Path, reserve: int, need: int) -> dict:
         """VN's, the only place that starts a GPU job: nothing of the audit is left by then."""

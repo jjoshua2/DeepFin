@@ -5,11 +5,14 @@ took 21 minutes. An audit only reads the sealed files and returns a row, so the 
 takes each row at the place where it would have computed it, in its own order, and judges it itself. What it proves does not change:
 
   - The same functions run on the same files. What one raises for a generation is raised at that generation's place in the walk.
-  - A process that dies refuses the resume (a pause, exit 75). Its generation is never skipped.
-  - ``close`` waits until every process has ended and looks that none is left. The supervisor calls it before its first GPU job.
+  - A process that dies or cannot start, or half an hour without any answer, refuses the resume (a pause, exit 75). No generation is skipped.
+  - A signal or a marker is seen while the walk waits, and pauses it.
+  - ``close`` ends every process and looks that none is left. The supervisor calls it before its first GPU job. (Python's own resource
+    tracker, which comes with the first process, stays until the supervisor ends. It runs none of this code and opens no file of the run.)
   - The processes hold no GPU: each one reports the devices it has open with every answer, and any at all is refused.
 
-``RUN_AUDIT_PROCESSES`` sets how many there are, 1 to 8 and 8 by default. With 1 the walk computes every row itself, as before.
+``RUN_AUDIT_PROCESSES`` sets how many there are, 1 to 8 and 8 by default. With 1 the walk computes every row itself, as before. Each process
+computes with one thread.
 """
 
 from __future__ import annotations
@@ -22,7 +25,7 @@ import pickle
 import signal
 import time
 from collections.abc import Callable, Generator
-from concurrent.futures import Future, ProcessPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, wait
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
 from typing import Any
@@ -32,6 +35,8 @@ from scripts.vm_control import Interrupted
 
 SETTING, MOST = "RUN_AUDIT_PROCESSES", 8
 DEVICES = ("/dev/dxg", "/dev/nvidia")
+SILENT_S = 1800  # without any answer. One audit whose files were not in memory took 102 s: eight that share the disk may need 14 min
+LOOK_S, END_S = 1, 60
 
 
 def processes() -> int:
@@ -44,8 +49,10 @@ def processes() -> int:
 
 
 def _begin(parent: int) -> None:
-    """End with the supervisor, however it ends; and no GPU."""
-    os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    """End with the supervisor, however it ends; no GPU; one thread (numpy and torch are not loaded yet)."""
+    os.environ.update(CUDA_VISIBLE_DEVICES="", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", MKL_NUM_THREADS="1")
+    for sig in (signal.SIGHUP, signal.SIGINT):  # a terminal sends them to the supervisor too, which decides
+        signal.signal(sig, signal.SIG_IGN)
     ctypes.CDLL(None).prctl(1, signal.SIGKILL, 0, 0, 0)  # PR_SET_PDEATHSIG
     if os.getppid() != parent:
         os._exit(1)
@@ -92,37 +99,61 @@ def _answer(work: Callable, *at: Any) -> tuple[bool, Any, list[str]]:
 
 # ── In the supervisor ──────────────────────────────────────────────────────
 
+AGAIN = f"the sealed generations are not proved, and the next resume audits them again ({SETTING}=1 does it without other processes)"
+
 
 @contextlib.contextmanager
 def _alive(label: str) -> Generator[None]:
     try:
         yield
     except BrokenProcessPool as exc:
-        raise Interrupted(f"{label}: a process of the parallel audit died, so the sealed generations are not proved; the next resume audits "
-                          f"them again ({SETTING}=1 does it without other processes)") from exc
+        raise Interrupted(f"a process of the parallel audit died while the walk waited for {label}: {AGAIN}") from exc
 
 
 class Ahead:
-    """``work``: (function, line, generation) of everything the walk will ask for."""
+    """``work``: (function, line, generation) of everything the walk will ask for, in its order. ``stop``: why the supervisor must pause now,
+    or None."""
 
-    def __init__(self, run: Path, work: list[tuple[Callable, str, int]], count: int) -> None:
-        self.began = time.monotonic()
+    def __init__(self, run: Path, work: list[tuple[Callable, str, int]], count: int, stop: Callable[[], str | None] = lambda: None) -> None:
+        self.began = self.heard = time.monotonic()
+        self.stop = stop
         self.pool = ProcessPoolExecutor(count, mp_context=multiprocessing.get_context("spawn"), initializer=_begin, initargs=(os.getpid(),))
-        before = {p.pid for p in multiprocessing.active_children()}
         self.asked: dict[tuple[Callable, str, int], Future] = {}
-        for f, line, g in work:
-            with _alive(f"{line}-{g}"):
-                self.asked[f, line, g] = self.pool.submit(_answer, f, run, line, g)
-        # The pool starts a process while it takes work, and none after the last piece.
-        self.pids = sorted(p.pid for p in multiprocessing.active_children() if p.pid is not None and p.pid not in before)
+        others, ready = multiprocessing.active_children(), False
+        try:
+            for f, line, g in work:
+                with _alive(f"{line}-{g}"):
+                    self.asked[f, line, g] = self.pool.submit(_answer, f, run, line, g)
+                self.asked[f, line, g].add_done_callback(self._answered)
+            ready = True
+        except (OSError, RuntimeError) as exc:
+            raise Interrupted(f"a process of the parallel audit cannot be started ({exc}): {AGAIN}") from exc
+        finally:
+            # The pool starts a process while it takes work, and none after the last piece.
+            self.workers = [p for p in multiprocessing.active_children() if p not in others]
+            self.pids = sorted(p.pid for p in self.workers if p.pid is not None)
+            if not ready:
+                self.end()
+
+    def _answered(self, _: Future) -> None:
+        self.heard = time.monotonic()
 
     def __contains__(self, key: object) -> bool:
         return key in self.asked
 
     def take(self, f: Callable, line: str, g: int) -> Any:
         """What the function returned for this generation; raises what it raised there."""
+        future = self.asked[f, line, g]
+        while True:
+            if reason := self.stop():
+                raise Interrupted(f"{reason}, during the parallel audit")
+            if wait([future], LOOK_S).done:
+                break
+            if time.monotonic() - self.heard > SILENT_S:
+                still = dict.fromkeys(f"{x}-{k}" for (_, x, k), asked in self.asked.items() if asked.running())
+                raise Interrupted(f"no answer from the parallel audit for {SILENT_S / 60:.0f} min, at work on {', '.join(still)}: {AGAIN}")
         with _alive(f"{line}-{g}"):
-            done, what, devices = self.asked[f, line, g].result()
+            done, what, devices = future.result()
         if devices:
             raise Interrupted(f"{line}-{g}: a process of the parallel audit holds {devices}")
         if not done:
@@ -132,9 +163,20 @@ class Ahead:
     def took(self) -> float:
         return time.monotonic() - self.began
 
+    def end(self) -> list[int]:
+        """End the processes, also one at work: they only read, and nobody will ask for more. Returns those still there after a minute."""
+        self.pool.shutdown(wait=False, cancel_futures=True)
+        for p in self.workers:
+            p.kill()
+        until = time.monotonic() + END_S
+        while True:
+            known = {p.pid for p in multiprocessing.active_children()}  # this also collects those that have ended, so that they leave /proc
+            left = [p for p in self.pids if p in known or Path(f"/proc/{p}").exists()]
+            if not left or time.monotonic() > until:
+                return left
+            time.sleep(0.02)
+
     def close(self) -> None:
-        """Every process has ended, and is seen to have ended. Work that nobody will ask for any more is dropped."""
-        self.pool.shutdown(wait=True, cancel_futures=True)
-        left = [p for p in self.pids if Path(f"/proc/{p}").exists()]
-        if left:
+        """Every process has ended, and is seen to have ended."""
+        if left := self.end():
             raise Interrupted(f"processes {left} of the parallel audit are still there: no job starts beside them")

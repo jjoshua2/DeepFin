@@ -8,11 +8,13 @@ import gc
 import json
 import multiprocessing
 import os
+import signal
 import subprocess
 import sys
 import time
 from collections.abc import Generator, Iterator
 from concurrent.futures import Future
+from multiprocessing.process import BaseProcess
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -20,7 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_ahead, run_checks, run_table, vm_control, vo_search, vp_proofs
+from scripts import run_ahead, run_checks, run_table, vm_control, vn_control, vo_search, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_prepare import read, sha
 from scripts.vm_control import EXIT_PAUSED, Interrupted
@@ -46,12 +48,21 @@ def _told() -> dict:
 
 
 def audit(run: Path, line: str, g: int) -> dict:
-    told = _told()
-    Path(told["seen"]).joinpath(f"{line}-{g}").write_text(str(os.getpid()))
-    if told.get("dies") == f"{line}-{g}":
+    told, label = _told(), f"{line}-{g}"
+    seen = Path(told["seen"])
+    seen.joinpath(label).write_text(str(os.getpid()))
+    if told.get("dies") == label:
         os._exit(7)
-    with tiny(told):
-        return AUDIT(run, line, g)
+    if label in told.get("after", {}):  # answers later than that one
+        until = time.monotonic() + 120
+        while not (seen / f"answered {told['after'][label]}").exists():
+            assert time.monotonic() < until, "the other did not answer"
+            time.sleep(0.05)
+    try:
+        with tiny(told):
+            return AUDIT(run, line, g)
+    finally:
+        seen.joinpath(f"answered {label}").touch()
 
 
 def values(run: Path, line: str, g: int) -> Any:
@@ -64,6 +75,12 @@ def values(run: Path, line: str, g: int) -> Any:
 def surroundings(_run: Path, _line: str, g: int) -> tuple:
     time.sleep(0.2 * g)
     return os.environ["CUDA_VISIBLE_DEVICES"], os.getpid()
+
+
+def threads(_run: Path, _line: str, _g: int) -> tuple:
+    import torch
+
+    return torch.get_num_threads(), os.environ["OPENBLAS_NUM_THREADS"], signal.getsignal(signal.SIGINT) == signal.SIG_IGN
 
 
 class TwoWords(ValueError):
@@ -116,8 +133,9 @@ def tells(sealed, monkeypatch) -> Iterator[Any]:
     tell()
 
 
-def _walk(sealed: SimpleNamespace, *, parallel: bool) -> tuple[str, list[str]]:
-    """The walk over what is sealed, up to the first job that would start: (the rows and the drift readings, the order of the reports)."""
+def _walk(sealed: SimpleNamespace, *, parallel: bool, pause: str = "a job would start") -> tuple[str, list[str]]:
+    """The walk over what is sealed, up to the first job that would start or another ``pause``: (the rows and the drift readings, the order of
+    the reports)."""
     said: list[str] = []
     results: dict[str, list[dict]] = {x: [] for x in sealed.told["table"]["lines"]}
 
@@ -138,7 +156,7 @@ def _walk(sealed: SimpleNamespace, *, parallel: bool) -> tuple[str, list[str]]:
             said.append(spec["label"] + " rejected" * ("rejected" in out))
 
     run = Look(read(sealed.run / "start.json"), True)
-    with pytest.raises(Interrupted, match="a job would start"):
+    with pytest.raises(Interrupted, match=pause):
         run.finish()
     return json.dumps([results, run.drift]), said
 
@@ -154,8 +172,9 @@ def test_the_rows_and_their_order_are_those_of_the_walk_by_itself(sealed, capsys
     assert _walk(sealed, parallel=True) == alone
     assert alone[1] == ["I", "C-5", "C-6", "D-5"]
     # every row, and every net of the control whose value drift is read, its fork's too
-    assert {q.name for q in sealed.seen.iterdir()} == {"C-5", "C-6", "D-5", "values C-4", "values C-5", "values C-6"}
-    assert str(os.getpid()) not in {q.read_text() for q in sealed.seen.iterdir()}  # all of it came from the processes
+    made = {q.name: q.read_text() for q in sealed.seen.iterdir() if not q.name.startswith("answered")}
+    assert made.keys() == {"C-5", "C-6", "D-5", "values C-4", "values C-5", "values C-6"}
+    assert str(os.getpid()) not in made.values()  # all of it came from the processes
     said = capsys.readouterr().out
     assert "auditing 3 sealed generations with 2 processes" in said
     assert "all its processes have ended" in said
@@ -177,6 +196,61 @@ def test_a_damaged_generation_is_refused_as_the_walk_by_itself_refuses_it(sealed
         path.write_bytes(held)
     assert why[0] == why[1]
     assert why[0].startswith(f"{label}: ")
+
+
+def test_of_two_damaged_generations_the_first_of_the_plan_is_refused_also_when_the_later_one_answers_first(sealed, tells):
+    tells(after={"C-6": "D-5"})
+    paths = [sealed.run / x / "collect/games.jsonl" for x in ("C/loop/gen_0006", "D/loop/gen_0005")]
+    held, why = [p.read_bytes() for p in paths], []
+    for p, x in zip(paths, held, strict=True):
+        p.write_bytes(x + b"\n")
+    try:
+        for parallel in (False, True):
+            with pytest.raises(vm_control.Stopped) as exc:
+                _walk(sealed, parallel=parallel)
+            why.append(str(exc.value))
+    finally:
+        for p, x in zip(paths, held, strict=True):
+            p.write_bytes(x)
+    assert why[0] == why[1]
+    assert why[0].startswith("C-6: ")
+    assert (sealed.seen / "answered D-5").exists()
+    assert not multiprocessing.active_children()
+
+
+@pytest.mark.usefixtures("tells")
+@pytest.mark.parametrize("why", ["signal", "marker"])
+def test_a_signal_or_a_marker_pauses_the_walk_while_it_waits(sealed, monkeypatch, why):
+    if why == "signal":
+        monkeypatch.setattr(vn_control, "_signals", [15])
+    else:
+        (sealed.run / "PAUSE").touch()
+    try:
+        assert _walk(sealed, parallel=True, pause=f"^{why}, during the parallel audit$")[1] == ["I"]
+    finally:
+        (sealed.run / "PAUSE").unlink(missing_ok=True)
+    assert not multiprocessing.active_children()
+
+
+@pytest.mark.usefixtures("tells")
+def test_with_too_little_memory_for_a_job_the_walk_audits_by_itself(sealed, monkeypatch, capsys):
+    monkeypatch.setattr(vn_control, "mem_available_kib", lambda: vn_control.MEMORY_KIB - 1)
+    monkeypatch.setattr(run_ahead, "Ahead", lambda *a: pytest.fail("a process was started"))
+    assert _walk(sealed, parallel=True)[1] == ["I", "C-5", "C-6", "D-5"]
+    assert "too little memory for a parallel audit" in capsys.readouterr().out
+
+
+@pytest.mark.usefixtures("tells")
+def test_the_work_is_queued_in_the_order_in_which_the_walk_asks_for_it(sealed, monkeypatch):
+    asked: list[str] = []
+
+    def ahead(_run: Path, work: list, _count: int, _stop: Any) -> None:
+        asked.extend(f"{f.__name__} {line}-{g}" for f, line, g in work)
+        raise Interrupted("seen")
+
+    monkeypatch.setattr(run_ahead, "Ahead", ahead)
+    _walk(sealed, parallel=True, pause="seen")
+    assert asked == ["audit C-5", "values C-4", "values C-5", "audit C-6", "values C-6", "audit D-5"]
 
 
 def test_a_process_that_dies_refuses_the_resume_and_skips_nothing(sealed, tells, capsys):
@@ -255,7 +329,45 @@ def test_what_a_process_raises_is_raised_in_the_walk(tmp_path):
     pool.close()
 
 
-def test_an_open_gpu_device_or_a_process_that_stays_starts_no_job(tmp_path):
+def test_a_process_computes_with_one_thread_and_leaves_an_interrupt_to_the_supervisor(tmp_path, monkeypatch):
+    for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "MKL_NUM_THREADS"):  # torch follows the last before the first
+        monkeypatch.setenv(name, "3")
+    pool = run_ahead.Ahead(tmp_path, [(threads, "A", 1)], 1)
+    assert pool.take(threads, "A", 1) == (1, "1", True)
+    pool.close()
+
+
+def test_a_process_that_cannot_start_is_a_pause_and_leaves_none_behind(tmp_path, monkeypatch):
+    real, started = BaseProcess.start, []
+
+    def start(process: Any) -> None:
+        if started:
+            raise BlockingIOError(11, "Resource temporarily unavailable")
+        real(process)
+        started.append(process.pid)
+
+    monkeypatch.setattr(BaseProcess, "start", start)
+    began = time.monotonic()
+    with pytest.raises(Interrupted, match=r"a process of the parallel audit cannot be started \(\[Errno 11\] Resource temporarily unavailable\)"):
+        run_ahead.Ahead(tmp_path, [(surroundings, "A", g) for g in (600, 601, 602)], 2)
+    assert len(started) == 1
+    assert not multiprocessing.active_children()
+    assert not Path(f"/proc/{started[0]}").exists()
+    assert time.monotonic() - began < 60
+
+
+def test_a_process_that_hangs_is_a_pause_that_names_its_work(tmp_path, monkeypatch):
+    pool = run_ahead.Ahead(tmp_path, [(surroundings, "A", g) for g in (0, 600)], 1)
+    assert pool.take(surroundings, "A", 0)
+    assert pool.heard > pool.began  # the time counts from the last answer
+    monkeypatch.setattr(run_ahead, "SILENT_S", 0.5)
+    with pytest.raises(Interrupted, match=r"no answer from the parallel audit for .* at work on A-600: "):
+        pool.take(surroundings, "A", 600)
+    pool.close()
+    assert not [p for p in pool.pids if Path(f"/proc/{p}").exists()]
+
+
+def test_an_open_gpu_device_or_a_process_that_stays_starts_no_job(tmp_path, monkeypatch):
     """Both are pauses: they say nothing about the run."""
     (tmp_path / "fd").mkdir()
     for i, target in enumerate(("/dev/null", "/dev/dxg", "/dev/nvidia0", "/dev/nvidia0", "/tmp/dev/dxg")):
@@ -267,6 +379,7 @@ def test_an_open_gpu_device_or_a_process_that_stays_starts_no_job(tmp_path):
     with pytest.raises(Interrupted, match=r"holds \['/dev/dxg'\]"):
         pool.take(surroundings, "A", 0)
     pool.pids.append(os.getpid())  # one that has not ended
+    monkeypatch.setattr(run_ahead, "END_S", 0.5)
     with pytest.raises(Interrupted, match="are still there: no job starts beside them"):
         pool.close()
 
