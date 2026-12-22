@@ -602,6 +602,21 @@ def pytest_collect_file(
     return [_OtherPhaseFile.from_parent(parent, path=file_path)]
 
 
+@pytest.hookimpl(wrapper=True)
+def pytest_make_collect_report() -> Generator[None, pytest.CollectReport, pytest.CollectReport]:
+    """Refuse a test marked ``serial`` by hand in a file of the parallel phase: that phase deselects it, and the serial
+    phase does not import its file. (A collection error, because under xdist the text of an exception raised in
+    ``pytest_collection_modifyitems`` is lost.)"""
+    report = yield
+    by_hand = [node.nodeid for node in report.result or () if isinstance(node, pytest.Item)
+               and node.get_closest_marker("serial") and not runs_in_serial_phase(node.path)]
+    if by_hand:
+        report.outcome, report.result = "failed", []
+        report.longrepr = (f"marked `serial` by hand in a file of the parallel phase, so neither phase would run: {by_hand}. "
+                           "The marker is per file: add the file to SERIAL_TEST_FILES in tests/serial_phase.py.")
+    return report
+
+
 def longest_file_first(items: list[pytest.Item], durations: Path = _FILE_DURATIONS) -> list[pytest.Item]:
     """``items`` with the files in descending order of their recorded CI seconds, each file's own order kept.
 

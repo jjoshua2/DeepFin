@@ -121,23 +121,31 @@ def _kill_after_the_process_finished(mp: pytest.MonkeyPatch) -> None:
     mp.setattr(collect_mod, "_merge_procs", die)
 
 
+def _play_killed(tmp: Path, finished: bool) -> None:
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+        (_kill_after_the_process_finished if finished else KILLS["before_done"])(mp)
+        with pytest.raises(Killed):
+            _collect(tmp, "r")
+
+
 @functools.cache
 def _killed_template(finished: bool) -> tempfile.TemporaryDirectory[str]:
     """A run killed at that point, played once per session: ``_killed`` hands out copies and nothing writes here.
     (A killed run names no path of its own, so a copy resumes like the original.)"""
     made = tempfile.TemporaryDirectory(prefix="killed-collect-")
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-        (_kill_after_the_process_finished if finished else KILLS["before_done"])(mp)
-        with pytest.raises(Killed):
-            _collect(Path(made.name), "r")
+    _play_killed(Path(made.name), finished)
     return made
 
 
-def _killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finished: bool) -> Path:
-    """The test's own copy of a killed run (checkpoint and openings included), and the engine its resume uses."""
+def _killed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, finished: bool, in_place: bool = False) -> Path:
+    """The test's own killed run (checkpoint and openings included), and the engine its resume uses: a copy, or
+    with ``in_place`` one played here."""
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
-    shutil.copytree(_killed_template(finished).name, tmp_path, dirs_exist_ok=True)
+    if in_place:
+        _play_killed(tmp_path, finished)
+    else:
+        shutil.copytree(_killed_template(finished).name, tmp_path, dirs_exist_ok=True)
     proc = tmp_path / "r" / "gen_0001" / "collect" / "procs" / "00"
     assert (proc / collect_mod.PROC_DONE).is_file() == finished
     assert len(list((proc / "shards").glob("shard_*.commit.json"))) > _DAMAGED_SHARD + 1
@@ -170,7 +178,8 @@ def _resume_and_check(tmp_path: Path, plain: Path, capsys: pytest.CaptureFixture
 def test_a_damaged_file_under_a_finished_process_is_replayed_not_kept(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], plain: Path,
         kind: str) -> None:
-    proc = _killed(tmp_path, monkeypatch, finished=True)
+    # One kind damages the very files this process wrote and digested, so a digest remembered by path would show.
+    proc = _killed(tmp_path, monkeypatch, finished=True, in_place=kind == "chunk_zero")
     damage, name = DAMAGE[kind]
     damage(proc / "shards")
     capsys.readouterr()

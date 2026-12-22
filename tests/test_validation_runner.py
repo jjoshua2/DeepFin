@@ -783,6 +783,7 @@ def test_shard_count_fits_the_target_and_the_full_suite_always_gets_every_shard(
     ([1000.0, *[5.0] * 9], 0, 1),  # one very long file: the rest is cheaper beside it than a second set-up
     ([1000.0, *[30.0] * 9], 0, 2),  # ... until the rest is worth one; never ten shards that all wait for the long file
     ([170.0], 0, 1), ([100.0, 79.0], 0, 1),  # fits the target: no second shard
+    ([1000.0] * 30, 0, 10),  # never more than ten, though thirty would pay for their set-up
     ([100.0, 100.0], 0, 2), ([90.0] * 40, 0, 8),  # longest + set-ups: 925 at 7, 890 at 8, 945 at 9, 910 at 10
     ([], 0, 1), ([], 40, 1),  # no timing at all: a second a file
     ([100.0] * 3, 9, 4),  # a file without a timing counts as the median, so the twelve plan like twelve of 100 s
@@ -934,35 +935,61 @@ def test_a_file_that_only_runs_programs_goes_back_to_the_serial_phase_with_a_clo
 
     for name in sorted(RUNS_PROGRAMS_TO_THE_END):
         assert not runs_in_serial_phase(validate.ROOT / "tests" / name), name
-    for number, (line, expected) in enumerate((("", False), ("import time\ntime.sleep(1)\n", True),
-                                               ("import signal\nsignal.alarm(1)\n", True))):
+    for number, (line, expected) in enumerate((
+        ("", False), ("import time\ntime.sleep(1)\n", True), ("import signal\nsignal.alarm(1)\n", True),
+        ("child = subprocess.Popen(['x'])\n", True), ("child.kill()\n", True), ("child.send_signal(2)\n", True),
+        ("subprocess.run(['x'], timeout=5)\n", True), ("subprocess.run(['x'], timeout=59.5)\n", True),
+        ("subprocess.run(['x'], timeout=60)\n", False), ("subprocess.run(['x'], timeout=300.0)\n", False),
+    )):
         path = tmp_path / str(number) / min(RUNS_PROGRAMS_TO_THE_END)
         path.parent.mkdir()
         path.write_text("import subprocess\n" + line)
         assert runs_in_serial_phase(path) is expected, line
 
 
+def _run_probe_files(tmp_path: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
+    """Real pytest with this suite's conftest over the ``test_*_probe.py`` files in ``tmp_path``."""
+    from tests._child_env import gpu_free_env
+
+    return subprocess.run(
+        [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider", "-o", "addopts=",
+         "--rootdir", str(tmp_path), *arguments, *map(str, sorted(tmp_path.glob("test_*_probe.py")))],
+        cwd=tmp_path, env=gpu_free_env({**os.environ, "PYTHONPATH": str(validate.ROOT), "CAE_TEST_THREADS": "auto"}),
+        capture_output=True, text=True, timeout=300, check=False)
+
+
+def _phase_expressions() -> tuple[str, str]:
+    parallel, serial = (command[command.index("-m", 3) + 1]
+                        for command in validate.split_serial_phase(validate.suite_command("cpu")))
+    return parallel, serial
+
+
+def test_a_test_marked_serial_by_hand_in_a_parallel_file_fails_the_run(tmp_path: Path) -> None:
+    """The parallel phase deselects it and the serial phase does not import its file: without the refusal no phase
+    runs it and nothing says so."""
+    (tmp_path / "test_by_hand_probe.py").write_text(
+        "import pytest\ndef test_plain():\n    pass\n@pytest.mark.serial\ndef test_marked():\n    raise AssertionError\n")
+    parallel, _ = _phase_expressions()
+    done = _run_probe_files(tmp_path, "-m", parallel, "-n", "1", "--dist", "loadfile")
+    assert done.returncode not in {0, 5}, done.stdout + done.stderr  # 5, no test ran, passes in a shard
+    assert "marked `serial` by hand" in done.stdout, done.stdout + done.stderr
+    assert "test_by_hand_probe.py::test_marked" in done.stdout
+
+
 def test_each_phase_imports_and_runs_only_its_own_files_in_our_order(tmp_path: Path) -> None:
     """Real pytest under the two expressions validate.py passes. The parallel phase hands out the files in the order the
     workers collected them, not the file with the most tests first (xdist's own order)."""
-    from tests._child_env import gpu_free_env
-
     probe = ("import pathlib\ndef note(text):\n    with pathlib.Path(__file__).with_name('log').open('a') as log:\n"
              "        log.write(text + '\\n')\nnote('import ' + __name__)\n")
     for name, first_line, tests in (("a", "", 1), ("b", "", 4), ("serial", "import subprocess\n", 2)):
         (tmp_path / f"test_{name}_probe.py").write_text(
             first_line + probe + "".join(f"def test_{number}():\n    note(__name__)\n" for number in range(tests)))
-    parallel, serial = (command[command.index("-m", 3) + 1]
-                        for command in validate.split_serial_phase(validate.suite_command("cpu")))
+    parallel, serial = _phase_expressions()
     ran: list[list[str]] = []
     for arguments in (["-m", parallel, "-n", "1", "--dist", "loadfile"], ["-m", serial]):
         log = tmp_path / "log"
         log.unlink(missing_ok=True)
-        done = subprocess.run(
-            [sys.executable, "-m", "pytest", "-p", "tests.conftest", "-p", "no:cacheprovider", "-o", "addopts=",
-             "--rootdir", str(tmp_path), *arguments, *map(str, sorted(tmp_path.glob("test_*_probe.py")))],
-            cwd=tmp_path, env=gpu_free_env({**os.environ, "PYTHONPATH": str(validate.ROOT), "CAE_TEST_THREADS": "auto"}),
-            capture_output=True, text=True, timeout=300, check=False)
+        done = _run_probe_files(tmp_path, *arguments)
         assert done.returncode == 0, done.stdout + done.stderr
         ran.append(log.read_text().splitlines())
     assert ran == [["import test_a_probe", "import test_b_probe", "test_a_probe", *["test_b_probe"] * 4],
