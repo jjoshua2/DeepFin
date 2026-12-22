@@ -79,7 +79,7 @@ These numbers hold for a start from generation 495. [The table at the end](#what
   - **A second close for the same cause** needs an amendment to this record.
 - **A link that ends before its first sealed generation** is skipped, not closed. The next link starts from the same parent under the next number, and a new permit names the skipped one. A link that has sealed a generation cannot be
   skipped, so skipping is no way round a stop.
-- **Nine days after the first claim no further link starts.** If day four has not been read by then, the reading that is due is still played. It is then the [closing reading](#the-closing-reading).
+- **Nine days after the first claim no further link starts.** If day four has not been read by then, one last reading is still played, [the one that is due or a closing one](#the-closing-reading).
 
 ### Registered values
 
@@ -146,8 +146,11 @@ Fixed by the coordinator on 2026-12-22, before VP's verdict was known. So were t
 The line can also end because its links or its nine days are used up. Then one last reading is played: the last four nets of the last sealed link minus the four of the reading before (or the fork's, if there was none).
 
 - **After link 14** it only describes and decides nothing. From generation 1,455 to 2,175 the logarithm forecasts +61 ± 14, the dying rate about +1.
-- **If the nine days are over before day four was read,** it takes the place of the reading that was due. It decides what comes next, and not whether the line goes on: no further link starts, whatever it says. The limits do not
-  apply to it. If it spans fewer than 480 generations, the verdict gives their number and both forecasts for that distance.
+- **If the nine days are over before day four was read,** the last reading decides what comes next, and not whether the line goes on: no further link starts, whatever it says.
+  - If day two or day four is due by then, it is played as usual. Its decision file still says `goes_on` true or false by the limits, but that word starts nothing.
+  - If none is due, the closing reading is played over the generations there are. It has no limits, and its file has no `goes_on`. The verdict gives the number of generations and both forecasts for that distance.
+- **It needs at least four generations** since the reading before, because each side is made of four nets. With fewer there is no closing reading.
+- **It does not need the line's permit,** so it can be played after the nine days. The claim of a link refuses its file by name.
 - **Same openings, opponent and estimator** as the other readings. It takes one to two hours, or up to four if both depths need another opponent.
 
 ### The opponent
