@@ -14,7 +14,7 @@ them. Nothing it makes enters the main line.
 - An arm that starts part of its games right after the better move would show the net those results. The review found the open
   question: **does the net learn from them, and does the correction hold at positions that it never visited?** Training on the
   banked games moved the value at their own mistakes by only 2.7% [0.3, 6.0] of the way to the result.
-- A live arm would answer that late and in Elo. This test asks it directly, for about 1.8 GPU-hours.
+- A live arm would answer that late and in Elo. This test asks it directly, for about 2.5 GPU-hours.
 
 **Hypothesis.** A net trained with such games separates the better move from the wrong one, at mistakes from other games, by at
 least 0.010 more in expected score than a net trained with equally many games that began after sound moves.
@@ -27,7 +27,7 @@ least 0.010 more in expected score than a net trained with equally many games th
 | Ordinary rows | F's banked generations 436 to 447, five of the six shards of each | the same rows |
 | The sixth shard | games that began right after **Stockfish's better move at a mistake** | games that began right after **Stockfish's move at a sound move** |
 | Rows, updates, order | 12 windows of the loop's own training phase | equal, window by window |
-| Runs | three, seeds 2026122201, 2026122202, 2026122203 | three, the same seeds |
+| Runs | five, seeds 2026122201, 2026122202, 2026122203, 2026122204, 2026122205 | five, the same seeds |
 
 - **One in six rows is replaced** (about 17%), another shard each generation. The live arm would give a quarter of its games to
   the list, and such games are shorter, so about the same share of rows.
@@ -67,11 +67,11 @@ a right pick. What this means for a live arm is [below](#after-a-pass-what-a-liv
 ### The games are played once
 
 F's own nets play both lists, each generation's list by the net that played that generation, with F's own settings (play seed 2026122200). S and P games are
-played side by side in one collection. All three seeds of a group train on the same games.
+played side by side in one collection. All five seeds of a group train on the same games.
 
-- **What it saves:** about 1.9 GPU-hours, against six lines that play their own start games.
+- **What it saves:** about 3.4 GPU-hours, against ten lines that play their own start games.
 - **What it changes against a live arm:** the starts are F's mistakes and not the trained net's own; no run plays with what it has
-  learned, so nothing can build up over generations; and all three seeds share one draw of games, so luck in that draw
+  learned, so nothing can build up over generations; and all five seeds share one draw of games, so luck in that draw
   is not in the interval. More than 1,200 games a group and generation keep that part small.
 
 ## The deciding yardstick
@@ -79,14 +79,14 @@ played side by side in one collection. All three seeds of a group train on the s
 **The margin:** the net's raw value after Stockfish's better move minus its raw value after the wrong move, for the side that
 moves, in expected score (0 to 1). No search is involved. It is read at **596 mistakes from F's generations 428 to 433**, one a game.
 
-**D** is the margin of S minus the margin of P after window 12, averaged over the three seeds, with the nets' weight averages. The command, on the CPU:
+**D** is the margin of S minus the margin of P after window 12, averaged over the five seeds, with the nets' weight averages. The command, on the CPU:
 
 ```bash
 python -IBu hs_tool.py read --bank <bank> --out <bank>/run/decision.json
 ```
 
 - **The interval** is run GR's: 1.96 sampling errors from 10,000 resamples of whole games, and the scatter between runs of one
-  group times 2.776 × √(2/3), added in quadrature. Always three seeds a group, so the plain t value for four degrees of freedom
+  group times 2.306 × √(2/5), added in quadrature. Always five seeds a group, so the plain t value for eight degrees of freedom
   holds. GR's 3.6 pays for choosing the third pair by the scatter, which this test does not do.
 - **Why not "repeats fewer old errors".** The review showed that any change of the net lowers that number, also a change for the
   worse. On the margin the weaker sibling line M and F are close (M +0.003 [−0.003, +0.008]).
@@ -155,18 +155,21 @@ Read from the top; the first rule that fits gives the word.
 
 | True gain | scatter 0.004 | 0.006 | 0.009 |
 |---:|---:|---:|---:|
-| 0 | 1 / 48 / 51 | 1 / 69 / 30 | 2 / 81 / 17 |
-| +0.010 | 41 / 57 / 2 | 27 / 71 / 2 | 16 / 81 / 2 |
-| +0.020 | 97 / 3 / 0 | 81 / 19 / 0 | 51 / 49 / 0 |
-| +0.030 | 100 / 0 / 0 | 99 / 1 / 0 | 84 / 16 / 0 |
+| 0 | 0 / 25 / 75 | 1 / 47 / 52 | 2 / 68 / 30 |
+| +0.010 | 50 / 48 / 2 | 44 / 54 / 2 | 29 / 68 / 2 |
+| +0.020 | 100 / 0 / 0 | 98 / 2 / 0 | 82 / 18 / 0 |
+| +0.030 | 100 / 0 / 0 | 100 / 0 / 0 | 99 / 1 / 0 |
+
+**Why five seeds and not three.** The start games are played only once, so two more seeds cost about 45 minutes. The interval shrinks to about
+0.7 of its width. Three seeds gave, at a scatter of 0.006, 1 / 69 / 30 for no gain and 81 / 19 / 0 for +0.020.
 
 The scatter between runs is unknown until the run. No two runs of one recipe exist to measure it on. Two readings bound the guess: lines F and M, which trained apart
 for 24 generations with different searches, differ by 0.003 to 0.004 on this yardstick; and F's own margin varied by 0.004 (standard deviation)
-between nets four generations apart. My guess is 0.003 to 0.006, where a true +0.020 is found in at least 81% of runs. **A true +0.010 will mostly read
-UNRESOLVED**, whatever the scatter.
+between nets four generations apart. My guess is 0.003 to 0.006, where a true +0.020 is found in at least 98% of runs. **A true gain of exactly
++0.010 passes in at most half of all runs, with any number of seeds**, because the estimate has to reach the same number.
 
 **Checks before D is read.** Every run has 12 sealed windows with the planned and equal updates and a carried optimizer. At each seed
-S and P filled the same places in the same order, and the seeds in three orders. No held-out row was presented. All runs started at the
+S and P filled the same places in the same order, and the seeds in five orders. No held-out row was presented. All runs started at the
 same held-out loss. The scorer reproduces the loop's own held-out reading to 0.001. The deciding positions are the pinned ones. And P
 learned: on the ordinary held-out rows it covers at least half of F's way from 435 to 447.
 
@@ -189,12 +192,13 @@ order is right, the same contrasts after windows 4 and 8, and all of it for F-43
 | Stage | Where | Expected |
 |---|---|---|
 | Lists and deciding positions | one CPU core, before the run | about 7 core-hours |
-| Start games, 12 generations | GPU | about 29 min |
+| Start games, 12 generations | GPU | about 30 min |
 | The two groups' rows | CPU | about 6 min |
-| Six runs of 12 windows | GPU | about 75 min |
+| Ten runs of 12 windows | GPU | about 112 min |
 | Scoring | GPU | about 5 min |
 
-**About 1.8 GPU-hours** (range 1.5 to 2.6). These are estimates from F's collections and from GR's record, not measurements. Disk: about 5 GB. Start nothing
+**About 2.5 GPU-hours** (range 2.0 to 3.5). F's own phases on these generations are the basis: a collection took 308 s for 3,840 games, a training phase 67 s (median, 160 s at worst), of which this run leaves
+out the process start, the snapshot and the gradient probe. So about 55 s a window is expected. Disk: about 7 GB. Start nothing
 else on the GPU meanwhile: `hs_tool.py` is not in the GPU gate's list of entry points, so another launcher cannot see it while a stage loads.
 
 ## Commands
@@ -207,7 +211,7 @@ copy, beside a byte-identical copy of GR's [`gr_tool.py.txt`](source/2026-12-21-
 | Before the run, CPU (done) | `cpu.sh find --only deciding`, `cpu.sh deciding`, `cpu.sh find`, `cpu.sh lists`, `cpu.sh plan` |
 | Check without starting | `DRY=1 bash <bank>/launch.sh` |
 | Start, or go on after a stop | `bash <bank>/launch.sh` |
-| What it runs, in order | `hs_tool.py play`, `mix`, `setup` for six arms, `train` S_1, P_1, S_2, P_2, S_3, P_3, `score`, `read` |
+| What it runs, in order | `hs_tool.py play`, `mix`, `setup` for ten arms, `train` S_1, P_1, S_2, P_2 and so on to P_5, `score`, `read` |
 
 ## After a pass: what a live arm still needs
 
@@ -251,17 +255,18 @@ per-row losses and per-position values of every scored net are banked, so a corr
 ## Proven before launch, on the CPU
 
 **The whole path with a tiny net** (two blocks), every stage with this tool: 8,069 real rows (part of two shards from each of generations 436 to
-439), real games for the lists, four generations, three seeds of both groups. It ran twice from the start.
+439), real games for the lists, four generations. It ran twice from the start with three
+seeds a group. The fourth and fifth seed were added to the second pass when the design went from three to five.
 
 - **Rows.** Each of the 3,496 new rows equals the row that was played: input, policy target and result. S holds only games from S starts and P only
   games from P starts. No start game of the held-out 5% is among them, and the kept shard is line F's own.
 - **Equal terms.** S and P had the same number of new rows in every generation and 21 updates in every run. At each seed they filled the same places
-  in the same order, and the three seeds gave three orders. All six runs began at the same held-out loss.
+  in the same order, and the five seeds gave five orders. All ten runs began at the same held-out loss.
 - **Weight in the value loss:** 27.5% for S and 27.4% for P, at 30% of the rows.
 - **Stops.** The games were killed in their second generation and one run in its third window; both went on from what was sealed. The two passes, killed
-  at different moments, ended with the same games and the same weights in all six runs, bit for bit.
+  at different moments, ended with the same games and the same weights in all six runs that both had, bit for bit.
 - **The brake works.** With lists too short for the places, `mix` stopped before any training.
-- **Scorer.** It reproduces the loop's own held-out reading of all 12 nets to 1e-7.
+- **Scorer.** It reproduces the loop's own held-out reading of all 20 nets to 2e-7.
 - **The reader** gave a word and an interval, marked as a proof run without a decision. The repository's test plants each failure and each broken guard.
 
 **The real inputs.** The deciding positions and the start lists were made with this tool. The settings check found no difference from generation 447's

@@ -42,9 +42,9 @@ import numpy as np
 
 GR_SHA256 = "0579a32f2e697ef20cfae6e21053e092a2f7722e2373f369a155bcb4da1e09f1"
 GROUPS = {"S": 1, "P": 2}      # the group's number in the start lists ("book")
-REPEATS = ("1", "2", "3")
+REPEATS = ("1", "2", "3", "4", "5")
 ARMS = tuple(f"{group}_{r}" for r in REPEATS for group in GROUPS)      # the order they run in
-QUANTILE = 2.776               # 95% t with four degrees of freedom: three runs of each group, always all three
+QUANTILE = 2.306               # 95% t with eight degrees of freedom: five runs of each group, always all five
 Z = 1.96
 BOOT, BOOT_SEED = 10_000, 20261222
 CP = 0.00368208                # expected score = 1 / (1 + exp(-CP * centipawns)), the scale of the CPU study
@@ -52,7 +52,7 @@ CP = 0.00368208                # expected score = 1 / (1 + exp(-CP * centipawns)
 REGISTERED: dict[str, Any] = {
     "generations": list(range(436, 448)),
     "start_generation": 435,
-    "seeds": {"1": 2026122201, "2": 2026122202, "3": 2026122203},
+    "seeds": {"1": 2026122201, "2": 2026122202, "3": 2026122203, "4": 2026122204, "5": 2026122205},
     "play_seed": 2026122200,
     "play_overrides": {},
     "starts": 1500,                      # start games a group and generation, at most

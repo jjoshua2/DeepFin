@@ -21,7 +21,16 @@ SLUG = "2026-12-22-hard-starts-replay"
 WINDOWS = 12
 MISTAKES = SOUNDS = 300
 GAMES, PLIES = 200, 5  # ordinary held-out games, rows a game
-GAIN = {"S_1": 0.031, "S_2": 0.029, "S_3": 0.030, "P_1": 0.001, "P_2": -0.001, "P_3": 0.0}
+SEEDS = ("1", "2", "3", "4", "5")
+
+
+def _gain(mean: float, spread: float) -> dict[str, float]:
+    """The shift of every run's margin: S around ``mean``, P around zero; the first two seeds lie apart."""
+    off = {"1": 1.0, "2": -1.0}
+    return {f"{group}_{r}": level + off.get(r, 0.0) * apart for r in SEEDS for group, level, apart in (("S", mean, spread), ("P", 0.0, 0.001))}
+
+
+GAIN = _gain(0.030, 0.001)
 
 
 def _load(name: str, path: Path) -> Any:
@@ -90,7 +99,7 @@ class Run:
                  nll=self.loss + value, q=np.full(self.loss.size, 2 * mean))
 
     def group(self, group: str, **values: float) -> None:
-        for r in ("1", "2", "3"):
+        for r in SEEDS:
             self.score(f"{group}_{r}_w12", mistakes=GAIN[f"{group}_{r}"], **values)
 
     def train(self, arm: str, window: int) -> Path:
@@ -115,19 +124,19 @@ def test_the_difference_its_interval_and_the_word_for_a_clear_gain(tool: Any, tm
     d = got["deciding"]
     assert (got["problems"], got["registered_plan"], got["guards_broken"], got["verdict"]) == ([], True, [], "CARRIES OVER")
     assert d["difference"] == pytest.approx(0.030, abs=1e-9)
-    assert d["run_scatter"] == pytest.approx(0.001, abs=1e-9)
-    assert d["half_width"] == pytest.approx(math.hypot(1.96 * d["sampling_standard_error"], 2.776 * 0.001 * math.sqrt(2 / 3)))
+    assert d["run_scatter"] == pytest.approx(0.001 / math.sqrt(2), abs=1e-9)
+    assert d["half_width"] == pytest.approx(math.hypot(1.96 * d["sampling_standard_error"], 2.306 * d["run_scatter"] * math.sqrt(2 / 5)))
     assert (d["n"], d["games"]) == (MISTAKES, MISTAKES)
     assert got["by_window"]["12"]["sound_margin"]["difference"] == pytest.approx(0.0, abs=1e-9)
     assert got["reference_reported_only"]["Stockfish"] == {"better_move": pytest.approx(0.55), "wrong_move": pytest.approx(0.35)}
 
 
 @pytest.mark.parametrize(("gain", "word"), [
-    ({**GAIN, "S_1": 0.013, "S_2": 0.011, "S_3": 0.012}, "CARRIES OVER"),
-    ({**GAIN, "S_1": 0.060, "S_2": 0.000, "S_3": 0.030}, "UNRESOLVED"),  # as large a gain as the clear one, but the runs disagree
-    ({**GAIN, "S_1": 0.010, "S_2": 0.008, "S_3": 0.009}, "UNRESOLVED"),  # above zero, below the point, and still able to be more
-    ({**GAIN, "S_1": 0.001, "S_2": -0.001, "S_3": 0.0}, "DOES NOT"),
-    ({**GAIN, "S_1": -0.031, "S_2": -0.029, "S_3": -0.030}, "DOES NOT")])
+    (_gain(0.012, 0.001), "CARRIES OVER"),
+    (_gain(0.030, 0.050), "UNRESOLVED"),  # as large a gain as the clear one, but the runs disagree
+    (_gain(0.009, 0.002), "UNRESOLVED"),  # above zero, below the point, and still able to be more
+    (_gain(0.0, 0.001), "DOES NOT"),
+    (_gain(-0.030, 0.001), "DOES NOT")])
 def test_the_other_words(tool: Any, tmp_path: Path, gain: dict[str, float], word: str) -> None:
     assert Run(tool, tmp_path, gain).read()["verdict"] == word
 
@@ -222,8 +231,9 @@ def test_the_record_states_the_tools_constants(tool: Any) -> None:
     plan = tool.REGISTERED
     assert f"at least +{plan['point']:.3f}" in text
     assert f"below +{plan['point']:.3f}" in text
-    assert "2.776" in text
-    assert tool.QUANTILE == 2.776
+    assert "2.306" in text
+    assert tool.QUANTILE == 2.306
+    assert tuple(plan["seeds"]) == tool.REPEATS == SEEDS
     assert plan["guards"] == {"policy_loss": 0.0075, "value_loss": 0.0075, "mean_value": 0.005, "sound_margin": 0.010}
     assert text.count("reaches +0.0075 nats") == 2
     assert "reaches ±0.005" in text
