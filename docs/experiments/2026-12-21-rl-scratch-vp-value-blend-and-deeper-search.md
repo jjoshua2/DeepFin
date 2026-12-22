@@ -694,4 +694,6 @@ commands.
   --parent "$VO" --end-sha256 "$VO_END" --decision "$VO_PANEL/decision.json" --decision-sha256 "$VO_DECISION" > "$CHECKED"
 ```
 
-The panel reads both directories. That code is a separate pull request, needed before the panel and not before the run goes on.
+**The panel** is the registered one, with the command block above and `RUN` the directory of `VP-20261222`. A net up to the seam is read from the
+first part, by the receipt that the end seal holds. This code is a pull request of its own, needed before the panel and not before the run
+goes on, so `W` is a worktree at its revision and not at the run's.

@@ -444,6 +444,73 @@ def test_the_forks_nets_are_read_from_the_sealed_vo_run(tmp_path, monkeypatch):
         op._inputs(run, tmp_path, start, row)
 
 
+def test_a_continued_runs_nets_are_read_where_they_were_made(tmp_path, monkeypatch):
+    """Up to the seam from the first part, at its revision; after it from the second. Each part's own first generation is the
+    producer that VK's cell audit asks: the second part's directory holds the first one's manifests too."""
+    first, run = tmp_path / "VP-20261221", tmp_path / "VP-20261222"
+    write_ = lambda p, d: (p.parent.mkdir(parents=True, exist_ok=True), p.write_text(json.dumps(d)))  # noqa: E731
+    made = {"B": range(448, 472), "A": range(448, 472), "H": range(448, 462)}
+    rows: dict[str, list[dict]] = {}
+
+    def manifest(sha_: str) -> dict:
+        return {"schema": "SIMPLE_RL_STAGE_V1", "git": {"sha": sha_, "dirty": False}}
+
+    for line, gens in made.items():
+        rows[line] = []
+        for g in gens:
+            gen = first / line / f"loop/gen_{g:04d}"
+            write_(gen / "train/manifest.json", manifest("a" * 40))
+            write_(gen / "phase.json", {"train_sha": sha(gen / "train/manifest.json"), "g": g})
+            write_(run / line / f"loop/gen_{g:04d}/train/manifest.json", manifest("a" * 40))  # the lineage's copy
+            rows[line].append({"generation": g, "seal": sha(gen / "phase.json")})
+        write_(run / line / f"loop/gen_{gens[-1] + 1:04d}/train/manifest.json", manifest("d" * 40))
+    write_(first / "start.json", {"first": 1})
+    write_(run / "end.json", {"generations": rows})
+    start = {**_start_record(), "predecessor": {"run": str(first), "start_sha256": sha(first / "start.json"), "revision": "a" * 40,
+                                                "lines": {x: {"base": gens[-1]} for x, gens in made.items()}}}
+    seen: list = []
+
+    def source(home: Path, view: dict, row: dict) -> tuple:
+        producer = json.loads((home / row["line"] / f"loop/gen_{view['base'] + 1:04d}/train/manifest.json").read_text())
+        assert producer["git"]["sha"] == view["revision"]  # as VK's _source requires it
+        seen.append((home.name, view["base"], view["revision"][0]))
+        return Path("/net"), "d", Path("/m"), "t"
+
+    monkeypatch.setattr(vk_panel, "_inputs", lambda home, bank, view, row: source(home, view, row))
+    for line, g in (("A", 471), ("A", 472), ("B", 448), ("H", 461), ("H", 462), ("H", 476)):
+        op._inputs(run, tmp_path, start, {"line": line, "generation": g})
+    assert seen == [("VP-20261221", 447, "a"), ("VP-20261222", 471, "d"), ("VP-20261221", 447, "a"), ("VP-20261221", 447, "a"),
+                    ("VP-20261222", 461, "d"), ("VP-20261222", 461, "d")]
+    row = {"line": "B", "generation": 470}
+    held = (first / "B/loop/gen_0470/phase.json").read_text()
+    for path, bad in ((first / "B/loop/gen_0470/phase.json", {**json.loads(held), "g": 1}),
+                      (first / "B/loop/gen_0470/train/manifest.json", manifest("b" * 40)), (first / "start.json", {"first": 2})):
+        good = path.read_text()
+        write_(path, bad)
+        with pytest.raises(ValueError, match="first part's generation seal"):
+            op._inputs(run, tmp_path, start, row)
+        path.write_text(good)
+    op._inputs(run, tmp_path, start, row)
+
+
+def test_the_time_match_counts_both_parts_and_no_failed_attempt(tmp_path):
+    """The joined job list of a continued run gives the match of an unbroken one; the failed job is a lost attempt."""
+    whole = _end()
+    plain = _started(tmp_path / "a", whole)
+
+    def early(job: dict) -> bool:
+        return int(job["name"][2:5]) <= (461 if job["name"][0] == "H" else 471)
+
+    failed = {"run": "VP-20261221", "name": "A-472_a00_0", "code": 1, "ns": 317 * S, "recovered": None, "interrupted": "failed"}
+    jobs = [*({**j, "run": "VP-20261221"} for j in whole["jobs"] if early(j)), failed, *(j for j in whole["jobs"] if not early(j))]
+    joined = _started(tmp_path / "b", {**whole, "jobs": jobs})
+    for pair in (BA, HA):
+        same = {k: x for k, x in joined["matched"][pair].items() if k != "if_losses_charged"}
+        assert same == {k: x for k, x in plain["matched"][pair].items() if k != "if_losses_charged"}
+    assert joined["lost_ns"] == {"A": {472: 317 * S}, "B": {}, "H": {}}
+    assert joined["elapsed"]["A"]["this_run"]["generations"] == 48
+
+
 # ── H, pooled with VN's ────────────────────────────────────────────────────
 
 

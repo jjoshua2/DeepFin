@@ -13,7 +13,8 @@ command block in docs/experiments/2026-12-21-rl-scratch-vp-value-blend-and-deepe
     python scripts/vp_panel.py decide --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
     python scripts/vp_panel.py check  --run R --bank B --out O --end-sha256 E --rungs .. --decision-out D
 
-Every action requires the VP run's end seal (``E``, the digest ``vp_control.py verify`` was given).
+Every action requires the VP run's end seal (``E``, the digest ``vp_control.py verify`` was given). ``--run`` of a continued
+run is its second part (scripts/vp_continue.py); a net that its first part made is read from there.
 
 Deciding contrasts, at 256 simulations, arm minus A at equal elapsed job time (VN's rule), with standard error SE (Elo) and
 bound = 1.96 * sqrt(SE^2 + 50): CLEAR GAIN (point - bound > 0), HARM (point + bound < 0), NO CLEAR GAIN otherwise; UNREAD
@@ -58,7 +59,7 @@ from scripts import tied_matches as tm
 from scripts import vk_panel, vn_panel, vo_checks, vo_panel, vp_checks
 from scripts import vp_values as v
 from scripts.vm_panel import cells_dir
-from scripts.vn_checks import fork
+from scripts.vn_checks import fork, seam
 from scripts.vn_panel import lines
 from scripts.vp_checks import CONTROL, PARENT_LINE
 
@@ -147,11 +148,28 @@ def pilot_rows(start: dict, s: str, rung: str) -> list[dict]:
             for chunk in v.PILOT_CHUNKS for line in read]
 
 
+def _made_by(run: Path, start: dict, line: str, g: int) -> tuple[Path, dict]:
+    """(the directory whose own jobs made the net, the start record as VK's cell audit reads it: the producer's revision, and
+    the generation before its first). In a continued run a net up to the seam is the first part's: its receipt must be the
+    one that the whole run's end record seals."""
+    last = seam(start, line)
+    if g > last:
+        return run, {**start, "base": last}
+    p = start["predecessor"]
+    first = Path(p["run"])
+    gen = first / line / f"loop/gen_{g:04d}"
+    seals = {r["generation"]: r["seal"] for r in tm._json(run / "end.json")["generations"][line]}
+    tm._need(tm._sha(first / "start.json") == p["start_sha256"] and tm._sha(gen / "phase.json") == seals.get(g)
+             and tm._json(gen / "phase.json")["train_sha"] == tm._sha(gen / "train/manifest.json"), "first part's generation seal")
+    return first, {**start, "base": fork(start, line), "revision": p["revision"]}
+
+
 def _inputs(run: Path, bank: Path, start: dict, row: dict) -> tuple[Path, str, Path, str]:
     """(net, its digest, its manifest, the PyTorch build of the match) of a cell. A net of the fork's four is VO's: its
     producer is VO's revision and its files are the sealed VO run's, bound by the end seal in this run's start record."""
     if row["line"] != PARENT_LINE:
-        return vk_panel._inputs(run, bank, vo_panel._of_line(start, row), row)
+        home, view = _made_by(run, start, row["line"], row["generation"])
+        return vk_panel._inputs(home, bank, view, row)
     p, g = start["parent"], row["generation"]
     parent = Path(p["run"])
     tm._need(tm._sha(parent / "end.json") == p["end_sha256"], "parent end seal")
