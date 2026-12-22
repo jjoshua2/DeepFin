@@ -313,23 +313,34 @@ def test_another_runs_cells_keep_their_book():
     assert op.tm.book_of(op._cell({"label": "x"})) == v.BOOK
 
 
-def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", base: Any = None,
-          **gpu: Any) -> None:
+# The search record of the bank's reference (scripts/tied_matches.py, REF), as the file holds it. It is written out and not built by the
+# code under test: a search setting added since then is in every new cell and not in this record.
+REFERENCE: dict[str, Any] = {
+    "shape": "training",
+    "source": "pbt2_small.yaml -> reco -> worker SearchConfig + "
+              "CLI(c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold)",
+    "gumbel": {
+        "c_scale": 1.0, "c_scale_root": -1.0, "c_visit": 50.0, "c_visit_root": -1.0, "full_tree": True, "halving_div": 2,
+        "policy_temp": 1.0, "q_spread_floor": 1e-08, "q_visit_exp_root": 99.0, "repetition_draw": "in_tree_twofold",
+        "root_full_width": False, "target_max_visit_cap": 0, "target_q_rescale": True, "target_untempered_prior": False,
+        "topk": 16, "volatility_anchor": 0.05, "volatility_factor_clip": 4.0, "volatility_fpu": 0.0, "volatility_q_scale": 0.0},
+    "vloss_weight": 1, "target_batch": 0, "tree_reuse": "cold"}
+
+
+def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", **gpu: Any) -> None:
     """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
-    drawn but the first, which the net won as White. ``base``: the search that the
-    bank's reference holds already. ``gpu``: what the gate saw, of a cell that started on a shared card."""
-    from scripts.arena_standard import SideSearch, apply_search_overrides
+    drawn but the first, which the net won as White. The search is what this code's runner makes of the arguments, and the
+    bank's reference is the real one. ``gpu``: what the gate saw, of a cell that started on a shared card."""
+    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
 
     assert "--share-gpu" not in argv  # the panel has the card to itself, and the runner at VP's pin does not know the flag
     pairs = list(zip(argv[::2], argv[1::2], strict=True))
     said = dict(pairs)
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
-    if base is None:
-        base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
-        (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
-        (bank / op.tm.REF).write_text(json.dumps({"search_candidate": apply_search_overrides(base, spec=op.tm.GUMBEL).as_record()}) + "\n")
-    side = apply_search_overrides(base, spec=said["--gumbel"])
+    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
+    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
+    side = apply_search_overrides(resolve_search_shape("training"), spec=said["--gumbel"])
     settings = {
         "label": label, "git_head": revision, "torch": torch, "draw_rule": "threefold", "max_plies": 600,
         "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
@@ -403,6 +414,47 @@ def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monke
     games.write_text(games.read_text().replace("d2d4", "e2e4"))
     with pytest.raises(ValueError, match="opening identity"):
         audit(False)
+
+
+def test_a_search_setting_that_came_after_the_reference_is_named_with_its_off_value():
+    """When this fails, the panel of a run at this revision would refuse every cell it plays. Name the new setting in
+    ``tied_matches.ADDED``, if the value that a cell records leaves the search as it was."""
+    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+
+    record = apply_search_overrides(resolve_search_shape("training"), spec=op.tm.GUMBEL).as_record()
+    gumbel = record["gumbel"]
+    assert {k: x for k, x in gumbel.items() if REFERENCE["gumbel"].get(k) != x} == op.tm.ADDED
+    assert {**record, "gumbel": {k: gumbel[k] for k in REFERENCE["gumbel"]}} == REFERENCE
+
+
+@pytest.mark.parametrize(("change", "sealed"), [
+    ({}, True), ({"interior_raw_value": None}, True),  # None: left out, as in the cells of the runs before it
+    ({"interior_raw_value": True}, False), ({"interior_raw_value": 0}, False), ({"interior_raw_value": "off"}, False),
+    ({"later_setting": False}, False), ({"q_spread_floor": 1e-8}, False), ({"topk": None}, False)])
+@pytest.mark.parametrize("where", ["search", "gumbel"])
+def test_a_cells_search_is_the_references_with_the_rows_change(tmp_path, monkeypatch, change, sealed, where):
+    """``where``: which of the two places of the settings holds the change, the record of the search or the settings it ran with."""
+    bank, out = tmp_path / "bank", tmp_path / "fixed"
+    (tmp_path / "manifest.json").write_text("{}")
+    monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
+    (bank / v.BOOK[0]).parent.mkdir(parents=True)
+    (bank / v.BOOK[0]).write_text("".join(json.dumps({"id": str(i), "line": "root | d2d4 d7d5"}) + "\n" for i in range(200)))
+    start = _started(tmp_path / "run")
+    row = op.find(start, "n768_B-492_s100_c1")
+    _play(bank, op.argv(tmp_path / "run", bank, out, start, row), v.BOOK[0])
+    path = out / "cells" / row["label"] / f"settings_{row['label']}.json"
+    settings = json.loads(path.read_text())
+    held = settings["ours"]["search"]["gumbel"] if where == "search" else settings["ours"]["gumbel"]
+    assert held["interior_raw_value"] is False
+    held.update(change)
+    for k in [k for k, x in change.items() if x is None]:
+        del held[k]
+    path.write_text(json.dumps(settings))
+    if sealed:
+        assert len(op._audit(tmp_path / "run", bank, out, start, row, commit=True)[0]) == 100
+    else:
+        with pytest.raises(ValueError, match="^search$" if "topk" not in change else "search|topk"):
+            op._audit(tmp_path / "run", bank, out, start, row, commit=True)
 
 
 def test_the_books_digest_is_checked_before_a_cell_is_built(tmp_path, monkeypatch):

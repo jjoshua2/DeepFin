@@ -29,6 +29,9 @@ GUMBEL = "c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree
 # A row's ``gumbel`` for the search of every panel before run VO's: GUMBEL and nothing else, so the old Q scale
 # (q_spread_floor 1e-8, which GUMBEL does not name). A panel of the fixed scale has {"q_spread_floor": 2.0}.
 STOCK: dict = {}
+# Search settings that the runner records and the bank's reference does not know, because they were added after it was written:
+# each with its off value, which leaves the search as the reference's was. Any other setting that the reference lacks is refused.
+ADDED = {"interior_raw_value": False}
 SEED = 2026120814
 DEPTHS = (100, 256)
 LINES = ("M", "T")
@@ -228,6 +231,11 @@ def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb:
     ]
 
 
+def _as_reference(ours, ref):
+    """The recorded search without the ``ADDED`` settings that are off, unless the row's own change names one."""
+    return {k: x for k, x in ours.items() if k in ref or k not in ADDED or x is not ADDED[k]}
+
+
 def _settings(bank, row, start, source, st, book):
     model, digest, _, torch = source
     rung, tb, offset = row["rung"], start["syzygy"], row["chunk"] * 100
@@ -273,14 +281,15 @@ def _settings(bank, row, start, source, st, book):
         and ours["gumbel_add_noise"] is False,
         "player or device",
     )
+    realised = _as_reference(ours["gumbel"], ref["gumbel"])
     _need(
-        ours["search"] == ref
+        {**ours["search"], "gumbel": _as_reference(ours["search"]["gumbel"], ref["gumbel"])} == ref
         and ours["gumbel_spec"] == spec
         and ours["mode"] == "arena matched_sims side"
         and ours["search_shape"] == "training"
         and all(ours[k] == ref[k] for k in ("vloss_weight", "target_batch", "tree_reuse"))
-        and all(ours["gumbel"][k] == v for k, v in ref["gumbel"].items())
-        and set(ours["gumbel"]) - set(ref["gumbel"]) <= {"c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"},
+        and all(realised[k] == v for k, v in ref["gumbel"].items())
+        and set(realised) - set(ref["gumbel"]) <= {"c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"},
         "search",
     )
     sf = st["lc0"]
