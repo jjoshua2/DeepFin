@@ -726,9 +726,10 @@ def _draw_starts(gen_dir: Path, generation: int, train_jsonl: Path, settings: Co
         dict[str, Any] | None, list[str]]:
     """(``draw_openings``, the ``start_lines`` record, the list rows used): the book's draw, with the list's rows in
     place of the openings at the indices they were given."""
+    # The list first: it names an earlier collect that does not read, which the book's draw does not.
+    starts, record, used = draw_start_lines(gen_dir, generation, settings, train_jsonl)
     games = games_to_deal(gen_dir, generation, settings)
     openings, before, after, log = _draw_book(gen_dir, generation, train_jsonl, settings, games)
-    starts, record, used = draw_start_lines(gen_dir, generation, settings, train_jsonl, games)
     return ([starts.get(i, row) for i, row in enumerate(openings)], before, after, log), record, used
 
 

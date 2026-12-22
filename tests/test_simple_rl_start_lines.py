@@ -150,8 +150,40 @@ def test_a_list_keeps_its_place_over_generations_that_did_not_use_it(tmp_path: P
         (_dir(tmp_path / "run", g) / "manifest.json").unlink()
     assert _changed(tmp_path, listed, 7) == {}
     assert sorted(_changed(tmp_path, other, 7).values()) == ["s6", "s7"]
-    with pytest.raises(ValueError, match="generation 7 collect is not sealed"):
-        start_lines.draw_start_lines(_dir(tmp_path / "run", 8), 8, listed, _book(tmp_path), 8)
+
+
+@pytest.mark.parametrize(("generation", "state", "why"), [
+    (4, "unsealed", "gen_0004/collect is not sealed.*Finish"), (4, "gone", "gen_0004/collect is missing.*Put"),
+    (4, "damaged", "gen_0004/collect/manifest.json is damaged"),
+    (2, "unsealed", "gen_0002/collect is not sealed.*Finish"), (2, "gone", "gen_0002/collect is missing.*Put"),
+    (2, "damaged", "gen_0002/collect/manifest.json is damaged"),
+])
+def test_an_earlier_collect_that_does_not_tell_its_place_is_refused(tmp_path: Path, generation: int, state: str,
+                                                                    why: str) -> None:
+    """Generations 1 and 2 used the list, 3 and 4 did not, and 5 is drawn."""
+    listed = _with_list(tmp_path, share=0.25, opening_sampling="independent")  # the book's draw asks for no cursor
+    with pytest.raises(ValueError, match="gen_0001/collect is missing"):
+        draw_openings(_dir(tmp_path / "run", 2), 2, _book(tmp_path), listed)
+    for g, settings in enumerate((listed, listed, SETTINGS, SETTINGS), 1):
+        _seal(tmp_path, settings, g)
+    assert sorted(_changed(tmp_path, listed, 5).values()) == ["s4", "s5"]
+    manifest = _dir(tmp_path / "run", generation) / "manifest.json"
+    if state == "damaged":
+        manifest.write_text(manifest.read_text()[:40])
+    else:
+        manifest.unlink()
+    if state == "gone":
+        manifest.parent.rmdir()
+        manifest.parent.parent.rmdir()
+    with pytest.raises(ValueError, match=why):
+        draw_openings(_dir(tmp_path / "run", 5), 5, _book(tmp_path), listed)
+    if generation == 2:  # a collect without a list, or with one that a newer generation used, does not ask
+        draw_openings(_dir(tmp_path / "run", 5), 5, _book(tmp_path), SETTINGS)
+        other = replace(listed, start_lines=str(_write(tmp_path / "other.jsonl", LIST[::-1])))
+        (_dir(tmp_path / "run", 4) / "manifest.json").write_text(json.dumps(
+            {**_manifest(_dir(tmp_path / "run", 4)), "start_lines": {
+                "sha256": sha256_file(Path(other.start_lines)), "cursor_after": 2}}))
+        assert sorted(_changed(tmp_path, other, 5).values()) == ["s4", "s5"]
 
 
 def test_a_list_per_generation(tmp_path: Path) -> None:

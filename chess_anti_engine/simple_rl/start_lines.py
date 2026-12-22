@@ -19,7 +19,8 @@ the order in which games finish nor the number of processes moves them. The book
 Which rows. File order, from a cursor of the list's own, kept in the collect manifest's ``start_lines`` record: a file
 goes on where the newest earlier generation that used it (same sha256) stopped, whatever was played in between; a file
 no earlier generation used starts at its first row. No row of a file is used twice; when it runs out, the rest of the
-games stay with the book. A fork knows only the collects that were copied with it.
+games stay with the book. A fork knows only the collects that were copied with it; an unsealed or missing collect above
+a sealed one is refused, because its place in the file is unknown.
 """
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from typing import Any
 
 import numpy as np
 
-from chess_anti_engine.simple_rl.common import read_manifest, seed_for
+from chess_anti_engine.simple_rl.common import MANIFEST, read_manifest, seed_for
 from chess_anti_engine.simple_rl.openings import STANDARD_FEN, BookLine, load_lines
 
 START_BOOK = 0                       # ``book`` of a game from the list (a TRAIN book's number is refused below 1)
@@ -121,20 +122,33 @@ def read_start_lines(path: Path) -> tuple[tuple[tuple[str, str, str], ...], str]
 
 
 def _previous_position(gen_dir: Path, generation: int, sha256: str) -> int:
-    """Where the newest earlier generation that used this same file stopped in it; 0 when none did."""
+    """Where the newest earlier generation that used this same file stopped in it; 0 when none did.
+
+    A generation without a sealed collect may have used the file. It is refused, unless no older one is sealed either:
+    then it lies before a fork's boundary, and the fork starts the file again."""
+    unknown: Path | None = None
     for g in range(int(generation) - 1, 0, -1):
-        manifest = read_manifest(Path(gen_dir).parent.parent / f"gen_{g:04d}" / "collect")
-        if manifest is None and g == int(generation) - 1:
-            raise ValueError(f"generation {g} collect is not sealed; its place in the start lines is unknown")
-        record = (manifest or {}).get(START_LINES)  # a fork holds no collect from before its boundary
+        collect = Path(gen_dir).parent.parent / f"gen_{g:04d}" / "collect"
+        try:
+            manifest = read_manifest(collect)
+        except ValueError as exc:
+            raise ValueError(f"{collect / MANIFEST} is damaged ({exc}): the place in the start lines is unknown") from exc
+        if manifest is None:
+            unknown = unknown or collect
+        if unknown is not None and (manifest is not None or g == int(generation) - 1):
+            state, remedy = (("is not sealed", "Finish that collect") if unknown.is_dir() else
+                             ("is missing", "Put its generation's folder back"))
+            raise ValueError(f"{unknown} {state}, so its place in the start lines is unknown and rows could be used "
+                             f"twice. {remedy}, or collect without --start-lines")
+        record = (manifest or {}).get(START_LINES)
         if record is not None and record["sha256"] == sha256:
             return int(record["cursor_after"])
     return 0
 
 
-def draw_start_lines(gen_dir: Path, generation: int, settings: Any, train_jsonl: Path, games: int,
-                     ) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None, list[str]]:
-    """({index in the deal of ``games`` games: opening row}, the ``start_lines`` record, the rows used as written);
+def draw_start_lines(gen_dir: Path, generation: int, settings: Any, train_jsonl: Path) -> tuple[
+        dict[int, dict[str, Any]], dict[str, Any] | None, list[str]]:
+    """({index in the generation's games: opening row}, the ``start_lines`` record, the rows used as written);
     ({}, None, []) when off. Reads only: a function of the settings, the files and the earlier sealed collects."""
     if not settings.start_share:
         return {}, None, []
@@ -142,10 +156,11 @@ def draw_start_lines(gen_dir: Path, generation: int, settings: Any, train_jsonl:
     rows, sha256 = read_start_lines(path)
     if shared := {name for name, *_ in rows} & {row["id"] for row in load_lines(train_jsonl)}:
         raise ValueError(f"{path}: id {min(shared)!r} is also the id of a book line")
+    games = int(settings.games)  # the whole deal: no game is carried in (validate_start_settings)
     wanted = wanted_starts(settings.start_share, games)
     first = _previous_position(gen_dir, generation, sha256)
     used = rows[first:first + wanted]
-    order = np.random.default_rng(seed_for(settings.seed, "start-lines", int(generation))).permutation(int(games))
+    order = np.random.default_rng(seed_for(settings.seed, "start-lines", int(generation))).permutation(games)
     record = {"path": str(path), "sha256": sha256, "rows_in_file": len(rows), "wanted": wanted, "taken": len(used),
               "cursor_before": first, "cursor_after": first + len(used)}
     return ({int(i): {"id": name, "book": START_BOOK, "line": line}
