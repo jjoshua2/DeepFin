@@ -80,7 +80,7 @@ class Run:
         self.loss = rng.normal(1.2, 0.5, GAMES * PLIES)
         np.savez(self.scores / "rows.npz", generation=np.full(GAMES * PLIES, 440), has_policy=np.ones(GAMES * PLIES, dtype=bool),
                  game_id=np.repeat(np.arange(GAMES), PLIES))
-        np.savez(self.scores / "visited.npz", book=np.repeat([1, 2], 40), game_id=np.arange(80), sf=np.full(80, 0.5))
+        np.savez(self.scores / "visited.npz", book=np.repeat([1, 2], 40), game_id=np.arange(80), sf=np.repeat([0.6, 0.5], 40))
         self.score("start", loss=0.03)
         self.score("F447")
         (self.scores / "checks.json").write_text(json.dumps({"S_1_w12": {
@@ -100,7 +100,7 @@ class Run:
     def score(self, name: str, mistakes: float = 0.0, sound: float = 0.0, loss: float = 0.0, value: float = 0.0,
               mean: float = 0.0, shrink: float = 1.0) -> None:
         margin = self.margin * shrink + np.concatenate([np.full(MISTAKES, mistakes), np.full(SOUNDS, sound)])
-        np.savez(self.scores / f"{name}.npz", better=0.4 + margin / 2, other=0.4 - margin / 2, visited=np.full(80, 0.4),
+        np.savez(self.scores / f"{name}.npz", better=0.4 + margin / 2, other=0.4 - margin / 2, visited=np.repeat([0.45, 0.42] if name[0] == "S" else [0.40, 0.41], 40),
                  ce=self.loss + loss, nll=self.loss + value, q=np.full(self.loss.size, 2 * mean))
 
     def group(self, group: str, **values: float) -> None:
@@ -134,7 +134,10 @@ def test_the_difference_its_interval_and_the_word_for_a_clear_gain(tool: Any, tm
     assert (d["n"], d["games"]) == (MISTAKES, MISTAKES)
     assert got["by_window"]["12"]["sound_margin"]["difference"] == pytest.approx(0.0, abs=1e-9)
     assert got["reference_reported_only"]["Stockfish"] == {
-        "better_move": pytest.approx(0.55), "wrong_move": pytest.approx(0.35), "value_at_S_starts": 0.5, "value_at_P_starts": 0.5}
+        "better_move": pytest.approx(0.55), "wrong_move": pytest.approx(0.35), "value_at_S_starts": pytest.approx(0.6), "value_at_P_starts": pytest.approx(0.5)}
+    assert got["reference_reported_only"]["start"]["value_at_S_starts"] == pytest.approx(0.40)
+    assert got["by_window"]["12"]["value_at_S_starts"]["difference"] == pytest.approx(0.05)
+    assert got["by_window"]["12"]["value_at_P_starts"]["difference"] == pytest.approx(0.01)
 
 
 @pytest.mark.parametrize(("gain", "word"), [

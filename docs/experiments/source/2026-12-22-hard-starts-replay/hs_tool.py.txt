@@ -884,7 +884,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     parts, game, gen = heldout(plan)
     has = np.concatenate([np.asarray(r["has_policy"], dtype=bool) for r in parts])
     np.savez(out / "rows.npz", game_id=game, generation=gen, has_policy=has)
-    # Positions that training did visit: they tell "not learned" from "learned, but not carried over".
+    # Starts whose games were played for training: they tell "not learned" from "learned, but not carried over".
     visited = [p for g in plan["generations"] for p in rows_of(bank / "lists" / f"starts_{g}.jsonl") if p["pair"] < plan["visited"]]
     np.savez(out / "visited.npz", book=[p["book"] for p in visited], game_id=[p["game_id"] for p in visited], sf=[p["sf"] for p in visited])
     x: np.ndarray | None = None

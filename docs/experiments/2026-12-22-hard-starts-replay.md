@@ -188,7 +188,8 @@ again. Only an INVALID file may be moved.
 
 **Reported, not deciding:** the values after the better and after the wrong move separately, the share of mistakes at which the
 order is right, S minus P of the margin at the sound moves, the same contrasts after windows 4 and 8, and all of it for F-435, F-447 and Stockfish. Also
-the raw value at 480 starts of each group that training did visit, which tells "not learned" from "learned, but not carried over".
+the raw value at 480 starts of each group whose games were played for training, which helps to tell "not learned" from "learned, but not carried over". The
+start position itself is often not among the training rows: some of the games are held out, and only part of the plies become rows.
 
 ## Stops
 
