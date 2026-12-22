@@ -1,0 +1,697 @@
+"""gr_tool.py: run GR, the growth replay test (docs/experiments/2026-12-21-grow-12-blocks-replay.md).
+
+Two nets start from the same generation-423 weights: `small` (8 blocks) and `grown` (the same net grown to 12 blocks by
+scripts/grow_checkpoint.py). Both train on the banked rows of generations 424-447 with the main line's own training phase,
+the same rows in the same order and equal updates, with two shuffle seeds and two growth seeds. Then every net is scored on
+the games that no phase ever trained on. A third seed pair is played only if the scatter of the first two pairs is large.
+
+    <python> -IBu gr_tool.py plan    --pin P --inputs I --loop L     # CPU: write plan.json and sources.json (once)
+    <python> -IBu gr_tool.py sources --pin P --inputs I              # CPU: every source still equals sources.json
+    <python> -IBu gr_tool.py setup   --pin P --inputs I --run R --arm small_1 --device cuda      # CPU: opens no device
+    <python> -IBu gr_tool.py train   --pin P --inputs I --run R --arm small_1 --device cuda
+    <python> -IBu gr_tool.py score   --pin P --inputs I --run R --device cuda
+    <python> -IBu gr_tool.py scatter --run R --inputs I      # numpy only: exit 10 = the third pair is owed; never shows D
+    <python> -IBu gr_tool.py read    --run R --inputs I --out R/decision.json      # numpy only: THE deciding command
+
+`setup` makes an arm's run directory with the replay command's own functions (every source hashed, the whole schedule planned,
+one sealed reference per source); it reads and copies files only. `train` then calls the loop's own do_train one window at a
+time, so a killed arm goes on at the first window without a sealed manifest; the replay command itself never resumes. A window
+that was cut is redone whole, and every window re-hashes the sources it reads. Exit codes: 0 done, 8 the GPU gate refused,
+9 HOLD or STOP present, 10 (scatter only) the third pair is owed, 1 anything else.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import math
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+FIRST_PAIRS, THIRD = ("1", "2"), "3"
+ARMS = tuple(f"{kind}_{r}" for r in (*FIRST_PAIRS, THIRD) for kind in ("small", "grown"))   # the order they run in
+THRESHOLD = 0.011       # nats: what an 18% dearer generation must buy over these 24 windows (the record derives it)
+#: Quantile for the scatter, by the number of seed pairs read. Two pairs: the 95% t with two degrees of freedom. Three pairs:
+#: 2.776 (four degrees) would hold only if three were always played; the choice by the scatter needs 3.6 (the record has it).
+QUANTILE = {2: 4.303, 3: 3.6}
+Z = 1.96
+BOOT, BOOT_SEED = 10_000, 20261221
+#: The registered plan: everything that decides what is trained and scored. `read` decides only for this plan.
+REGISTERED: dict[str, Any] = {
+    "generations": list(range(424, 448)),
+    "deciding_generations": list(range(440, 448)),      # the held-out rows that decide: the newest third
+    "seeds": {"1": 2026122101, "2": 2026122102, "3": 2026122103},
+    "third_pair_scatter": 0.002,                         # nats: above it the third pair is played
+    "score_windows": [12, 18, 24],
+    # One game of one row (an opening line that ends a move later) was played in both generations, so both hold the same id.
+    # The replay's guard against copied collects refuses any shared id; this one is named, every other is still refused.
+    "shared_games": {"4543690122549741031": [430, 435]},
+    "train_flags": [
+        "--presentations", "2", "--batch-size", "512", "--optimizer", "nadamw", "--lr", "0.00025", "--lr-schedule", "flat",
+        "--warmup-steps", "500", "--warmup-start", "0", "--optimizer-state", "continue", "--init-optimizer-state", "fresh",
+        "--reapply-optimizer-hparams", "--grad-clip", "zclip", "--mirror-prob", "0.5", "--mirror-rule", "no_castling_rights",
+        "--w-policy", "1", "--w-wdl", "0.25", "--value-outcome-weight", "1", "--value-search-weight", "0",
+        "--train-target-temp", "1.0", "--holdout-frac", "0.05", "--value-head-lr-mult", "0.5",
+        "--value-game-weighting", "sqrt", "--weight-average", "ema", "--weight-average-decay", "0.996"],
+}
+#: Settings that may differ from generation 447's own phase: the shuffle seed; the mid-phase snapshot and the gradient
+#: probe, which are readings and change no update; and where the kill-resume files would go.
+MAY_DIFFER = ("seed", "snapshot_updates", "trunk_grad_probe")
+NETS = {"small": "f423_model.pt", "grown": "grown_s{r}/model.pt"}
+REFERENCES = {"F423": "f423_model_avg.pt", "F447": "f447_model_avg.pt"}
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        for block in iter(lambda: f.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def write_json(path: Path, value: Any) -> None:
+    tmp = path.with_name(path.name + ".tmp")
+    tmp.write_text(json.dumps(value, indent=1, sort_keys=True, default=str) + "\n")
+    tmp.replace(path)
+
+
+def say(**record: Any) -> None:
+    print(json.dumps({"at": time.strftime("%F %T"), **record}, default=str), flush=True)
+
+
+def core(plan: dict[str, Any]) -> dict[str, Any]:
+    return {k: plan[k] for k in REGISTERED}
+
+
+def loop_module(pin: Path) -> Any:
+    """The loop's launcher as a module, from the pinned checkout (its name is built here so that no command line has it)."""
+    sys.path.insert(0, str(pin))
+    path = pin / "scripts" / ("simple_rl_" + "loop.py")
+    spec = importlib.util.spec_from_file_location("gr_loop", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules["gr_loop"] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+def pairs_played(run: Path) -> tuple[str, ...]:
+    """The seed pairs of this run: the first two, and the third once `scatter` has asked for it."""
+    asked = run / "scatter.json"
+    return (*FIRST_PAIRS, THIRD) if asked.exists() and json.loads(asked.read_text())["third_pair"] else FIRST_PAIRS
+
+
+def arms_of(pairs: tuple[str, ...]) -> list[str]:
+    return [arm for arm in ARMS if arm.split("_")[1] in pairs]
+
+
+def stopped(run: Path) -> bool:
+    bank = run.resolve().parent
+    return any((d / name).exists() for d in (bank, run) for name in ("HOLD", "STOP"))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# plan and sources (CPU)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def source_record(store: Path) -> dict[str, Any]:
+    from chess_anti_engine.simple_rl.common import sha256_tree
+
+    m = json.loads((store / "manifest.json").read_text())
+    got = sha256_tree(store / "shards")
+    if got != m["outputs"]["shards"]["sha256"]:
+        raise SystemExit(f"{store}: the shards do not match the sha256 their manifest sealed")
+    return {"path": str(store), "manifest_sha256": sha(store / "manifest.json"), "shards_sha256": got,
+            "rows": int(m["counts"]["rows"]), "games": int(m["counts"]["games"]), "generation": int(m["generation"])}
+
+
+def cmd_plan(a: argparse.Namespace) -> int:
+    """Write plan.json (the registered plan and each input's sha256), sources.json and sources.txt. Once, before launch."""
+    sys.path.insert(0, a.pin)
+    inputs = Path(a.inputs)
+    plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    stores = [Path(a.loop) / f"gen_{g:04d}" / "collect" for g in plan["generations"]]
+    records = [source_record(s) for s in stores]
+    nets = {f"{kind}_{r}": NETS[kind].format(r=r) for kind in NETS for r in plan["seeds"]}
+    files = sorted({*nets.values(), *REFERENCES.values()})
+    write_json(inputs / "sources.json", records)
+    (inputs / "sources.txt").write_text("".join(f"{s}\n" for s in stores))
+    write_json(inputs / "plan.json", {**plan, "nets": nets, "files": {f: sha(inputs / f) for f in files},
+                                      "sources_sha256": sha(inputs / "sources.json")})
+    say(stage="plan", sources=len(records), rows=sum(r["rows"] for r in records), nets=nets)
+    return 0
+
+
+def load_plan(inputs: Path) -> dict[str, Any]:
+    plan = json.loads((inputs / "plan.json").read_text())
+    if sha(inputs / "sources.json") != plan["sources_sha256"]:
+        raise SystemExit("sources.json does not match plan.json")
+    return plan
+
+
+def cmd_sources(a: argparse.Namespace) -> int:
+    sys.path.insert(0, a.pin)
+    inputs = Path(a.inputs)
+    load_plan(inputs)
+    want = json.loads((inputs / "sources.json").read_text())
+    bad = [r["path"] for r in want if source_record(Path(r["path"])) != r]
+    say(stage="sources", checked=len(want), rows=sum(r["rows"] for r in want), changed=bad)
+    return 1 if bad else 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# train one arm, window by window
+# ---------------------------------------------------------------------------------------------------------------------
+
+def settings_differences(settings: Any, reference: dict[str, Any], defaults: Any) -> list[str]:
+    """Every setting that is not generation 447's own; a setting newer than that phase must be at its default."""
+    from chess_anti_engine.simple_rl.learn import recorded_settings
+
+    def plain(v: Any) -> Any:
+        return json.loads(json.dumps(v, default=str))
+
+    got, new = recorded_settings(settings), recorded_settings(defaults)
+    out = []
+    for k, v in got.items():
+        want = reference[k] if k in reference else new[k]
+        if k not in MAY_DIFFER and plain(v) != plain(want):
+            out.append(f"{k}: {v!r}, generation 447 trained with {want!r}")
+    out += [f"{k}: generation 447 had it, this code does not" for k in reference if k not in got and k not in MAY_DIFFER]
+    return out
+
+
+def arm_context(a: argparse.Namespace) -> dict[str, Any]:
+    """What setup and train share: the parsed flags, the settings (checked against generation 447's) and the identity that
+    arm.json seals. Reads files only."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = load_plan(inputs)
+    kind, repeat = a.arm.split("_")
+    net = plan["nets"][a.arm]
+    ckpt, seed = inputs / net, int(plan["seeds"][repeat])
+    loop = loop_module(pin)
+    from chess_anti_engine.simple_rl.common import git_identity
+    from chess_anti_engine.simple_rl.learn import TrainSettings, recorded_settings
+
+    arm_dir = run / a.arm
+    flags = ["replay", "--out-dir", str(arm_dir), "--sources-file", str(inputs / "sources.txt"), "--init-checkpoint",
+             str(ckpt), "--seed", str(seed), "--device", a.device, *plan["train_flags"]]
+    args = loop.parser().parse_args(flags)
+    settings = loop.train_settings(args, arm_dir / "run")
+    loop._refuse_replay_settings(settings, str(ckpt))
+    if core(plan) == REGISTERED:
+        reference = json.loads((inputs / "f447_manifest.json").read_text())["config"]["settings"]
+        differ = settings_differences(settings, reference, TrainSettings())
+        if differ:
+            raise SystemExit("the settings are not the main line's: " + "; ".join(differ))
+    if sha(ckpt) != plan["files"][net]:
+        raise SystemExit(f"{ckpt} does not match plan.json")
+    identity = {"arm": a.arm, "kind": kind, "seed": seed, "checkpoint_sha256": plan["files"][net],
+                "sources_sha256": plan["sources_sha256"], "settings": recorded_settings(settings), "git": git_identity(),
+                "flags": flags[1:]}
+    return {"loop": loop, "plan": plan, "inputs": inputs, "run": run, "arm_dir": arm_dir, "run_dir": arm_dir / "run",
+            "ckpt": ckpt, "seed": seed, "args": args, "settings": settings,
+            "identity": json.loads(json.dumps(identity, default=str))}
+
+
+def sealed_arm(c: dict[str, Any]) -> dict[str, Any] | None:
+    """arm.json, refused when it was made for other inputs, settings or code; None when the arm is not set up."""
+    seal = c["arm_dir"] / "arm.json"
+    if not seal.exists():
+        return None
+    have = json.loads(seal.read_text())
+    differ = [k for k, v in c["identity"].items() if have.get(k) != v]
+    if differ:
+        raise SystemExit(f"{seal} was made with another {differ}; not continued")
+    return have
+
+
+def plan_windows(c: dict[str, Any]) -> dict[str, Any]:
+    """The replay command's own planning (replay_plan), step for step, except that the plan's named shared games are taken out
+    of the later of their two generations before the guard against copied collects sees the ids."""
+    from chess_anti_engine.simple_rl import replay as rp
+    from chess_anti_engine.simple_rl.learn import phase_generations, refuse_capped_collects, updates_for_rows
+
+    settings, gens = c["settings"], c["plan"]["generations"]
+    arch = c["loop"].replay_init_arch(c["args"])
+    stores = rp.read_sources_file(c["inputs"] / "sources.txt")
+    checked = [rp.check_source(s, arch=arch, holdout_frac=float(settings.holdout_frac)) for s in stores]
+    records, ids = [r for r, _ in checked], [g for _, g in checked]
+    for game, (first, later) in c["plan"]["shared_games"].items():
+        if not all(int(game) in ids[gens.index(g)] for g in (first, later)):
+            raise SystemExit(f"game {game} is not in generations {first} and {later}")
+        ids[gens.index(later)] = ids[gens.index(later)][ids[gens.index(later)] != int(game)]
+    windows = [phase_generations(k, settings) for k in range(1, len(records) + 1)]
+    rp.refuse_overpresentation(records, ids, rp.planned_presentations(windows, len(records)))
+    refuse_capped_collects({k + 1: r["capped_collect"] for k, r in enumerate(records) if r["capped_collect"]}, settings)
+    rows = [sum(records[g - 1]["trainable_rows"] for g in w) for w in windows]
+    plan = [{"window": k, "sources": w, "train_rows": n, "updates": updates_for_rows(n, settings)}
+            for k, (w, n) in enumerate(zip(windows, rows, strict=True), start=1)]
+    return {"arch": arch, "stores": stores, "records": records, "plan": plan}
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    """Make one arm's run directory, sealed by arm.json. A setup that was cut is made again from nothing (nothing can have
+    trained before arm.json exists)."""
+    c = arm_context(a)
+    if sealed_arm(c) is not None:
+        say(stage="setup", arm=a.arm, already=True)
+        return 0
+    from chess_anti_engine.simple_rl import replay as rp
+
+    loop, run_dir = c["loop"], c["run_dir"]
+    assert run_dir.name == rp.REPLAY_RUN
+    planning = plan_windows(c)          # every source hashed, the whole schedule
+    want = json.loads((c["inputs"] / "sources.json").read_text())
+    for r, w in zip(planning["records"], want, strict=True):
+        if any(r[k] != w[k] for k in ("path", "manifest_sha256", "shards_sha256", "rows")):
+            raise SystemExit(f"{w['path']} is not the source that sources.json pinned")
+    if run_dir.exists():
+        if any(run_dir.glob("gen_*/train/manifest.json")):
+            raise SystemExit(f"{run_dir} holds sealed windows but no arm.json; not touched")
+        shutil.rmtree(run_dir)
+    run_dir.mkdir(parents=True)
+    rp.write_marker(run_dir, {"off_policy_replay": True, "out_dir": str(c["arm_dir"]), "sources": planning["records"],
+                              "flags": c["identity"]["flags"]})
+    loop.init_run(run_dir, init_checkpoint=str(c["ckpt"]), random_init=False, model_config=None, arch_from=None,
+                  seed=c["seed"])
+    for k, (store, record) in enumerate(zip(planning["stores"], planning["records"], strict=True), start=1):
+        rp.write_replay_reference(run_dir=run_dir, index=k, store=store, record=record)
+    write_json(c["arm_dir"] / "arm.json", {**c["identity"], "blocks": int(planning["arch"]["num_layers"]),
+                                           "windows": planning["plan"]})
+    say(stage="setup", arm=a.arm, blocks=int(planning["arch"]["num_layers"]), windows=len(planning["plan"]),
+        updates=sum(p["updates"] for p in planning["plan"]))
+    return 0
+
+
+def prune(run_dir: Path, window: int, keep_average: list[int]) -> None:
+    """Drop the weights of a window that no later window reads (each reads only the one before it). The manifest, the
+    presented rows and the averages that are scored stay."""
+    train = run_dir / f"gen_{window:04d}" / "train"
+    names = ["model.pt", "weight_average_state.pt"] + ([] if window in keep_average else ["model_avg.pt"])
+    if window >= 1:
+        for name in names:
+            (train / name).unlink(missing_ok=True)
+
+
+def cmd_train(a: argparse.Namespace) -> int:
+    t_start = time.perf_counter()
+    c = arm_context(a)
+    run, run_dir, settings, args = c["run"], c["run_dir"], c["settings"], c["args"]
+    arm = sealed_arm(c)
+    if arm is None:
+        raise SystemExit(f"{a.arm} is not set up: run `setup` first")
+    if stopped(run):
+        say(stage="train", arm=a.arm, stopped="HOLD or STOP present")
+        return 9
+    if a.arm.endswith(THIRD) and THIRD not in pairs_played(run):
+        raise SystemExit("the third pair is played only when `scatter` has asked for it")
+    import torch
+
+    from chess_anti_engine.simple_rl.learn import planned_phase_updates
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    require_gpu_idle("simple_rl_" + "loop", device=a.device)      # exits 8 when anything else is on the GPU
+    args.command = "train"   # only so that do_train does not also gather the replay command's trained-row samples
+    say(stage="train", arm=a.arm, blocks=arm["blocks"], windows=len(arm["windows"]),
+        updates=sum(p["updates"] for p in arm["windows"]), ready_seconds=round(time.perf_counter() - t_start, 1))
+    for p in arm["windows"]:
+        k = int(p["window"])
+        if (run_dir / f"gen_{k:04d}" / "train" / "manifest.json").exists():
+            continue
+        if stopped(run):
+            say(stage="train", arm=a.arm, stopped=f"before window {k}: HOLD or STOP present")
+            return 9
+        t0 = time.perf_counter()
+        if planned_phase_updates(run_dir, k, settings) != p["updates"]:
+            raise SystemExit(f"window {k}: the loop's plan over the references is not the plan of {p['updates']} updates")
+        c["loop"].do_train(args, run_dir, k)
+        prune(run_dir, k - 1, c["plan"]["score_windows"])
+        rec = {"arm": a.arm, "window": k, "updates": p["updates"], "wall_seconds": round(time.perf_counter() - t0, 1)}
+        with (c["arm_dir"] / "windows.jsonl").open("a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        say(stage="window", **rec)
+        if a.stop_after and k >= a.stop_after:
+            return 9
+    say(stage="train", arm=a.arm, complete=True, wall_seconds=round(time.perf_counter() - t_start, 1))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# score every net on the held-out games
+# ---------------------------------------------------------------------------------------------------------------------
+
+def heldout_rows(store: Path, frac: float) -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """The held-out rows of one collect in the loop's own order, and their game ids."""
+    from chess_anti_engine.simple_rl.collect import gather_rows, generation_shards, shard_row_meta
+    from chess_anti_engine.simple_rl.learn import TRAIN_KEYS, holdout_mask
+
+    shards = generation_shards(store)
+    meta = [shard_row_meta(s) for s in shards]
+    held = [holdout_mask(m, frac) for m in meta]
+    rows = gather_rows([list(zip(shards, held, strict=True))], keys=TRAIN_KEYS, pack=[False])[0]
+    ids = np.concatenate([np.asarray(m["game_id"]).astype(np.int64)[h] for m, h in zip(meta, held, strict=True)])
+    return rows, ids
+
+
+def row_losses(model: Any, rows: dict[str, np.ndarray], device: str) -> dict[str, np.ndarray]:
+    """Per row, what the loop's held-out metric averages: policy cross entropy to the stored target (0 without a policy
+    target), value NLL to the outcome, and win minus loss probability."""
+    from chess_anti_engine.simple_rl.learn import _forward, _log_softmax_masked
+
+    n = int(rows["x"].shape[0])
+    ce, nll, q = np.zeros(n), np.zeros(n), np.zeros(n)
+    has = np.asarray(rows["has_policy"], dtype=bool)
+    for i in range(0, n, 4096):
+        s = slice(i, min(n, i + 4096))
+        pol, wdl = _forward(model, rows["x"][s], device)
+        h = has[s]
+        mask = np.asarray(rows["legal_mask"][s])[h] > 0
+        logp = np.where(mask, _log_softmax_masked(pol[h], mask), 0.0)
+        target = np.asarray(rows["policy_target"][s], dtype=np.float64)[h]
+        target /= target.sum(axis=1, keepdims=True)
+        part = np.zeros(h.size)
+        part[h] = -(target * logp).sum(axis=1)
+        ce[s] = part
+        lw = wdl.astype(np.float64) - wdl.max(axis=1, keepdims=True)
+        lw -= np.log(np.exp(lw).sum(axis=1, keepdims=True))
+        y = np.asarray(rows["wdl_target"][s]).astype(np.int64)
+        nll[s] = -lw[np.arange(y.size), y]
+        q[s] = np.exp(lw[:, 0]) - np.exp(lw[:, 2])
+    return {"ce": ce, "nll": nll, "q": q}
+
+
+def net_files(plan: dict[str, Any], inputs: Path, run: Path) -> dict[str, tuple[Path, str, Path | None, int]]:
+    """name -> (file, sha256 it must have, its train manifest, the newest generation of its last window)."""
+    gens = plan["generations"]
+    out: dict[str, tuple[Path, str, Path | None, int]] = {}
+    for name, f in REFERENCES.items():
+        out[name] = (inputs / f, plan["files"][f], None, 0)
+    done = [arm for arm in arms_of(pairs_played(run))
+            if (run / arm / "run" / f"gen_{len(gens):04d}" / "train" / "manifest.json").exists()]
+    if missing := set(arms_of(FIRST_PAIRS)) - set(done):
+        raise SystemExit(f"score: {sorted(missing)} are not finished")
+    pairs = pairs_played(run) if len(done) == len(ARMS) else FIRST_PAIRS   # a third pair cut before its end is not scored
+    for arm in arms_of(pairs):
+        for k in plan["score_windows"]:
+            train = run / arm / "run" / f"gen_{k:04d}" / "train"
+            m = json.loads((train / "manifest.json").read_text())
+            out[f"{arm}_w{k:02d}"] = (train / "model_avg.pt", m["outputs"]["model_avg"]["sha256"], train / "manifest.json",
+                                      gens[k - 1])
+    return out
+
+
+def cmd_score(a: argparse.Namespace) -> int:
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = load_plan(inputs)
+    if stopped(run):
+        say(stage="score", stopped="HOLD or STOP present")
+        return 9
+    sys.path.insert(0, str(pin))
+    import torch
+
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    require_gpu_idle("simple_rl_" + "loop", device=a.device)
+    frac = float(plan["train_flags"][plan["train_flags"].index("--holdout-frac") + 1])
+    out = run / "scores"
+    out.mkdir(parents=True, exist_ok=True)
+    t0 = time.perf_counter()
+    sources = json.loads((inputs / "sources.json").read_text())
+    parts = [heldout_rows(Path(s["path"]), frac) for s in sources]
+    game = np.concatenate([ids for _, ids in parts])
+    gen = np.concatenate([np.full(ids.size, s["generation"]) for s, (_, ids) in zip(sources, parts, strict=True)])
+    has = np.concatenate([np.asarray(r["has_policy"], dtype=bool) for r, _ in parts])
+    entropy = []
+    for r, _ in parts:
+        t = np.asarray(r["policy_target"], dtype=np.float64)
+        t /= np.maximum(t.sum(axis=1, keepdims=True), 1e-300)
+        entropy.append(-(t * np.log(np.where(t > 0, t, 1.0))).sum(axis=1))
+    np.savez(out / "rows.npz", game_id=game, generation=gen, has_policy=has, target_entropy=np.concatenate(entropy),
+             wdl_target=np.concatenate([np.asarray(r["wdl_target"]) for r, _ in parts]))
+    say(stage="score", rows=int(game.size), policy_rows=int(has.sum()), games=int(np.unique(game).size),
+        load_seconds=round(time.perf_counter() - t0, 1))
+    checks = {}
+    for name, (path, want, manifest, newest) in net_files(plan, inputs, run).items():
+        target = out / f"{name}.npz"
+        if target.exists():
+            with np.load(target) as z:
+                if str(z["net_sha256"]) != want:
+                    raise SystemExit(f"{target} was scored from another net")
+        else:
+            if sha(path) != want:
+                raise SystemExit(f"{path} is not the net its manifest sealed")
+            t1 = time.perf_counter()
+            model = load_model_from_checkpoint(path, device=a.device)
+            res = [row_losses(model, r, a.device) for r, _ in parts]
+            del model
+            tmp = out / f"{name}.tmp.npz"
+            np.savez(tmp, net_sha256=np.asarray(want), **{k: np.concatenate([x[k] for x in res]) for k in res[0]})
+            tmp.replace(target)
+            say(stage="scored", net=name, seconds=round(time.perf_counter() - t1, 1))
+        if manifest is not None:   # this scorer against the loop's own reading of the same net on the same rows
+            own = json.loads(manifest.read_text())["summary"]["weight_average"]["heldout_average"]
+            with np.load(target) as z:
+                sel = gen == newest
+                checks[name] = {"loop_policy_ce": own["policy_ce"], "policy_ce": float(z["ce"][sel & has].mean()),
+                                "loop_value_nll": own["value_nll"], "value_nll": float(z["nll"][sel].mean())}
+    write_json(out / "checks.json", checks)
+    say(stage="score", complete=True, wall_seconds=round(time.perf_counter() - t0, 1))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# read: the decision (numpy only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def order_digest(train: Path) -> tuple[str, str]:
+    """(digest of the presented rows in the order served, digest of the same rows sorted)."""
+    with np.load(train / "presented.npz") as z:
+        key = z["gen"].astype(np.int64) * 10**9 + z["row"].astype(np.int64)
+    return hashlib.sha256(key.tobytes()).hexdigest(), hashlib.sha256(np.sort(key).tobytes()).hexdigest()
+
+
+def run_checks(run: Path, plan: dict[str, Any], pairs: tuple[str, ...]) -> tuple[list[str], dict[str, Any]]:
+    """Equal updates, the same rows, the same order at one seed, no held-out row presented, the optimizer carried."""
+    bad: list[str] = []
+    arms = arms_of(pairs)
+    updates: dict[str, list[int]] = {}
+    order: dict[str, list[tuple[str, str]]] = {}
+    start: dict[str, dict[str, float]] = {}
+    for arm in arms:
+        have = json.loads((run / arm / "arm.json").read_text())
+        updates[arm], order[arm] = [], []
+        for k in range(1, len(plan["generations"]) + 1):
+            train = run / arm / "run" / f"gen_{k:04d}" / "train"
+            if not (train / "manifest.json").exists():
+                bad.append(f"{arm}: window {k} is not sealed")
+                continue
+            s = json.loads((train / "manifest.json").read_text())["summary"]
+            updates[arm].append(int(s["updates"]))
+            order[arm].append(order_digest(train))
+            if s["updates"] != have["windows"][k - 1]["updates"]:
+                bad.append(f"{arm}: window {k} made {s['updates']} updates, not the planned number")
+            if s["optimizer_continued"] != (k > 1):
+                bad.append(f"{arm}: window {k} did not carry the optimizer as planned")
+            if k == 1:
+                start[arm] = {key: s["heldout_before"][key] for key in ("policy_ce", "value_nll")}
+        if len(updates[arm]) < len(plan["generations"]):
+            continue
+        ledger = json.loads((run / arm / "run" / "presentation_ledger.json").read_text())["generations"]
+        if any(h["holdout_presented"] for h in ledger.values()):
+            bad.append(f"{arm}: a held-out row was presented")
+    if len({tuple(u) for u in updates.values()}) != 1:
+        bad.append("the arms did not make equal updates")
+    if len({tuple(d[1] for d in o) for o in order.values()}) != 1:
+        bad.append("the arms did not see the same rows")
+    for arm in start:   # the loop's reading before the first update: growth must not have changed the function
+        if any(abs(start[arm][key] - start[arms[0]][key]) > 1e-3 for key in start[arm]):
+            bad.append(f"{arm} did not start at the control's held-out loss")
+    served = {arm: tuple(d[0] for d in o) for arm, o in order.items()}
+    bad += [f"seed {r}: the two nets did not see the rows in the same order"
+            for r in pairs if served[f"small_{r}"] != served[f"grown_{r}"]]
+    if len({served[f"small_{r}"] for r in pairs}) != len(pairs):
+        bad.append("two seeds served the rows in one order")
+    bad += [f"{name}: this scorer and the loop's own held-out reading differ"
+            for name, c in json.loads((run / "scores" / "checks.json").read_text()).items()
+            if abs(c["policy_ce"] - c["loop_policy_ce"]) > 1e-3 or abs(c["value_nll"] - c["loop_value_nll"]) > 1e-3]
+    return bad, {"updates_per_arm": {k: sum(v) for k, v in updates.items()}, "heldout_before_first_update": start}
+
+
+class Losses:
+    """The banked per-row losses of the references and of the pairs' nets, on the deciding rows or on all of them."""
+
+    def __init__(self, run: Path, plan: dict[str, Any], pairs: tuple[str, ...]) -> None:
+        with np.load(run / "scores" / "rows.npz") as z:
+            self.rows = {k: z[k] for k in z.files}
+        self.pairs, self.windows = pairs, plan["score_windows"]
+        names = [*REFERENCES, *(f"{arm}_w{k:02d}" for arm in arms_of(pairs) for k in self.windows)]
+        self.nets: dict[str, dict[str, np.ndarray]] = {}
+        for name in names:
+            with np.load(run / "scores" / f"{name}.npz") as z:
+                self.nets[name] = {"ce": z["ce"], "nll": z["nll"]}
+        self.deciding = np.isin(self.rows["generation"], plan["deciding_generations"])
+        self.every = np.ones(self.deciding.size, dtype=bool)
+
+    def select(self, kind: str, which: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """(each net's losses, the rows' games) for kind "ce" (rows with a policy target) or "nll" (every row)."""
+        use = which & self.rows["has_policy"] if kind == "ce" else which
+        return {name: v[kind][use] for name, v in self.nets.items()}, self.rows["game_id"][use]
+
+    def level(self, name: str, which: np.ndarray) -> float:
+        return float(self.nets[name]["ce"][which & self.rows["has_policy"]].mean())
+
+    def control(self, window: int) -> float:
+        return sum(self.level(f"small_{r}_w{window:02d}", self.deciding) for r in self.pairs) / len(self.pairs)
+
+
+def learned_check(x: Losses) -> list[str]:
+    """The control covered at least half of the main line's way from F-423 to F-447, on the deciding rows."""
+    start, end, control = x.level("F423", x.deciding), x.level("F447", x.deciding), x.control(x.windows[-1])
+    if start - end <= 0 or control > start - (start - end) / 2:
+        return ["the control did not learn as the main line did"]
+    return []
+
+
+def interval(d: np.ndarray, inverse: np.ndarray, games: int) -> tuple[float, float]:
+    """(mean over rows, bootstrap standard error over whole games)."""
+    total = np.bincount(inverse, weights=d, minlength=games)
+    count = np.bincount(inverse, minlength=games).astype(np.float64)
+    rng = np.random.default_rng(BOOT_SEED)
+    draws = []
+    for i in range(0, BOOT, 500):
+        w = rng.multinomial(games, np.full(games, 1.0 / games), size=min(500, BOOT - i)).astype(np.float64)
+        draws.append((w @ total) / (w @ count))
+    return float(d.mean()), float(np.concatenate(draws).std(ddof=1))
+
+
+def run_scatter(means: dict[str, list[float]]) -> float:
+    """The standard deviation of one run's loss, pooled over the two nets (one degree of freedom each a repeat)."""
+    return math.sqrt(sum(float(np.var(v, ddof=1)) for v in means.values()) / len(means))
+
+
+def contrast(loss: dict[str, np.ndarray], window: int, game: np.ndarray, pairs: tuple[str, ...]) -> dict[str, Any]:
+    """Grown minus small, averaged over the seed pairs, with an interval that holds both the games' sampling error and the
+    scatter between runs of one net."""
+    runs = {kind: [loss[f"{kind}_{r}_w{window:02d}"] for r in pairs] for kind in ("small", "grown")}
+    by_seed = [g - s for s, g in zip(runs["small"], runs["grown"], strict=True)]
+    _, inverse = np.unique(game, return_inverse=True)
+    games, n = int(inverse.max()) + 1, len(pairs)
+    d, se = interval(np.mean(by_seed, axis=0), inverse, games)
+    scatter = run_scatter({kind: [float(x.mean()) for x in v] for kind, v in runs.items()})
+    half = math.sqrt((Z * se) ** 2 + (QUANTILE[n] * scatter * math.sqrt(2 / n)) ** 2)
+    return {"window": window, "difference": d, "low": d - half, "high": d + half, "half_width": half,
+            "games_standard_error": se, "run_scatter": scatter, "quantile": QUANTILE[n], "pairs": n,
+            "by_seed": {r: float(x.mean()) for r, x in zip(pairs, by_seed, strict=True)}, "rows": int(game.size), "games": games}
+
+
+def verdict(low: float, high: float) -> str:
+    if high <= -THRESHOLD:
+        return "WORTH ITS COST"
+    if low > -THRESHOLD:
+        return "NOT WORTH ITS COST"
+    return "UNRESOLVED"
+
+
+def first_scatter(x: Losses) -> float:
+    """The scatter after the last window on the deciding rows, from the first two pairs alone, whatever else is banked."""
+    last = x.windows[-1]
+    return run_scatter({kind: [x.level(f"{kind}_{r}_w{last:02d}", x.deciding) for r in FIRST_PAIRS]
+                        for kind in ("small", "grown")})
+
+
+def cmd_scatter(a: argparse.Namespace) -> int:
+    """Decide the third pair from the scatter of the first two. Neither the output nor scatter.json holds the difference
+    between the nets, nor anything it can be worked out from."""
+    run = Path(a.run)
+    plan = load_plan(Path(a.inputs))
+    bad, _ = run_checks(run, plan, FIRST_PAIRS)
+    x = None if bad else Losses(run, plan, FIRST_PAIRS)
+    if x is not None:
+        bad = learned_check(x)
+    if bad or x is None:
+        print("scatter: the run is INVALID, no third pair: " + "; ".join(bad))
+        return 1
+    scatter, limit = first_scatter(x), plan["third_pair_scatter"]
+    owed = scatter > limit
+    write_json(run / "scatter.json", {"run_scatter": scatter, "limit": limit, "third_pair": owed})
+    print(f"scatter of one run {scatter:.5f} nats, limit {limit}: " + ("the third pair is played" if owed else "two pairs decide"))
+    return 10 if owed else 0
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    run = Path(a.run)
+    plan = load_plan(Path(a.inputs))
+    pairs = pairs_played(run)
+    bad, facts = run_checks(run, plan, pairs)
+    x = None if bad else Losses(run, plan, pairs)
+    if x is not None:
+        bad = learned_check(x)
+        if (first_scatter(x) > plan["third_pair_scatter"]) != (THIRD in pairs):
+            bad.append("the number of seed pairs is not the one that the scatter of the first two asks for")
+    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "problems": bad, "threshold_nats": -THRESHOLD, **facts}
+    if bad or x is None:   # no reading of the difference, printed or written
+        write_json(Path(a.out), {**out, "verdict": "INVALID"})
+        print("INVALID: no reading")
+        for problem in bad:
+            print("  problem:", problem)
+        return 0
+    last, before = x.windows[-1], x.windows[-2]
+    tables = {}
+    for kind, which, name in (("ce", x.deciding, "policy_loss"), ("ce", x.every, "policy_loss_all_rows_reported_only"),
+                              ("nll", x.deciding, "value_loss_reported_only"),
+                              ("nll", x.every, "value_loss_all_rows_reported_only")):
+        loss, game = x.select(kind, which)
+        tables[name] = [contrast(loss, k, game, pairs) for k in x.windows]
+    d = tables["policy_loss"][-1]
+    out.update(verdict=verdict(d["low"], d["high"]), deciding=d, by_window=tables,
+               policy_loss_level={n: x.level(n, x.deciding) for n in x.nets},
+               policy_loss_level_all_rows={n: x.level(n, x.every) for n in x.nets},
+               target_entropy=float(x.rows["target_entropy"][x.deciding & x.rows["has_policy"]].mean()),
+               control_nats_per_window_reported_only=(x.control(before) - x.control(last)) / (last - before))
+    write_json(Path(a.out), out)
+    every = tables["policy_loss_all_rows_reported_only"][-1]
+    print(f"{out['verdict']}: grown - small {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}] nats of held-out policy "
+          f"loss at window {last} (threshold {-THRESHOLD:+.3f}; {d['pairs']} pairs, {d['rows']} rows, {d['games']} games)")
+    print(f"  reported, all held-out rows: {every['difference']:+.4f} [{every['low']:+.4f}, {every['high']:+.4f}]")
+    if not out["registered_plan"]:
+        print("  not the registered plan: a proof run, no decision")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    for name, needs in (("plan", ("pin", "inputs", "loop")), ("sources", ("pin", "inputs")),
+                        ("setup", ("pin", "inputs", "run", "arm", "device")),
+                        ("train", ("pin", "inputs", "run", "arm", "device")), ("score", ("pin", "inputs", "run", "device")),
+                        ("scatter", ("run", "inputs")), ("read", ("run", "inputs", "out"))):
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True, **({"choices": ARMS} if flag == "arm" else {}))
+        if name == "plan":
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name in ("train", "score"):
+            s.add_argument("--threads", type=int, default=0)
+        if name == "train":
+            s.add_argument("--stop-after", type=int, default=0, help="proof only: exit 9 after this window")
+    a = p.parse_args()
+    commands = {"plan": cmd_plan, "sources": cmd_sources, "setup": cmd_setup, "train": cmd_train, "score": cmd_score,
+                "scatter": cmd_scatter, "read": cmd_read}
+    return commands[a.command](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

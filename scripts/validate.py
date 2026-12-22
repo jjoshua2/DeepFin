@@ -85,6 +85,7 @@ MATCH_NO_CHESS_TESTS = (
 RECORD_TESTS = (
     "tests/test_core_d2_short_horizon_metadata.py",
     "tests/test_core_k0_saved_endpoint_recovery.py",
+    "tests/test_grow_replay_record.py",
     "tests/test_no_absolute_home_paths.py",
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
