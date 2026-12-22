@@ -76,27 +76,32 @@ def test_warm_helper_transfers_successful_owner_without_closing(monkeypatch):
     engine.close.assert_not_called()
 
 
-@pytest.mark.parametrize("failed_owner", ["tablebase", "engine_a"])
+@pytest.mark.parametrize("failed_owner", ["tablebase", "engine_a", "slot_2_a"])
 def test_actual_match_finalizer_attempts_every_owner(failed_owner):
     # Execute the real main finalizer without opening matches or engine processes.
     tree = ast.parse(Path(match.__file__).read_text())
     main = next(n for n in tree.body if isinstance(n, ast.FunctionDef) and n.name == "main")
     finalizer = next(n for n in ast.walk(main) if isinstance(n, ast.Try) and
-                     {"tb_adjudicator", "eng_a", "eng_b"}.issubset(
+                     {"tb_adjudicator", "engines"}.issubset(
                          {v.id for s in n.finalbody for v in ast.walk(s) if isinstance(v, ast.Name)}))
-    owners = {name: MagicMock() for name in ("tb_adjudicator", "eng_a", "eng_b")}
+    # Two slots of the match: every engine of both is the finalizer's to release.
+    names = ("engine_a", "engine_b", "slot_2_a", "slot_2_b")
+    owners = {name: MagicMock() for name in ("tb_adjudicator", *names)}
     error = TimeoutError(failed_owner)
     if failed_owner == "tablebase":
         owners["tb_adjudicator"].close.side_effect = error
     else:
-        owners["eng_a"].quit.side_effect = error
+        owners[failed_owner].quit.side_effect = error
     code = ast.Module(body=finalizer.finalbody, type_ignores=[])
     with pytest.raises(TimeoutError) as caught:
         # `wedged`: ids of engines that stopped answering (closed, never quit).
-        exec(compile(code, match.__file__, "exec"), {**vars(match), **owners, "wedged": set()})
+        exec(compile(code, match.__file__, "exec"), {
+            **vars(match), "tb_adjudicator": owners["tb_adjudicator"],
+            "engines": [owners[name] for name in names], "wedged": set(),
+        })
     assert caught.value is error
     owners["tb_adjudicator"].close.assert_called_once()
-    for name in ("eng_a", "eng_b"):
+    for name in names:
         owners[name].quit.assert_called_once()
         owners[name].close.assert_called_once()
 
