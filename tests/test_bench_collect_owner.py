@@ -88,10 +88,10 @@ def test_collect_runs_every_mode_counterbalanced_and_rows_agree(
     result = json.loads((out / "bench.json").read_text())
     order = [(c["rep"], c["mode"]) for c in result["cells"]]
     assert order == [(0, "per-process"), (0, "shared"), (0, "coalesced"),
-                     (1, "coalesced"), (1, "per-process"), (1, "shared")]  # control and shared alternate
+                     (1, "coalesced"), (1, "shared"), (1, "per-process")]
     assert len({(c["rows"], c["games"]) for c in result["cells"]}) == 1  # the same collect in every mode
     printed = [json.loads(line) for line in capsys.readouterr().out.splitlines() if line.startswith('{"cell"')]
-    assert [p.get("transport") for p in printed] == [None, "host", "host", "host", None, "host"]  # said, not only filed
+    assert [p.get("transport") for p in printed] == [None, "host", "host", "host", "host", None]  # said, not only filed
     for cell in result["cells"]:
         if cell["mode"] == "per-process":
             assert "owner" not in cell
@@ -182,12 +182,14 @@ def _cell(rep: int, mode: str, wall: float = 100.0, **kw: Any) -> dict[str, Any]
 def _run_collect_cells(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes: dict[str, dict[str, Any]],
                        *flags: str) -> tuple[int, dict[str, Any]]:
     """``bench collect`` with its cells' summaries given instead of played."""
-    played = []
+    played: list[str] = []
+    free: list[float | None] = []
 
-    def run_cell(cell_dir: Path, settings: Any, _args: Any, **_kw: Any) -> dict[str, Any]:
+    def run_cell(cell_dir: Path, settings: Any, _args: Any, free_mib: float | None = None, **_kw: Any) -> dict[str, Any]:
         played.append(cell_dir.name)
         if cell_dir.name == "warmup":
             return {}
+        free.append(free_mib)
         rep, mode = cell_dir.name[1:].split("-", 1)
         assert (settings.collect_evaluator == "per-process") == (mode == "per-process")
         return _cell(int(rep), mode, **changes.get(cell_dir.name, {}))
@@ -200,7 +202,7 @@ def _run_collect_cells(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changes:
     code = bench.main(["collect", "--checkpoint", "net.pt", "--openings", "book", "--settings-json", str(settings),
                        "--device", "cpu", "--repeats", "2", "--out", str(out), *flags])
     result = json.loads((out / "bench.json").read_text())
-    return code, {**result, "played": played}
+    return code, {**result, "played": played, "free": free}
 
 
 def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -212,6 +214,7 @@ def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkey
     assert (code, result["failures"], result["complete"]) == (0, [], dict.fromkeys(bench.MODES, True))
     assert result["played"][0] == "warmup"
     assert len(result["cells"]) == 6  # the warm-up is in no reading
+    assert result["free"] == [None, *[1000 + bench.BASELINE_SLACK_MIB] * 5]  # each cell waits for the first one's card
     assert result["null_control"]["same_content"] is True
     assert result["null_control"]["wall_spread"] == pytest.approx(0.02)
     assert result["speed"]["shared"] == {"ratio_per_rep": {"0": pytest.approx(0.9), "1": pytest.approx(0.9)},
@@ -237,7 +240,7 @@ def test_a_clean_run_passes_and_measures_the_null_control(tmp_path: Path, monkey
     # A first reading that failed: the cells after it could be held against nothing.
     ({"r0-per-process": {"vram_baseline_mib": None}, "r0-coalesced": {"vram_baseline_mib": 9000}}, [],
      "no VRAM reading before it began", True),
-    ({"r1-shared": {"vram_baseline_mib": None}}, [], "no VRAM reading before it began", False),
+    ({"r1-shared": {"vram_baseline_mib": None}}, [], "no VRAM reading before it began", True),
     # The first cell with a reading is the one to compare with, whichever it is.
     ({"r0-coalesced": {"vram_baseline_mib": None}, "r1-shared": {"vram_baseline_mib": 9000}}, ["--modes", "coalesced,shared"],
      "started with 9000 MiB of VRAM in use, the first cell with 1000", True),
@@ -273,7 +276,7 @@ def _control_flags(tmp_path: Path, *seconds: float, **changed: Any) -> list[str]
             settings |= changed
         paths.append(tmp_path / f"manifest_{i}.json")
         paths[-1].write_text(json.dumps({"generation": i, "config": {"settings": settings},
-                                         "stats": {"active_seconds": s, "rows": 1000}}))
+                                         "stats": {"active_seconds": s, "rows": 1000, "timing_independent": True}}))
     return ["--settings-json", str(paths[0]), "--vram-ceiling-mib", "6144", "--control-manifests", *map(str, paths)]
 
 
@@ -299,6 +302,19 @@ def test_a_fault_of_coalescing_leaves_shared_its_own_verdict(
     assert got["coalesced"].startswith(verdict), got
 
 
+def test_coalescing_must_clear_the_spread_of_the_shared_cells_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Controls 1 % apart, but the shared cells, coalescing's base, 11 %: a cut of 7 % between those is no reading."""
+    walls = {"r0-per-process": 110.0, "r1-per-process": 111.0, "r0-shared": 100.0, "r1-shared": 90.0, "r0-coalesced": 88.0,
+             "r1-coalesced": 88.0}
+    code, result = _run_collect_cells(tmp_path, monkeypatch, {cell: {"wall_seconds": wall} for cell, wall in walls.items()},
+                                      *_control_flags(tmp_path, *QUIET))
+    assert code == 0
+    got = bench.verdicts(result, DRIFT_OK, KILL_OK)
+    assert got["shared"].startswith("ADOPT"), got
+    assert got["coalesced"].startswith("UNREAD: cut 5.2% of a generation, 7.2% of the collect"), got
+    assert "spread of equal collects 11.1%" in got["coalesced"]
+
+
 def test_a_fault_of_shared_beside_one_of_coalescing_is_no_go_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     code, _ = _run_collect_cells(tmp_path, monkeypatch, {"r0-coalesced": {"transport": "host"},
                                                          "r1-shared": {"content_digest": "other"}})
@@ -309,7 +325,7 @@ QUIET = (276, 277, 278, 279, 281, 282, 283, 284)  # seconds for 1,000 rows: 280 
 
 
 @pytest.mark.parametrize(("cell", "seconds", "played"), [
-    ("r0-per-process", 295.0, 1), ("r1-per-process", 295.0, 5), ("r0-per-process", 251.0, 1)])
+    ("r0-per-process", 295.0, 1), ("r1-per-process", 295.0, 6), ("r0-per-process", 251.0, 1)])
 def test_a_control_without_a_quiet_machines_pace_stops_the_run(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cell: str, seconds: float, played: int,
 ) -> None:
@@ -367,6 +383,20 @@ def test_the_controls_reference_must_be_a_quiet_machines_collects_of_these_setti
         _run_collect_cells(tmp_path, monkeypatch, {}, *given)
 
 
+@pytest.mark.parametrize("stats", [{"timing_independent": False}, {"timing_independent": False, "active_seconds": None}, None])
+def test_a_reference_collect_must_have_a_clock_of_its_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                          stats: dict[str, Any] | None) -> None:
+    """A resumed collect has the seconds of its last attempt and the rows of all, a merged one no seconds at all, and an
+    old manifest does not say."""
+    flags = _control_flags(tmp_path, *QUIET)
+    manifest = json.loads((path := tmp_path / "manifest_3.json").read_text())
+    if stats is None:
+        del manifest["stats"]["timing_independent"]
+    path.write_text(json.dumps(manifest | {"stats": manifest["stats"] | (stats or {})}))
+    with pytest.raises(SystemExit, match="its clock is not that of its rows"):
+        _run_collect_cells(tmp_path, monkeypatch, {}, *flags)
+
+
 def test_the_reference_may_differ_in_resignation_and_labels_and_that_is_recorded(tmp_path: Path,
                                                                                  monkeypatch: pytest.MonkeyPatch) -> None:
     flags = _control_flags(tmp_path, *QUIET, resign_threshold=-0.9, sf_labels=False)
@@ -382,10 +412,11 @@ def test_the_reference_may_differ_in_resignation_and_labels_and_that_is_recorded
 # ---------------------------------------------------------------------------------------------------------------
 
 
-def _sampler(monkeypatch: pytest.MonkeyPatch, *readings: int | None, why: str | None = None) -> tuple[Any, list[int]]:
+def _sampler(monkeypatch: pytest.MonkeyPatch, *readings: int | None, why: str | None = None,
+             free_mib: float | None = None) -> tuple[Any, list[int]]:
     """A sampler whose nvidia-smi calls answer ``readings``, the last one for good, and how often it was asked."""
     asked: list[int] = []
-    sampler = bench._VramSampler(["0"], period=60.0)
+    sampler = bench._VramSampler(["0"], period=60.0, free_mib=free_mib)
 
     def read() -> int | None:
         asked.append(1)
@@ -405,6 +436,51 @@ def test_a_first_reading_that_failed_is_asked_for_again(monkeypatch: pytest.Monk
     assert (sampler.first(), len(asked)) == (None, 5)
     sampler, asked = _sampler(monkeypatch, None, why="several cards")  # no failed call: it cannot be read at all
     assert (sampler.first(), len(asked)) == (None, 1)
+
+
+def test_a_cell_waits_for_the_card_but_not_for_ever(monkeypatch: pytest.MonkeyPatch) -> None:
+    sampler, asked = _sampler(monkeypatch, 9000, 9000, None, 1500, free_mib=1512)
+    with sampler:
+        assert (sampler.baseline, len(asked)) == (1500, 4)
+    sampler, asked = _sampler(monkeypatch, 9000)  # nothing to compare with: the first cell
+    with sampler:
+        assert (sampler.baseline, len(asked)) == (9000, 1)
+    monkeypatch.setattr(bench, "CARD_WAIT_S", 0.02)
+    sampler, _ = _sampler(monkeypatch, 9000, free_mib=1512)
+    with sampler:
+        assert sampler.baseline == 9000  # played after all, and judged by it
+
+
+def test_the_collect_starts_when_the_card_is_free_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """``collect`` hands each cell the first one's reading, and the cell's process is not started before."""
+    readings = iter([9000, 1500])
+    log: list[Any] = []
+
+    def read(_self: Any) -> int:
+        log.append(value := next(readings, 3000))
+        return value
+
+    class Proc:
+        exitcode = 0
+        pid = None
+
+        def start(self) -> None:
+            log.append("started")
+            (tmp_path / "cell" / "cell.json").write_text(json.dumps({
+                "wall_seconds": 2.0, "content_digest": {}, "stats": {"active_seconds": 1.0, "rows": 5, "games": 1}}))
+
+        def join(self) -> None:
+            pass
+
+    monkeypatch.setattr(bench, "vram_cards", lambda _s: (["0"], None))
+    monkeypatch.setattr(bench._VramSampler, "read", read)
+    monkeypatch.setattr(bench.time, "sleep", lambda _s: None)
+    monkeypatch.setattr(bench.mp, "get_context", lambda *_a: SimpleNamespace(Process=lambda **_k: Proc()))
+    monkeypatch.setattr(collect, "_stop_children", lambda _children: None)
+    args = argparse.Namespace(checkpoint="net.pt", openings="book")
+    summary = bench._run_cell(tmp_path / "cell", SimpleNamespace(device="cuda:0"), args, free_mib=1512)
+    assert log[:3] == [9000, 1500, "started"]
+    assert summary["vram_baseline_mib"] == 1500
 
 
 @pytest.mark.parametrize(("readings", "want"), [
@@ -721,8 +797,8 @@ def _bench_result(shared: float = 0.9, coalesced: float = 0.8, spread: float = 0
 
     return {"modes": list(bench.MODES), "complete": dict.fromkeys(bench.MODES, True), "failures": [],
             "control_range": {"seconds_per_row": 0.28, "settings_that_differ": {"sf_labels": [True, False]}, "collects": {"a": {}}},
-            "vram_ceiling_mib": 6144.0, "cells": [_cell(0, "per-process", 101.0, load1_before=1.5)],
-            "null_control": {"same_content": True, "wall_spread": spread},
+            "vram_ceiling_mib": 6144.0, "cells": [_cell(0, "per-process", 301.0, load1_before=1.5)],
+            "null_control": {"same_content": True, "wall_spread": spread}, "by_mode": {"shared": {"wall_seconds": [90.0, 90.0]}},
             "speed": {"shared": cut(shared), "coalesced": cut(coalesced), "coalesced_vs_shared": cut(coalesced / shared)},
             **kw}
 
@@ -749,6 +825,8 @@ KILL_OK: dict[str, Any] = {"failures": []}
     (_bench_result(1.02, 0.92), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),
     # Against the null control's spread.
     (_bench_result(0.93, 0.80, spread=0.08), DRIFT_OK, KILL_OK, "UNREAD", "ADOPT"),
+    # ... and coalescing against the shared pair's too: 21.6 % on top of shared is clear of 21 %, 20 % in all is not.
+    (_bench_result(1.02, 0.80, by_mode={"shared": {"wall_seconds": [100.0, 121.0]}}), DRIFT_OK, KILL_OK, "NOT ADOPTED", "UNREAD"),
     (_bench_result(0.97, 0.96, spread=0.07), DRIFT_OK, KILL_OK, "UNREAD", "UNREAD"),
     (_bench_result(0.97, 0.96, spread=0.06), DRIFT_OK, KILL_OK, "NOT ADOPTED", "NOT ADOPTED"),
     # Correctness first.
@@ -810,8 +888,8 @@ def test_a_verdict_names_repeats_that_disagree_and_a_gate_that_saw_nothing(tmp_p
     assert "VERDICT shared: ADOPT: cut 7.4% of a generation, 10.0% of the collect" in printed
     assert ("REFERENCE 280.000 ms of play a row, median of 1 collects; a control is accepted at 0.90 to 1.05 of it; settings "
             "that differ [theirs, the run's]: {\"sf_labels\": [true, false]}") in printed
-    assert ("CELL r0-per-process: 101.0 s, 1.000 of the reference a row; load 1.5 and 1000 MiB of VRAM before it, peak 3000 "
-            "MiB above") in printed
+    assert ("CELL r0-per-process: 301.0 s, 280.0 of them play, 1.000 of the reference a row; load 1.5 and 1000 MiB of VRAM "
+            "before it, peak 3000 MiB above") in printed
     assert "MEMORY ceiling: 6144 MiB" in printed
     assert "DRIFT x-chunks: policy target 0.01230, chosen move 4.50%" in printed
     assert "DRIFT x-coalesced: no common position" in printed

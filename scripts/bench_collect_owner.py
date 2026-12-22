@@ -16,10 +16,10 @@ order gpu-tests, collect, kill-resume, drift, verdict:
 skipped test is a failure.
 
 ``collect``. Full real collects (``collect_generation``) per mode, each in its own spawned process, ``--repeats`` times:
-per-process, shared (no coalescing), coalesced; then coalesced, per-process, shared, so that control and shared
-alternate. Reports wall, rows/s, games/s, the owner's record
-(transport, batches, steady vs drain, queue/service latency, host spans, GPU syncs, CPU) and, on CUDA, the peak used
-VRAM by nvidia-smi above the cell's starting reading. The per-process repeats are compared with each other (the null
+per-process, shared (no coalescing), coalesced and the reverse, so that a steady drift of the machine cancels in every
+comparison. Before a cell, memory that something else took on the card since the first one is waited out (``CARD_WAIT_S``).
+Reports wall, rows/s, games/s, the owner's record (transport, batches, steady vs drain, queue/service latency, host
+spans, GPU syncs, CPU) and, on CUDA, the peak used VRAM by nvidia-smi above the cell's starting reading. The per-process repeats are compared with each other (the null
 control: is a collect repeatable at all, and how far do two equal ones differ in wall time). Exits 1, naming each
 failure, when ``shared`` did not make the per-process rows of its repeat (or the null control itself differs), and on
 CUDA when an owner's transport was not ``direct``, a collect ran forwards without a graph for want of graph slots
@@ -104,6 +104,8 @@ GPU_TESTS = ("tests/test_simple_rl_shared_owner_device.py", "tests/test_forward_
 GPU_TEST_PREFIX = "test_cuda_"  # the tests of these files that need a device
 # A cell may start with this much more VRAM in use than the first cell did; more is a leak or another job.
 BASELINE_SLACK_MIB = 512
+# How long a cell waits for the card to be as free as it was before the first one; then it is played, and judged as such.
+CARD_WAIT_S = 1800.0
 # The drift probe's noise replay forwards at most this many rows at once: well below a request of the main line's
 # collect (a gumbel target batch of 64 or more leaves), so nearly every row gets other batch-mates.
 NOISE_CHUNK_ROWS = 32
@@ -418,8 +420,8 @@ class _VramSampler:
     """Used VRAM (MiB) of the collect's cards by nvidia-smi every ``period`` s: the summed reading before the cell
     and the summed peak. A card that cannot be identified unambiguously is never read (``why`` says why)."""
 
-    def __init__(self, cards: list[str], period: float = 0.25) -> None:
-        self.cards, self.period = cards, period
+    def __init__(self, cards: list[str], period: float = 0.25, free_mib: float | None = None) -> None:
+        self.cards, self.period, self.free_mib = cards, period, free_mib
         self.samples: list[int] = []
         self.baseline: int | None = None
         self.why: str | None = None
@@ -466,6 +468,12 @@ class _VramSampler:
 
     def __enter__(self) -> _VramSampler:
         self.baseline = self.first()
+        until = time.monotonic() + CARD_WAIT_S
+        while (self.free_mib is not None and self.baseline is not None and self.baseline > self.free_mib
+               and time.monotonic() < until):
+            print(f"[bench_collect_owner] waiting for the card: {self.baseline} MiB in use", flush=True)
+            time.sleep(30.0)
+            self.baseline = self.first()
         self._thread.start()
         return self
 
@@ -497,7 +505,7 @@ def _summary(cell: dict[str, Any]) -> dict[str, Any]:
 
 
 def _run_cell(cell_dir: Path, settings: Any, args: argparse.Namespace, *, trace: bool = False,
-              probe: dict[str, str] | None = None) -> dict[str, Any]:
+              probe: dict[str, str] | None = None, free_mib: float | None = None) -> dict[str, Any]:
     """One collect in its own spawned process, and its summary with the cards' VRAM. The process is stopped if this
     one leaves early, and dies with it if it is killed (``_collect_cell``'s parent-death signal)."""
     from chess_anti_engine.simple_rl.collect import _stop_children
@@ -505,7 +513,7 @@ def _run_cell(cell_dir: Path, settings: Any, args: argparse.Namespace, *, trace:
     cell_dir.mkdir()
     cuda = str(settings.device).startswith("cuda")
     cards, why_not = vram_cards(settings) if cuda else ([], "not a CUDA collect")
-    sampler = _VramSampler(cards) if cards else None
+    sampler = _VramSampler(cards, free_mib=free_mib) if cards else None
     load1 = os.getloadavg()[0]
     proc = mp.get_context("spawn").Process(
         target=_collect_cell, name=f"bench_cell_{cell_dir.name}",
@@ -668,6 +676,8 @@ def control_range(manifests: list[str], base: Any) -> dict[str, Any] | None:
             raise SystemExit(f"--control-manifests: {path} was collected with other settings: {', '.join(refused)}")
         differ |= other
         stats = json.loads(raw)["stats"]
+        if stats.get("timing_independent") is not True:
+            raise SystemExit(f"--control-manifests: {path} was resumed, paused or only merged: its clock is not that of its rows")
         collects[digest] = {"path": path, "seconds_per_row": float(stats["active_seconds"]) / int(stats["rows"])}
     if len(collects) < RULE["control_collects_min"]:
         raise SystemExit(f"--control-manifests: {len(collects)} collects, at least {RULE['control_collects_min']} are needed")
@@ -702,16 +712,18 @@ def cmd_collect(args: argparse.Namespace) -> int:
         _run_cell(out / "warmup", replace(mode_settings(base, "per-process", args), games=int(args.warmup_games)), args)
     cells: list[dict[str, Any]] = []
     failures: list[dict[str, Any]] = []
-    # per-process, shared, coalesced, then coalesced, per-process, shared: control and shared alternate, so that a slow
-    # spell cannot fall on both controls and spare the shared cell between them.
+    # Counterbalanced: a steady drift cancels between any two modes, and one slow spell that covers both controls (the
+    # first and the last cell) covers every other cell too.
     order = [(rep, mode) for rep in range(int(args.repeats))
-             for mode in (modes if rep % 2 == 0 else sorted(modes, key=lambda m: m != "coalesced"))]
+             for mode in (modes if rep % 2 == 0 else list(reversed(modes)))]
     coalescing_stopped = False
     for rep, mode in order:
         if mode == "coalesced" and coalescing_stopped:
             continue
-        cell = {"rep": rep, "mode": mode, **_run_cell(out / f"r{rep}-{mode}", mode_settings(base, mode, args), args,
-                                                      trace=args.trace)}
+        first = next((c["vram_baseline_mib"] for c in cells if c.get("vram_baseline_mib") is not None), None)
+        cell = {"rep": rep, "mode": mode, **_run_cell(
+            out / f"r{rep}-{mode}", mode_settings(base, mode, args), args, trace=args.trace,
+            free_mib=None if first is None else first + BASELINE_SLACK_MIB)}
         cells.append(cell)
         own = owner_failures(cell, args.vram_ceiling_mib)
         failures += own
@@ -719,7 +731,6 @@ def cmd_collect(args: argparse.Namespace) -> int:
             coalescing_stopped = True  # its own fault: shared's cells do not share it, and shared keeps its reading
             own = []
         now = cell.get("vram_baseline_mib")
-        first = next((c["vram_baseline_mib"] for c in cells if c.get("vram_baseline_mib") is not None), None)
         if first is not None and now is not None and now > first + BASELINE_SLACK_MIB:
             own.append({"cell": cell["cell"], "mode": mode, "kind": "baseline", "stop": True,
                         "why": f"it started with {now} MiB of VRAM in use, the first cell with {first}: an earlier "
@@ -1070,13 +1081,13 @@ def share_after(share: float, cut: float) -> float:
 
 def _speed_verdict(cut: dict[str, Any] | None, spread: float, share: float, least: float) -> str:
     """ADOPT / NOT ADOPTED / UNREAD for one cut of the collect's wall time. ``least`` is the cut of a GENERATION's time
-    that is asked for, ``share`` the collect's part of a generation of the base. The noise is the null control's spread:
-    collect against collect."""
+    that is asked for, ``share`` the collect's part of a generation of the base. The noise is ``spread``: how far two
+    equal collects of this run were apart."""
     if cut is None or len(cut["ratio_per_rep"]) < 2:
         return "UNREAD: fewer than two repeats"
     repeats = ", ".join(f"{1 - r:.1%}" for r in cut["ratio_per_rep"].values())
-    size = (f"cut {share * cut['cut']:.1%} of a generation, {cut['cut']:.1%} of the collect (repeats {repeats}; null "
-            f"control spread {spread:.1%})")
+    size = (f"cut {share * cut['cut']:.1%} of a generation, {cut['cut']:.1%} of the collect (repeats {repeats}; spread of "
+            f"equal collects {spread:.1%})")
     if share * cut["cut"] >= least:
         if cut["cut"] <= spread or any(r >= 1 for r in cut["ratio_per_rep"].values()):
             return f"UNREAD: {size} is not clear of the noise"
@@ -1158,12 +1169,15 @@ def verdicts(collect: dict[str, Any], drift: dict[str, Any] | None, kill: dict[s
     elif drift["vram_ceiling_mib"] is None:
         out["coalesced"] = "UNREAD: memory not judged in the drift probe (no --vram-ceiling-mib)"
     else:
-        # The base is the generation with shared: its collect is shorter, and so a smaller part of it.
-        on_top = _speed_verdict(speed["coalesced_vs_shared"], null["wall_spread"], share_after(share, speed["shared"]["cut"]),
+        # The base is the generation with shared: its collect is shorter, and so a smaller part of it. The two shared
+        # cells are equal collects too: the noise is the larger of their spread and the controls'.
+        walls = collect["by_mode"]["shared"]["wall_seconds"]
+        spread = max(null["wall_spread"], max(walls) / min(walls) - 1)
+        on_top = _speed_verdict(speed["coalesced_vs_shared"], spread, share_after(share, speed["shared"]["cut"]),
                                 RULE["generation_cut_min"])
         if on_top.startswith("ADOPT") and not out["shared"].startswith("ADOPT"):
             # shared alone was not worth taking: the two together must then clear both steps' bars at once.
-            both = _speed_verdict(speed["coalesced"], null["wall_spread"], share,
+            both = _speed_verdict(speed["coalesced"], spread, share,
                                   1 - (1 - RULE["generation_cut_min"]) ** 2)
             on_top = f"{both} [against per-process, as shared alone was not adopted; on top of shared: {on_top}]"
         if not drift["gate_sees_the_control"]:
@@ -1188,7 +1202,8 @@ def cmd_verdict(args: argparse.Namespace) -> int:
               f"that differ [theirs, the run's]: {json.dumps(control['settings_that_differ'])}", flush=True)
     for c in collect["cells"]:
         pace = f", {pace_against(control, c):.3f} of the reference a row" if control else ""
-        print(f"CELL {c['cell']}: {c['wall_seconds']:.1f} s{pace}; load {c['load1_before']:.1f} and "
+        print(f"CELL {c['cell']}: {c['wall_seconds']:.1f} s, {c['collect_active_seconds']:.1f} of them play{pace}; load "
+              f"{c['load1_before']:.1f} and "
               f"{c.get('vram_baseline_mib')} MiB of VRAM before it, peak {c.get('vram_peak_above_baseline_mib')} MiB above",
               flush=True)
     ceiling = collect["vram_ceiling_mib"]
