@@ -56,6 +56,14 @@ from chess_anti_engine.simple_rl.common import (
 from chess_anti_engine.simple_rl.dup_sketch import sketch_path
 from chess_anti_engine.simple_rl.openings import load_lines
 from chess_anti_engine.simple_rl.phase_stamps import stamp
+from chess_anti_engine.simple_rl.start_lines import (
+    START_LINES,
+    STARTS_USED,
+    draw_start_lines,
+    realised,
+    source_of,
+    validate_start_settings,
+)
 from chess_anti_engine.simple_rl.stockfish_opponent import (
     DEFAULT_BLOCK_GAMES,
     SUMMARY,
@@ -296,6 +304,11 @@ class CollectSettings:
     # before its batch goes (ms, from its submission). A batch also goes once every process has a request queued or
     # the rows reach collect_coalesce_rows. Refused off its default without coalescing (nothing would read it).
     collect_coalesce_wait_ms: float = 1.0
+    # A second source of starts (simple_rl/start_lines.py): ``start_share`` of the generation's games begin at the end of
+    # a line of the list ``start_lines`` (a path; ``{generation}`` in it is the generation, e.g. 0007) in place of their
+    # book line. Each needs the other.
+    start_lines: str = ""
+    start_share: float = 0.0
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -319,7 +332,7 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
-        for key in SHARED_EVALUATOR_SETTINGS:
+        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS):
             if out[key] == COLLECT_OFF_SETTINGS[key]:
                 del out[key]
         return out
@@ -327,6 +340,8 @@ class CollectSettings:
 
 # The shared owner's settings, each left out of the recorded settings at its "off" value.
 SHARED_EVALUATOR_SETTINGS = ("collect_evaluator", "collect_coalesce_rows", "collect_coalesce_wait_ms")
+# The second source of starts, on the same terms.
+START_SETTINGS = ("start_lines", "start_share")
 # CollectSettings fields added after collects were sealed that ``recorded_settings`` leaves out at their "off" value
 # (beside search_heads_only, which the older readers handle by name): ``asdict`` of a default-built settings object
 # equals a manifest's recorded settings plus these.
@@ -336,7 +351,8 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "gumbel_per_board_rounds": False, "gumbel_leaf_cache_entries": 0, "carry_games": False,
                                        "sf_labels": True,
                                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
-                                       "collect_coalesce_wait_ms": 1.0}
+                                       "collect_coalesce_wait_ms": 1.0,
+                                       "start_lines": "", "start_share": 0.0}
 COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
@@ -702,7 +718,22 @@ def games_to_deal(gen_dir: Path, generation: int, settings: CollectSettings) -> 
 def draw_openings(gen_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> tuple[
         list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None, list[str]]:
     """Draw without advancing any on-disk state, including during redo preflight."""
+    return _draw_starts(gen_dir, generation, train_jsonl, settings)[0]
+
+
+def _draw_starts(gen_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> tuple[
+        tuple[list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None, list[str]],
+        dict[str, Any] | None, list[str]]:
+    """(``draw_openings``, the ``start_lines`` record, the list rows used): the book's draw, with the list's rows in
+    place of the openings at the indices they were given."""
     games = games_to_deal(gen_dir, generation, settings)
+    openings, before, after, log = _draw_book(gen_dir, generation, train_jsonl, settings, games)
+    starts, record, used = draw_start_lines(gen_dir, generation, settings, train_jsonl, games)
+    return ([starts.get(i, row) for i, row in enumerate(openings)], before, after, log), record, used
+
+
+def _draw_book(gen_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings, games: int) -> tuple[
+        list[dict[str, Any]], dict[str, Any] | None, dict[str, Any] | None, list[str]]:
     if settings.opening_sampling == "cycle":
         before = previous_cursor(gen_dir, generation)
         openings, after, log = cycle_openings(train_jsonl, games=games, book_mix=settings.book_mix,
@@ -1014,6 +1045,7 @@ def validate_settings(settings: CollectSettings) -> None:
         if int(settings.games) % max(1, int(settings.collect_procs)):
             raise ValueError(f"carry_games needs the same number of games in each collect process: {settings.games} "
                              f"games / {settings.collect_procs} processes")
+    validate_start_settings(settings)
     if not 1 <= int(settings.collect_procs) <= int(settings.games):
         raise ValueError(f"--collect-procs {settings.collect_procs} must be between 1 and --games {settings.games}")
     if str(settings.device).startswith("cuda"):
@@ -2588,6 +2620,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             # Likewise: how far the game's short-term value targets reach (finalize._short_value_coverage); null for
             # a game that built no rows.
             **({"short_value": coverage} if settings.short_value_horizons else {}),
+            **({"start_source": source_of(row)} if settings.start_share else {}),
             # Only with carry_games: where the game began, and [first ply, generation of the net] for each net it had.
             **origin,
         })
@@ -3484,7 +3517,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     gen_dir = Path(gen_dir)
     run_dir = gen_dir.parent.parent
     k_procs = int(settings.collect_procs)
-    openings, cursor_before, cursor_after, cycle_log = draw_openings(gen_dir, generation, train_jsonl, settings)
+    (openings, cursor_before, cursor_after, cycle_log), start_record, starts_used = _draw_starts(
+        gen_dir, generation, train_jsonl, settings)
     for line in cycle_log:
         print(f"[simple_rl] {line}", flush=True)
     plan = _plan(settings, generation, checkpoint, openings, cursor_before)
@@ -3497,6 +3531,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
               "(in_tree_twofold: exact)", flush=True)
     if settings.carry_games:
         plan["carried_in"] = [c["sha256"] for c in carried_in]
+    if start_record is not None:
+        plan[START_LINES] = start_record  # the list's sha256: a resume with a changed list is refused
+        if start_record["taken"] < start_record["wanted"]:
+            print(f"[simple_rl] WARNING generation {generation}: {start_record['path']} had {start_record['taken']} rows "
+                  f"left for the {start_record['wanted']} games wanted from it; the rest start from the book", flush=True)
     pid = build_stockfish_controller(settings)
     controller_input = {}
     if pid is not None:
@@ -3551,6 +3590,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     write_json_atomic(gen_dir / PLAN, plan)
     starts_path = gen_dir / "starts.txt"
     starts_path.write_text("".join(row["line"] + "\n" for row in openings))
+    if start_record is not None:
+        (gen_dir / STARTS_USED).write_text("".join(row + "\n" for row in starts_used))
     cfg = build_configs(settings, arch, starts_path)
 
     if settings.collect_devices:
@@ -3634,6 +3675,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError(f"incomplete generation: {games_done}/{settings.games} games, or the openings played "
                          "differ from the ones drawn")
     summary_outputs = {}
+    if start_record is not None:
+        start_record = {**start_record, **realised(
+            [json.loads(r) for r in (gen_dir / GAMES).read_text().splitlines() if r.strip()])}
+        summary_outputs[START_LINES] = input_ref(gen_dir / STARTS_USED)
     if settings.carry_games:
         shutil.rmtree(gen_dir / CARRIED, ignore_errors=True)
         (gen_dir / CARRIED).mkdir()
@@ -3787,6 +3832,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                "opening_cursor_before": cursor_before, "collect_procs": k_procs,
                # The unfinished games, per process: the next collect's ``games_carried_in``.
                **({"carried_games": carried_out} if settings.carry_games else {}),
+               # What came from the list of starts and how those games went: the next collect's place in the list.
+               **({START_LINES: start_record} if start_record is not None else {}),
                # Every game-granularity resume per process (kept vs replayed
                # openings and the replayed share, discarded torn files). A collect
                # with a resume that kept games is not digest-identical to an

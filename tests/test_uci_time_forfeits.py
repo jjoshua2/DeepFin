@@ -663,7 +663,10 @@ def test_the_at_once_sources_are_tried_in_order(out) -> None:
 def test_an_explicit_work_bound_is_searched_in_sudden_death(out, go) -> None:
     worker = _mock_worker()
     worker.run.side_effect = lambda board, **_kw: SearchResult("e7e5", None, 64, ("e7e5",), 0)
-    engine = Engine(worker, options=EngineOptions())
+    # This deadline sits at the minimum search, so a `go` that waited 1 ms is answered at once. A pause of the test
+    # process (a garbage collection) counts as a wait, so the clock stands still here.
+    now = time.perf_counter()
+    engine = Engine(worker, options=EngineOptions(), clock=lambda: now)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command(go))

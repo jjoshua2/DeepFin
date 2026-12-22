@@ -108,7 +108,7 @@ The opening cursor lives in the collect manifests, so it rewinds with them.
   presentation_ledger.json   per-generation histogram of presentations per row (derived)
   gen_0000/model.pt          generation-0 actor (copy of --init-checkpoint, or random init)
   gen_NNNN/collect/          shards/shard_*.zarr (+ .meta.npz row sidecar), games.jsonl,
-                             starts.txt, stats.json, manifest.json
+                             starts.txt, stats.json, manifest.json (+ start_lines.jsonl with --start-lines)
                              (while unsealed also plan.json and procs/<k>/: see Collect processes)
   gen_NNNN/train/            model.pt (Trainer checkpoint: weights, optimizer, arch),
                              presented.npz (rows this phase presented), metrics.json, manifest.json,
@@ -894,6 +894,51 @@ its own net. No game is dropped, and more boards a process cost no longer tail.
   refuses the run. The claim also refuses a boundary with saved games unless
   the run carries them, and refuses a line that changes the search at such a
   boundary.
+
+**Games from a list of starts (`--start-lines FILE --start-share S`, off by
+default).** A share of the games begins at the end of a line from a list instead
+of a book line (`simple_rl/start_lines.py`). The collector does not know what the
+list holds: positions after a mistake of an earlier generation, or random stored
+positions as a control.
+
+- The file is JSON lines, `{"id": "...", "line": "<standard start FEN> | <uci>
+  ..."}`, in the book's canonical grammar, so the history planes are real. Other
+  keys are allowed. Ids and lines are unique, and no id is a book id. A row that
+  cannot start a game (an illegal move, a finished game or a claimable draw, one
+  legal move) refuses the collect and is named. A missing file is refused; a file
+  without rows leaves every game with the book.
+- `{generation}` in the path is the generation, four digits. The settings record
+  the path as given, so they are equal in every generation.
+- The whole book draw is made as without a list. A permutation of the game
+  indices, seeded by the run seed and the generation, names the games that
+  change: floor(S × games), or as many as the list has rows left. The i-th index
+  gets the i-th row. So neither the finishing order nor the process count moves
+  a start, and a smaller share or a shorter list changes a subset of the same
+  games. The book cursor moves as without a list: the replaced book lines count
+  as used.
+- Rows are taken in file order. A generation goes on in a file (same sha256)
+  where the newest earlier generation that used it stopped, also after
+  generations without a list or with another one. A file that no earlier
+  generation used begins at its first row. No row of a file is used twice, so a
+  list that has run out gives no more games. The collect prints a warning when it
+  got fewer than it wanted. A fork knows only the collects copied with it.
+- `games.jsonl` says `start_source` (`list` or `book`), `book` 0 for a list game,
+  and as always `opening_id` and `start_ply`. The manifest's `start_lines` record
+  holds the file's sha256, rows wanted and taken, the cursor, the realised share
+  of games and of rows, and for each source its games, rows, results,
+  resignations and wrong resignations. `start_lines.jsonl` in the collect keeps
+  the rows used, unchanged. The plan holds the sha256: a resume with a changed
+  list is refused.
+- The moves of the line are not played and give no row. `--max-plies`,
+  `--resign-min-ply` and the move temperature count from the end of the line; a
+  root-noise decay counts moves from the standard start, so a late start gets less
+  noise. The held-out split goes by game id and the outcome weighting by game,
+  whatever the source. `stats.json` pools both sources: read resignations and
+  game lengths per source from the record. Its `mean_game_plies` includes the
+  line; `mean_plies_after_book` is the one to compare.
+- Refused: Stockfish opponents, `--carry-games`, a share above 0.5, one option
+  without the other, and a union of such collects. A training arm may
+  `--collect-from` one.
 
 **Three ways to stop a collect:**
 

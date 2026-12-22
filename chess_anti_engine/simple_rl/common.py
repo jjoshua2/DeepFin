@@ -66,6 +66,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "gumbel_leaf_cache_entries": 0,
     # Before the key every collect played its games to their end.
     "carry_games": False,
+    # Before the keys every game began from the opening book (simple_rl/start_lines.py).
+    "start_lines": "", "start_share": 0.0,
     # Before the key every collect made a P1 Stockfish label query on every network-turn record.
     "sf_labels": True,
     # Before the keys every collect process ran its own evaluator (simple_rl/shared_evaluator.py).
