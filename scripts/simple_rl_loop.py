@@ -32,6 +32,7 @@ if __package__ in (None, ""):
 from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
+    PLAN,
     UNSEALED_MANIFEST,
     CollectSettings,
     CollectUnreplayable,
@@ -220,8 +221,8 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
         repetition_draw=a.repetition_draw,
-        q_spread_floor=resolve_q_spread_floor(a)[0],
-        vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
+        **{k: value for k, (value, _) in resolve_recorded_search(a).items()},
+        vloss_weight=a.vloss_weight,
         interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
         gumbel_per_board_rounds=a.gumbel_per_board_rounds,
         gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
@@ -367,7 +368,7 @@ def eval_q_spread_floor(a: argparse.Namespace) -> float:
         return float(a.eval_q_spread_floor)
     pinned = _pinned_value(Path(a.run_dir) / RUN_CONFIG, "eval_q_spread_floor",
                            ADDED_SINCE_PINNING["eval_q_spread_floor"])
-    return resolve_q_spread_floor(a)[0] if pinned is None else float(pinned)
+    return resolve_recorded_search(a)["q_spread_floor"][0] if pinned is None else float(pinned)
 
 
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
@@ -641,10 +642,10 @@ def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
     return json.loads(path.read_text())["settings"].get(key, legacy)
 
 
-def _collect_manifest_value(source_run_dir: Path, key: str, legacy: Any, *, newest: bool = False) -> Any:
-    """``key`` from the earliest (``newest``: the latest) sealed collect manifest of a run without a
+def _collect_manifest_value(source_run_dir: Path, key: str, legacy: Any) -> Any:
+    """``key`` from the earliest sealed collect manifest of a source run without a
     run_config.json (e.g. a ``retarget`` output), None when it has none."""
-    for manifest in sorted(source_run_dir.glob("gen_*/collect/manifest.json"), reverse=newest):
+    for manifest in sorted(source_run_dir.glob("gen_*/collect/manifest.json")):
         return json.loads(manifest.read_text()).get("config", {}).get("settings", {}).get(key, legacy)
     return None
 
@@ -684,36 +685,94 @@ def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
 
 
-def resolve_q_spread_floor(a: argparse.Namespace) -> tuple[float, str]:
-    """(``--q-spread-floor``, where it comes from). An explicit value is kept. A flag not given takes what the run has
-    on record (run_config.json, else its newest sealed collect), then, for an arm, what its source has. A record
-    without the key means the legacy 1e-8 it ran at, never the new default. Only a run with no record at all is new
-    and gets NEW_RUN_Q_SPREAD_FLOOR."""
-    if a.q_spread_floor is not None:
-        return float(a.q_spread_floor), "named"
-    legacy = COLLECT_SETTINGS_ADDED_SINCE["q_spread_floor"]
-    runs = [(Path(a.run_dir), "this run's record", True)]
+# The two collect settings run VO changed together, with the value of a run that has no record. The scale has a new
+# default; the batch has not (VO cannot tell which of the two helped).
+RECORDED_SEARCH: dict[str, Any] = {"q_spread_floor": NEW_RUN_Q_SPREAD_FLOOR, "gumbel_target_batch": 0}
+
+
+def _search_flags(values: dict[str, Any]) -> str:
+    return " ".join(f"--{k.replace('_', '-')} {v}" for k, v in values.items())
+
+
+def _collect_records(run: Path) -> list[tuple[str, dict[str, Any]]]:
+    """(file, RECORDED_SEARCH as it says) for every record a run has of the search it collects with: run_config.json,
+    its newest sealed collect, and a later collect that was interrupted. A key a record lacks is the legacy value.
+
+    An interrupted collect left its plan, or the manifest a killed ``--redo`` had unsealed, in place or in the attempt
+    it moved aside. One that does not parse is skipped when anything else is on record (the collect itself refuses
+    it); as the only trace of a run it is refused here, because the run is then not new and its search is unknown."""
+    def search(settings: dict[str, Any]) -> dict[str, Any]:
+        return {k: type(new)(settings.get(k, COLLECT_SETTINGS_ADDED_SINCE[k])) for k, new in RECORDED_SEARCH.items()}
+
+    out: list[tuple[str, dict[str, Any]]] = []
+    if (run / RUN_CONFIG).is_file():
+        out.append((RUN_CONFIG, search(json.loads((run / RUN_CONFIG).read_text())["settings"])))
+    sealed = max(run.glob("gen_*/collect/manifest.json"), default=None)
+    if sealed is not None:
+        out.append((str(sealed.relative_to(run)),
+                    search(json.loads(sealed.read_text()).get("config", {}).get("settings", {}))))
+    unread = None
+    for gen in sorted(run.glob("gen_*"), reverse=True):
+        if sealed is not None and gen.name <= sealed.parent.parent.name:
+            break
+        for path in (gen / "collect" / PLAN, gen / "collect" / UNSEALED_MANIFEST,
+                     *sorted(gen.glob(f"collect.*/{UNSEALED_MANIFEST}"), reverse=True),
+                     *sorted(gen.glob(f"collect.*/{PLAN}"), reverse=True)):
+            if not path.is_file():
+                continue
+            try:
+                left = json.loads(path.read_text())
+                settings = (left if path.name == PLAN else left["config"])["settings"]
+                out.append((str(path.relative_to(run)), search(settings)))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                unread = path
+                continue
+            return out
+    if unread is not None and not out:
+        raise SystemExit(f"{unread}: the only record of this run's collects does not read, so the search it played is "
+                         f"unknown. Name it: {_search_flags(dict.fromkeys(RECORDED_SEARCH, '<value>'))}")
+    return out
+
+
+def resolve_recorded_search(a: argparse.Namespace) -> dict[str, tuple[Any, str]]:
+    """{setting: (value, where it comes from)} for ``--q-spread-floor`` and ``--gumbel-target-batch``. A named value is
+    kept. A flag not given takes what the run has on record, then, for an arm, what its source has; only a run with no
+    record at all is new and gets RECORDED_SEARCH's value.
+
+    Records that disagree about a flag not given are refused, never ranked. A supervised line inherits its parent's
+    run_config.json and never updates it, so there the collects are right; after an allowed change the file is right
+    until the next collect is sealed."""
+    out = {k: (type(new)(getattr(a, k)), "named") for k, new in RECORDED_SEARCH.items() if getattr(a, k) is not None}
+    runs = [(Path(a.run_dir), "this run's record")]
     if a.collect_from:
-        runs.append((Path(a.collect_from), "the --collect-from run's record", False))
-    for run, origin, newest in runs:
-        value = _pinned_value(run / RUN_CONFIG, "q_spread_floor", legacy)
-        if value is None:
-            value = _collect_manifest_value(run, "q_spread_floor", legacy, newest=newest)
-        if value is not None:
-            return float(value), origin
-    return NEW_RUN_Q_SPREAD_FLOOR, "the default of a new run"
+        runs.append((Path(a.collect_from), "the --collect-from run's record"))
+    for run, origin in runs:
+        open_ = [k for k in RECORDED_SEARCH if k not in out]
+        records = _collect_records(run) if open_ else []
+        if any(values[k] != records[0][1][k] for _, values in records for k in open_):
+            said = "; ".join(f"{name}: " + ", ".join(f"{k} {values[k]}" for k in open_) for name, values in records)
+            played = next((values for name, values in records if name.endswith("collect/manifest.json")), None)
+            raise SystemExit(
+                f"{run}: the records of this run disagree about the search it collects with, and this launch does not "
+                f"name it. {said}. Pass {' and '.join('--' + k.replace('_', '-') for k in open_)}."
+                + ("" if played is None else " What the newest sealed collect was played with: "
+                   + _search_flags({k: played[k] for k in open_}))
+                + (" (a value that differs from this run's run_config.json also needs --allow-config-change)"
+                   if run == Path(a.run_dir) and (run / RUN_CONFIG).is_file() else ""))
+        for k in open_ if records else []:
+            out[k] = (records[0][1][k], origin)
+    return {k: out.get(k, (new, "the default of a new run")) for k, new in RECORDED_SEARCH.items()}
 
 
 def collect_search_line(a: argparse.Namespace) -> str:
-    """The two collect settings run VO changed together, as this launch will play them. The scale has a new default;
-    the batch has not (VO cannot tell which of the two helped), so a batch nobody chose is said, not hidden."""
-    floor, origin = resolve_q_spread_floor(a)
+    """The search this launch collects with (an arm: its source collected with), and where each value comes from: a
+    value nobody chose is said, not hidden."""
+    (floor, floor_from), (batch, batch_from) = resolve_recorded_search(a).values()
     scale = "a fixed scale" if floor >= 2.0 else "Q stretched by its own spread, down to this floor"
-    batch = int(a.gumbel_target_batch)
     note = ("the C search's 1,024 leaves over all boards; run VO's line F used 64 with the fixed scale"
             if batch == 0 else "leaves over all boards")
-    return (f"[simple_rl] collect search: q_spread_floor {floor:g} ({origin}; {scale}), "
-            f"gumbel_target_batch {batch} ({note})")
+    return (f"[simple_rl] collect search: q_spread_floor {floor:g} ({floor_from}; {scale}), "
+            f"gumbel_target_batch {batch} ({batch_from}; {note})")
 
 
 def _check_opening_draw(run_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> None:
@@ -885,8 +944,9 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
-    # The scales played, not the flags' raw values (None = the run's record, else the new default).
-    current["q_spread_floor"] = resolve_q_spread_floor(a)[0]
+    # The search played, not the flags' raw values (None = the run's record, else a new run's default). main() has
+    # resolved them already; this is for a caller that pins straight from parsed flags.
+    current.update({k: value for k, (value, _) in resolve_recorded_search(a).items()})
     current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
@@ -1118,13 +1178,15 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--q-spread-floor", type=float, default=None,
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
                         "q_spread_floor, #1582), in (0, 2]. Default: what the run (for an arm, its source) has on "
-                        "record, 1e-8 where the record predates the flag; a new run gets 2.0, a fixed scale (run "
-                        "VO's line F). 1e-8 = the legacy epsilon: Q is stretched by its own spread")
+                        "record, 1e-8 where the record predates the flag, refused where its records disagree; a new "
+                        "run gets 2.0, a fixed scale (run VO's line F). 1e-8 = the legacy epsilon: Q is stretched by "
+                        "its own spread")
     c.add_argument("--vloss-weight", type=int, default=1)
-    c.add_argument("--gumbel-target-batch", type=int, default=0, metavar="N",
+    c.add_argument("--gumbel-target-batch", type=int, default=None, metavar="N",
                    help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
-                        "gumbel_target_batch): 0 (default) = the C search's 1024, which spans several visits of a "
-                        "halving round; smaller = fresher tree, more and smaller network calls; 1 = every visit")
+                        "gumbel_target_batch): 0 = the C search's 1024, which spans several visits of a halving round; "
+                        "smaller = fresher tree, more and smaller network calls; 1 = every visit. Default: what the "
+                        "run (for an arm, its source) has on record; 0 for a new run")
     c.add_argument("--interior-raw-value", action="store_true",
                    help="the Gumbel descent completes unvisited children from the network value of the node, as "
                         "mctx does, instead of the running mean (GumbelConfig.interior_raw_value). stats.json counts "
@@ -2044,10 +2106,11 @@ def main(argv: list[str] | None = None) -> int:
         a.cwd = None
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
-        if a.command in ("run", "collect") and not a.collect_from:
+        if a.command in ("run", "collect"):
             print(collect_search_line(a), file=sys.stderr, flush=True)
-        # The arena's scale follows the collect's, so both are resolved from the flags as given.
-        a.eval_q_spread_floor, a.q_spread_floor = eval_q_spread_floor(a), resolve_q_spread_floor(a)[0]
+        # The arena's scale follows the collect's, so all are resolved from the flags as given.
+        a.eval_q_spread_floor, search = eval_q_spread_floor(a), resolve_recorded_search(a)
+        a.q_spread_floor, a.gumbel_target_batch = (value for value, _ in search.values())
     if getattr(a, "threads", 0):
         import torch
 

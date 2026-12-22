@@ -75,7 +75,7 @@ def test_a_new_run_that_names_no_scale_collects_at_the_fixed_one(
     # The batch VO changed with the scale has no new default: the launch says what it plays.
     said = capsys.readouterr().err
     assert "q_spread_floor 2 (the default of a new run" in said
-    assert "gumbel_target_batch 0 (the C search's 1,024 leaves" in said
+    assert "gumbel_target_batch 0 (the default of a new run; the C search's 1,024 leaves" in said
 
 
 @pytest.mark.parametrize(("record", "scale"), [(None, LEGACY), (LEGACY, LEGACY), (0.5, 0.5)])
@@ -99,15 +99,142 @@ def test_a_pinned_run_plays_on_at_its_own_scale(tmp_path: Path, reached: set[flo
 
 
 def test_a_sealed_collect_without_the_key_is_redone_and_referenced_at_the_legacy_scale(
-        tmp_path: Path, reached: set[float]) -> None:
+        tmp_path: Path, reached: set[float], capsys: pytest.CaptureFixture[str]) -> None:
     """A run made with the standalone stages has no run_config.json: its sealed collect is the record."""
     run = tmp_path / "src"
     assert loop.main(_argv(tmp_path, run, "--q-spread-floor", "1e-8")) == 0
     _forget(run)
     arm = ["--init-checkpoint", str(run / "gen_0000" / "model.pt"), "--collect-from", str(run)]
+    capsys.readouterr()
     assert loop.main(_argv(tmp_path, tmp_path / "arm", *arm)) == 0
+    assert "q_spread_floor 1e-08 (the --collect-from run's record; " in capsys.readouterr().err
     with pytest.raises(SystemExit, match="q_spread_floor"):
         loop.main(_argv(tmp_path, tmp_path / "arm2", *arm, "--q-spread-floor", "2.0"))
+    reached.clear()
+    assert loop.main(_argv(tmp_path, run, "--redo")) == 0
+    assert reached == {LEGACY}
+    assert _recorded(run) == (LEGACY, LEGACY)
+
+
+def test_a_supervised_line_whose_config_was_inherited_is_refused_until_its_search_is_named(
+        tmp_path: Path, reached: set[float]) -> None:
+    """The shape of run VO's line F: run_config.json copied from the parent line (1e-8 and the default batch, the
+    batch's key not even there), the collects played at 2.0 and 64."""
+    run = tmp_path / "F"
+    played = ["--q-spread-floor", "2.0", "--gumbel-target-batch", "64"]
+    assert loop.main(_argv(tmp_path, run, *played)) == 0
+    assert loop.main(_argv(tmp_path, run, "--q-spread-floor", "1e-8", "--gumbel-target-batch", "0", command="run")) == 0
+    config = run / "run_config.json"
+    stored = json.loads(config.read_text())
+    del stored["settings"]["gumbel_target_batch"], stored["settings"]["eval_q_spread_floor"]
+    config.write_text(json.dumps(stored))
+    before = {p: p.read_bytes() for p in run.rglob("*") if p.is_file()}
+    reached.clear()
+
+    both = (r"run_config\.json: q_spread_floor 1e-08, gumbel_target_batch 0; gen_0001/collect/manifest\.json: "
+            r"q_spread_floor 2\.0, gumbel_target_batch 64\. Pass --q-spread-floor and --gumbel-target-batch\. .*"
+            r"played with: --q-spread-floor 2\.0 --gumbel-target-batch 64")
+    source = ["--init-checkpoint", str(run / "gen_0000" / "model.pt"), "--collect-from", str(run)]
+    for argv, message in (
+            (_argv(tmp_path, run, "--redo"), both + r" .*--allow-config-change"),
+            (_argv(tmp_path, run, command="run"), both),
+            (_argv(tmp_path, tmp_path / "arm", *source), both + "$"),
+            # what the docs once said a run that continues F must pass
+            (_argv(tmp_path, run, "--redo", "--gumbel-target-batch", "64", "--allow-config-change"),
+             r"q_spread_floor 1e-08; .*q_spread_floor 2\.0\. Pass --q-spread-floor\. ")):
+        with pytest.raises(SystemExit, match=message):
+            loop.main(argv)
+    assert not reached
+    assert {p: p.read_bytes() for p in run.rglob("*") if p.is_file()} == before
+
+    assert loop.main(_argv(tmp_path, tmp_path / "arm", *source, *played)) == 0
+    assert loop.main(_argv(tmp_path, run, "--redo", "--allow-config-change", *played)) == 0
+    assert reached == {2.0}
+    assert _recorded(run) == (2.0, 2.0)
+    assert json.loads(_manifest(run).read_text())["config"]["settings"]["gumbel_target_batch"] == 64
+    # The file now says what is played, so the next launch needs no flag.
+    a = loop.parser().parse_args(_argv(tmp_path, run))
+    assert loop.resolve_recorded_search(a) == {"q_spread_floor": (2.0, "this run's record"),
+                                               "gumbel_target_batch": (64, "this run's record")}
+
+
+def _put(run: Path, name: str, floor: float | None, batch: int | None = None) -> None:
+    """A record with only the settings the resolver reads (None: a key the record predates)."""
+    settings = {k: v for k, v in (("q_spread_floor", floor), ("gumbel_target_batch", batch)) if v is not None}
+    path = run / name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({"config": {"settings": settings}} if "manifest" in path.name else {"settings": settings}))
+
+
+def _search_line(tmp_path: Path, *extra: str) -> str:
+    return loop.collect_search_line(loop.parser().parse_args(_argv(tmp_path, tmp_path / "run", *extra)))
+
+
+SEALED, PLAN, UNSEALED = "collect/manifest.json", "collect/plan.json", "collect/manifest.unsealed.json"
+ASIDE = "collect.replaced_20261221T000000Z/"
+
+
+@pytest.mark.parametrize(("records", "scale", "batch"), [
+    ({"run_config.json": (0.5, 32)}, "0.5", 32),
+    ({"run_config.json": (None, None)}, "1e-08", 0),
+    # the newest sealed collect, not the first
+    ({f"gen_0001/{SEALED}": (None, None), f"gen_0002/{SEALED}": (0.5, 32)}, "0.5", 32),
+    ({"run_config.json": (0.5, 32), f"gen_0001/{SEALED}": (None, None), f"gen_0002/{SEALED}": (0.5, 32)}, "0.5", 32),
+    # a collect killed before its seal, or in the middle of its redo, is no new run
+    ({f"gen_0001/{PLAN}": (None, None)}, "1e-08", 0),
+    ({f"gen_0001/{UNSEALED}": (None, None)}, "1e-08", 0),
+    ({f"gen_0001/{ASIDE}manifest.unsealed.json": (None, None)}, "1e-08", 0),
+    ({f"gen_0001/{ASIDE}plan.json": (0.5, 32)}, "0.5", 32),
+    # a plan no later than the newest sealed collect says nothing
+    ({f"gen_0001/{PLAN}": (None, None), f"gen_0002/{SEALED}": (0.5, 32), f"gen_0002/{PLAN}": (0.25, 16)}, "0.5", 32),
+])
+def test_every_record_of_a_run_is_read_and_the_launch_line_says_so(
+        tmp_path: Path, records: dict[str, tuple[Any, Any]], scale: str, batch: int) -> None:
+    for name, values in records.items():
+        _put(tmp_path / "run", name, *values)
+        _put(tmp_path / "source", name, *values)
+    line = _search_line(tmp_path)
+    assert f"q_spread_floor {scale} (this run's record; " in line
+    assert f"gumbel_target_batch {batch} (this run's record; " in line
+    for path in sorted((tmp_path / "run").rglob("*"), reverse=True):  # an arm that has no record of its own yet
+        path.unlink() if path.is_file() else path.rmdir()
+    line = _search_line(tmp_path, "--collect-from", str(tmp_path / "source"))
+    assert f"q_spread_floor {scale} (the --collect-from run's record; " in line
+    assert f"gumbel_target_batch {batch} (the --collect-from run's record; " in line
+    line = _search_line(tmp_path, "--collect-from", str(tmp_path / "source"), "--q-spread-floor", "1",
+                        "--gumbel-target-batch", "8")
+    assert "q_spread_floor 1 (named; " in line
+    assert "gumbel_target_batch 8 (named; " in line
+
+
+@pytest.mark.parametrize("records", [
+    {"run_config.json": (2.0, 64), f"gen_0001/{SEALED}": (2.0, 64), f"gen_0002/{SEALED}": (2.0, None)},   # the batch alone
+    {f"gen_0001/{SEALED}": (None, 64), f"gen_0002/{PLAN}": (2.0, 64)},           # interrupted after a change
+    {"run_config.json": (None, None), f"gen_0001/{UNSEALED}": (2.0, 64)},
+])
+def test_records_that_disagree_are_refused(tmp_path: Path, records: dict[str, tuple[Any, Any]]) -> None:
+    for name, values in records.items():
+        _put(tmp_path / "run", name, *values)
+    with pytest.raises(SystemExit, match="records of this run disagree"):
+        _search_line(tmp_path)
+
+
+def test_a_damaged_leftover_is_not_a_new_run(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _put(run, f"gen_0001/{PLAN}", 0.5)
+    (run / "gen_0001" / PLAN).write_text("{")
+    with pytest.raises(SystemExit, match=r"plan\.json: the only record .* does not read"):
+        _search_line(tmp_path)
+    assert "(named; " in _search_line(tmp_path, "--q-spread-floor", "1e-8", "--gumbel-target-batch", "0")
+    _put(run, f"gen_0001/{UNSEALED}", 0.5)
+    assert "q_spread_floor 0.5 (this run's record; " in _search_line(tmp_path)
+
+
+def test_a_redo_killed_before_its_seal_is_redone_at_the_scale_it_had(tmp_path: Path, reached: set[float]) -> None:
+    run = tmp_path / "old"
+    assert loop.main(_argv(tmp_path, run, "--q-spread-floor", "1e-8")) == 0
+    _forget(run)
+    _manifest(run).rename(run / "gen_0001" / UNSEALED)  # what the driver does first (a sealed collect has no plan)
     reached.clear()
     assert loop.main(_argv(tmp_path, run, "--redo")) == 0
     assert reached == {LEGACY}
