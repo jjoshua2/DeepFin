@@ -427,6 +427,7 @@ class Run:
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
     CHECKS: Any = vn_checks  # LINES, prepare, verify_prepared, check_generation
     GATE_PASSES: tuple[str, ...] = ("OK",)  # the GPU gate's words a child may start on
+    GATE_WAIT_S: int | None = REFUSAL_WAIT_S  # how long a job waits for the GPU before the run pauses; None: until the budget ends
 
     @staticmethod
     def planned(si: dict) -> list[dict]:
@@ -598,6 +599,7 @@ class Run:
         need = dispatch_need(spec, (self.run / "prepared.json").exists(), self.si["lineage_bytes"])
         first: int | None = None
         while True:
+            self.hold(label, reserve)
             check(not os.path.lexists(dest), "occupied output")
             tc.source(self.si)
             check(sha(self.run / "start.json") == self.start_hash, "changed claim")
@@ -621,9 +623,28 @@ class Run:
             first = rec["begin"] if first is None else first
             n = refusals[k]
             pause = 20 if n <= REFUSAL_FAST else 60
-            if time.monotonic_ns() + pause * NS - first > REFUSAL_WAIT_S * NS:
+            if self.GATE_WAIT_S is not None and time.monotonic_ns() + pause * NS - first > self.GATE_WAIT_S * NS:
                 raise Interrupted(f"{label}: GPU gate refused {n} times over 30 min; resume retries the job")
+            self.waits(label, n, time.monotonic_ns() - first, log)
             time.sleep(pause)
+
+    def hold(self, label: str, reserve: int) -> None:
+        """Called before every launch: a later run may wait here, between two jobs, and go on without a new attempt."""
+        del label, reserve
+
+    def carried(self) -> list[dict]:
+        """The false resignations of generations before this run that its stop counts too: none, but in a later run's link."""
+        return []
+
+    def waits(self, label: str, refusals: int, ns: int, log: Path) -> None:
+        """The gate refused ``label`` for the ``refusals``th time, ``ns`` after its first try; ``log``: what it said. A later run speaks here."""
+        del label, refusals, ns, log
+
+    @staticmethod
+    def counted(si: dict, run: Path) -> dict:
+        """The start record with the generations that the sealed run made. A later run can be sealed with fewer than planned."""
+        del run
+        return si
 
     def held_request(self, k: int) -> Path | None:
         """The request attempt ``k`` left open, where attempt ``k + 1`` moved it; None when it left none or a damaged
@@ -671,9 +692,14 @@ class Run:
         if rec["complete"]:
             raise Stopped(f"{label}: failed child left a complete output; no replay")
         failures = [*self.failures, label]
-        if failures.count(label) >= MAX_JOB_FAILURES or len(failures) >= MAX_RUN_FAILURES:
+        if failures.count(label) >= MAX_JOB_FAILURES or len(failures) >= MAX_RUN_FAILURES or self.spent(label):
             raise Stopped(f"{label}: failure cap ({failures.count(label)} for the job, {len(failures)} in the run)")
         raise Interrupted(f"failed child in {label} (exit {rec['code']}); resume replays it from its start")
+
+    def spent(self, label: str) -> bool:
+        """Whether this failure of ``label`` is its last for another reason than the two caps. A later run may say so."""
+        del label
+        return False
 
     def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
         """Validate one record in order. True for the job's success, False for a refusal or interruption."""
@@ -815,7 +841,7 @@ class Run:
         row.update(line=line, generation=g, seal=sha(self.dest(spec) / "phase.json"))
         results[line].append(row)
         try:
-            counted = resignation_rows(results[line])
+            counted = [*self.carried(), *resignation_rows(results[line])]
             row["wilson_lower"] = tc.safety(counted) if counted else None
         except ValueError as exc:
             if line == self.CHECKS.CONTROL or "false resignation stop" not in str(exc):
@@ -1136,7 +1162,7 @@ def resume(a: dict, start_sha: str, argv: list[str], kind: type[Run] = Run) -> i
     si = read(run / "start.json")
     check(si == start(a, si["pid"], si["wall"], si["mono"], si["boot"]), "start record")
     check(Path(a["permit"]).with_suffix(".used").exists(), "unclaimed permit")
-    for name in ("end.json", "stopped.json"):
+    for name in ("end.json", "stopped.json", "closed.json"):
         check(not os.path.lexists(run / name), f"finished run ({name})")
     lock = (run / "supervisor.lock").open("r")
     try:
@@ -1208,9 +1234,9 @@ def recount_end(a: dict, seal: str, kind: type[Run] = Run) -> tuple[dict, dict]:
     check(not os.path.lexists(run / "stopped.json"), "stopped run")
     data = kind(si, False).finish()
     check(tc.digest(dict(**data, wall=end["wall"], mono=end["mono"])) == tc.digest(end), "inconsistent execution")
-    check(end["wall"] <= si["deadline"], "budget")
+    check(end["wall"] <= si["deadline"] or "closed" in end, "budget")  # a person may close a run after its time
     check(sha(run / "end.json") == seal, "seal changed")
-    return si, end
+    return kind.counted(si, run), end
 
 
 def recount(a: dict, seal: str) -> dict:

@@ -46,6 +46,7 @@ from scripts.run_checks import Checks
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
 from tests import vp_tiny
+from tests.run_tiny import around as _around
 from tests.run_tiny import changed
 
 GIB = 2**30
@@ -64,13 +65,8 @@ def few(monkeypatch):
 
 @pytest.fixture(scope="module")
 def vp(tmp_path_factory) -> Iterator[SimpleNamespace]:
-    """The sealed tiny VP run: A and B two generations each, H one."""
-    root = tmp_path_factory.mktemp("vp").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
-        loop, train_jsonl = vp_tiny.parent(root, mp)
-        with vp_tiny.Walk(root / "walk", vp_tiny.boundary(loop, train_jsonl)) as w:
-            assert w.start() == 0
-        yield SimpleNamespace(run=w.run, probe=sha(w.run / "A/loop/probe.npz"), root=root)
+    with rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as made:
+        yield made
 
 
 @pytest.fixture(scope="module", params=sorted(TABLES))
@@ -101,21 +97,6 @@ def _in_two(split: SimpleNamespace) -> Generator[None]:
     with vp_tiny.replaced(vp_tiny.EVEN), patch.object(v, "DRIFT_PROBE", split.probe), \
             vp_tiny.continues(split.first, {"A": 3, "B": 3, "H": 3}, "A-4"):
         yield
-
-
-class _around:
-    """vp_tiny's replacements, and VP's probe as the tiny parent has it."""
-
-    def __init__(self, vp: SimpleNamespace) -> None:
-        self.held: list[Any] = [vp_tiny.replaced(), patch.object(v, "DRIFT_PROBE", vp.probe)]
-
-    def __enter__(self) -> None:
-        for x in self.held:
-            x.__enter__()
-
-    def __exit__(self, *exc: Any) -> None:
-        for x in reversed(self.held):
-            x.__exit__(*exc)
 
 
 SHOWN = {  # base -> line -> (searches, the search's share of the value target, whether its loss was told from the control's)
@@ -297,7 +278,7 @@ def _seen_by_the_panel(checks: Checks, tmp: Path) -> Any:
 OTHERS: list[tuple[str, list[Any]]] = [
     ("name", ["WY"]), ("record", [rt.RECORD.replace("example", "none")]), ("smoke_waived", [False]), ("parent.kind", ["WY"]), ("parent.line", ["A", "B"]),
     ("chosen_by", ["owner"]), ("sims", [150]), ("fast_sims", [8]), ("collect_procs", [2]), ("gumbel_leaf_cache_entries", [512]), ("resign_threshold", [-0.8]),
-    ("value_search_weight", [0.5]), ("run_change", [{"resign_threshold": -0.8}]), ("control", ["D"]), ("generations", [5]), ("lines.C.change", [{"sims": 150}]),
+    ("value_search_weight", [0.5]), ("run_change", [{"resign_threshold": -0.8}]), ("chain", [{"links": 2, "days": 1, "readings": [], "band": [0.45, 0.58]}]), ("control", ["D"]), ("generations", [5]), ("lines.C.change", [{"sims": 150}]),
     ("calls.least", [0.95, 1.7]), ("calls.most", [1.05, 1.6]), ("full_visits_min", [0.99]), ("search_seen_min", [0.995]), ("survivor_min", [1.0]),
     ("fallback_max", [1e-9]), ("target_apart", [0.49]), ("target_apart_min", [0.99]), ("loss_apart", [1.0]), ("value_drift_max", [1e-9]),
     ("min_sealed", [4]), ("qualifies", ["point", "clear gain"]), ("positions", [8]), ("probe", ["3" * 64]), ("stops_control", [True, False]),
@@ -807,18 +788,21 @@ def test_the_claim_needs_the_waiver_and_the_room(vp, tmp_path, capsys):
 
 class Made(rt.Walk):
     """The table's supervisor over made-up generations of a made-up parent. ``moves``: the nets' value by (line, generation), 0.1 where
-    not given; ``says``: what the child of C-10 prints and how it exits, one entry a launch."""
+    not given; ``says``: what the child of the control's generation 10 prints and how it exits, one entry a launch; ``chain``: what a first
+    link's start record holds of its line; ``wrong``: a generation's false resignations of 100 games played out."""
 
-    def __init__(self, tmp: Path, table: dict, moves: dict | None = None, says: list[tuple[str, int]] | None = None) -> None:
+    def __init__(self, tmp: Path, table: dict, moves: dict | None = None, says: list[tuple[str, int]] | None = None, chain: dict | None = None,
+                 wrong: dict[int, int] | None = None) -> None:
         parent = tmp / "VP-20261221"
         parent.mkdir(parents=True)
         (parent / "end.json").write_text("{}")
-        super().__init__(tmp / "w", table, parent, child=self.generation)
+        super().__init__(tmp / "w", table, parent, child=self.generation, link=None if chain is None else 1)
+        self.first = (table["control"], 10)
         self.says, self.asked = says or [], []
         one = {"source": table["parent"]["line"], "vk_source": "M", "base": 9, "loop": str(parent / "x/loop"), "w_wdl": 0.25, "history_ns": [], "history_lost_ns": [],
                "history_unrecorded": []}
         bound = {"kind": "VP", "run": str(parent), "end_sha256": "e", "decision": {}, "main_line": one["source"], "unread_arms": [], "origin": 9, "revision": "c",
-                 "train_jsonl": "", "train_sha256": "", "syzygy": "", "lines": {x: dict(one) for x in table["lines"]}}
+                 "train_jsonl": "", "train_sha256": "", "syzygy": "", "lines": {x: dict(one) for x in table["lines"]}, **({} if chain is None else {"chain": chain})}
 
         def prepare(_self: Any, run: Path, _ready: Any = None) -> dict:
             for x in table["lines"]:
@@ -835,11 +819,11 @@ class Made(rt.Walk):
         self.patches += [patch.object(Checks, "parent_boundary", lambda *a: json.loads(json.dumps(bound))), patch.object(Checks, "settings_round_trip", lambda *a: None),
                          patch.object(Checks, "boundary_carry", lambda *a: None), patch.object(Checks, "shared_need_mib", lambda *a: 7000),
                          patch.object(Checks, "lineage_bytes", staticmethod(lambda parent: dict.fromkeys(parent["lines"], 1))), patch.object(Checks, "prepare", prepare),
-                         patch.object(Checks, "verify_prepared", lambda *a, **kw: {"ok": 1}), patch.object(Checks, "check_generation", lambda _self, _run, x, g: vnt._row(x, g)),
+                         patch.object(Checks, "verify_prepared", lambda *a, **kw: {"ok": 1}), patch.object(Checks, "check_generation", lambda _self, _run, x, g: vnt._row(x, g, (wrong or {}).get(g, 0))),
                          patch.object(vp_proofs, "values", values), patch.object(sys.modules["scripts.vp_control"], "sha", lambda p: sha(p) if p.exists() else "0")]
 
     def launch(self, si: dict, request: dict, log: Path, _reserve: int, _need: int) -> dict:
-        if request["label"] == "C-10":
+        if request["label"] == "{}-{}".format(*self.first):
             self.asked.append("--own-gpu" in request["argv"])
         return super().launch(si, request, log, _reserve, _need)
 
@@ -847,7 +831,7 @@ class Made(rt.Walk):
         d = run / line / f"loop/gen_{g:04d}"
         (d / "collect").mkdir(parents=True)
         (d / "collect/games.jsonl").write_text(json.dumps({"g": g}) + "\n")
-        said, code = self.says.pop(0) if (line, g) == ("C", 10) and self.says else ("", 0)
+        said, code = self.says.pop(0) if (line, g) == self.first and self.says else ("", 0)
         if code == 0:
             (d / "phase.json").write_text(json.dumps({"line": line, "g": g}))
         beside = rt.Walk.LOG.replace('"OK"', '"OK shared"').replace("phase: OK", "phase: OK shared")
@@ -960,7 +944,7 @@ def test_the_child_audits_by_the_table_of_its_run(monkeypatch, tmp_path):
 
 
 def test_supervisor_child_and_panel_start_without_torch():
-    code = "import sys; from scripts import rl_run_phase, run_control, run_panel, run_table; sys.exit('torch' in sys.modules)"
+    code = "import sys; from scripts import rl_run_phase, run_control, run_panel, run_reading, run_table; sys.exit('torch' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], cwd=run_control.ROOT, check=False).returncode == 0
 
 
@@ -1044,3 +1028,6 @@ def test_the_operator_checks_a_table_run_by_its_table(walked, vp, monkeypatch, c
                                                                                                     for y in (f"--{x}", "/x"))])
         assert vp_operator.main() == 0
         assert seen[0][0] == walked.table["name"]
+        monkeypatch.setattr(sys, "argv", [x for x, before in zip(sys.argv, ["", *sys.argv], strict=False) if "decision" not in x + before])
+        with pytest.raises(ValueError, match="only a chain's link goes without"):
+            vp_operator.main()

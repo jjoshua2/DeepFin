@@ -11,6 +11,8 @@ these are; ``--parent`` is the sealed VO run and ``--decision`` its deciding pan
         the room the claim needs.
         With ``--continues F`` before the action, F the stopped first part (scripts/vp_continue.py): the permit continues it, and all of F is
         audited as ``verify`` does (about 15 s a generation), so that the claim finds nothing new.
+        With ``--line-permit L`` before the action, for a link of a chain (scripts/run_chain.py): L is the permit of its line.
+        ``--decision`` and its digest are then the reading's that is due at the parent's end, and are left out when none is.
 
     first --run R
         While the run goes on: the supervisor's own audit of each line's first two sealed generations (of a continued run:
@@ -36,7 +38,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from scripts import vo_operator, vp_checks, vp_continue, vp_control
-from scripts.tied_prepare import COLLECT, check, read
+from scripts.tied_prepare import COLLECT, check, read, sha
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS
 from scripts.vn_checks import job_label, seam
@@ -74,8 +76,14 @@ def reading(run: Path, line: str, g: int, checks: Any = vp_checks) -> dict:
 
 def before_permit(a: argparse.Namespace, checks: Any = vp_checks, control: Any = vp_control) -> dict:
     more = {} if a.continues is None else {"predecessor": vp_continue.permit_entry(a.continues)}
+    if a.line_permit is not None:
+        more["line_permit"] = {"file": str(a.line_permit), "sha256": sha(a.line_permit)}
+    check((a.decision is None) is (a.decision_sha256 is None) and (a.decision is not None or a.line_permit is not None),
+          "--decision and --decision-sha256 belong together, and only a chain's link goes without")
+    if a.decision is None:
+        more["parent"] = {"run": str(a.parent), "end_sha256": a.end_sha256, "decision": None}
     out = vo_operator.before_permit(a, checks, control, more)
-    if more:
+    if "predecessor" in more:
         first_part = vp_control.Before(vp_continue.bind(more["predecessor"]), False)
         rows = first_part.walk()
         out["first_part"] = {"sealed": {x: [r["generation"] for r in rows[x]] for x in rows}, "failed": first_part.failures,
@@ -93,7 +101,8 @@ def first(run: Path, checks: Any = vp_checks) -> list[dict]:
 
 
 def parser() -> argparse.ArgumentParser:
-    p = vo_operator.parser(__doc__)
+    p = vo_operator.parser(__doc__, decision=False)
+    p.add_argument("--line-permit", type=Path, help="given before the action: the permit of a chain's line")
     p.add_argument("--continues", type=Path, help="given before the action: the stopped first part")
     return p
 
