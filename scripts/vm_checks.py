@@ -21,7 +21,7 @@ import shutil
 from pathlib import Path
 
 from scripts.tied_phase_checks import expect, require
-from scripts.tied_prepare import COLLECT, ROLES, TRAIN, check, copy_file, files, read, sha, tree, write
+from scripts.tied_prepare import COLLECT, ROLES, START_LINES, STARTS_FOLDER, STARTS_USED, TRAIN, check, copy_file, files, read, sha, tree, write
 from scripts.vlc_checks import VlcPhase, close
 
 N = 96
@@ -213,8 +213,10 @@ def inventory(src: Path, b: int) -> dict[str, str]:
                   f"incorrect stage {manifest}")
             add(root / ("stats.json" if stage == "collect" else "metrics.json"))
             if stage == "collect" or g == b:  # a collect with carried games also seals the games it left (#2064)
-                check(set(out) - ({"carried_games"} if stage == "collect" else set()) == set(fields),
-                      f"unexpected outputs {manifest}")
+                more = {"carried_games", *([START_LINES] if START_LINES in m else [])} if stage == "collect" else set()
+                check(set(out) - more == set(fields), f"unexpected outputs {manifest}")
+            if stage == "collect" and START_LINES in m:  # the rows of its start list: no later list repeats them
+                check(add(root / STARTS_USED) == out[START_LINES]["sha256"], f"seal differs {root / STARTS_USED}")
             if stage == "collect" and g == b and "carried_games" in out:  # the next collect plays them on
                 kept = root / "carried"
                 check(tree({str(q.relative_to(kept)): add(q) for q in files(kept)}) == out["carried_games"]["sha256"],
@@ -237,8 +239,8 @@ def inventory(src: Path, b: int) -> dict[str, str]:
     last = src / f"gen_{b:04d}"
     add(last / "train/snapshots/step_125/snapshot.json")
     found = {str(q.relative_to(src)) for q in files(last)}
-    check(found - {p for p in items if p.startswith(last.name + "/")} == {f"{last.name}/phase.json"},
-          "extra parent files")
+    left = {f"{last.name}/phase.json", *(p for p in found if p.startswith(f"{last.name}/{STARTS_FOLDER}/"))}  # read by the parent's audit
+    check(found - {p for p in items if p.startswith(last.name + "/")} == left, "extra parent files")
     return items
 
 

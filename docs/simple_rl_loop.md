@@ -907,8 +907,9 @@ positions as a control.
   cannot start a game (an illegal move, a finished game or a claimable draw, one
   legal move) refuses the collect and is named. A missing file is refused; a file
   without rows leaves every game with the book.
-- `{generation}` in the path is the generation, four digits. The settings record
-  the path as given, so they are equal in every generation.
+- `{generation}` in the path is the generation, four digits, and `{run_dir}` the
+  run folder. The settings record the path as given, so they are equal in every
+  generation.
 - The whole book draw is made as without a list. A permutation of the game
   indices, seeded by the run seed and the generation, names the games that
   change: floor(S × games), or as many as the list has rows left. The i-th index
@@ -935,7 +936,11 @@ positions as a control.
   `--resign-min-ply` and the move temperature count from the end of the line; a
   root-noise decay counts moves from the standard start, so a late start gets less
   noise. The held-out split goes by game id and the outcome weighting by game,
-  whatever the source. `stats.json` pools both sources: read resignations and
+  whatever the source. The held-out losses are read on book games only: a
+  held-out list game is neither trained on nor read (`holdout_start_rows` in the
+  train summary counts its rows). With a search share in the value target,
+  `--start-rows-result-only` lets the rows of list games learn from the game's
+  result alone. `stats.json` pools both sources: read resignations and
   game lengths per source from the record. Its `mean_game_plies` includes the
   line; `mean_plies_after_book` is the one to compare.
 - Refused: Stockfish opponents, `--carry-games`, a share above 0.5, one option

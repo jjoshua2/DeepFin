@@ -74,9 +74,13 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
     """Recount one collect's games. ``full`` / ``fast``: the searches of a full and of a fast move (100 / 16 in
     every run before VN; a line that collects at another budget passes its own). ``carried``: the checked
     ``stats.carried`` of a collect with carried games (scripts/carry_checks.py), which is charged the plies it played.
-    ``resign_at``: the resignation threshold the collect was set to (-0.9 in every run before VP)."""
+    ``resign_at``: the resignation threshold the collect was set to (-0.9 in every run before VP).
+    ``holdout`` counts the held-out rows that are read: those of book games. A collect with a start list also has
+    ``holdout_starts``, the held-out rows of its games from the list, which are neither trained on nor read."""
     seen = set()
-    wrong = played = triggered = rows = held = plies = 0
+    wrong = played = triggered = rows = plies = 0
+    held: dict[int, int] = {}
+    listed: set[int] = set()
     with path.open() as games:
         for row in games:
             game = json.loads(row)
@@ -89,7 +93,9 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
             plies += game["total_plies"] - game["start_ply"]
             split = hashlib.sha256(f"holdout:{gid}".encode()).digest()
             if int.from_bytes(split[:8], "little") / (1 << 64) < 0.05:
-                held += game["rows"]
+                held[gid] = held.get(gid, 0) + game["rows"]
+            if game.get("start_source") == "list":
+                listed.add(gid)
             rs = game["resign"]
             if rs is None:
                 require(game["resolution"] != "resign", "unrecorded resignation")
@@ -141,7 +147,8 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
     out = {
         "games": 3840,
         "rows": rows,
-        "holdout": held,
+        "holdout": sum(n for gid, n in held.items() if gid not in listed),
+        **({"holdout_starts": sum(n for gid, n in held.items() if gid in listed)} if listed else {}),
         "played_out": played,
         "wrong": wrong,
         "triggered": triggered,
@@ -448,12 +455,16 @@ class Phase:
         for key, file in files.items():
             expect(t["outputs"][key], path=str(d / file), sha256=sha(d / file))
         last = self.old["summary"]
+        starts_held = games.get("holdout_starts")  # None: the collect began every game from the book
         count = (
             read(self.prev / "collect/manifest.json")["stats"]["rows"]
             + games["rows"]
             - last["holdout_rows"]
+            - last.get("holdout_start_rows", 0)
             - games["holdout"]
+            - (starts_held or 0)
         )
+        require(s.get("holdout_start_rows") == starts_held, "held-out rows of the start list")
         updates = math.ceil(count / 512)
         expect(
             s,

@@ -24,7 +24,7 @@ from scripts.tied_prepare import sha, write
 from tests import vp_tiny
 
 BASE_A = {"sims": 100, "fast_sims": 16, "collect_procs": 1, "gumbel_leaf_cache_entries": 0, "resign_threshold": -0.93,
-          "value_search_weight": 0.0}
+          "value_search_weight": 0.0, "start_share": 0.0}
 BASE_B = {**BASE_A, "value_search_weight": 1.0}
 BASE_H = {**BASE_A, "sims": 200, "fast_sims": 32, "collect_procs": 4}
 DEEPER = {"sims": 200, "fast_sims": 32, "collect_procs": 4}
@@ -73,7 +73,7 @@ def _line(base: dict, change: dict, n: int, calls: tuple[float, float], *, contr
 def table(name: str, base_line: str, base: dict, lines: dict[str, dict], drift: dict | None, probe: str = "", book: str = "") -> dict:
     return {"name": name, "record": RECORD, "smoke_waived": True, "parent": {"kind": "VP", "line": base_line, "chosen_by": "rule"},
             "base_settings": dict(base), "run_change": {}, "control": "C", "lines": lines,
-            "value_drift": None if drift is None else {"positions": 16, "probe": probe or "0" * 64, **drift},
+            "value_drift": None if drift is None else {"positions": 16, "probe": probe or "0" * 64, **drift}, "hard_starts": None,
             "disk": {"floor_gib": 40, "claim_min_gib": 120},
             "panel": {"book": {"file": "openings/next.jsonl", "sha256": book or hashlib.sha256(BOOK.encode()).hexdigest()}, "ladder": ["n512", "n768", "n1024", "n1536"],
                       "start_rungs": {"100": "n768", "256": "n1024"}, "pilot_chunks": [16, 17], "order": [x for x in lines if x != "C"]}}

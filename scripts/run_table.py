@@ -31,6 +31,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.simple_rl.start_lines import MAX_START_SHARE
 from scripts.tied_matches import NODES  # the opponents that the panel can play, full-strength Stockfish at so many nodes
 from scripts.tied_prepare import check
 from scripts.vm_checks import GAMES  # a generation's, which the collect processes share evenly
@@ -67,14 +68,16 @@ MOST, FEW = _number(0.5, 1), _number(0, 0.5)  # a limit that says "nearly all" o
 SETTINGS: dict[str, Callable[[Any], bool]] = {
     "sims": _whole(ROOT_MOVES), "fast_sims": _whole(1), "collect_procs": lambda x: _whole(1)(x) and GAMES % x == 0,
     "gumbel_leaf_cache_entries": _whole(0), "resign_threshold": lambda x: type(x) is float and -1 < x < 0,
-    "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
+    "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0,
+    "start_share": lambda x: type(x) is float and 0 <= x <= MAX_START_SHARE and x * GAMES == int(x * GAMES)}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
-# A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
-# join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
-# run_checks.RunPhase, and the sealed output that such a collect has more, ``start_lines``, has to be allowed at the fork.
-LEVERS: dict[str, tuple[str, ...]] = {"searches": ("sims", "fast_sims", "collect_procs"), "value blend": ("value_search_weight",)}
+# "hard starts": this share of a generation's games begins right after Stockfish's better move at a mistake of the line's own
+# play. The line makes a list for every generation (scripts/hard_starts.py), and the collect takes it as its --start-lines.
+LEVERS: dict[str, tuple[str, ...]] = {"searches": ("sims", "fast_sims", "collect_procs"), "value blend": ("value_search_weight",),
+                                      "hard starts": ("start_share",)}
 TRAIN = ("value_search_weight",)  # the settings of the learn step; every other one is the collect's
+FINDERS = 16  # the most processes that may search beside a collect, of the machine's 32 threads
 
 # The limits of the value blend's proof, by the names of scripts/vp_proofs.py, and what each may be.
 VALUE_LIMITS = {"search_seen_min": ("SEARCH_SEEN_MIN", MOST), "survivor_min": ("SURVIVOR_MIN", MOST), "fallback_max": ("FALLBACK_MAX", FEW),
@@ -136,9 +139,20 @@ class Line:
     def mix(self) -> float:
         return mix(self.settings)
 
+    @property
+    def starts(self) -> int:
+        """How many games of a generation begin from the line's own list of hard starts."""
+        return int(self.settings["start_share"] * GAMES)
+
 
 # What the blend's share and its proof take for granted, and no table can change. The claim compares the base line's.
 VALUE_TARGET = {"value_outcome_weight": 1.0, "value_search_source": "survivor_q", "value_draw_source": "net"}
+
+
+def result_only(settings: dict[str, Any]) -> bool:
+    """Whether the rows of listed games learn from the result alone: always, in a line whose other rows learn from the search too.
+    The search's value at a hard start is still too low, by the same misjudgement that put the position on the list."""
+    return settings["start_share"] > 0 and mix(settings) > 0
 
 
 def mix(settings: dict[str, Any]) -> float:
@@ -179,6 +193,9 @@ class Table:
         check(len(set(changes)) == len(changes), "two arms make the same change")
         check((self.drift is not None) is any(x.mix > 0 for x in self.lines.values()),
               "value_drift: a table must say how the drift is read when a line has the value blend, and null when none has")
+        self.hard_starts: SimpleNamespace | None = self._hard_starts(r)
+        check((self.hard_starts is not None) is any(x.starts > 0 for x in self.lines.values()),
+              "hard_starts: a table must say how the lists are made when a line has a start share, and null when none has")
         self.disk_floor_gib: int = r.take("disk", "floor_gib", of=_whole(1))
         self.claim_min_gib: int = r.take("disk", "claim_min_gib", of=_whole(self.disk_floor_gib))
         self.book: tuple[str, str] = (r.take("panel", "book", "file", of=_text(r"[\w./-]+\.jsonl")), r.take("panel", "book", "sha256", of=DIGEST))
@@ -211,6 +228,13 @@ class Table:
             return r.take("value_drift", of=lambda x: x is None)
         return SimpleNamespace(positions=r.take("value_drift", "positions", of=_whole(1)), probe=r.take("value_drift", "probe", of=DIGEST),
                                stops_control=r.take("value_drift", "stops_control", of=FLAG))
+
+    def _hard_starts(self, r: Reader) -> SimpleNamespace | None:
+        if r._at(("hard_starts",)) is None:
+            return r.take("hard_starts", of=lambda x: x is None)
+        most = max(x.starts for x in self.lines.values())
+        return SimpleNamespace(games=r.take("hard_starts", "games", of=lambda x: _whole(max(1, most))(x) and x <= GAMES),
+                               processes=r.take("hard_starts", "processes", of=lambda x: _whole(1)(x) and x <= FINDERS))
 
     def _line(self, r: Reader, x: str) -> Line:
         at, control = ("lines", x), x == self.control

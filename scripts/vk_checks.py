@@ -23,7 +23,7 @@ from pathlib import Path
 
 from scripts import vm_checks
 from scripts.tied_phase_checks import expect, require
-from scripts.tied_prepare import COLLECT, ROLES, TRAIN, check, copy_file, files, read, sha, tree, write
+from scripts.tied_prepare import COLLECT, ROLES, STARTS_USED, TRAIN, check, copy_file, files, read, sha, tree, write
 from scripts.vlc_checks import close
 from scripts.vm_checks import CONTINUED, LR, VmPhase, diagnostics, inventory, recipe
 
@@ -311,7 +311,7 @@ def lineage_bytes(src: Path, b: int) -> int:
         gen = src / f"gen_{g:04d}"
         paths += [gen / "collect/manifest.json", gen / "collect/stats.json", gen / "collect" / COLLECT["games"],
                   gen / "collect" / COLLECT["starts"], gen / "train/manifest.json", gen / "train/metrics.json",
-                  gen / "train" / TRAIN["presented"]]
+                  gen / "train" / TRAIN["presented"], *(gen / "collect").glob(STARTS_USED)]
         paths += sorted((gen / "collect" / COLLECT["shards"]).glob("shard_*.meta.npz"))
     last = src / f"gen_{b:04d}"
     paths += [q for q in files(last) if q != last / "phase.json"]

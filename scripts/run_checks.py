@@ -9,14 +9,17 @@ settings are the table's claim, and the claim of the run compares them with the 
 
 from __future__ import annotations
 
+import contextlib
+import json
 import os
 import statistics
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from scripts import run_table, vn_checks, vo_checks, vp_checks, vp_proofs
-from scripts.run_table import TRAIN, VALUE_TARGET, Table
+from scripts import hard_starts, run_table, start_proofs, vn_checks, vo_checks, vp_checks, vp_proofs
+from scripts.run_table import TRAIN, VALUE_TARGET, Table, result_only
+from scripts.tied_matches import SF_SHA
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
 from scripts.vp_checks import OFF, VpPhase
@@ -73,12 +76,17 @@ class Checks:
     # ── The lines ──
 
     def roster(self) -> dict[str, dict]:
-        """The lines as VO's and VP's tables hold them: the source, the count and the line's own change."""
+        """The lines as VO's and VP's tables hold them: the source, the count and the line's own change, with what follows from it:
+        where the collect finds the list of hard starts, and whether its rows learn from the result alone."""
         out = {}
         for x, line in self.t.lines.items():
             collect = {k: y for k, y in line.change.items() if k not in TRAIN}
-            out[x] = vo_checks.row(self.PARENT_LINE, line.n, collect=collect, recorded=vp_checks.recorded(collect),
-                                   train={k: y for k, y in line.change.items() if k in TRAIN})
+            if "start_share" in collect:
+                collect["start_lines"] = hard_starts.TEMPLATE if collect["start_share"] else ""
+            train = {k: y for k, y in line.change.items() if k in TRAIN}
+            if result_only(line.settings) is not result_only(self.t.base):
+                train["start_rows_result_only"] = result_only(line.settings)
+            out[x] = vo_checks.row(self.PARENT_LINE, line.n, collect=collect, recorded=vp_checks.recorded(collect), train=train)
         return out
 
     def admissible(self, table: dict[str, dict]) -> bool:
@@ -93,7 +101,8 @@ class Checks:
         return self.t.lines[line].mix
 
     def line_settings(self, line: dict, collect: dict, train: dict) -> tuple[dict, dict]:
-        return vp_checks.line_settings(line, collect, train, self)
+        own, learn = vp_checks.line_settings(line, collect, train, self)
+        return own, {k: x for k, x in learn.items() if k != "start_rows_result_only" or x}  # a manifest leaves it out when off
 
     def expected_dataclasses(self, line: dict, parent: dict) -> dict:
         return vp_checks.expected_dataclasses(line, parent, self)
@@ -136,7 +145,7 @@ class Checks:
         """The base line's settings, and the probe of its drift reading, are what the table says."""
         gen = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
         recorded = {k: x for part in ("collect", "train") for k, x in read(gen / part / "manifest.json")["config"]["settings"].items()}
-        want = {**self.t.base, **VALUE_TARGET}
+        want = {**self.t.base, **VALUE_TARGET, "start_lines": hard_starts.TEMPLATE if self.t.base["start_share"] else ""}
         realised = {k: recorded.get(k, OFF.get(k)) for k in want}
         other = {k: f"{realised[k]} and not {x}" for k, x in want.items() if realised[k] != x}
         check(not other, f"base_settings: {self.PARENT_KIND}'s line {self.PARENT_LINE} recorded {other}")
@@ -161,7 +170,8 @@ class Checks:
                 vp_proofs.visits_shown(x, last / "collect", line.settings["sims"], line.limits)
                 if line.mix > 0 and not line.apart:
                     window = [last.with_name(f"gen_{bound['base'] - 1:04d}") / "collect", last / "collect"]
-                    vp_proofs.value_mix_shown(x, line.mix, train["summary"], window, train["config"]["settings"]["holdout_frac"], line.limits)
+                    vp_proofs.value_mix_shown(x, line.mix, train["summary"], window, train["config"]["settings"]["holdout_frac"], line.limits,
+                                              result_only=result_only(self.t.base))
             except ValueError as exc:
                 raise ValueError(f"VTP fork: line {x}: its limits refuse the base line's last generation, which has its settings: {exc}") from exc
 
@@ -242,6 +252,16 @@ class Checks:
         require(read(phase.d / "phase.json") == phase.receipt(None), "phase receipt")
         return result
 
+    def lists(self, start: dict, line: str, loop: Path, collect: dict) -> hard_starts.Lists | None:
+        """What makes and checks the lists of a line with hard starts; None for every other line. ``collect``: its settings, whose
+        Stockfish and tablebases are the panel's own binary and the loop's own tables."""
+        if not self.t.lines[line].starts:
+            return None
+        assert self.t.hard_starts is not None
+        return hard_starts.Lists(loop=loop, book=Path(start["train_jsonl"]), engine=collect["sf_path"], engine_sha256=SF_SHA,
+                                 syzygy=collect["syzygy"] or "", wanted=self.t.lines[line].starts, games=self.t.hard_starts.games,
+                                 procs=self.t.hard_starts.processes)
+
 
 class RunPhase(VpPhase):
     """VP's generation audit under a table: what a line must show follows from what it realises."""
@@ -253,7 +273,37 @@ class RunPhase(VpPhase):
         super().__init__(run, line, generation)
         own = checks.t.lines[line]
         self.mix, self.limits, self.band, self.apart = own.mix, own.limits, own.calls, own.apart
+        self.lists = checks.lists(self.start, line, self.loop, self.collect)
+        self.last = vn_checks.fork(self.start, line) + own.n
 
     def checks(self) -> Any:
         return self._checks
+
+    # A line with hard starts (scripts/hard_starts.py)
+    def before_collect(self) -> None:
+        if self.lists is not None:
+            print("hard starts " + json.dumps(self.lists.make(self.g), sort_keys=True), flush=True)
+
+    def beside_collect(self) -> contextlib.AbstractContextManager[None]:
+        """The last generation of the line searches for no list: no job of this run would play it."""
+        return contextlib.nullcontext() if self.lists is None or self.g == self.last else self.lists.beside(self.g)
+
+    def check_parent(self) -> None:
+        """Also the seal of what this generation's list is made from: the search beside the one before."""
+        super().check_parent()
+        if self.lists is not None and self.g > vn_checks.fork(self.start, self.line) + 1:
+            require(read(self.prev / "phase.json")["starts"] == start_proofs.sealed(self.prev), "previous starts seal")
+
+    def collect_check(self) -> dict:
+        games = super().collect_check()
+        if self.lists is not None:
+            control = self._checks.CONTROL
+            beside = None if self.line == control else self.run / control / f"loop/gen_{self.g:04d}/collect"  # sealed first in the round
+            self.collected["starts"] = start_proofs.starts_shown(
+                self.line, self.lists, self.g, beside, weighting=self.train["value_game_weighting"], holdout_frac=self.train["holdout_frac"])
+        return games
+
+    def receipt(self, gate: float | None) -> dict:
+        out = super().receipt(gate)
+        return out if self.lists is None else {**out, "starts": start_proofs.sealed(self.d)}
 

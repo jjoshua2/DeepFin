@@ -15,6 +15,9 @@ from pathlib import Path
 
 ROLES = {"model": "model.pt", "model_avg": "model_avg.pt", "weight_average_state": "weight_average_state.pt"}
 COLLECT = {"games": "games.jsonl", "starts": "starts.txt", "shards": "shards"}
+# A collect with a start list also seals the rows it used (chess_anti_engine/simple_rl/start_lines.py). How the list was made
+# lies beside it in the generation (scripts/hard_starts.py).
+START_LINES, STARTS_USED, STARTS_FOLDER = "start_lines", "start_lines.jsonl", "starts"
 TRAIN = {**ROLES, "presented": "presented.npz", "snapshot_125_model": "snapshots/step_125/model.pt",
          "snapshot_125_metrics": "snapshots/step_125/metrics.json"}
 CONVERTER_SHA = "fdd49cc794c658a957b0f8bc1c5ca7658a3af2a0c79f5470908528ba5d02d1ab"

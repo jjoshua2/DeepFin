@@ -65,6 +65,7 @@ from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.phase_stamps import stamp
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows, trained_group
+from chess_anti_engine.simple_rl.start_lines import list_games
 from chess_anti_engine.utils.short_value import (
     SHORT_VALUE_FIELD, SHORT_VALUE_FLAG, SHORT_VALUE_HORIZONS, SHORT_VALUE_SUM_TOLERANCE, horizon_decay,
     horizon_slot_and_value, target_entropy,
@@ -124,6 +125,8 @@ LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_l
                                       "policy_surprise_mix": 0.0, "policy_surprise_cap": 0.0,
                                       "trunk_grad_probe": False,
                                       "w_short_value": 0.0, "short_value_horizon": DEFAULT_SHORT_VALUE_HORIZON}
+# Every setting that a manifest leaves out at its off value for this reason: a manifest sealed before it existed reads the same.
+UNRECORDED_OFF: dict[str, Any] = {**LEVER_OFF_SETTINGS, "start_rows_result_only": False}
 # The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
 SURPRISE_ROW_WEIGHT = "policy_row_weight"
@@ -318,6 +321,9 @@ class TrainSettings:
     # "game" by 1/n, n = the game's usable value rows (network-turn rows of its whole collect), normalised to mean 1
     # over the phase's value rows. Rows, the policy term, sampling and the optimizer are untouched.
     value_game_weighting: str = "position"
+    # With a search share in the value target: the rows of games that began from a start list (simple_rl/start_lines.py)
+    # learn from the game's result alone. False (the default) gives them the share like every other row.
+    start_rows_result_only: bool = False
     # Sibling-ordering value term (simple_rl/sibling.py; 0 = off, the default
     # path is unchanged). w * mean over pairs of (min(v_A, v_B)/64) *
     # Huber_0.2(dv - dq) on child pairs materialised by
@@ -514,6 +520,8 @@ class TrainSettings:
                              "value-row counts, so the accumulated value gradient is not the effective batch's; "
                              "use accum_steps 1")
         self._validate_value_game_weighting()
+        if self.start_rows_result_only and not (float(self.w_wdl) > 0 and self.search_wdl_frac() > 0):
+            raise ValueError("start_rows_result_only would change nothing: the value target has no search share")
         self._validate_sibling()
         self._validate_levers()
         m = self.value_head_lr_mult
@@ -872,7 +880,7 @@ def window_keys(settings: TrainSettings) -> tuple[str, ...]:
 def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
                 replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None) -> tuple[
         dict[str, np.ndarray], dict[str, np.ndarray], list[int], np.ndarray]:
-    """(train rows, held-out rows of the newest generation, gens, row ids).
+    """(train rows, held-out rows of the newest generation's book games, gens, row ids).
 
     Row ids are ``(generation, row index within that generation's collect
     rows in load order)``, the key of the presentation ledger.
@@ -896,7 +904,12 @@ def load_window(run_dir: Path, generation: int, settings: TrainSettings, *,
         rows = np.flatnonzero(~np.concatenate(held))
         ids.append(np.stack([np.full(rows.size, g, dtype=np.int64), rows.astype(np.int64)], axis=1))
         if g == generation:
-            holdout_group = [(s, h) for s, h in zip(shards, held, strict=True)]
+            # A held-out game from a start list is neither trained on nor read: the reading stays that of book games.
+            listed = list_games(Path(run_dir) / f"gen_{g:04d}" / "collect")
+            read_out = held if not listed.size else [
+                h & ~np.isin(np.asarray(loaded[s].meta["game_id"] if s in loaded else shard_row_meta(s)["game_id"]), listed)
+                for s, h in zip(shards, held, strict=True)]
+            holdout_group = [(s, h) for s, h in zip(shards, read_out, strict=True)]
         if replay_samples is not None:
             group, pick = trained_group(shards, held, generation=generation, source=g, seed=settings.seed)
             sample_groups.append(group)
@@ -1411,8 +1424,8 @@ def trunk_gradient_shares(trainer: Any, rows: dict[str, np.ndarray], idx: np.nda
 def check_holdout_split(run_dir: Path, generation: int, settings: TrainSettings) -> str | None:
     """Refuse a phase that has no row to train on, because the hold-out took every game of its collects. Read from the
     game ids alone, so it costs nothing to run first. Returns a notice for a phase that trains, but not as asked: the
-    newest collect lies wholly in the hold-out and only older rows are trained, or ``holdout_frac`` > 0 held out no game
-    and there is no held-out reading. None otherwise, and while a collect of the phase is unsealed or the newest one lists
+    newest collect lies wholly in the hold-out and only older rows are trained, or ``holdout_frac`` > 0 held out no book
+    game and there is no held-out reading. None otherwise, and while a collect of the phase is unsealed or the newest one lists
     no row (refused where they are read)."""
     gens = phase_generations(generation, settings)
     if not all((Path(run_dir) / f"gen_{g:04d}" / "collect" / "manifest.json").is_file() for g in gens):
@@ -1439,9 +1452,12 @@ def check_holdout_split(run_dir: Path, generation: int, settings: TrainSettings)
             f"out every one of them{others}. A game's side follows from its id alone, so training again gives the same "
             "split. Redo the collect with more games (--games)" + ("" if fixed else ", or lower --holdout-frac")
             + "; a pinned run needs --allow-config-change for that")
-    if frac > 0 and not held.any():
-        return (f"generation {generation}: no game was held out. Its collect has {games}, and holdout_frac {frac} "
-                "picked none, so the phase trains on all of them and has no held-out reading: heldout_before and "
+    book = held if not held.any() else held & ~np.isin(ids, list_games(Path(run_dir) / f"gen_{generation:04d}" / "collect"))
+    if frac > 0 and not book.any():
+        none = ("no game was held out", "picked none, so the phase trains on all of them") if not held.any() else (
+            "no book game was held out", "picked only games of the start list, which are neither trained on nor read, so the phase trains on the others")
+        return (f"generation {generation}: {none[0]}. Its collect has {games}, and holdout_frac {frac} "
+                f"{none[1]} and has no held-out reading: heldout_before and "
                 "heldout_after say 0 rows, a policy-entropy tripwire will find no value, and a run without a "
                 "probe.npz fixes its probe on training rows. More games avoid this; --holdout-frac 0 is the way to "
                 "ask for it")
@@ -1514,6 +1530,32 @@ def holdout_mask(meta: dict[str, np.ndarray], frac: float) -> np.ndarray:
         held = np.asarray([is_holdout_game(int(gid), frac) for gid in ids[edges[:-1]]], dtype=bool)
         return np.repeat(held, np.diff(edges))
     return np.asarray([is_holdout_game(int(gid), frac) for gid in ids], dtype=bool)
+
+
+def held_out_start_rows(run_dir: Path, generation: int, settings: TrainSettings) -> int | None:
+    """The rows of the newest collect that the hold-out split takes from games of its start list; None without a list."""
+    listed = list_games(Path(run_dir) / f"gen_{generation:04d}" / "collect")
+    if not listed.size:
+        return None
+    ids = _generation_meta(run_dir, generation)["game_id"]
+    return int((holdout_mask({"game_id": ids}, settings.holdout_frac) & np.isin(ids, listed)).sum())
+
+
+def result_only_start_rows(run_dir: Path, row_ids: np.ndarray, rows: dict[str, np.ndarray]) -> int:
+    """``start_rows_result_only``: take the search's value from the rows of games that began from a start list, so that
+    their value target is the game's result. In place on ``rows`` (``prepare_targets``' own copies); returns how many had one."""
+    from_list = np.zeros(int(row_ids.shape[0]), dtype=bool)
+    for g in np.unique(row_ids[:, 0]).tolist():
+        at = np.flatnonzero(row_ids[:, 0] == g)
+        ids = _generation_meta(run_dir, g)["game_id"][row_ids[at, 1]]
+        from_list[at] = np.isin(ids, list_games(Path(run_dir) / f"gen_{g:04d}" / "collect"))
+    if not from_list.any():
+        raise ValueError("start_rows_result_only, and no row of this phase comes from a game of a start list")
+    flag = np.asarray(rows["has_search_wdl"]).copy()
+    cleared = int((from_list & (flag > 0)).sum())
+    flag[from_list] = 0
+    rows["has_search_wdl"] = flag
+    return cleared
 
 
 PRESENTED = "presented.npz"
@@ -2237,12 +2279,12 @@ def attach_value_head_lr(trainer: Any, settings: TrainSettings) -> ValueHeadStep
 
 def recorded_settings(settings: TrainSettings) -> dict[str, Any]:
     """``asdict(settings)`` as the train manifest records it: the weight-average fields only with averaging on
-    (validate() refuses a non-default knob when it is off) and each LEVER_OFF_SETTINGS field only off its "off"
+    (validate() refuses a non-default knob when it is off) and each UNRECORDED_OFF field only off its "off"
     value, so the default path's manifest is unchanged."""
     d = asdict(settings)
     if settings.value_game_weighting == "position":
         del d["value_game_weighting"]
-    for k, off in LEVER_OFF_SETTINGS.items():
+    for k, off in UNRECORDED_OFF.items():
         # Each on its own: a manifest sealed before these fields existed has none of them and still round-trips.
         if d[k] == off:
             del d[k]
@@ -3431,6 +3473,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         # snapshot, and of the averaged weights) also reads the new term on rows it never trained on.
         select_heldout_short_value_target(holdout, int(settings.short_value_horizon))
     train_rows, target_info = prepare_targets(train_rows, settings, reference_prior)
+    if settings.start_rows_result_only:
+        target_info["value_start_rows_result_only"] = result_only_start_rows(run_dir, row_ids, train_rows)
+    held_start_rows = held_out_start_rows(run_dir, generation, settings)
     value_rows_info: dict[str, Any] | None = None
     if int(settings.value_rows_per_game) > 0:
         n_rows = int(train_rows["x"].shape[0])
@@ -3810,6 +3855,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                  tracked=isinstance(sampler, ScheduledSampler)),
         "sl_cursor": [sl_cursor, sl_end],
         "window_generations": gens, "window_rows": sampler.n, "holdout_rows": int(holdout["x"].shape[0]),
+        # Only for a collect with a start list: its held-out rows from the list, neither trained on nor read.
+        **({} if held_start_rows is None else {"holdout_start_rows": held_start_rows}),
         # Read off the realised arrays, not the setting: packed iff the loader built packed containers.
         "window_packed": type(train_rows["x"]).__name__ == "PackedPlanes",
         "window_train_bytes": window_bytes(train_rows),
@@ -3978,6 +4025,7 @@ def _rows_per_step(sampler: Any, accum_steps: int) -> dict[str, Any] | None:
 KEY_NEUTRAL_DEFAULTS: dict[str, Any] = {"sibling_loss": "diff", "sibling_order_margin": None,
                                         "sibling_order_min_dq": None, "sibling_unit": "pairs", "mirror_rule": "all",
                                         "value_head_lr_mult": 1.0, "value_game_weighting": "position",
+                                        "start_rows_result_only": False,
                                         **wavg.OFF_SETTINGS,
                                         **{k: v for k, v in LEVER_OFF_SETTINGS.items() if k != "trunk_grad_probe"}}
 # Settings that never enter the key: they change memory, not the update (gradient-equivalent up to float summation

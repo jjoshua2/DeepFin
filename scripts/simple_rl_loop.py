@@ -301,7 +301,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         lr_schedule=a.lr_schedule,
         accum_steps=a.accum_steps, snapshot_rows=parse_snapshot_updates(a.snapshot_rows, flag="--snapshot-rows"),
         value_rows_per_game=a.value_rows_per_game, value_head_lr_mult=a.value_head_lr_mult,
-        value_game_weighting=a.value_game_weighting,
+        value_game_weighting=a.value_game_weighting, start_rows_result_only=a.start_rows_result_only,
         weight_average=a.weight_average, weight_average_tail_start=a.weight_average_tail_start,
         weight_average_decay=a.weight_average_decay,
         w_sibling=a.w_sibling, sibling_rows=a.sibling_rows, sibling_chunk_pairs=a.sibling_chunk_pairs,
@@ -580,6 +580,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "value_rows_per_game": 0,
                        # Every run before --value-game-weighting weighted every value row 1.
                        "value_game_weighting": "position",
+                       # Every run before --start-rows-result-only gave every row the same mix of result and search.
+                       "start_rows_result_only": False,
                        # Every run before --root-full-width searched the plain topk root.
                        "root_full_width": False,
                        # Every run before --repetition-draw searched with the legacy twofold rule.
@@ -1295,7 +1297,7 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--start-lines", default="", metavar="FILE",
                    help="with --start-share: a list of starts (JSON lines, {\"id\", \"line\"}, a line in the opening book's "
                         "grammar) that begin a share of the games in place of their book line. '{generation}' in the path "
-                        "is the generation, four digits. Off by default (simple_rl/start_lines.py). Pinned")
+                        "is the generation, four digits, and {run_dir} the run folder. Off by default (simple_rl/start_lines.py). Pinned")
     c.add_argument("--start-share", type=float, default=0.0, metavar="SHARE",
                    help="with --start-lines: the share of the generation's games that begin from the list (above 0, at "
                         "most 0.5, rounded down). A list with fewer rows left gives fewer games; the rest stay with the "
@@ -1488,6 +1490,10 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "against the shards and games.jsonl first; the train summary's value_game_weighting records "
                         "the weights by game length, outcome and opponent. Pinned in run_config.json. Refused with "
                         "--value-rows-per-game, --sl-mix-frac > 0 or --w-wdl 0. Default position = unchanged")
+    t.add_argument("--start-rows-result-only", action="store_true",
+                   help="with a search share in the value target (--value-search-weight): the rows of games that began from "
+                        "a start list (--start-lines) learn from the game's result alone. Refused without such a share, "
+                        "and in a phase without such games. Pinned in run_config.json. Off by default")
     t.add_argument("--w-sibling", type=float, default=0.0,
                    help="sibling-ordering value term: w * mean over child pairs of (min visits / 64) * "
                         "Huber_0.2(v(A) - v(B) - (q_A - q_B)), children through the same net in the same step "

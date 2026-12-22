@@ -35,7 +35,7 @@ from typing import Any
 
 import numpy as np
 
-from chess_anti_engine.simple_rl.common import MANIFEST, read_manifest, seed_for
+from chess_anti_engine.simple_rl.common import MANIFEST, read_manifest, resolve_collect_dir, seed_for
 from chess_anti_engine.simple_rl.openings import STANDARD_FEN, BookLine, load_lines
 
 START_BOOK = 0                       # ``book`` of a game from the list (a TRAIN book's number is refused below 1)
@@ -44,10 +44,11 @@ MAX_START_SHARE = 0.5
 START_LINES = "start_lines"          # the record in the collect manifest and in the plan
 STARTS_USED = "start_lines.jsonl"    # beside starts.txt: the rows this generation took, unchanged and in list order
 GENERATION_FIELD = "{generation}"    # in --start-lines: replaced by the generation, four digits as in gen_0007
+RUN_FIELD = "{run_dir}"              # in --start-lines: replaced by the run folder, which holds gen_0007 and the others
 
 
-def start_lines_path(template: str, generation: int) -> Path:
-    return Path(template.replace(GENERATION_FIELD, f"{int(generation):04d}"))
+def start_lines_path(template: str, generation: int, run_dir: Path) -> Path:
+    return Path(template.replace(GENERATION_FIELD, f"{int(generation):04d}").replace(RUN_FIELD, str(run_dir)))
 
 
 def wanted_starts(share: float, games: int) -> int:
@@ -152,7 +153,7 @@ def draw_start_lines(gen_dir: Path, generation: int, settings: Any, train_jsonl:
     ({}, None, []) when off. Reads only: a function of the settings, the files and the earlier sealed collects."""
     if not settings.start_share:
         return {}, None, []
-    path = start_lines_path(settings.start_lines, generation)
+    path = start_lines_path(settings.start_lines, generation, Path(gen_dir).parent.parent)
     rows, sha256 = read_start_lines(path)
     if shared := {name for name, *_ in rows} & {row["id"] for row in load_lines(train_jsonl)}:
         raise ValueError(f"{path}: id {min(shared)!r} is also the id of a book line")
@@ -172,6 +173,16 @@ def used_lines(collect_dir: Path) -> dict[str, str]:
     path = Path(collect_dir) / STARTS_USED
     raw = path.read_text().split("\n") if path.is_file() else []
     return {row["id"]: row["line"] for row in map(json.loads, filter(None, raw))}
+
+
+def list_games(collect_dir: Path) -> np.ndarray:
+    """The ids (int64) of the games that a sealed collect began from its list; none without one. (A book game with the
+    same id has the same moves: it goes with them.)"""
+    source = resolve_collect_dir(Path(collect_dir))
+    if START_LINES not in (read_manifest(source) or {}):
+        return np.zeros(0, np.int64)
+    games = [json.loads(x) for x in (source / "games.jsonl").read_text().splitlines()]
+    return np.asarray([g["game_id"] for g in games if source_of(g) == SOURCES[0]], dtype=np.int64)
 
 
 def source_of(game: dict[str, Any]) -> str:

@@ -34,6 +34,7 @@ from scripts.tied_prepare import read, sha
 
 VALUE_KEYS = ("search_wdl", "has_search_wdl", "root_survivor_q", "has_root_survivor_q", "root_net_wdl", "has_root_net_wdl",
               "wdl_target")
+RESULT_ONLY = "value_start_rows_result_only"  # the learn step's count of listed games' rows whose search value it took away
 COUNTS = ("value_from_survivor_q", "value_proven_draw_kept", "value_fallback_stored_search_wdl", "value_without_search_target")
 
 
@@ -47,17 +48,22 @@ def _shards(collect: Path) -> list[Path]:
 
 
 def training_rows(collects: list[Path], holdout_frac: float) -> dict:
-    """The value fields of every row the learn step trains on: the rows of ``collects`` outside the held-out games."""
+    """The value fields of every row the learn step trains on: the rows of ``collects`` outside the held-out games. ``from_list``:
+    its game began from a start list."""
     import numpy as np
 
     from chess_anti_engine.replay.shard import open_shard_arrays
     from chess_anti_engine.simple_rl.collect import shard_row_meta
     from chess_anti_engine.simple_rl.learn import holdout_mask
+    from chess_anti_engine.simple_rl.start_lines import list_games
 
-    out: dict[str, list] = {k: [] for k in VALUE_KEYS}
+    out: dict[str, list] = {k: [] for k in (*VALUE_KEYS, "from_list")}
     for collect in collects:
+        listed = list_games(collect)
         for shard in _shards(collect):
-            train = ~holdout_mask(shard_row_meta(shard), holdout_frac)
+            meta = shard_row_meta(shard)
+            train = ~holdout_mask(meta, holdout_frac)
+            out["from_list"].append(np.isin(np.asarray(meta["game_id"])[train], listed))
             with open_shard_arrays(shard, lazy=True, validate=False) as (arrays, _):
                 require(all(k in arrays for k in VALUE_KEYS), f"{shard.name} stores no survivor value")
                 for k in VALUE_KEYS:
@@ -65,10 +71,11 @@ def training_rows(collects: list[Path], holdout_frac: float) -> dict:
     return {k: np.concatenate(x) for k, x in out.items()}
 
 
-def rebuilt_target(rows: dict, mix: float) -> tuple[dict[str, int], object, object]:
+def rebuilt_target(rows: dict, mix: float, result_only: bool = False) -> tuple[dict[str, int], object, object]:
     """(the four counts, the blended target, the outcome) of ``rows``, written out here and not taken from the learn step:
     the survivor's Q with the net's draw share cut to 1 - |Q|; a proven draw keeps its stored (0, 1, 0); a row without a
-    survivor or a net value keeps its stored search value; one with neither keeps the outcome."""
+    survivor or a net value keeps its stored search value; one with neither keeps the outcome. ``result_only``: so does every row of
+    a game from a start list, and the counts say how many lost a search value by it."""
     import numpy as np
 
     q = rows["root_survivor_q"].astype(np.float64)
@@ -84,12 +91,17 @@ def rebuilt_target(rows: dict, mix: float) -> tuple[dict[str, int], object, obje
     has = usable | flagged
     counts: dict[str, int] = dict(zip(COUNTS, (int(ours.sum()), int(proven.sum()), int((~usable & flagged).sum()), int((~has).sum())),
                       strict=True))
+    if result_only:
+        counts[RESULT_ONLY] = int((has & rows["from_list"]).sum())
+        has = has & ~rows["from_list"]
     return counts, np.where(has[:, None], (1.0 - mix) * outcome + mix * search, outcome), outcome
 
 
-def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], holdout_frac: float, limits: Any = v) -> dict:
+def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], holdout_frac: float, limits: Any = v,
+                    result_only: bool = False) -> dict:
     """Prove from one sealed train summary and its window's sealed rows that ``line`` trained its value head on ``mix`` of
-    the search's value and the rest of the outcome (``mix`` 0: on the outcome alone)."""
+    the search's value and the rest of the outcome (``mix`` 0: on the outcome alone). ``result_only``: and the rows of games from a
+    start list on the outcome alone."""
     import numpy as np
 
     realised, targets = summary["realised_search_wdl_frac"], summary["targets"]
@@ -99,17 +111,23 @@ def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], 
         require(not set(COUNTS) & set(targets), f"{line}: proof of the value mix: a target built from the search: {targets}")
         return {"mix": realised}
     effective = summary.get("realised_search_wdl_effective_frac", 0.0)
-    require(isinstance(effective, float) and limits.SEARCH_SEEN_MIN <= effective <= 1 + 1e-6,
+    require(isinstance(effective, float) and (result_only or limits.SEARCH_SEEN_MIN <= effective <= 1 + 1e-6),
             f"{line}: proof of the value mix: by the loss's own count {effective} of its rows had the search's value")
     rows = training_rows(collects, holdout_frac)
-    counts, target, outcome = rebuilt_target(rows, mix)
+    counts, target, outcome = rebuilt_target(rows, mix, result_only)
     n = len(rows["wdl_target"])
-    require(n > 0 and targets.get("rows") == n and {k: targets.get(k) for k in COUNTS} == counts,
+    require(n > 0 and targets.get("rows") == n and {k: targets.get(k) for k in (*COUNTS, RESULT_ONLY) if k in (*counts, *targets)} == counts,
             f"{line}: proof of the value target's sources: the learn step counted {targets}, the sealed rows give {n} rows "
             f"and {counts}")
-    apart = float(np.mean(np.abs(np.asarray(target) - np.asarray(outcome)).max(axis=1) > limits.TARGET_APART))
+    alone = rows["from_list"] if result_only else np.zeros(n, dtype=bool)  # the rows that learn from the outcome alone
+    if result_only:
+        without = counts[RESULT_ONLY] / n
+        require(without > 0 and abs(effective + without - 1) <= 1 - limits.SEARCH_SEEN_MIN,
+                f"{line}: proof of the listed games' target: {without} of the rows lost their search value, and by the loss's own count "
+                f"{effective} of its rows had one")
+    apart = float(np.mean((np.abs(np.asarray(target) - np.asarray(outcome)).max(axis=1) > limits.TARGET_APART)[~alone]))
     out = {"mix": realised, "effective": effective, "rows": n, "survivor_share": counts[COUNTS[0]] / n, "fallback_share": counts[COUNTS[2]] / n,
-           "proven_draws": counts[COUNTS[1]], "apart_from_outcome": apart}
+           "proven_draws": counts[COUNTS[1]], "apart_from_outcome": apart, **({"result_only_rows": counts[RESULT_ONLY]} if result_only else {})}
     require(out["survivor_share"] >= limits.SURVIVOR_MIN and out["fallback_share"] <= limits.FALLBACK_MAX and counts[COUNTS[3]] == 0,
             f"{line}: proof of the value target's sources: too few rows carry the survivor's value: {out}, {counts}")
     require(apart >= limits.TARGET_APART_MIN, f"{line}: proof that the target moved: it is the outcome's on too many rows: {out}")

@@ -107,7 +107,7 @@ RECORDED = {"sims": ("search", "simulations"), "fast_sims": ("search", "fast_sim
             "q_spread_floor": ("search", "gumbel_q_spread_floor"), "gumbel_target_batch": ("search", "gumbel_target_batch"),
             "topk": ("search", "gumbel_topk")}
 # The settings a manifest leaves out at these values (collect.COLLECT_OFF_SETTINGS, which the claim compares).
-OFF = {"sf_labels": True, "gumbel_leaf_cache_entries": 0, "gumbel_per_board_rounds": False}
+OFF = {"sf_labels": True, "gumbel_leaf_cache_entries": 0, "gumbel_per_board_rounds": False, "start_lines": "", "start_share": 0.0}
 
 
 def recorded(collect: dict) -> dict[str, dict]:
@@ -362,7 +362,8 @@ class VpPhase(VoPhase):
     def check_train_extra(self, s: dict) -> None:
         super().check_train_extra(s)
         self.value_target = vp_proofs.value_mix_shown(
-            self.line, self.mix, s, [x / "collect" for x in (self.prev, self.d)], self.train["holdout_frac"], self.limits)
+            self.line, self.mix, s, [x / "collect" for x in (self.prev, self.d)], self.train["holdout_frac"], self.limits,
+            result_only=self.train.get("start_rows_result_only", False))
         if self.apart and self.g == vn_checks.fork(self.start, self.line) + 1:
             control = self.run / self.checks().CONTROL / f"loop/gen_{self.g:04d}"  # the control's comes first in the order
             self.value_target.update(vp_proofs.differs_from_control(self.line, self.d, control, self.limits))

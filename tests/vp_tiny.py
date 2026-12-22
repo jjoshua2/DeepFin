@@ -27,6 +27,7 @@ import pytest
 from scripts import rl_vn_phase, tied_phase_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search, vp_checks, vp_control
 from scripts import vp_values as v
 from scripts.tied_prepare import files, read, sha, write
+from tests import uci_stub
 
 REVISION = {"sha": "d" * 40, "dirty": False}
 BASE, GAMES = 2, 12  # 12 games: in one process as the parent's (A and B), in four (H)
@@ -51,12 +52,13 @@ def parent(root: Path, mp: pytest.MonkeyPatch) -> tuple[Path, Path]:
 
     root = root.resolve()
     openings, model = _setup(root, mp)
+    engine = uci_stub.write(root / "stockfish")  # the collect's own is quiet; a line with hard starts asks this one
     mp.setattr("chess_anti_engine.simple_rl.collect._open_stockfish", quiet_stockfish)  # _setup's cannot reach a process
     loop = root / "VO/F/loop"
     loop.parent.mkdir(parents=True)
     mp.setattr("chess_anti_engine.simple_rl.common.git_identity", lambda: dict(REVISION))
     assert simple_rl_loop.main(["run", "--run-dir", str(loop), "--openings-dir", str(openings), "--random-init",
-                                "--model-config", str(model), "--generations", str(BASE), *RECIPE]) == 0
+                                "--model-config", str(model), "--generations", str(BASE), "--sf-path", str(engine), *RECIPE]) == 0
     return loop, openings / "train.jsonl"
 
 

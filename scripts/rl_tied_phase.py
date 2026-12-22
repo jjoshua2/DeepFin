@@ -56,7 +56,7 @@ def _settings(phase: Phase) -> tuple[Any, Any]:
     t.validate()
     require(asdict(c) == {**collect.COLLECT_OFF_SETTINGS, **phase.collect, "search_heads_only": False}
             and c.recorded_settings() == phase.collect, "collect defaults drifted")
-    require(asdict(t) == {**learn.LEVER_OFF_SETTINGS, **phase.train, "value_game_weighting": "position"} and learn.recorded_settings(t) == phase.train,
+    require(asdict(t) == {**learn.UNRECORDED_OFF, **phase.train, "value_game_weighting": "position"} and learn.recorded_settings(t) == phase.train,
             "train defaults drifted")
     configs = collect.build_configs(c, phase.arch, phase.d / "collect/starts.txt")
     require(json.loads(json.dumps(collect.recorded_dataclasses(configs))) == phase.dataclasses,

@@ -20,6 +20,7 @@ registered settings and the current form of every record, and must show its leve
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -678,6 +679,13 @@ class VnPhase(VmPhase):
         self.parents = {k: self.old["outputs"][k]["sha256"] for k in ROLES}
         self.lever: dict = {}
         self.collected: dict = {}
+
+    def before_collect(self) -> None:
+        """What a line of a later run makes in its own job before the collect (scripts/run_checks.py). ValueError: it cannot be made."""
+
+    def beside_collect(self) -> contextlib.AbstractContextManager[None]:
+        """What a line of a later run does beside its collect and its learn step."""
+        return contextlib.nullcontext()
 
     def collect_check(self) -> dict:
         games = super().collect_check()

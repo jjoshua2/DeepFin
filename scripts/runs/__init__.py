@@ -13,15 +13,18 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
                         end seal and is refused.
     parent.line         the line of it that every line here continues, from its last generation
     parent.chosen_by    "rule": the parent's decision names it as the next main line; "owner": the decision left it to the owner
-    base_settings       the six settings that a table can change, as that line's last generation recorded them
+    base_settings       the seven settings that a table can change, as that line's last generation recorded them
     run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing
     control             the first line, which changes nothing else
     lines.<X>
       generations       at most the control's; fewer are spread over its rounds. All lines together must fit in the supervisor's
                         96 hours.
-      change            one lever: the searches (sims, fast_sims, collect_procs) or the value blend (value_search_weight)
+      change            one lever: the searches (sims, fast_sims, collect_procs), the value blend (value_search_weight) or hard
+                        starts (start_share: the share of a generation's 3,840 games that begin right after Stockfish's better
+                        move at a mistake of the line's own play, at most a half). In a line with hard starts and the blend the
+                        rows of the listed games learn from the result alone; no table can say otherwise.
       limits
-        measured_at     fork and line: the six settings at which the limits below were measured. They must be what the fork's
+        measured_at     fork and line: the seven settings at which the limits below were measured. They must be what the fork's
                         generation and this line realise.
         calls           least and most of the evaluator's calls a ply against the fork's generation. A line that searches otherwise
                         needs a band without 1 that its searches can reach, any other one a band around 1 (unless the run
@@ -37,6 +40,10 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
       positions, probe  how many of the first positions of the base line's probe file are read, at most all, and the file's sha256
       stops_control     whether the stop applies to the control as well. It ends the whole run there, so the record must
                         say it either way. (An arm with the blend always has the stop, and ends alone.)
+    hard_starts         null when no line has a start share, else (scripts/hard_starts.py; what a mistake is, is fixed there)
+      games             how many of a generation's book games the first search for a list reads, at least the starts wanted. More
+                        are read when too few mistakes pass, on the line's own time, and a list that is still short ends the line.
+      processes         on how many processes it runs beside the line's own collect, at most 16
     disk                floor_gib: below it the run pauses; claim_min_gib: the least that is free at the claim
     panel
       book              file (in the bank) and sha256 of the openings; none may end where another one or one of the parent's book does

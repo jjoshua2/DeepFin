@@ -56,6 +56,14 @@ class Run(vp_control.Run):
 
         return Bound
 
+    def audit(self, spec: dict) -> dict:
+        """VP's; a recount also finds a line's hard starts again: every mistake from the sealed scores, and a sample from the engine
+        and the net."""
+        row = super().audit(spec)
+        if not self.live and self.CHECKS.t.lines[spec["line"]].starts:
+            self.CHECKS.phase(self.run, spec["line"], spec["generation"]).lists.audit(spec["generation"], full=True)
+        return row
+
 
 class Command:
     """What vn_control.command and vo_operator.before_permit ask of a run's supervisor, for one table."""

@@ -105,7 +105,7 @@ def train_settings(phase: VnPhase) -> Any:
     built = asdict(t)
     require(t.lr == phase.lr and t.w_wdl == phase.w_wdl and t.value_head_lr_mult == 0.5 and t.value_game_weighting == phase.weighting
             and t.reapply_optimizer_hparams is True and t.optimizer_state == "continue"
-            and built == {**learn.LEVER_OFF_SETTINGS, **phase.train, "value_game_weighting": phase.weighting}
+            and built == {**learn.UNRECORDED_OFF, **phase.train, "value_game_weighting": phase.weighting}
             and learn.recorded_settings(t) == phase.train, "train settings")
     # The settings object the trainer is built from holds the line's registered lever and no other.
     registered = lever_values(phase.line, phase.source)
@@ -158,8 +158,13 @@ def produce(phase: VnPhase, label: str) -> dict:
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "settings", exc)
         raise
+    try:
+        phase.before_collect()
+    except ValueError as exc:  # what the line needs cannot be made; anything else that fails is played again
+        reject(phase, "settings", exc)
+        raise
     # The older half of the learn step's inputs is sealed already: read it while the games are played.
-    with ReadAhead(phase.loop, phase.g, t) as ahead:
+    with phase.beside_collect(), ReadAhead(phase.loop, phase.g, t) as ahead:
         if int(c.collect_procs) > 1:  # one collect process plays in this one, which a second thread would slow
             ahead.start()
         collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",

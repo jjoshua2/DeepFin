@@ -66,7 +66,7 @@ def train_settings(phase: VkPhase) -> Any:
     built = asdict(t)
     require(t.lr == phase.lr and t.w_wdl == phase.w_wdl and t.value_head_lr_mult == 0.5 and t.value_game_weighting == phase.weighting
             and t.reapply_optimizer_hparams is True and t.optimizer_state == "continue"
-            and built == {**learn.LEVER_OFF_SETTINGS, **phase.train, "value_game_weighting": phase.weighting}
+            and built == {**learn.UNRECORDED_OFF, **phase.train, "value_game_weighting": phase.weighting}
             and learn.recorded_settings(t) == phase.train, "train settings")
     # The settings object the trainer is built from holds the line's registered lever and no other.
     registered = lever_values(phase.line)

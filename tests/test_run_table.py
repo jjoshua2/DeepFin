@@ -209,9 +209,9 @@ def _audited(walked: SimpleNamespace, table: dict, line: str | None = None, tilt
         x[few, x[few].argmax(axis=1)] -= 1
         return x
 
-    def seen(line: str, mix: float, summary: dict, *a: Any) -> dict:
+    def seen(line: str, mix: float, summary: dict, *a: Any, **kw: Any) -> dict:
         worse = {"realised_search_wdl_effective_frac": 0.99, "targets": fewer(summary["targets"])} if mix else {}
-        return shown(line, mix, {**summary, **worse}, *a)
+        return shown(line, mix, {**summary, **worse}, *a, **kw)
 
     def rows(*a: Any) -> tuple:
         counts, target, outcome = rebuilt(*a)
@@ -279,7 +279,7 @@ def _seen_by_the_panel(checks: Checks, tmp: Path) -> Any:
 OTHERS: list[tuple[str, list[Any]]] = [
     ("name", ["WY"]), ("record", [rt.RECORD.replace("example", "none")]), ("smoke_waived", [False]), ("parent.kind", ["WY"]), ("parent.line", ["A", "B"]),
     ("chosen_by", ["owner"]), ("sims", [150]), ("fast_sims", [8]), ("collect_procs", [2]), ("gumbel_leaf_cache_entries", [512]), ("resign_threshold", [-0.8]),
-    ("value_search_weight", [0.5]), ("run_change", [{"resign_threshold": -0.8}]), ("control", ["D"]), ("generations", [5]), ("lines.C.change", [{"sims": 150}]),
+    ("value_search_weight", [0.5]), ("start_share", [0.25]), ("hard_starts", [{"games": 960, "processes": 5}]), ("run_change", [{"resign_threshold": -0.8}]), ("control", ["D"]), ("generations", [5]), ("lines.C.change", [{"sims": 150}]),
     ("calls.least", [0.95, 1.7]), ("calls.most", [1.05, 1.6]), ("full_visits_min", [0.99]), ("search_seen_min", [0.995]), ("survivor_min", [1.0]),
     ("fallback_max", [1e-9]), ("target_apart", [0.49]), ("target_apart_min", [0.99]), ("loss_apart", [1.0]), ("value_drift_max", [1e-9]),
     ("min_sealed", [4]), ("qualifies", ["point", "clear gain"]), ("positions", [8]), ("probe", ["3" * 64]), ("stops_control", [True, False]),
@@ -428,7 +428,8 @@ def test_two_arms_with_one_change_are_refused():
 def test_limits_of_other_conditions_do_not_carry_over(whose, setting):
     """Whatever a table can change is part of the conditions, for the fork's generation and for the line's."""
     assert run_table.SETTINGS.keys() == rt.BASE_A.keys()
-    other = {"sims": 400, "fast_sims": 8, "collect_procs": 2, "gumbel_leaf_cache_entries": 9, "resign_threshold": -0.5, "value_search_weight": 0.5}[setting]
+    other = {"sims": 400, "fast_sims": 8, "collect_procs": 2, "gumbel_leaf_cache_entries": 9, "resign_threshold": -0.5, "value_search_weight": 0.5,
+             "start_share": 0.25}[setting]
     with pytest.raises(ValueError, match=f"line D: its limits were measured at other settings of the {whose}: .*{setting}.*{other} and not"):
         run_table.Table(changed(rt.after_b(), ("lines", "D", "limits", "measured_at", whose, setting), other))
 
@@ -635,7 +636,7 @@ def test_the_cards_memory_is_read_as_the_gate_reads_it(monkeypatch):
 def test_the_lines_that_repeat_the_base_have_limits_it_passes(monkeypatch, tmp_path, make, visits, value):
     seen: dict[str, list] = {"visits_shown": [], "value_mix_shown": []}
     for name, calls in seen.items():
-        monkeypatch.setattr(vp_proofs, name, lambda *a, calls=calls: calls.append(a))
+        monkeypatch.setattr(vp_proofs, name, lambda *a, calls=calls, **kw: calls.append((*a, kw)))
     table, loop = make(), tmp_path / "loop"
     (loop / "gen_0004/train").mkdir(parents=True)
     write(loop / "gen_0004/train/manifest.json", {"summary": {}, "config": {"settings": {"holdout_frac": 0.02}}})
@@ -644,6 +645,7 @@ def test_the_lines_that_repeat_the_base_have_limits_it_passes(monkeypatch, tmp_p
     assert [(a[0], a[2], a[3]) for a in seen["visits_shown"]] == [(x, table["base_settings"]["sims"], checks.t.lines[x].limits) for x in visits]
     assert [(a[0], a[1], a[3], a[5]) for a in seen["value_mix_shown"]] == [
         (x, 0.5, [loop / "gen_0003/collect", loop / "gen_0004/collect"], checks.t.lines[x].limits) for x in value]
+    assert all(a[-1] == {"result_only": False} for a in seen["value_mix_shown"])
     assert {a[1] for a in seen["visits_shown"]} == {loop / "gen_0004/collect"}
 
 
