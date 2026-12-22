@@ -31,6 +31,7 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothi
 
 from __future__ import annotations
 
+import fcntl
 import os
 import sys
 import time
@@ -230,8 +231,18 @@ class Command:
                 run_close.may_skip(Path(a["run"]).parent / x)
 
     def claim(self, a: dict, argv: list[str]) -> int:
-        self.only_a_claim(a)
-        return vp_control.claim(a, argv, self.Run)
+        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on."""
+        checks = self.Run.CHECKS
+        if checks.link is None:
+            self.only_a_claim(a)
+            return vp_control.claim(a, argv, self.Run)
+        with (Path(a["run"]).parent / f"{checks.t.name}-CLAIM.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("another claim of the line is at work") from exc
+            self.only_a_claim(a)
+            return vp_control.claim(a, argv, self.Run)
 
     def recount(self, a: dict, seal: str) -> dict:
         out, checks = vp_control.recount(a, seal, self.Run), self.Run.CHECKS

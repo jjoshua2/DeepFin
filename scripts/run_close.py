@@ -169,22 +169,23 @@ def close(a: dict, start_sha: str, permit: Path, pin: str, kind: Any) -> int:
         except BlockingIOError as exc:
             raise ValueError("a supervisor holds the link") from exc
         check(not (left := survivors(run)), f"processes {left} name the link")
-        check(not os.path.lexists(run / CLOSED) or not empty(run), "the link made no generation and is closed: the line's permit names it as skipped")
+        check(not os.path.lexists(run / CLOSED) or not empty(run) or beyond(run, kind.CHECKS.CONTROL, read(run / CLOSED)["last"]) != [],
+              "the link made no generation and is closed: the line's permit names it as skipped")
         c = record(si, run, read(permit), {"file": str(permit), "sha256": pin}, kind)
         if os.path.lexists(run / CLOSED):
             check(read(run / CLOSED) == c, "the link is closed by another permit")
         else:
             permit.with_suffix(".used").touch()  # there without a close: this command's own, broken off here. The permit names one link
             put(run / CLOSED, c)  # from here on no resume: the link ends here
-        if empty(run):
-            print("closed without a generation, and without an end seal: the line's permit may name it as skipped", flush=True)
-            return 0
         torn = [str(q.relative_to(run)) for q in kind.unfinished(run)]  # as a resume does: what the last attempt was still writing
         for rel in sorted({*beyond(run, c["line"], c["last"]), *torn}):
             target = run / ASIDE / rel
             target.parent.mkdir(parents=True, exist_ok=True)
             check(not os.path.lexists(target), f"{rel} lies aside already")
             os.rename(run / rel, target)
+        if empty(run):
+            print("closed without a generation, and without an end seal: the line's permit may name it as skipped", flush=True)
+            return 0
         print(f"closed at {c['line']}-{c['last']}, {c['planned']} generations were planned; now every one is checked", flush=True)
         walk = kind(si, False)
         walk.closing = True

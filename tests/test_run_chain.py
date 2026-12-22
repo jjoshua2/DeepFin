@@ -7,7 +7,9 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import gc
 import json
+import os
 import re
 import shutil
 import sys
@@ -377,6 +379,10 @@ def test_the_command_refuses_before_the_permit_is_used(tmp_path, monkeypatch):
         assert (opened, used.exists(), w.run.exists()) == ([], False, False)
         shutil.rmtree(beside / "LL-01-20261230")
         permit.write_text(whole)
+        with (beside / "LL-CLAIM.lock").open("a") as other:
+            fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with pytest.raises(ValueError, match="another claim of the line is at work"):
+                w.command.claim(w.a, [])
         assert w.command.claim(w.a, []) == 0
         assert opened == [str(w.run)]
 
@@ -581,6 +587,42 @@ def test_a_second_close_for_the_same_cause_needs_an_amendment(tmp_path):
             x.close("failures", amendment=amendment)
     assert x.close("failures", amendment="Amendment 2")["amendment"] == "Amendment 2"
     assert Stopped(tmp_path / "other", CAP, closed="budget").close("failures")["last"] == 7
+
+
+def test_a_close_without_a_generation_leaves_none_behind(tmp_path, monkeypatch):
+    """The first one was finished, its supervisor was lost before the record, and then the hours were over. A claim that skips the link
+    would find that generation. The close is broken off between two moves as well."""
+    with _made(tmp_path) as w:
+        def lost(run: Path, line: str, g: int, real: Any = w.child) -> None:
+            real(run, line, g)
+            raise vp_tiny.SupervisorLost
+
+        w.child = lost
+        with pytest.raises(vp_tiny.SupervisorLost):
+            w.start()
+        gc.collect()  # the traceback holds the supervisor's lock file open
+        assert run_chain.own_generations(w.run) == ["A-10"]
+        over = read(w.run / "start.json")["deadline"]
+        monkeypatch.setattr(run_close, "time", SimpleNamespace(time_ns=lambda: over))
+        permit, moved, real = _permit(w, "budget"), [], os.rename
+
+        def rename(a: Any, b: Any) -> None:
+            if "closed" in Path(b).parts:
+                moved.append(b)
+                if len(moved) == 2:
+                    raise KeyboardInterrupt
+            real(a, b)
+
+        with patch.object(os, "rename", rename), pytest.raises(KeyboardInterrupt):
+            _close(w, permit)
+        assert _close(w, permit) == 0
+        closed = read(w.run / "closed.json")
+        assert (closed["last"], closed["dropped_whole"]) == (9, "A-10")
+        assert (w.run / "closed/A/loop/gen_0010/phase.json").exists()
+        assert run_chain.own_generations(w.run) == []
+        run_close.may_skip(w.run)
+        with pytest.raises(ValueError, match="made no generation and is closed: the line's permit names it as skipped"):
+            _close(w, permit)
 
 
 def test_a_close_that_was_broken_off_anywhere_goes_on_with_the_same_permit(tmp_path):
