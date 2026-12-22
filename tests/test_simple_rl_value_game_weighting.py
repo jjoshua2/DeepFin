@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import shutil
 from pathlib import Path
 from typing import Any
 
@@ -115,6 +116,114 @@ def test_a_game_table_that_disagrees_with_games_jsonl_is_refused_before_any_upda
         train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt",
                          prev_trainer_checkpoint=None, settings=_settings(value_game_weighting="game"))
     assert not (run / "gen_0001" / "train" / "manifest.json").exists()
+
+
+@pytest.mark.parametrize("copied", [False, True])
+def test_a_short_game_that_two_generations_played_alike_keeps_a_weight_in_each(tmp_path: Path, copied: bool) -> None:
+    """Game 9 ends generation 1 with 2 rows and begins generation 2 with 3, as in run VP's generations 471 and 472."""
+    run = _run(tmp_path)
+    _write_generation(run, 2, 11)
+    for gen, games in ((1, [7] * 38 + [9] * 2), (2, [9] * 3 + [8] * 8)):
+        collect = run / f"gen_{gen:04d}" / "collect"
+        _relabel(collect, np.array(games))
+        lines = [json.loads(s) for s in (collect / "games.jsonl").read_text().splitlines()]
+        (collect / "games.jsonl").write_text("".join(json.dumps(
+            {**g, "dole_index": 0 if copied else 251 * gen}) + "\n" for g in lines))
+    row_ids = np.array([(1, i) for i in range(40)] + [(2, i) for i in range(11)])
+    rows = {"wdl_target": np.zeros(51, dtype=np.int8)}
+    if copied:
+        with pytest.raises(gw.GameTableRefused, match=r"game 9 in \['gen_0001', 'gen_0002'\]"):
+            gw.train_game_weights(run, row_ids, rows, "game")
+        return
+    w, rec = gw.train_game_weights(run, row_ids, rows, "game")
+    # four games in 51 rows: each game's weights add up to 51 / 4
+    assert w == pytest.approx(np.repeat([12.75 / n for n in (38, 2, 3, 8)], (38, 2, 3, 8)), rel=1e-6)
+    assert (rec["games"], rec["value_rows_per_game"]["min"]) == (4, 2)
+    assert rec["played_again"] == [{"game_id": 9, "collects": ["gen_0001", "gen_0002"], "dole_index": [251, 502]}]
+    w, rec = gw.train_game_weights(run, row_ids[:40], {"wdl_target": rows["wdl_target"][:40]}, "game")
+    assert rec["games"] == 2
+    assert "played_again" not in rec
+
+
+def _with_a_game_played_again(src: Path, out: Path, *, place: int, own_shard: bool, game_id: int | None = None) -> int:
+    """A copy of ``src``'s generation 1 in which its last game was played once more, with one searched row fewer: a new
+    line at ``place`` in the deal, and its rows after all others. Returns the game's id; ``game_id``: the copy's."""
+    from chess_anti_engine.replay.shard import load_shard_arrays, save_local_shard_arrays
+    from chess_anti_engine.simple_rl.collect import generation_shards
+
+    for part in ("gen_0000", "gen_0001/collect"):
+        shutil.copytree(src / part, out / part)
+    collect = out / "gen_0001" / "collect"
+    lines = (collect / "games.jsonl").read_text().splitlines()
+    game = json.loads(lines[-1])
+    n = int(game["rows"]) - 1
+    lines.append(json.dumps({**game, "rows": n, "dole_index": place, "game_id": game_id or game["game_id"]}))
+    (collect / "games.jsonl").write_text("\n".join(lines) + "\n")
+    shard = generation_shards(collect)[-1]
+    arrays, attrs = load_shard_arrays(shard)
+    with np.load(shard.with_name(shard.name.replace(".zarr", ".meta.npz"))) as z:
+        meta = {k: z[k] for k in z.files}
+    size = len(meta["game_id"])
+    take = np.arange(size - n, size) if own_shard else np.r_[:size, size - n:size]
+    meta = {k: v[take] for k, v in meta.items()}
+    meta["game_id"][-n:] = game_id or game["game_id"]
+    if own_shard:
+        shard = shard.with_name(f"shard_{int(shard.stem[-5:]) + 1:05d}.zarr")
+    save_local_shard_arrays(shard, arrs={k: v if k.startswith("_") else v[take] for k, v in arrays.items()}, meta=attrs)
+    np.savez(shard.with_name(shard.name.replace(".zarr", ".meta.npz")), **meta)
+    (collect / "manifest.json").write_text("{}")
+    return int(game["game_id"])
+
+
+@pytest.mark.parametrize("own_shard", [False, True])
+def test_a_game_played_twice_in_one_collect_trains_as_two_games(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_shard: bool) -> None:
+    """On the loop's own collect. The control is the same collect with another id for the second game."""
+    from scripts import simple_rl_loop
+    from tests.test_simple_rl_resume import _setup
+    from tests.test_simple_rl_snapshots_arms import _argv
+
+    openings, model_config = _setup(tmp_path, monkeypatch)
+    src = tmp_path / "src"
+    assert simple_rl_loop.main(_argv(src, openings, model_config)) == 0
+
+    def train(name: str, **kw: Any) -> tuple[dict[str, Any], dict[str, torch.Tensor], int]:
+        out = tmp_path / name
+        game = _with_a_game_played_again(src, out, own_shard=own_shard, **kw)
+        gen0 = out / "gen_0000" / "model.pt"
+        summary = train_generation(run_dir=out, generation=1, init_checkpoint=gen0, prev_trainer_checkpoint=None,
+                                   settings=_settings(value_game_weighting="sqrt"))
+        return summary["value_game_weighting"], torch.load(out / "gen_0001" / "train" / "model.pt", map_location="cpu",
+                                                           weights_only=True)["model"], game
+
+    control, control_model, game = train("control", place=77, game_id=12345)
+    twice, model, _ = train("twice", place=77)
+    first = json.loads((src / "gen_0001" / "collect" / "games.jsonl").read_text().splitlines()[-1])["dole_index"]
+    # keys sort before ids, so the second game (negative) comes first
+    assert twice.pop("played_again") == [
+        {"game_id": game, "collects": ["gen_0001", "gen_0001"], "dole_index": [77, first]}]
+    assert control["games"] == 5
+    assert twice == control
+    assert model.keys() == control_model.keys()
+    assert all(torch.equal(model[k], control_model[k]) for k in model)
+    with pytest.raises(gw.GameTableRefused, match="doubled record"):
+        train("doubled", place=first)
+    assert not (tmp_path / "doubled" / "gen_0001" / "train" / "manifest.json").exists()
+
+
+def test_the_screen_tells_a_game_played_alike_from_a_copy() -> None:
+    from scripts import value_game_weighting_screen as screen
+
+    def combine(places: tuple[int, int]) -> dict[str, Any]:
+        gid, zeros = np.array([9, 9]), np.zeros(2, dtype=np.int64)
+        srcs = [{"index": i, "label": f"source {i}", "table": gw.CollectGames(
+            game_id=gid, key=gid, ply=np.arange(2), shard=zeros,
+            games_jsonl={9: {"rows": 2, "dole_index": place}}, record={})} for i, place in enumerate(places)]
+        return screen._combine(srcs, [{"_game_id": gid, "is_network_turn": np.ones(2), "wdl_target": zeros}] * 2)
+
+    assert combine((251, 625))["n"].tolist() == [2, 2]
+    with pytest.raises(gw.GameTableRefused, match="another place"):
+        combine((251, 251))
 
 
 def test_settings_refuse_what_the_weighting_cannot_honour() -> None:

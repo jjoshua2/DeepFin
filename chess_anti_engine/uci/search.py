@@ -3293,13 +3293,15 @@ class SearchWorker:
                         # The same root's probe is still in flight (the ponder
                         # phase gave it up at `ponderhit`): wait for IT within
                         # this phase's limit instead of skipping behind it.
+                        # A give-up is named as in `TbProbeGate.run_bounded`.
+                        until = None if limit_ms is None else time.monotonic() + limit_ms / 1000.0
                         if limit_ms != 0.0 and reuse.wait(
                                 None if limit_ms is None else limit_ms / 1000.0, stop_event):
                             short = reuse.take()
                             status = "reused" if short is not None else "reused_none"
                         else:
                             status = "no_time" if limit_ms == 0.0 else (
-                                "stopped" if stop_event.is_set() else "timeout")
+                                "timeout" if until is not None and time.monotonic() >= until else "stopped")
                             gave_up = True  # still adoptable by this go's search
                     elif limit_ms == 0.0:
                         status = "no_time"
@@ -3314,6 +3316,9 @@ class SearchWorker:
                                 stats = record.stats  # it returned just after the give-up
                             gave_up = True
                             self._tb_inflight = record
+                left_ms = deadline.remaining_ms()
+                if status == "stopped" and left_ms is not None and left_ms <= 0:
+                    status = "timeout"  # the go's own timer set the event, not a `stop`
                 outcome = (status if status != "done"
                            else "answered" if short is not None
                            else "refused" if stats is not None and stats.refused

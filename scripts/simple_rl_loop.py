@@ -251,6 +251,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         carry_games=a.carry_games, collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
         collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
         collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
+        start_lines=a.start_lines, start_share=a.start_share,
     )
 
 
@@ -632,7 +633,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "sf_labels": True,
                        # Every run before --collect-evaluator ran an evaluator in each collect process.
                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
-                       "collect_coalesce_wait_ms": 1.0}
+                       "collect_coalesce_wait_ms": 1.0,
+                       # Every run before --start-lines started each game from the opening book.
+                       "start_lines": "", "start_share": 0.0}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -1289,6 +1292,14 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--opening-sampling", choices=("cycle", "independent"), default="cycle",
                    help="cycle (default): walk each book's seeded permutation across generations, reusing no line "
                         "before the book is used up; independent: a fresh draw every generation")
+    c.add_argument("--start-lines", default="", metavar="FILE",
+                   help="with --start-share: a list of starts (JSON lines, {\"id\", \"line\"}, a line in the opening book's "
+                        "grammar) that begin a share of the games in place of their book line. '{generation}' in the path "
+                        "is the generation, four digits. Off by default (simple_rl/start_lines.py). Pinned")
+    c.add_argument("--start-share", type=float, default=0.0, metavar="SHARE",
+                   help="with --start-lines: the share of the generation's games that begin from the list (above 0, at "
+                        "most 0.5, rounded down). A list with fewer rows left gives fewer games; the rest stay with the "
+                        "book. The seed and the generation choose the games. Pinned")
     c.add_argument("--dup-sketch-budget", type=int, default=4_000_000,
                    help="hashes kept by the constant-memory cross-generation duplicate estimator (~8 bytes each)")
     c.add_argument("--exact-repeat-vs-previous", action="store_true",

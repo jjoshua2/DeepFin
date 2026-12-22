@@ -12,11 +12,12 @@ with ``n`` usable value rows by ``n ** -alpha``:
 the term's own mask) after every filter the loop applies. It is never a minibatch count. The weights are normalised
 to mean 1.0 over the phase's value rows. The mean weight in an individual batch can vary.
 
-A game is keyed by (generation, game id). Before any weight is built the game table is verified against the
-collect: every game lives in exactly one shard (shards hold whole games), every (game, ply) row is unique, a game id
-appears in one generation of the window only, the phase's train rows hold every row of each of their games (the
-hold-out split is by whole game), and, where the collect's ``games.jsonl`` exists, each game's row count equals the
-``rows`` its line records.
+A game is keyed by (generation, game id); the second of two games with one id in a collect gets a key of its own
+(``read_games_jsonl``). Before any weight is built the game table is verified against the collect: every game lives in
+exactly one shard (shards hold whole games), every (game, ply) row is unique, no collect of the window holds a copy of
+another's games (``refuse_cross_source_games``; a short game that was played twice, move for move alike, is two games),
+the phase's train rows hold every row of each of their games (the hold-out split is by whole game), and, where the
+collect's ``games.jsonl`` exists, each game's row count equals the ``rows`` its line records.
 
 Everything here is numpy only; ``learn.train_generation`` attaches the weights as ``value_row_weight`` (the per-row
 WDL weight ``compute_loss`` already reads) and ``scripts/value_game_weighting_screen.py`` reads the same tables for
@@ -24,8 +25,10 @@ the offline report and evaluation.
 """
 from __future__ import annotations
 
+import itertools
 import json
 import math
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -39,6 +42,7 @@ DEFAULT_VALUE_GAME_WEIGHTING = "position"
 LENGTH_BIN_EDGES: tuple[int, ...] = (1, 41, 81, 121, 161, 241)
 ROW_OUTCOMES = ("win", "draw", "loss")  # wdl_target 0 / 1 / 2, from the side to move
 GAMES_JSONL = "games.jsonl"
+MAX_PLAYED_AGAIN = 8  # games two collects may share, or one may hold twice; run VP had at most 1 in 472 generations
 
 
 def exponent(scheme: str) -> float:
@@ -54,10 +58,11 @@ class GameTableRefused(ValueError):
 @dataclass(frozen=True)
 class CollectGames:
     """One collect's rows in load order (the order ``generation_shards`` / ``gather_rows`` read them)."""
-    game_id: np.ndarray  # int64, per row
+    game_id: np.ndarray  # int64, per row, as stored
+    key: np.ndarray  # int64, per row: its game's key in games_jsonl; the game id, but for a repeated id
     ply: np.ndarray  # int64, per row
     shard: np.ndarray  # int64, per row: index of the shard holding the row
-    games_jsonl: dict[int, dict[str, Any]] | None  # game id -> its games.jsonl line, when the collect has one
+    games_jsonl: dict[int, dict[str, Any]] | None  # key -> the game's games.jsonl line, when the collect has one
     record: dict[str, Any]
 
 
@@ -118,21 +123,38 @@ def verify_collect_games(game_id: np.ndarray, ply: np.ndarray, shard: np.ndarray
 
 
 def read_games_jsonl(path: Path) -> dict[int, dict[str, Any]] | None:
+    """The lines by game key, in the file's order. The key is the game id. A further game with the same id gets a
+    negative key (ids are not negative) if it was dealt at another place; at the same place it is a doubled record."""
     if not path.is_file():
         return None
     out: dict[int, dict[str, Any]] = {}
+    places: dict[int, set[Any]] = {}
     for raw in path.read_text().splitlines():
         if not raw.strip():
             continue
         line = json.loads(raw)
         g = int(line["game_id"])
-        if g in out:
-            raise GameTableRefused(f"{path}: game {g} has two lines (game ids are content hashes, so identical games "
-                                   "share one; see the collect's stats.duplicate_game_ids): the rows cannot be "
-                                   "split by game")
-        out[g] = {k: line.get(k) for k in ("rows", "result", "resolution", "stockfish_opponent", "deepfin_color",
-                                           "total_plies", "start_ply")}
+        place, before = line.get("dole_index"), places.setdefault(g, set())
+        if before and (place is None or None in before or place in before):
+            raise GameTableRefused(f"{path}: game {g} has two lines, and they do not record two places in the deal "
+                                   f"(dole index {[*before, place]}): a doubled record")
+        out[-len(out) if before else g] = {k: line.get(k) for k in (
+            "rows", "result", "resolution", "stockfish_opponent", "deepfin_color", "total_plies", "start_ply",
+            "dole_index", "game_id")}
+        before.add(place)
     return out
+
+
+def game_keys(game_id: np.ndarray, lines: dict[int, dict[str, Any]] | None, *, label: str) -> np.ndarray:
+    """Per row, its game's key in ``lines``. A collect stores its games' rows in the order of games.jsonl, so where an
+    id is repeated the lines' row counts tell which rows are whose."""
+    if lines is None or min(lines, default=0) >= 0:
+        return game_id
+    rows = [int(line["rows"] or 0) for line in lines.values()]
+    if not np.array_equal(np.repeat([int(line["game_id"]) for line in lines.values()], rows), game_id):
+        raise GameTableRefused(f"{label}: games.jsonl holds two games with one id, and the shards' rows do not follow "
+                               "its order and row counts; they cannot be split by game")
+    return np.repeat(np.asarray(list(lines), dtype=np.int64), rows)
 
 
 def collect_games(collect_dir: Path) -> CollectGames:
@@ -146,8 +168,9 @@ def collect_games(collect_dir: Path) -> CollectGames:
     ply = np.concatenate([np.asarray(m["ply_index"], dtype=np.int64) for m in metas])
     shard = np.concatenate([np.full(len(m["game_id"]), i, dtype=np.int64) for i, m in enumerate(metas)])
     lines = read_games_jsonl(resolve_collect_dir(Path(collect_dir)) / GAMES_JSONL)
-    record = verify_collect_games(gid, ply, shard, lines, label=str(collect_dir))
-    return CollectGames(game_id=gid, ply=ply, shard=shard, games_jsonl=lines, record=record)
+    key = game_keys(gid, lines, label=str(collect_dir))
+    record = verify_collect_games(key, ply, shard, lines, label=str(collect_dir))
+    return CollectGames(game_id=gid, key=key, ply=ply, shard=shard, games_jsonl=lines, record=record)
 
 
 def dense_game_index(source: np.ndarray, game_id: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -159,14 +182,39 @@ def dense_game_index(source: np.ndarray, game_id: np.ndarray) -> tuple[np.ndarra
     return inverse.reshape(-1).astype(np.int64), uniq[:, 0], uniq[:, 1]
 
 
-def refuse_cross_source_games(game_source: np.ndarray, game_ids: np.ndarray, *, labels: Sequence[str]) -> None:
-    ids, counts = np.unique(np.asarray(game_ids, dtype=np.int64), return_counts=True)
-    if (counts > 1).any():
-        g = int(ids[counts > 1][0])
-        holders = sorted({str(labels[int(s)]) for s in np.asarray(game_source)[np.asarray(game_ids) == g]})
-        raise GameTableRefused(f"{int((counts > 1).sum())} game id(s) appear in more than one collect of the window "
-                               f"(e.g. game {g} in {holders}); a copied or unioned collect beside its source would "
-                               "count one game twice")
+def refuse_cross_source_games(game_source: np.ndarray, game_ids: np.ndarray, *, labels: Sequence[str],
+                              lines: Sequence[dict[str, Any] | None]) -> list[dict[str, Any]]:
+    """Refuse a window that holds a collect beside a copy of its games; returns the games that were played again.
+
+    A game id is a hash of the opening, the moves and the result. When the book starts over, an opening comes again
+    soon, and a short game from it can be played alike: one id then stands for two games. ``lines`` are the games'
+    games.jsonl lines. A copy, a union and a retarget keep them, and with them ``dole_index``, the game's place in its
+    collect process's deal. So an id is taken for two games only if every line records another place; the rest of the
+    line can agree for two games as well. A copy with new places would still share more than ``MAX_PLAYED_AGAIN``."""
+    ids = np.asarray([g if line is None else line.get("game_id", g) for g, line in zip(game_ids, lines, strict=True)],
+                     dtype=np.int64)  # the ids, not the keys: a copy of a repeated game is found as well
+    _, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
+    holders: dict[int, list[int]] = {}
+    for at in np.flatnonzero(counts[inverse.reshape(-1)] > 1):
+        holders.setdefault(int(ids[at]), []).append(int(at))
+    again: list[dict[str, Any]] = []
+    shared: Counter[tuple[str, str]] = Counter()
+    refused = ""
+    for g, held in holders.items():
+        collects = [str(labels[int(game_source[at])]) for at in held]
+        places = [(lines[at] or {}).get("dole_index") for at in held]
+        again.append({"game_id": g, "collects": collects, "dole_index": places})
+        shared.update(itertools.combinations(collects, 2))
+        if refused:
+            continue
+        if None in places or len(set(places)) < len(places):
+            refused = f"game {g} in {collects}, dole index {places}: not each at another place in the deal"
+        elif max(shared.values()) > MAX_PLAYED_AGAIN:
+            refused = f"game {g} in {collects}: more than {MAX_PLAYED_AGAIN} games come twice"
+    if refused:
+        raise GameTableRefused(f"{len(holders)} game id(s) appear more than once in the window (e.g. "
+                               f"{refused}); a copied or unioned collect beside its source would count one game twice")
+    return again
 
 
 def value_rows_per_game(game: np.ndarray, is_value_row: np.ndarray, n_games: int) -> np.ndarray:
@@ -337,10 +385,10 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
         if idx.size and (int(idx.max()) >= table.game_id.size or int(idx.min()) < 0):
             raise GameTableRefused(f"generation {g}: a train row index lies outside its collect's {table.game_id.size}"
                                    " rows")
-        gid[sel] = table.game_id[idx]
+        gid[sel] = table.key[idx]
         # Whole games: the phase holds every row of each game it trains on.
-        train_games, train_counts = np.unique(table.game_id[idx], return_counts=True)
-        all_games, all_counts = np.unique(table.game_id, return_counts=True)
+        train_games, train_counts = np.unique(table.key[idx], return_counts=True)
+        all_games, all_counts = np.unique(table.key, return_counts=True)
         full = dict(zip(all_games.tolist(), all_counts.tolist(), strict=True))
         partial = [int(x) for x, c in zip(train_games, train_counts, strict=True) if full[int(x)] != int(c)]
         if partial:
@@ -349,14 +397,12 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
         verification[str(g)] = {**table.record, "train_games": int(train_games.size), "train_rows": int(idx.size)}
         lines_by_gen[g] = table.games_jsonl
     game, game_gen, game_ids = dense_game_index(row_ids[:, 0], gid)
-    refuse_cross_source_games(game_gen, game_ids, labels=[f"gen_{g:04d}" for g in range(int(max(gens)) + 1)])
+    jsonl_rows = [game_line(lines_by_gen[int(gg)], int(gi)) for gg, gi in zip(game_gen, game_ids, strict=True)]
+    played_again = refuse_cross_source_games(
+        game_gen, game_ids, labels=[f"gen_{g:04d}" for g in range(int(max(gens)) + 1)], lines=jsonl_rows)
     n_games = int(game_ids.size)
     n = value_rows_per_game(game, value, n_games)
     weight, c = scheme_weights(game, value, n, scheme)
-    jsonl_rows: list[dict[str, Any] | None] = []
-    for gg, gi in zip(game_gen, game_ids, strict=True):
-        lines = lines_by_gen[int(gg)]
-        jsonl_rows.append(None if lines is None else lines.get(int(gi)))
     target = np.asarray(train_rows["wdl_target"])
     selfplay = None
     if "is_selfplay" in train_rows and bool(np.asarray(train_rows.get("has_is_selfplay", np.ones(n_rows))).all()):
@@ -375,6 +421,7 @@ def train_game_weights(run_dir: Path, row_ids: np.ndarray, train_rows: dict[str,
         "realised_mean_weight": realised_mean,
         "realised_weight_range": [float(w32[value].min()), float(w32[value].max())],
         "verification": verification, "report": report,
+        **({"played_again": played_again} if played_again else {}),
     }
     if not math.isclose(realised_mean, 1.0, rel_tol=1e-4):
         raise RuntimeError(f"value game weighting: realised mean weight {realised_mean}, not 1")
