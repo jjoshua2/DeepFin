@@ -3,6 +3,9 @@
 The scripted engine's move is a function of the position alone, so a match has one right set of files. With several
 slots the games finish in another order; everything the harness writes must still be what one slot writes.
 
+Where a test needs games to overlap in one way, the engines wait for each other (``_gates``); it never relies on one game
+being faster than another.
+
 No process started here names the harness on its command line (``_run_from_file.py``), and the scripted engine runs from
 a copy with a plain name, so these tests may run beside a live GPU run.
 """
@@ -16,8 +19,10 @@ import shutil
 import signal
 import subprocess
 import sys
+import threading
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import chess
@@ -31,6 +36,30 @@ HARNESS = ROOT / "scripts" / "match_vs_uci.py"
 RUNNER = ROOT / "tests" / "_run_from_file.py"
 ENV = {**os.environ, "PYTHONPATH": str(ROOT), "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
 TIMES = ("elapsed_s", "engine_time_s")
+# Runs the harness with tables that need no files: a side with more material wins, else the position is drawn. Like
+# _run_from_file.py it takes the harness's arguments from a file.
+WITH_TABLES = f'''
+import sys
+sys.path.insert(0, {str(ROOT)!r})
+from tests.script_loading import load_script_module
+harness = load_script_module({HARNESS.name!r}, "harness_with_tables")
+
+class Tables:
+    wdl = dtz = {{"KQvKR": None}}
+
+    def probe_wdl(self, board):
+        count = [sum(len(board.pieces(kind, side)) * worth for kind, worth in ((1, 1), (2, 3), (3, 3), (4, 5), (5, 9)))
+                 for side in (board.turn, not board.turn)]
+        return 2 * ((count[0] > count[1]) - (count[0] < count[1]))
+
+    probe_dtz = probe_wdl
+
+    def close(self):
+        pass
+
+harness._open_syzygy_tablebase = lambda path: Tables() if path else None
+harness.main()
+'''
 
 
 def _module() -> Any:
@@ -54,10 +83,10 @@ def _spec(folder: Path, *args: str) -> str:
     return " ".join([sys.executable, str(player), *args, "--device", "cpu"])
 
 
-def _harness(out: Path, arguments: list[str]) -> list[str]:
+def _harness(out: Path, arguments: list[str], script: Path = HARNESS) -> list[str]:
     """The command that runs the harness with these arguments."""
     listed = out / "arguments.json"
-    listed.write_text(json.dumps([str(HARNESS), *arguments]))
+    listed.write_text(json.dumps([str(script), *arguments]))
     return [sys.executable, "-u", str(RUNNER), str(listed)]
 
 
@@ -65,12 +94,26 @@ def _slow(roots: list[str], seconds: dict[int, float]) -> list[str]:
     return [x for k, s in seconds.items() for x in ("--slow-root", f"{roots[k].split()[0]}:{s}")]
 
 
+def _gates(folder: Path, roots: list[str], *, mark: list[int], hold: dict[int, tuple[int, float]]) -> dict[str, str]:
+    """The environment in which pair ``k`` of ``hold`` begins no game before pair ``j`` of ``mark`` has been under way for
+    ``s`` seconds, ``hold[k]`` being ``(j, s)``. A pair that is not marked never comes."""
+    folder.mkdir(parents=True, exist_ok=True)
+
+    def file(k: int) -> str:
+        return str(folder / f"pair_{k}_has_begun")
+
+    names = [root.split()[0] for root in roots]
+    return {"FAKE_UCI_GATES": json.dumps({"mark": {names[k]: file(k) for k in mark},
+                                          "hold": {names[k]: [file(j), s] for k, (j, s) in hold.items()}})}
+
+
 def _command(
     out: Path, pairs: int, *extra: str, a: list[str] | None = None, b: list[str] | None = None, max_plies: int = 120,
+    roots: list[str] | None = None, script: Path = HARNESS,
 ) -> list[str]:
     out.mkdir(parents=True, exist_ok=True)
     book = out.parent / f"book_{pairs}.epd"
-    book.write_text("\n".join(_roots(pairs)) + "\n")
+    book.write_text("\n".join(roots or _roots(pairs)) + "\n")
     return _harness(out, [
         "--engine-a", _spec(out.parent, "--mode", "greedy", "--seed", "0", "--info-string", "a", *(a or [])),
         "--engine-b", _spec(out.parent, "--mode", "greedy", "--seed", "1", "--info-string", "b", *(b or [])),
@@ -78,7 +121,7 @@ def _command(
         "--max-plies", str(max_plies), "--openings", str(book), "--games-out", str(out / "games.jsonl"),
         "--pgn-out", str(out / "match.pgn"), "--move-log-out", str(out / "moves.csv"),
         "--info-log-out", str(out / "info.jsonl"), *extra,
-    ])
+    ], script)
 
 
 def _run(command: list[str], out: Path, **env: str) -> subprocess.CompletedProcess[str]:
@@ -142,12 +185,12 @@ def _all_gone(pids: list[int], timeout_s: float = 20.0) -> bool:
 
 def test_slots_write_what_one_slot_writes_although_the_games_end_in_another_order(tmp_path: Path) -> None:
     pairs = 7
-    roots = _roots(pairs)
-    # The first pair outlasts several others, so later pairs wait for it.
-    slow = _slow(roots, {0: 0.03, 4: 0.01})
+    # Pair 0 is still in its first game when pair 5 begins, so four later pairs end before it and wait for it. Pair 1 waits
+    # for pair 2 to begin, which the third slot must have taken by then.
+    gates = _gates(tmp_path / "gates", _roots(pairs), mark=[2, 5], hold={0: (5, 0), 1: (2, 0)})
     one, many = tmp_path / "one", tmp_path / "many"
-    assert _run(_command(one, pairs, a=slow), one).returncode == 0, _log(one)
-    assert _run(_command(many, pairs, "--slots", "3", a=slow), many).returncode == 0, _log(many)
+    assert _run(_command(one, pairs), one).returncode == 0, _log(one)
+    assert _run(_command(many, pairs, "--slots", "3"), many, **gates).returncode == 0, _log(many)
 
     want, got = _content(one), _content(many)
     assert [g["game_index"] for g in want["games"]] == list(range(2 * pairs))
@@ -160,8 +203,7 @@ def test_slots_write_what_one_slot_writes_although_the_games_end_in_another_orde
     slot_of = [g["slot"] for g in games]
     assert slot_of[::2] == slot_of[1::2], "a pair is played in one slot"
     assert set(slot_of) == {1, 2, 3}
-    # Pair 0 was still being played while its successors started and ended in the other slots.
-    assert slot_of.count(slot_of[0]) < 2 * pairs // 3
+    assert slot_of[0] not in slot_of[2:12], "pair 0 was still being played: the next five pairs had the other two slots"
     pids = _pids(many)
     assert len(pids) == len(set(pids)) == 6
     assert _all_gone(pids)
@@ -172,6 +214,31 @@ def test_slots_write_what_one_slot_writes_although_the_games_end_in_another_orde
     assert all("slot" not in g for g in _games(one))
     assert _header(many)["settings"]["slots"] == 3
     assert {k: v for k, v in _header(many)["settings"].items() if k != "slots"} == _header(one)["settings"]
+
+
+# Endgames of five and six men. Between these two players some lose material until the four-man tables decide, and others
+# shuffle until the draw rule does: the fourth opening's first game after 15 plies by a claim, or 16 by the repetition itself.
+ENDGAMES = ["4k3/2pp4/8/8/8/8/2PP4/4K3 w - - 0 1", "2b1k3/8/8/8/8/8/3P4/2B1K3 w - - 0 1", "3rk3/3p4/8/8/8/8/3P4/3RK3 w - - 0 1",
+            "4k3/8/8/3r4/8/8/3RPP2/4K3 w - - 0 1", "4k2r/7p/8/8/8/8/P7/R3K3 w - - 0 1", "1n2k3/8/8/8/8/8/8/1N1NK3 w - - 0 1"]
+
+
+@pytest.mark.parametrize(("draw_rule", "plies"), [("claimable", 15), ("threefold", 16)])
+def test_tables_and_the_draw_rule_end_the_same_games_in_several_slots(tmp_path: Path, draw_rule: str, plies: int) -> None:
+    script = tmp_path / "with_tables.py"
+    script.write_text(WITH_TABLES)
+    extra = ("--draw-rule", draw_rule, "--syzygy-adjudicate-path", "tables", "--syzygy-adjudicate-max-pieces", "4")
+    contents = []
+    for name, slots in (("one", "1"), ("many", "3")):
+        out = tmp_path / name
+        command = _command(out, len(ENDGAMES), *extra, "--slots", slots, roots=ENDGAMES, script=script)
+        assert _run(command, out).returncode == 0, _log(out)
+        contents.append(_content(out))
+    one, many = contents
+    assert {g["termination"] for g in one["games"]} == {"rules", "syzygy"}
+    assert {g["score_a"] for g in one["games"] if g["termination"] == "syzygy"} == {0.0, 0.5, 1.0}
+    assert (one["games"][6]["termination"], one["games"][6]["plies"]) == ("rules", plies)
+    for part in one:
+        assert many[part] == one[part], part
 
 
 def test_a_one_slot_log_is_not_continued_by_several_slots(tmp_path: Path) -> None:
@@ -204,15 +271,19 @@ def test_slots_are_refused_where_a_move_depends_on_time(tmp_path: Path, budget: 
     assert not (tmp_path / "games.jsonl").exists()
 
 
-@pytest.mark.parametrize(("slots", "pairs"), [(1, 4), (3, 20)])
+@pytest.mark.parametrize(("slots", "pairs"), [(1, 4), (3, 12)])
 def test_at_the_wall_limit_the_started_pairs_are_finished_however_long_they_are(
     tmp_path: Path, slots: int, pairs: int,
 ) -> None:
     """The longest pair is under way when the limit passes. It counts, and so does every pair before the last one started."""
-    roots = _roots(pairs)
-    seconds = dict.fromkeys(range(pairs), 0.004) | {0: 0.08}
+    limit = 5.0
+    # Every pair from the seventh on outlasts the limit, which counts from before the first move. Pair 0's first game lasts
+    # longer still: the other slots have finished and been refused a pair when its second game begins.
+    held = dict.fromkeys(range(6, pairs), (0, limit + 0.1))
+    gates = _gates(tmp_path / "gates", _roots(pairs), mark=[0], hold={0: (0, limit + 2.0), **held})
     out = tmp_path / "limited"
-    done = _run(_command(out, pairs, "--slots", str(slots), "--wall-limit-s", "2.5", a=_slow(roots, seconds)), out)
+    command = _command(out, pairs, "--slots", str(slots), "--wall-limit-s", str(limit))
+    done = _run(command, out, **gates)
     module = _module()
     assert done.returncode == module.WALL_LIMIT_RC == 3, _log(out)
 
@@ -221,10 +292,10 @@ def test_at_the_wall_limit_the_started_pairs_are_finished_however_long_they_are(
     assert [g["game_index"] for g in games] == list(range(2 * played))
     assert 0 < played < pairs
     # The limit passes in the first pair's first game, so its second game is started after the limit.
-    assert games[0]["duration_s"] > 2.5
+    assert games[0]["duration_s"] > limit
     if slots > 1:
         assert played > slots, "short pairs must have been finished beside it"
-    assert f"[match] WALL LIMIT of 2.5s reached: {played} of {pairs} opening pairs played." in _log(out)
+    assert f"[match] WALL LIMIT of 5s reached: {played} of {pairs} opening pairs played." in _log(out)
 
     # The figures are those of the pairs played, as a reader of the game log computes them.
     points = [g["score_a"] for g in games]
@@ -234,20 +305,59 @@ def test_at_the_wall_limit_the_started_pairs_are_finished_however_long_they_are(
     if slots > 1:
         assert interval is not None
         assert printed == [f"[{interval[0]:.3f}, {interval[1]:.3f}]"]
-    assert _header(out)["info"]["wall_limit_s"] == 2.5
+    assert _header(out)["info"]["wall_limit_s"] == limit
 
     # The rest can be played later, and the whole is the match without a limit.
     whole = tmp_path / "whole"
-    assert _run(_command(out, pairs, "--slots", str(slots), "--resume", a=_slow(roots, seconds)), out).returncode == 0
+    assert _run(_command(out, pairs, "--slots", str(slots), "--resume"), out).returncode == 0
     assert _run(_command(whole, pairs, "--slots", "4"), whole).returncode == 0
     assert _content(out)["pgn"] == _content(whole)["pgn"]
 
 
+@pytest.mark.parametrize("slots", [1, 3])
+def test_a_limit_that_passes_before_the_first_pair_exits_like_any_other(tmp_path: Path, slots: int) -> None:
+    out = tmp_path / "at_once"
+    done = _run(_command(out, 4, "--slots", str(slots), "--wall-limit-s", "0.000001"), out)
+    assert done.returncode == 3, _log(out)
+    assert "[match] no games completed." in _log(out)
+    assert "[match] WALL LIMIT of 1e-06s reached: 0 of 4 opening pairs played." in _log(out)
+    assert _games(out) == []
+
+
+@pytest.mark.parametrize("slots", [1, 2])
+def test_a_resume_finishes_the_pair_already_begun_and_says_that_its_limit_counts_from_zero(tmp_path: Path, slots: int) -> None:
+    """Three games are on file: the second pair was begun before the resume, so the limit cannot withhold its second game."""
+    pairs = 4
+    out, whole = tmp_path / "resumed", tmp_path / "whole"
+    command = _command(whole, pairs, "--slots", str(slots), "--wall-limit-s", "1000", max_plies=24)
+    assert _run(command, whole).returncode == 0
+    assert "counts from now" not in _log(whole)
+    assert not (whole / "games.jsonl.events.jsonl").exists()
+    out.mkdir()
+    (out / "games.jsonl").write_text("".join((whole / "games.jsonl").read_text().splitlines(keepends=True)[:4]))
+
+    extra = ("--slots", str(slots), "--resume", "--wall-limit-s")
+    assert _run(_command(out, pairs, *extra, "0.000001", max_plies=24), out).returncode == 3, _log(out)
+    assert [g["game_index"] for g in _games(out)] == [0, 1, 2, 3]
+    assert "[match] WALL LIMIT of 1e-06s reached: 2 of 4 opening pairs played." in _log(out)
+    assert "It counts from now: the time before the resume is not in it" in _log(out)
+    assert _run(_command(out, pairs, *extra, "900", max_plies=24), out).returncode == 0, _log(out)
+    assert _content(out)["games"] == _content(whole)["games"]
+
+    # The header keeps the first process's limit; the sidecar has each later one.
+    assert _header(out)["info"]["wall_limit_s"] == 1000
+    events = [json.loads(x) for x in (out / "games.jsonl.events.jsonl").read_text().splitlines()]
+    assert [(e["kind"], e["wall_limit_s"], e["header_wall_limit_s"], e["games_finished"]) for e in events] == [
+        ("wall_limit_restarted", 1e-06, 1000, 3), ("wall_limit_restarted", 900, 1000, 4)]
+
+
 def test_a_limit_that_withholds_nothing_changes_nothing(tmp_path: Path) -> None:
     out = tmp_path / "late"
-    # Every pair has started by the time the limit passes.
-    slow = _slow(_roots(2), {0: 0.1, 1: 0.1})
-    assert _run(_command(out, 2, "--slots", "2", "--wall-limit-s", "0.5", a=slow, max_plies=24), out).returncode == 0
+    # Both pairs have started by the time the limit passes, and both outlast it.
+    gates = _gates(tmp_path / "gates", _roots(2), mark=[0], hold={0: (0, 1.6), 1: (0, 1.6)})
+    command = _command(out, 2, "--slots", "2", "--wall-limit-s", "1.5", max_plies=24)
+    assert _run(command, out, **gates).returncode == 0
+    assert min(g["duration_s"] for g in _games(out)[::2]) > 1.5
     assert "WALL LIMIT" not in _log(out)
     assert len(_games(out)) == 4
 
@@ -268,36 +378,70 @@ def test_the_queue_decides_on_a_pair_before_its_first_move_only() -> None:
     assert empty.take() is None
     assert not empty.limited
 
+    resumed = _module().PairQueue([2, 3], limit_s=0.0, begun=[0, 1, 2], clock=lambda: 5.0)
+    assert [resumed.take(), resumed.take()] == [2, None], "a pair with a game on file is finished, whatever the clock says"
+    assert resumed.limited
+
+
+def test_a_failing_slot_closes_the_engines_of_every_other_slot_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Four slots, all in a game. The third fails; the others wait for a bestmove, which only closing their engine ends."""
+    module = _module()
+    slots = [module.Slot(n, *(SimpleNamespace(engine=SimpleNamespace(closed=threading.Event())) for _ in "AB"))
+             for n in range(1, 5)]
+    all_playing = threading.Barrier(len(slots))
+    waited_in_vain: list[int] = []
+
+    def close(engine: Any, *, wedged: bool) -> None:
+        assert wedged, "an engine in the middle of a search is closed, not asked to quit"
+        engine.closed.set()
+
+    def play(index: int, slot: Any) -> Any:
+        all_playing.wait(timeout=30)
+        if slot.number == 3:
+            raise RuntimeError(f"no answer in game {index}")
+        waiting_for = slot.side_b if slot.number == 4 else slot.side_a
+        if not waiting_for.engine.closed.wait(timeout=15):
+            waited_in_vain.append(slot.number)
+        raise RuntimeError("closed")
+
+    monkeypatch.setattr(module, "_release_engine", close)
+    with pytest.raises(module.SlotFailure, match=r"^slot 3, game \d"):
+        module._play_in_slots(slots, module.PairQueue(range(4)), range(8), play=play, commit=lambda game: None)
+    assert waited_in_vain == []
+    assert all(side.engine.closed.is_set() for slot in slots for side in (slot.side_a, slot.side_b))
+
 
 @pytest.mark.parametrize("fault", ["crash", "hang"])
 def test_one_slot_s_fault_stops_every_slot_unscored_and_resume_replays_the_rest(tmp_path: Path, fault: str) -> None:
     pairs = 6
     roots = _roots(pairs)
-    # Pair 0's first game takes 30 s. Pair 1's engine fails long before, and pair 2, finished by then, is not yet logged.
-    slow = ";".join(_slow(roots, {0: 2.5, 1: 0.5})[1::2])
+    # Pair 0's first game does not get past its first move. Pair 1 begins once pair 3 has, so pair 2 is finished and not yet
+    # logged when pair 1's engine fails.
+    gates = _gates(tmp_path / "gates", roots, mark=[3], hold={0: (99, 0), 1: (3, 0)})
     fault_args = ["--fault-root", f"{roots[1].split()[0]}:{fault}", "--fault-once-file", str(tmp_path / "faulted")]
-    extra = ("--slots", "3", "--move-timeout-s", "3", "--engine-start-timeout-s", "20")
+    extra = ("--slots", "3", "--move-timeout-s", "3", "--engine-start-timeout-s", "100")
     out = tmp_path / "faulty"
+    command = _command(out, pairs, *extra, b=fault_args, max_plies=24)
     started = time.monotonic()
-    # B fails; A's first move of a game is allowed 20 s, which this test must not need.
-    done = _run(_command(out, pairs, *extra, b=fault_args, max_plies=24), out, FAKE_UCI_SLOW_ROOTS=slow)
-    took = time.monotonic() - started
+    done = _run(command, out, **gates)
+    # The harness gives the threads of the other slots 30 s to end. Pair 0's waits for a bestmove, so if its engine were not
+    # closed first, all of them would pass; with it closed the whole run takes a few seconds.
+    assert time.monotonic() - started < 30
     assert done.returncode == 1
     text = _log(out)
     assert text.count("[match] ABORTED UNSCORED in game") == 1
-    # What is reported last is the failure itself, not what closing the engines after it raised.
-    assert re.search(r"^SlotFailure: slot \d, game 3: ", text.rstrip().splitlines()[-1]), text[-2000:]
+    # What is reported last is the failure itself, not what closing the engines after it raised. (A slot that asked for its
+    # next move just then may leave a warning about it.)
+    reported = [x for x in text.splitlines() if re.match(r"[\w.]+(Error|Aborted|Failure|Exit)\b.*: ", x)]
+    assert re.match(r"SlotFailure: slot \d, game 3: ", reported[-1]), text[-2000:]
     assert _all_gone(_pids(out)), "an engine of another slot was left running"
-    assert took < 25, "the other slots' games were waited for"
 
     event = json.loads((out / "games.jsonl.events.jsonl").read_text().splitlines()[0])
     assert event["kind"] == ("engine_terminated" if fault == "crash" else "no_bestmove_before_deadline")
     assert (event["game_index"], event["offender"], event["offender_seat"]) == (2, "blue", "B")
     assert event["slot"] in (1, 2, 3)
-    # Only the first games of the schedule are ever in the log.
-    logged = [g["game_index"] for g in _games(out)] if (out / "games.jsonl").exists() else []
-    assert logged == list(range(len(logged)))
-    assert len(logged) <= 2
+    # Only the first games of the schedule are ever in the log, and here the first one was never finished.
+    assert _games(out) == []
     assert "finished game(s) waited for an earlier one" in text
     assert "Score 95% CI" not in text
 

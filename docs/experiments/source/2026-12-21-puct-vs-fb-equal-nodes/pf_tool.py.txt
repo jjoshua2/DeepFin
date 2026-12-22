@@ -21,9 +21,12 @@
     pf_tool.py slots <gpf_read.py> <slots> <cell dir> <nodes> <pairs> <floor> <path A> <options A> <path B> <options B>
         The reading of a cell played in several slots: GPF's reader, unchanged, once per slot on the whole cell with the log
         lines of that slot's two engines, so each engine's replies are checked. The readings must be one reading.
-    pf_tool.py same <cell dir> <S100 dir> <S256 reading> <slots> <P_100 spec> <P_256 spec>
-        The slots smoke: SMOKE OK if every slot played S100's two games move for move, with S100's node counts and PUCT
-        batch counts. Reports the pace with all slots busy.
+    pf_tool.py same <cell dir> <one-slot smoke dir> <slots> <nodes> <P_100 spec> <P_256 spec>
+        A slots smoke: SMOKE OK if every slot played the two games of the one-slot smoke move for move, with its node counts
+        and PUCT batch counts. Reports the pace with all slots busy, and the hours it means for the cell of that node count.
+    pf_tool.py repeat <cell dir> <the stopped run's cell dir> <games>
+        SAME if the first <games> games of the two cells have the same moves, node counts and PUCT batch counts, else
+        DIFFERENT. Reports no result of any game.
 
 Standard library only. The readings are those of GPF's reader (gpf_read.py), unchanged.
 """
@@ -234,7 +237,29 @@ def played(cell):
     return games, {k: round(statistics.fmean(v), 4) for k, v in sorted(seconds.items())}, rows
 
 
-def same(cell, alone, s256, n, *specs):
+def first_differences(games, other):
+    """Where each of these games first differs from the game ``other`` gives for its number."""
+    first = {}
+    for number, moves in sorted(games.items()):
+        ref = other(number)
+        if moves != ref:
+            at = next((i for i, (x, y) in enumerate(zip(moves, ref)) if x != y), min(len(moves), len(ref)))
+            first[number] = {"ply": at + 1, "here": moves[at][1:] if at < len(moves) else None,
+                             "there": ref[at][1:] if at < len(ref) else None}
+    return first
+
+
+def repeat(cell, stopped, n):
+    n = int(n)
+    here, there = played(cell)[0], played(stopped)[0]
+    absent = [k for k in range(1, n + 1) if k not in here or k not in there]
+    first = first_differences({k: here[k] for k in range(1, n + 1) if k not in absent}, there.get)
+    print(json.dumps({"cell": cell, "stopped": stopped, "verdict": "DIFFERENT" if absent or first else "SAME", "games": n,
+                      "games_absent": absent, "games_equal": n - len(absent) - len(first), "first_differences": first}, indent=1))
+    sys.exit(bool(absent or first))
+
+
+def same(cell, alone, n, nodes, *specs):
     n, bad = int(n), []
     with open(f"{cell}/match.rc", encoding="utf-8") as f:
         rc = f.read().strip()
@@ -248,27 +273,20 @@ def same(cell, alone, s256, n, *specs):
     want, quiet, one = played(alone)
     if sorted(games) != list(range(1, 2 * n + 1)) or sorted(want) != [1, 2]:
         bad.append(f"{len(games)} games of {2 * n}, against {len(want)} of 2")
-    if sorted(r.get("slot", 0) for r in rows) != sorted(2 * list(range(1, n + 1))):
-        bad.append("not every slot played one pair")
-    first = {}
-    for number, moves in sorted(games.items()):
-        ref = want.get(2 - number % 2, [])
-        if moves != ref:
-            at = next((i for i, (x, y) in enumerate(zip(moves, ref)) if x != y), min(len(moves), len(ref)))
-            first[number] = {"ply": at + 1, "here": moves[at][1:] if at < len(moves) else None,
-                             "in_S100": ref[at][1:] if at < len(ref) else None}
+    slot_of = [r.get("slot", 0) for r in rows]
+    if slot_of[::2] != slot_of[1::2] or sorted(slot_of[::2]) != list(range(1, n + 1)):
+        bad.append(f"not every slot played one pair: {slot_of}")
+    first = first_differences(games, lambda number: want.get(2 - number % 2, []))
     if first:
-        bad.append(f"{len(first)} of {len(games)} games differ from S100's")
+        bad.append(f"{len(first)} of {len(games)} games differ from the one-slot smoke's")
     a_game = statistics.fmean(r["duration_s"] for r in rows) if rows else None
     slower = a_game / statistics.fmean(r["duration_s"] for r in one) if rows and one else None
-    hours = {}
-    for (name, *_, pairs, _, _), base in zip((x.split() for x in specs), (a_game, load(s256).get("seconds_per_game"))):
-        per_game = base if name == "P_100" else base * slower if base and slower else None
-        hours[name] = round(per_game * 2 * int(pairs) / n / 3600, 2) if per_game else None
+    hours = {name: round(a_game * 2 * int(pairs) / n / 3600, 2)
+             for name, of_cell, _, pairs, *_ in (x.split() for x in specs) if of_cell == nodes and a_game}
     print(json.dumps({"cell": cell, "slots": n, "verdict": "SMOKE FAILED" if bad else "SMOKE OK", "invalid": bad,
-                      "games": len(games), "games_equal_to_s100": len(games) - len(first), "first_differences": first,
+                      "games": len(games), "games_equal": len(games) - len(first), "first_differences": first,
                       "seconds_per_game": round(a_game, 2) if a_game else None,
-                      "seconds_per_game_over_s100": round(slower, 3) if slower else None,
+                      "seconds_per_game_over_one_slot": round(slower, 3) if slower else None,
                       "seconds_per_move": {"all_slots": busy, "one_slot": quiet}, "hours_at_this_pace": hours}, indent=1))
     sys.exit(bool(bad))
 
@@ -334,6 +352,8 @@ def main():
         slots(*rest)
     elif what == "same" and len(rest) == 6:
         same(*rest)
+    elif what == "repeat" and len(rest) == 3:
+        repeat(*rest)
     else:
         sys.exit(__doc__)
 

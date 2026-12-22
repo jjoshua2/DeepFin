@@ -14,14 +14,18 @@ included):
     --hang-at N                never answer the Nth go (until ``stop``/quit)
     --sleep-at N:SECONDS       sleep before answering the Nth go
     --slow-root TEXT:SECONDS   sleep before every answer in games whose root FEN contains TEXT
-                               (repeatable); independent of which process plays the game. The
-                               environment's FAKE_UCI_SLOW_ROOTS adds more, separated by ";",
-                               without changing the command a game log records
+                               (repeatable); independent of which process plays the game
     --fault-root TEXT:KIND     crash or hang on the third go of a game whose root FEN contains
                                TEXT; with --fault-once-file only while that file is absent
     --score-cp CP              report this side-to-move score on every move
     --info-string TEXT         send ``info string TEXT <go number>`` before bestmove
     --device cpu               accepted and ignored (keeps the GPU gate quiet)
+
+The environment's FAKE_UCI_GATES orders games played at the same time, without
+changing the command a game log records. It is a JSON object of two maps by a
+piece of the root FEN, both applied at the first go of a game: ``mark``, a file
+to create; ``hold``, ``[file, seconds]``: wait until that file is there and that
+old. A hold gives up after two minutes and the engine exits.
 
 ``go infinite`` (python-chess analysis, i.e. ``--enforce-nodes``) reports
 ``info nodes`` in steps of ``--nodes-step`` every 2 ms until ``stop``, then
@@ -32,13 +36,29 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import json
 import os
 import sys
 import threading
 import time
 from pathlib import Path
+from typing import Any
 
 import chess
+
+
+def pass_gates(gates: dict[str, dict[str, Any]], root_fen: str) -> None:
+    """Mark that a game with this root has begun, then wait for what holds it."""
+    for text, path in gates.get("mark", {}).items():
+        if text in root_fen and not os.path.exists(path):
+            Path(path).touch()
+    for text, (path, seconds) in gates.get("hold", {}).items():
+        if text in root_fen:
+            end = time.monotonic() + 120
+            while not os.path.exists(path) or time.time() < os.stat(path).st_mtime + seconds:
+                if time.monotonic() >= end:
+                    sys.exit(4)
+                time.sleep(0.01)
 
 
 def main() -> None:
@@ -75,9 +95,8 @@ def main() -> None:
     if args.sleep_at:
         n, s = args.sleep_at.split(":")
         sleep_at, sleep_s = int(n), float(s)
-    slow_roots = [(text, float(s)) for text, s in (
-        x.rsplit(":", 1) for x in (*args.slow_root, *filter(None, os.environ.get("FAKE_UCI_SLOW_ROOTS", "").split(";")))
-    )]
+    slow_roots = [(text, float(s)) for text, s in (x.rsplit(":", 1) for x in args.slow_root)]
+    gates = json.loads(os.environ.get("FAKE_UCI_GATES", "{}"))
     fault_text, _, fault_kind = args.fault_root.rpartition(":")
     root_fen = chess.STARTING_FEN
     game_go_count = 0
@@ -175,6 +194,8 @@ def main() -> None:
         elif line.startswith("go"):
             go_count += 1
             game_go_count += 1
+            if game_go_count == 1:
+                pass_gates(gates, root_fen)
             for text, seconds in slow_roots:
                 if text in root_fen:
                     time.sleep(seconds)

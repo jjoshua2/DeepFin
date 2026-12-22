@@ -1836,6 +1836,9 @@ class PairQueue:
     of its own length. Counting the pairs that had FINISHED at the limit instead would
     favour short games, the more the more slots there are: up to N long pairs would be
     dropped, and the short ones started after them kept.
+
+    ``begun`` names pairs with a game already on file (a resumed match): they were
+    started before this queue existed, so they too are finished whatever the clock says.
     """
 
     def __init__(
@@ -1843,9 +1846,11 @@ class PairQueue:
         pairs: Iterable[int],
         *,
         limit_s: float | None = None,
+        begun: Iterable[int] = (),
         clock: Callable[[], float] = time.monotonic,
     ) -> None:
         self._pairs = deque(pairs)
+        self._begun = frozenset(begun)
         self._clock = clock
         self._deadline = None if limit_s is None else clock() + limit_s
         self._lock = threading.Lock()
@@ -1856,7 +1861,8 @@ class PairQueue:
         with self._lock:
             if not self._pairs:
                 return None
-            if self._deadline is not None and self._clock() >= self._deadline:
+            if (self._deadline is not None and self._pairs[0] not in self._begun
+                    and self._clock() >= self._deadline):
                 self.limited = True
                 return None
             return self._pairs.popleft()
@@ -2071,8 +2077,9 @@ def main() -> None:
                         "REFUSED for a clock, a per-move time or externally enforced nodes, whose "
                         "searches the other slots would change. Games are logged in schedule order")
     p.add_argument("--wall-limit-s", type=_positive_float, default=None,
-                   help="start no new opening pair once this many seconds have passed since the "
-                        "first game began. Pairs already started are finished, so which pairs count "
+                   help="start no new opening pair once this many seconds have passed since this "
+                        "process began to play (a resume counts from zero again; it says so and "
+                        "records it). Pairs already started are finished, so which pairs count "
                         "never depends on their own length; the match is then reported on the pairs "
                         f"played and exits {WALL_LIMIT_RC}. A `timeout` around the harness cuts games off "
                         "instead: keep one only as a backstop, well past this limit")
@@ -2413,7 +2420,10 @@ def main() -> None:
         resumed_games = len(done_games)
         t0 = time.time()
         pending = [g for g in range(args.games) if g not in done_games]
-        pairs = PairQueue(sorted({g // 2 for g in pending}), limit_s=args.wall_limit_s)
+        pairs = PairQueue(
+            sorted({g // 2 for g in pending}), limit_s=args.wall_limit_s,
+            begun={g // 2 for g in done_games},
+        )
         print(
             f"[match] playing {args.games} games, "
             f"A budget={_play_label(time_ms=time_ms_a, nodes=nodes_a, clock_base_ms=clock_base_a, clock_inc_ms=clock_inc_a)}, "
@@ -2427,7 +2437,9 @@ def main() -> None:
                   "engines; games are logged in schedule order", flush=True)
         if args.wall_limit_s is not None:
             print(f"[match] wall limit: no opening pair is started after {args.wall_limit_s:g}s; "
-                  "every started pair is finished", flush=True)
+                  "every started pair is finished"
+                  + ("" if resumed is None else
+                     ". It counts from now: the time before the resume is not in it"), flush=True)
         if tb_adjudicator is not None:
             print(
                 f"[match] Syzygy adjudication: path={args.syzygy_adjudicate_path!r} "
@@ -2529,6 +2541,18 @@ def main() -> None:
                 })
                 print(f"[match] bounds changed on resume: {previous} -> {bounds} "
                       f"(recorded in {match_events_path(game_log_path)})", flush=True)
+            first_limit = read_game_log(game_log_path).info.get("wall_limit_s")
+            if args.wall_limit_s is not None or first_limit is not None:
+                # Every process counts its own limit from zero, and the header keeps the
+                # first one's: without this a match of several limits looks like one.
+                _append_event(match_events_path(game_log_path), {
+                    "kind": "wall_limit_restarted",
+                    "wall_limit_s": args.wall_limit_s,  # null: this process has none
+                    "header_wall_limit_s": first_limit,
+                    "games_finished": len(done_games),
+                    "fingerprint": fingerprint,
+                    "ts": time.strftime("%Y-%m-%dT%H:%M:%S"),
+                })
         game_log = GameLogWriter(
             game_log_path, driver="match_vs_uci", settings=log_settings,
             resuming=had_log,
@@ -2731,8 +2755,16 @@ def main() -> None:
             _release_engines(engines, wedged=wedged)
 
     total = a_wins + a_draws + a_losses
+    limit_line = (
+        f"[match] WALL LIMIT of {args.wall_limit_s:g}s reached: {total // 2} of {args.games // 2} "
+        "opening pairs played. No pair was started after the limit and every started pair "
+        "was finished; the figures cover those pairs"
+    ) if pairs.limited else None
     if total == 0:
         print("[match] no games completed.")
+        if limit_line is not None:
+            print(limit_line)
+            raise SystemExit(WALL_LIMIT_RC)
         return
     score = (a_wins + 0.5 * a_draws) / total
     dt = time.time() - t0
@@ -2753,15 +2785,11 @@ def main() -> None:
     print(f"  A score  : {score:.3f}  (incl. half for draws)")
     print(f"  A as W/B : {a_white_count}/{a_black_count}")
     print(f"  draw rule: {args.draw_rule}")
-    if pairs.limited:
+    if limit_line is not None:
         # The pairs handed out are the first of the schedule and all finished, so the
         # games played are exactly the first ``total``.
         assert sorted(points) == list(range(total))
-        print(
-            f"[match] WALL LIMIT of {args.wall_limit_s:g}s reached: {total // 2} of {args.games // 2} "
-            "opening pairs played. No pair was started after the limit and every started pair "
-            "was finished; the figures cover those pairs"
-        )
+        print(limit_line)
     pair_keys = _pair_cluster_keys(openings, total)
     n_openings = len(set(pair_keys))
     if n_openings < len(pair_keys):
@@ -2803,7 +2831,7 @@ def main() -> None:
         )
         if line is not None:
             print(line)
-    if pairs.limited:
+    if limit_line is not None:
         raise SystemExit(WALL_LIMIT_RC)
 
 

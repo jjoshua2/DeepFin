@@ -238,10 +238,12 @@ minutes the same way.
   `--max-concurrent-games` is the main use.
 - **Several games at a time in `match_vs_uci`**: `--slots N` plays N opening pairs at once, each slot with its own two
   engines, only when both seats have native fixed nodes. Games are logged in schedule order, so the log always holds the
-  first games of the schedule, and `--resume` continues it with the same N (it is in the fingerprint).
+  first games of the schedule, and `--resume` continues it with the same N. N is in the fingerprint, unlike an execution knob: the
+  harness cannot know that an engine plays the same moves beside others, so a match that must go on with another N starts again.
 - **To stop such a match on time, use `--wall-limit-s`, not `timeout`.** It starts no new pair after the limit, finishes the
   started ones, prints the figures over the pairs played and exits 3. Counting whatever had finished when `timeout` ended
-  the harness favours short games, the more the more slots there are.
+  the harness favours short games, the more the more slots there are. The limit counts from zero again at every `--resume`: the
+  log says so, and the events file beside the game log keeps each later limit (`wall_limit_restarted`).
 - **Without `--resume`, an existing log for the same settings is an error.**
   Appending would silently pool two runs. `scripts/daily_gate_ratchet.sh` passes
   `--resume` for exactly this reason: its same-day retry of a series is the same
