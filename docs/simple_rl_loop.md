@@ -916,10 +916,12 @@ positions as a control.
   a start, and a smaller share or a shorter list changes a subset of the same
   games. The book cursor moves as without a list: the replaced book lines count
   as used.
-- Rows are taken in file order. The next generation goes on in the same file
-  (same sha256) where this one stopped, and begins a changed file at its first
-  row. No row is used twice, so a list that has run out gives no more games. The
-  collect prints a warning when it got fewer than it wanted.
+- Rows are taken in file order. A generation goes on in a file (same sha256)
+  where the newest earlier generation that used it stopped, also after
+  generations without a list or with another one. A file that no earlier
+  generation used begins at its first row. No row of a file is used twice, so a
+  list that has run out gives no more games. The collect prints a warning when it
+  got fewer than it wanted. A fork knows only the collects copied with it.
 - `games.jsonl` says `start_source` (`list` or `book`), `book` 0 for a list game,
   and as always `opening_id` and `start_ply`. The manifest's `start_lines` record
   holds the file's sha256, rows wanted and taken, the cursor, the realised share
@@ -932,7 +934,8 @@ positions as a control.
   root-noise decay counts moves from the standard start, so a late start gets less
   noise. The held-out split goes by game id and the outcome weighting by game,
   whatever the source. `stats.json` pools both sources: read resignations and
-  game lengths per source from the record.
+  game lengths per source from the record. Its `mean_game_plies` includes the
+  line; `mean_plies_after_book` is the one to compare.
 - Refused: Stockfish opponents, `--carry-games`, a share above 0.5, one option
   without the other, and a union of such collects. A training arm may
   `--collect-from` one.

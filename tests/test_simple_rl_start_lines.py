@@ -136,6 +136,24 @@ def test_a_list_goes_on_in_the_next_generation_and_ends(tmp_path: Path) -> None:
     assert sorted(_changed(tmp_path, other, 5).values()) == ["s5", "s6", "s7"]
 
 
+def test_a_list_keeps_its_place_over_generations_that_did_not_use_it(tmp_path: Path) -> None:
+    listed = _with_list(tmp_path, share=0.25)
+    other = replace(listed, start_lines=str(_write(tmp_path / "other.jsonl", LIST[::-1])))
+    used = []
+    for g, settings in enumerate((listed, listed, SETTINGS, listed, other, listed), 1):
+        used.append(sorted(_changed(tmp_path, settings, g).values()) if settings.start_share else [])
+        _seal(tmp_path, settings, g)
+    assert used == [["s0", "s1"], ["s2", "s3"], [], ["s4", "s5"], ["s6", "s7"], ["s6", "s7"]]
+    assert sorted(_changed(tmp_path, other, 7).values()) == ["s4", "s5"]
+    # A fork holds the collects from its boundary on, and knows the places that those hold.
+    for g in (1, 2, 3, 4, 5):
+        (_dir(tmp_path / "run", g) / "manifest.json").unlink()
+    assert _changed(tmp_path, listed, 7) == {}
+    assert sorted(_changed(tmp_path, other, 7).values()) == ["s6", "s7"]
+    with pytest.raises(ValueError, match="generation 7 collect is not sealed"):
+        start_lines.draw_start_lines(_dir(tmp_path / "run", 8), 8, listed, _book(tmp_path), 8)
+
+
 def test_a_list_per_generation(tmp_path: Path) -> None:
     for g in (1, 2):
         _write(tmp_path / f"list_{g:04d}.jsonl", LIST[4 * g - 4:4 * g])

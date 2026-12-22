@@ -16,9 +16,10 @@ the opening it has without the list, a smaller share or a shorter list changes a
 the order in which games finish nor the number of processes moves them. The book's cursor moves as without the list
 (the replaced book lines count as used).
 
-Which rows. File order, from a cursor of the list's own, kept in the collect manifest's ``start_lines`` record: the same
-file goes on where the previous generation stopped, a changed one starts at its first row. No row is used twice; when the
-file runs out, the rest of the games stay with the book.
+Which rows. File order, from a cursor of the list's own, kept in the collect manifest's ``start_lines`` record: a file
+goes on where the newest earlier generation that used it (same sha256) stopped, whatever was played in between; a file
+no earlier generation used starts at its first row. No row of a file is used twice; when it runs out, the rest of the
+games stay with the book. A fork knows only the collects that were copied with it.
 """
 from __future__ import annotations
 
@@ -120,20 +121,21 @@ def read_start_lines(path: Path) -> tuple[tuple[tuple[str, str, str], ...], str]
 
 
 def _previous_position(gen_dir: Path, generation: int, sha256: str) -> int:
-    """Where the previous generation stopped in this same file; 0 for another file or the first generation."""
-    if int(generation) <= 1:
-        return 0
-    previous = read_manifest(Path(gen_dir).parent.parent / f"gen_{int(generation) - 1:04d}" / "collect")
-    if previous is None:
-        raise ValueError(f"generation {int(generation) - 1} collect is not sealed; its place in the start lines is unknown")
-    record = previous.get(START_LINES)
-    return int(record["cursor_after"]) if record is not None and record["sha256"] == sha256 else 0
+    """Where the newest earlier generation that used this same file stopped in it; 0 when none did."""
+    for g in range(int(generation) - 1, 0, -1):
+        manifest = read_manifest(Path(gen_dir).parent.parent / f"gen_{g:04d}" / "collect")
+        if manifest is None and g == int(generation) - 1:
+            raise ValueError(f"generation {g} collect is not sealed; its place in the start lines is unknown")
+        record = (manifest or {}).get(START_LINES)  # a fork holds no collect from before its boundary
+        if record is not None and record["sha256"] == sha256:
+            return int(record["cursor_after"])
+    return 0
 
 
 def draw_start_lines(gen_dir: Path, generation: int, settings: Any, train_jsonl: Path, games: int,
                      ) -> tuple[dict[int, dict[str, Any]], dict[str, Any] | None, list[str]]:
     """({index in the deal of ``games`` games: opening row}, the ``start_lines`` record, the rows used as written);
-    ({}, None, []) when off. Reads only: a function of the settings, the files and the previous sealed collect."""
+    ({}, None, []) when off. Reads only: a function of the settings, the files and the earlier sealed collects."""
     if not settings.start_share:
         return {}, None, []
     path = start_lines_path(settings.start_lines, generation)
