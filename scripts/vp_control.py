@@ -7,11 +7,14 @@ caps and the recovery are VN's code. New here:
     that line and no other. The files stay where they are, no later job reads them, and the line's later places in the
     order are skipped, by this walk and by every resume. In the first RESTART_ROUNDS rounds the supervisor also sets the
     run's own PAUSE marker and leaves with exit 75 before the next job, so that the record's restart rule can still be
-    used; without the marker a resume goes on without the line. The same rejection of A stops the run, and so does everything
-    the child did not reject and the supervisor does: then the two disagree, and nothing more is run on that.
+    used; without the marker a resume goes on without the line. A stop (a signal, a pause marker) that arrives while the
+    rejected child is still shutting down changes none of this: the child's own evidence, when complete, decides, and the stop
+    ends the walk before the next job. The same rejection of A stops the run, and so does everything the child did not
+    reject and the supervisor does: then the two disagree, and nothing more is run on that.
   - B ends when the value of its averaged net on the probe's first positions moved, in the mean of the absolute changes, by
     more than vp_values.DRIFT_MAX from its previous generation's (F's last for the first). Every reading is banked in
     ``value_drift``, and every later walk recomputes it and judges the stop again. A's is read beside it and stops nothing.
+    A reading whose writing was cut short is moved aside by the resume and made again.
   - The run pauses (exit 75) when less than vp_values.DISK_FLOOR_GIB is free, between two jobs or inside one.
 
 The parent (a sealed VO run and its deciding panel's decision file) is named in the permit; vp_checks binds it.
@@ -27,6 +30,7 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Every
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -43,7 +47,7 @@ from scripts import vp_values as v
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import GIB, boot_id, completion_file
-from scripts.vn_checks import fork, job_label, write
+from scripts.vn_checks import fork, job_label
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/vp_control.py"
@@ -103,17 +107,31 @@ class Run(vo_control.Run):
     def ends_line(self, spec: dict) -> bool:
         return spec["kind"] == "generation" and spec["line"] != self.CHECKS.CONTROL
 
+    def classify(self, spec: dict, rec: dict, log_text: str) -> None:
+        """A stop that reached a child after it had rejected its generation, while it was shutting down: the rejection
+        stands when its evidence is complete. Otherwise the job stays interrupted, and a resume ends the run."""
+        super().classify(spec, rec, log_text)
+        if self.ends_line(spec) and rec["interrupted"] in self.resumable:
+            with contextlib.suppress(ValueError):
+                self.evidence(spec, rec, log_text)
+                rec["invalid"] = True
+
     def reject(self, spec: dict, rec: dict, log_text: str) -> None:
-        """One admitted child's rejection of its own generation, from its record, its log and its ``invalid.json``.
-        Anything else of a rejection is terminal for the run."""
+        self.rejected[spec["line"]] = self.evidence(spec, rec, log_text)
+
+    def evidence(self, spec: dict, rec: dict, log_text: str) -> dict:
+        """One admitted child's rejection of its own generation, from its record, its log and its ``invalid.json``. Its exit
+        code is the rejection's, or that of a signal when a stop interrupted it. Anything else of a rejection is terminal
+        for the run."""
         line, g, dest = spec["line"], spec["generation"], self.dest(spec)
-        check(rec["code"] == EXIT_INVALID and rec["interrupted"] is None and self.admitted(log_text), "rejection record")
+        check(self.admitted(log_text) and (rec["code"] == EXIT_INVALID or (rec["interrupted"] is not None and rec["code"] < 0)),
+              "rejection record")
         why = read(regular(dest / INVALID))
         check(set(why) == {"stage", "generation", "line", "reason"} and why["stage"] in STAGES
               and (why["line"], why["generation"]) == (line, g) and isinstance(why["reason"], str)
               and sum(x.startswith(f"{self.TAG}_INVALID {why['stage']}: ") for x in log_text.splitlines()) == 1
               and not os.path.lexists(dest / completion_file(spec)), "rejection evidence")
-        self.rejected[line] = {"generation": g, "stage": why["stage"], "reason": why["reason"], "invalid": sha(dest / INVALID)}
+        return {"generation": g, "stage": why["stage"], "reason": why["reason"], "invalid": sha(dest / INVALID)}
 
     def post(self, spec: dict, results: dict[str, list[dict]]) -> dict:
         gone = self.rejected.get(spec["line"]) if spec["kind"] == "generation" else None
@@ -139,6 +157,13 @@ class Run(vo_control.Run):
                   + json.dumps(out["rejected"], sort_keys=True), flush=True)
 
     # The drift stop
+    @staticmethod
+    def unfinished(run: Path) -> list[Path]:
+        """Also a reading that was not published, or that does not parse: it says nothing, and is made again."""
+        folder = run / DRIFT
+        held = sorted(folder.iterdir()) if folder.is_dir() else []
+        return [*vo_control.Run.unfinished(run), *(q for q in held if q.suffix != ".json" or not vn_control.legible(q))]
+
     def tally(self, spec: dict, row: dict, results: dict[str, list[dict]], digest: str | None = None) -> dict:
         row = super().tally(spec, row, results, digest)
         line, g = spec["line"], spec["generation"]
@@ -167,7 +192,7 @@ class Run(vo_control.Run):
         if not os.path.lexists(path):
             check(self.live, f"no banked value drift of {label}")
             path.parent.mkdir(exist_ok=True)
-            write(path, reading)
+            vn_control.publish(path, reading)
             print(f"value drift {label} " + json.dumps(reading, sort_keys=True), flush=True)
             return reading
         banked = read(regular(path))

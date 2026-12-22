@@ -28,7 +28,9 @@ it is never the next main line. The generation that ended it is never read, whet
 and a point above 0, unless it reads HARM at 100 simulations (UNREAD at 100 is not HARM). A CLEAR GAIN goes before a better
 point: H by CLEAR GAIN leads a B that is only ahead, and B is then tested on top of it (``test_on_top``). With two CLEAR
 GAINs vp_values.BOTH_CLEAR (B) leads. With none, A. ``owner_decides`` names H, whose generations cost more than its reading
-charges, when it is ahead by its point only, and when it has its CLEAR GAIN beside B's.
+charges, when it is ahead by its point only, and when it has its CLEAR GAIN beside B's. Of an arm that is ahead by its point
+only, ``decide`` and ``check`` also say so on stderr, beside ``basis``. The file's own words stay as they are: a run that
+continues from this one recounts the decision that was written at this run's pinned revision.
 
 Reported, deciding nothing: the 100-simulation words; A's last four against its fork's (VO's F 444-447, whose nets are read
 from the VO run and played here at the same rungs and openings); and H pooled with VN's own H (``pooled_h``): the
@@ -267,7 +269,12 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
         else:
             arms[arm] = {**read(arm, control, m["arm_g"], m["control_g"]), "matched": m}
     progress = read(CONTROL, PARENT_LINE, last(start, CONTROL), fork(start, CONTROL))
-    return decision(arms, progress, chosen, start)
+    data = decision(arms, progress, chosen, start)
+    for x in data["owner_decides"]:
+        if on_point(arms[x]):
+            print(f"next main line {data['next_main_line']}, basis {data['basis']!r}; {x} is ahead by its point only, "
+                  "which the owner decides", file=sys.stderr, flush=True)
+    return data
 
 
 def main() -> int:

@@ -483,6 +483,12 @@ class Run:
         del spec, rec, log_text
         raise ValueError("terminal record")
 
+    @staticmethod
+    def unfinished(run: Path) -> list[Path]:
+        """What the last attempt had not finished writing (``publish``): a resume moves it aside, and it is never read."""
+        held = run / VALIDATED
+        return [q for q in sorted(held.iterdir()) if MARKER.match(q.name) is None] if held.is_dir() else []
+
     def request(self, spec: dict, k: int) -> dict:
         prepared = None if spec["kind"] == "identity" else sha(self.run / "prepared.json")
         out = {"label": spec["label"], "argv": self.argv(spec), "start": self.start_hash, "attempt": k,
@@ -600,7 +606,7 @@ class Run:
                 raise Stopped(f"{label}: the child's own check rejected the generation (exit {rec['code']})")
             if rec["interrupted"] == "failed":
                 self.failed(spec, rec)
-            if rec["interrupted"] and not finished_before_stop(rec):
+            if rec["interrupted"] and not finished_before_stop(rec) and not rec.get("invalid"):
                 halt(rec["interrupted"])
             try:
                 if self.accept(spec, path, rec, reserve, refusals):
@@ -698,6 +704,10 @@ class Run:
             self.check_failure(spec, rec, log, k)
         if rec["interrupted"] is not None:
             check(rec["interrupted"] in self.resumable and rec["code"] not in (0, 8), "interruption record")
+            if rec.get("invalid"):  # it had rejected its generation before the stop reached it: judged as any rejection
+                self.reject(spec, rec, log.read_text())
+                self.trace.append(entry)
+                return True
             self.closed = k
             self.trace.append(entry)
             return False
@@ -1046,11 +1056,8 @@ def move_aside(run: Path, k: int, kind: type[Run] = Run) -> list[str]:
         keep = finished and spec is not None and m is not None and m["label"] == spec["label"]
         if not log.with_suffix(".json").exists() and not keep:
             move(log)
-    held = run / VALIDATED
-    if held.is_dir():
-        for q in sorted(held.iterdir()):
-            if MARKER.match(q.name) is None:
-                move(q)  # a marker the last attempt had not finished writing: never under its name, never read
+    for q in kind.unfinished(run):
+        move(q)
     if not (run / "prepared.json").exists():
         for name in ("prepared.pending", *read(run / "start.json")["lines"]):
             move(run / name)
