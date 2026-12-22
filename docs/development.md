@@ -158,9 +158,10 @@ and a test file that either rule finds unaffected is skipped:
 
 CI's `classify` job runs `validate.py cpu --plan`, which needs only the standard
 library. It prints whether the run is scoped, how many test files it selected, the
-shard count and a digest of the selection. A scoped run gets the fewest shards (at
-most 10) whose predicted longest shard fits `SCOPED_SHARD_TARGET_SECONDS`, so a
-small change occupies fewer runners and waits less behind other runs; the whole
+shard count and a digest of the selection. A scoped run gets one more shard (at most
+10) only while that shortens the predicted longest shard by more than
+`SHARD_SETUP_SECONDS`, and none once the longest fits `SCOPED_SHARD_TARGET_SECONDS`,
+so a small change occupies fewer runners and waits less behind other runs; the whole
 suite always gets 10. Each shard recomputes the selection with `--expect-scope
 DIGEST` and fails without running anything when its digest differs from the plan's;
 a shard left with no file passes without starting pytest. If planning fails, the 10

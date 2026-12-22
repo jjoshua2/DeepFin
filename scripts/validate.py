@@ -121,11 +121,14 @@ MAIN_ONLY_TESTS = (
 SHARD_DURATIONS = "tests/ci_file_durations.json"
 # One xdist second costs this much wall time next to one serial-phase second.
 XDIST_WEIGHT = 0.25
-# A pull request's scoped suite gets the fewest shards (at most MAX_SHARDS) whose
-# predicted longest shard fits this many seconds: fewer jobs queue less behind
-# other runs for the plan's concurrent-job limit. The full suite always gets MAX_SHARDS.
+# A pull request's scoped suite gets one more shard (at most MAX_SHARDS) only while that shortens the
+# predicted longest shard by more than a shard's set-up costs, and none once the longest fits the target:
+# fewer jobs queue less behind other runs for the plan's concurrent-job limit. The full suite always gets
+# MAX_SHARDS.
 MAX_SHARDS = 10
 SCOPED_SHARD_TARGET_SECONDS = 180.0
+# From a shard's start to its first pytest: checkout, install, build and the plan (33 to 70 s in CI, 2026-12-21).
+SHARD_SETUP_SECONDS = 55.0
 THREAD_VARS = (
     "OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS",
     "NUMEXPR_NUM_THREADS", "VECLIB_MAXIMUM_THREADS",
@@ -240,18 +243,22 @@ def shard_files(root: Path, index: int, count: int, universe: list[str] | None =
 
 
 def plan_shard_count(files: list[str], durations: Mapping[str, Mapping[str, float]], scoped: bool,
-                     max_shards: int = MAX_SHARDS, target: float = SCOPED_SHARD_TARGET_SECONDS) -> int:
+                     max_shards: int = MAX_SHARDS, target: float = SCOPED_SHARD_TARGET_SECONDS,
+                     setup: float = SHARD_SETUP_SECONDS) -> int:
     """How many parallel jobs to split ``files`` over.
 
     The full suite (``scoped`` false) always uses ``max_shards``. A scoped suite
-    uses the fewest shards whose predicted longest shard is at most ``target``
-    seconds, never more shards than files, and at least one.
+    uses the count with the lowest ``longest shard + setup * count`` (the fewest
+    on a tie), looking no further than the first count whose predicted longest
+    shard is at most ``target`` seconds; never more shards than files, and at
+    least one. So one file longer than ``target`` does not ask for every shard.
     """
     if not scoped:
         return max_shards
     serial, xdist = durations.get("serial", {}), durations.get("xdist", {})
     known = [float(value) for value in (*serial.values(), *xdist.values())]
     median = statistics.median(known) if known else 1.0
+    costs: list[float] = []  # of 1, 2, ... shards
     for count in range(1, max(1, min(max_shards, len(files))) + 1):
         loads = []
         for shard in assign_shards(files, durations, count):
@@ -259,9 +266,10 @@ def plan_shard_count(files: list[str], durations: Mapping[str, Mapping[str, floa
                          for name in shard]
             in_xdist = [float(xdist.get(name, 0.0)) for name in shard]
             loads.append(shard_cost(sum(in_serial), sum(in_xdist), max(in_xdist, default=0.0)))
-        if max(loads, default=0.0) <= target:
-            return count
-    return max(1, min(max_shards, len(files)))
+        costs.append(max(loads) + setup * count)
+        if max(loads) <= target:
+            break
+    return costs.index(min(costs)) + 1
 
 
 def scope_digest(files: Iterable[str]) -> str:
