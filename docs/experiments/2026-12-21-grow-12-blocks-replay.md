@@ -76,14 +76,18 @@ byte-identical copy.
 After the first two pairs the command `gr_tool.py scatter` reads the scatter alone. **If the scatter is above 0.002, a third
 seed pair is played**, and all three pairs are read. If not, two pairs decide. The command shows and stores only the scatter,
 never D, and it runs before `read`. The driver obeys it, `train` refuses a third pair that it did not ask for, and `read`
-refuses a run with the wrong number of pairs. The loop's own log does show each run's held-out losses, but nobody chooses here:
-the limit is registered and the driver applies it.
+refuses a run with the wrong number of pairs. The trainer's log and the score files do hold each run's losses, but nobody
+chooses here: the limit is registered and the driver applies it.
 
 **Does choosing by the scatter keep the interval honest? Not with the plain t values.** D itself stays unbiased, because the
 scatter of the first pairs says nothing about D's error. But stopping when the scatter *looks* small keeps the runs whose
 scatter was underestimated. With 4.303 and 2.776 the interval covers the truth in as little as 93% of runs. So the three-pair
-quantile is 3.6 instead of 2.776. By simulation the procedure then covers at least 95% for any scatter, as long as the games'
-error is 0.001 or more (94.6% at worst if it were zero; about 0.002 is expected here).
+quantile is 3.6 instead of 2.776. By simulation the procedure then covers at least 95% for any scatter that both nets share, as
+long as the games' error is 0.001 or more (94.6% at worst if it were zero; about 0.002 is expected here).
+
+That assumes that both nets scatter about equally. If `grown` scattered three times as much as `small` (0.003 against 0.001),
+coverage would be 94.7% to 96.2%; at five times (0.005 against 0.001), 91.4% to 93.7%. Both ranges are for a games' error of
+0.001 to 0.002. Over all the scatters tried, the lowest values are 92.7% and 90.5%.
 
 That holds for the procedure as a whole. If the true scatter were as large as 0.005, 15% of runs would still stop after two
 pairs, and those intervals would cover only 79%.
@@ -111,7 +115,7 @@ pairs, and those intervals would cover only 79%.
 
 A true difference at the threshold reads UNRESOLVED by design.
 
-## The threshold, fixed now from the cost
+## The threshold: a deliberately high bar
 
 - Twelve blocks make a generation about 18% dearer: about 440 s against 374 s, from VGR's measured speed ratios (searches
   0.825, updates 0.801) and today's timings.
@@ -125,17 +129,59 @@ A true difference at the threshold reads UNRESOLVED by design.
 | F-447 − F-439 (the last 8 of them) | −0.0075 [−0.0112, −0.0037] | −0.0040 [−0.0059, −0.0020] |
 | F-447 − F-423 (all 24) | −0.0545 [−0.0591, −0.0500] | −0.0096 [−0.0104, −0.0088] |
 
-- **Threshold: −0.011 nats.** It is the pace over 16 generations, rounded. All 24 generations would give −0.010.
-- **The pace is uneven, and this choice is on the strict side for the larger net.** The last 8 generations gained at a rate worth
-  only 0.004. A true difference between −0.004 and −0.011 would beat that recent pace and still not count as worth its cost.
-- The threshold stays where it is whatever this run shows about the pace.
+**Threshold: −0.011 nats.** It is the pace over 16 generations, rounded. It stays where it is whatever this run shows about the
+pace.
+
+**It is not a break-even.** That pace starts from F-431, which had not yet reached these rows. Both nets of this run will have
+trained through them. The second review measured what four more generations change then: F at generation g minus F at g − 4, on
+the held-out rows of the eight generations up to g (its sample of one game in eight).
+
+| g | 435 | 439 | 443 | 447 | mean |
+|---|---:|---:|---:|---:|---:|
+| Difference in policy loss | +0.012 | +0.005 | +0.009 | +0.001 | **+0.007 [+0.003, +0.011]** |
+
+So once a net has trained through the rows, more generations do not lower this loss. The time that twelve blocks cost would buy
+the control about nothing on this yardstick, although it would still get stronger. No pace on fixed rows gives a true break-even.
+
+**What the bar does**, simulated with a games' error of 0.002. The three numbers are for a true scatter of 0.001 / 0.002 / 0.003:
+
+| True D | reads NOT WORTH | reads WORTH |
+|---:|---:|---:|
+| −0.004 | 71% / 48% / 32% | 0 / 0 / 0 |
+| −0.008 | 16% / 10% / 8% | 0 / 0 / 0 |
+| −0.015 | 0 / 0 / 0 | 27% / 16% / 12% |
+| −0.020 | 0 / 0 / 0 | 91% / 72% / 50% |
+
+Only a large gain passes: −0.020 is 37% of all that F learned on these rows in 24 generations. A smaller gain may be real, and
+worth its cost, and still not pass.
+
+## Outcomes
 
 | Outcome | Rule | What it leads to |
 |---|---|---|
-| **WORTH ITS COST** | the whole interval is at or below −0.011 | Register an 800-pair match at 256 searches between the averages after window 24 of the first seed's pair, `grown_1` against `small_1` (about 0.5 GPU-hours). Only if that is won, register a live arm at equal time. |
-| **NOT WORTH ITS COST** | the whole interval is above −0.011 | No arm for size now, and this test is not repeated. The question stays open. |
+| **WORTH ITS COST** | the whole interval is at or below −0.011 | Register an 800-pair match at 256 searches between the averages after window 24 of the first seed's pair, `grown_1` against `small_1` (about 0.5 GPU-hours; it resolves about ±16 Elo, see below). Only if that is won, register a live arm at equal time. |
+| **NOT WORTH ITS COST** | the whole interval is above −0.011 | **The gain is smaller than 0.011 nats. This does not show that twelve blocks cost more than they bring.** No arm for size now, and this test is not repeated. The question stays open. |
 | **UNRESOLVED** | the interval contains −0.011 | No support for spending more. No further seed is added; a longer test needs its own record. |
 | **INVALID** | a check below fails | No reading: D is neither printed nor written. Find the cause first. |
+
+**The readout states beside the word whether the whole interval lies below zero**, that is, whether twelve blocks learned more
+per update at all. The tool prints no line for this. It is read from the upper end of the printed interval.
+
+**What the match can resolve.** 800 pairs at 256 searches read about ±16 Elo when two nets of this line
+[met before](2026-12-17-rl-scratch-sqrt-weighting-match.md#verdict-on-2026-12-17). At that precision a true gain of 23 Elo is
+found in 80% of matches, 10 Elo in about 23% and 5 Elo in about 10%. A D of −0.020 is worth about 5 Elo if F's pace on these
+rows and [run VM](2026-12-17-rl-scratch-vm-main-line.md)'s 0.6 Elo a generation carry over. So a match that is not won says
+little about a gain of that size.
+
+**After INVALID.** The driver's log still ends with "done, rc=0", because a reading was written. The word in `decision.json`
+decides, not the exit code. If the fault can be repaired:
+
+1. Repair it, and write a dated note in the bank that says what was wrong and what was changed.
+2. Move `run/decision.json` aside by hand, under a name that says INVALID and the date. The preflight refuses a relaunch while
+   the file is there.
+3. Launch again. Sealed windows are kept, and the reading is made afresh.
+
+Only an INVALID file may be moved. Any other word is final.
 
 **Checks before D is read.** Every run has 24 sealed windows with equal updates and a carried optimizer. All runs saw the same
 rows; the two nets saw them in the same order at each seed, and the seeds in different orders. No held-out row was presented.
@@ -172,8 +218,8 @@ about 2.8** (2.4 to 3.6).
 
 - **It cannot show a gain that needs more than 24 generations**, or one that comes from the larger net's own games.
 - **The rows lean towards eight blocks.** Nets with eight blocks chose the moves and made the targets.
-- **The threshold is break-even over these 24 generations.** The lasting cost of slower generations is larger: about 26 Elo if
-  progress stays logarithmic. Passing is a reason to go on testing, not to switch.
+- **The threshold is no break-even**, neither on this loss nor in the long run. The lasting cost of slower generations is about
+  26 Elo if progress stays logarithmic. Passing is a reason to go on testing, not to switch.
 - **A null lowers the priority of size and does not close the question.**
 - **Fit is not strength.** A lower policy loss does not show that a net plays better.
 - Four blocks more at 256 wide is one way to add size. Width is not tested.
