@@ -152,6 +152,16 @@ def test_a_list_keeps_its_place_over_generations_that_did_not_use_it(tmp_path: P
     assert sorted(_changed(tmp_path, other, 7).values()) == ["s6", "s7"]
 
 
+def test_a_hole_is_refused_also_above_a_collect_that_used_no_list(tmp_path: Path) -> None:
+    listed = _with_list(tmp_path, share=0.25)
+    for g, settings in enumerate((SETTINGS, listed, SETTINGS), 1):
+        _seal(tmp_path, settings, g)
+    assert sorted(_changed(tmp_path, listed, 4).values()) == ["s2", "s3"]
+    (_dir(tmp_path / "run", 2) / "manifest.json").unlink()
+    with pytest.raises(ValueError, match="gen_0002/collect is not sealed"):
+        _changed(tmp_path, listed, 4)
+
+
 @pytest.mark.parametrize(("generation", "state", "why"), [
     (4, "unsealed", "gen_0004/collect is not sealed.*Finish"), (4, "gone", "gen_0004/collect is missing.*Put"),
     (4, "damaged", "gen_0004/collect/manifest.json is damaged"),

@@ -100,7 +100,7 @@ def _combine(srcs: list[dict[str, Any]], parts: list[dict[str, Any]]) -> dict[st
     opponent, result = gw.game_result_classes(game, n_games, is_value_row=value, wdl_target=target,
                                               is_selfplay=selfplay, games_jsonl_rows=lines)
     return {"game": game, "value": value, "target": target, "n": n, "opponent": opponent, "result": result,
-            "game_source": game_src, "game_ids": game_ids}
+            "game_source": game_src, "game_ids": gw.stored_game_ids(game_ids, lines)}
 
 
 def cmd_weights(a: argparse.Namespace) -> int:
