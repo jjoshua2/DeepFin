@@ -2,20 +2,22 @@
 
 Two nets start from the same generation-423 weights: `small` (8 blocks) and `grown` (the same net grown to 12 blocks by
 scripts/grow_checkpoint.py). Both train on the banked rows of generations 424-447 with the main line's own training phase,
-the same rows in the same order and equal updates, twice (two shuffle seeds, two growth seeds). Then every net is scored on
-the games that no phase ever trained on.
+the same rows in the same order and equal updates, with two shuffle seeds and two growth seeds. Then every net is scored on
+the games that no phase ever trained on. A third seed pair is played only if the scatter of the first two pairs is large.
 
     <python> -IBu gr_tool.py plan    --pin P --inputs I --loop L     # CPU: write plan.json and sources.json (once)
     <python> -IBu gr_tool.py sources --pin P --inputs I              # CPU: every source still equals sources.json
     <python> -IBu gr_tool.py setup   --pin P --inputs I --run R --arm small_1 --device cuda      # CPU: opens no device
     <python> -IBu gr_tool.py train   --pin P --inputs I --run R --arm small_1 --device cuda
     <python> -IBu gr_tool.py score   --pin P --inputs I --run R --device cuda
+    <python> -IBu gr_tool.py scatter --run R --inputs I      # numpy only: exit 10 = the third pair is owed; never shows D
     <python> -IBu gr_tool.py read    --run R --inputs I --out R/decision.json      # numpy only: THE deciding command
 
 `setup` makes an arm's run directory with the replay command's own functions (every source hashed, the whole schedule planned,
 one sealed reference per source); it reads and copies files only. `train` then calls the loop's own do_train one window at a
 time, so a killed arm goes on at the first window without a sealed manifest; the replay command itself never resumes. A window
-that was cut is redone whole, and every window re-hashes the sources it reads. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or STOP present, 1 anything else.
+that was cut is redone whole, and every window re-hashes the sources it reads. Exit codes: 0 done, 8 the GPU gate refused,
+9 HOLD or STOP present, 10 (scatter only) the third pair is owed, 1 anything else.
 """
 from __future__ import annotations
 
@@ -32,15 +34,20 @@ from typing import Any
 
 import numpy as np
 
-ARMS = ("small_1", "grown_1", "small_2", "grown_2")   # the order they run in
-THRESHOLD = 0.010       # nats: what an 18% dearer generation must buy over these 24 windows (the record derives it)
-T_2DF = 4.303           # two-sided 95% t with the two degrees of freedom of two repeat pairs
+FIRST_PAIRS, THIRD = ("1", "2"), "3"
+ARMS = tuple(f"{kind}_{r}" for r in (*FIRST_PAIRS, THIRD) for kind in ("small", "grown"))   # the order they run in
+THRESHOLD = 0.011       # nats: what an 18% dearer generation must buy over these 24 windows (the record derives it)
+#: Quantile for the scatter, by the number of seed pairs read. Two pairs: the 95% t with two degrees of freedom. Three pairs:
+#: 2.776 (four degrees) would hold only if three were always played; the choice by the scatter needs 3.6 (the record has it).
+QUANTILE = {2: 4.303, 3: 3.6}
 Z = 1.96
 BOOT, BOOT_SEED = 10_000, 20261221
 #: The registered plan: everything that decides what is trained and scored. `read` decides only for this plan.
 REGISTERED: dict[str, Any] = {
     "generations": list(range(424, 448)),
-    "seeds": {"1": 2026122101, "2": 2026122102},
+    "deciding_generations": list(range(440, 448)),      # the held-out rows that decide: the newest third
+    "seeds": {"1": 2026122101, "2": 2026122102, "3": 2026122103},
+    "third_pair_scatter": 0.002,                         # nats: above it the third pair is played
     "score_windows": [12, 18, 24],
     # One game of one row (an opening line that ends a move later) was played in both generations, so both hold the same id.
     # The replay's guard against copied collects refuses any shared id; this one is named, every other is still refused.
@@ -92,6 +99,16 @@ def loop_module(pin: Path) -> Any:
     sys.modules["gr_loop"] = module
     spec.loader.exec_module(module)
     return module
+
+
+def pairs_played(run: Path) -> tuple[str, ...]:
+    """The seed pairs of this run: the first two, and the third once `scatter` has asked for it."""
+    asked = run / "scatter.json"
+    return (*FIRST_PAIRS, THIRD) if asked.exists() and json.loads(asked.read_text())["third_pair"] else FIRST_PAIRS
+
+
+def arms_of(pairs: tuple[str, ...]) -> list[str]:
+    return [arm for arm in ARMS if arm.split("_")[1] in pairs]
 
 
 def stopped(run: Path) -> bool:
@@ -294,6 +311,8 @@ def cmd_train(a: argparse.Namespace) -> int:
     if stopped(run):
         say(stage="train", arm=a.arm, stopped="HOLD or STOP present")
         return 9
+    if a.arm.endswith(THIRD) and THIRD not in pairs_played(run):
+        raise SystemExit("the third pair is played only when `scatter` has asked for it")
     import torch
 
     from chess_anti_engine.simple_rl.learn import planned_phase_updates
@@ -377,7 +396,12 @@ def net_files(plan: dict[str, Any], inputs: Path, run: Path) -> dict[str, tuple[
     out: dict[str, tuple[Path, str, Path | None, int]] = {}
     for name, f in REFERENCES.items():
         out[name] = (inputs / f, plan["files"][f], None, 0)
-    for arm in ARMS:
+    done = [arm for arm in arms_of(pairs_played(run))
+            if (run / arm / "run" / f"gen_{len(gens):04d}" / "train" / "manifest.json").exists()]
+    if missing := set(arms_of(FIRST_PAIRS)) - set(done):
+        raise SystemExit(f"score: {sorted(missing)} are not finished")
+    pairs = pairs_played(run) if len(done) == len(ARMS) else FIRST_PAIRS   # a third pair cut before its end is not scored
+    for arm in arms_of(pairs):
         for k in plan["score_windows"]:
             train = run / arm / "run" / f"gen_{k:04d}" / "train"
             m = json.loads((train / "manifest.json").read_text())
@@ -422,7 +446,11 @@ def cmd_score(a: argparse.Namespace) -> int:
     checks = {}
     for name, (path, want, manifest, newest) in net_files(plan, inputs, run).items():
         target = out / f"{name}.npz"
-        if not target.exists():
+        if target.exists():
+            with np.load(target) as z:
+                if str(z["net_sha256"]) != want:
+                    raise SystemExit(f"{target} was scored from another net")
+        else:
             if sha(path) != want:
                 raise SystemExit(f"{path} is not the net its manifest sealed")
             t1 = time.perf_counter()
@@ -455,16 +483,17 @@ def order_digest(train: Path) -> tuple[str, str]:
     return hashlib.sha256(key.tobytes()).hexdigest(), hashlib.sha256(np.sort(key).tobytes()).hexdigest()
 
 
-def run_checks(run: Path, plan: dict[str, Any]) -> tuple[list[str], dict[str, Any]]:
+def run_checks(run: Path, plan: dict[str, Any], pairs: tuple[str, ...]) -> tuple[list[str], dict[str, Any]]:
     """Equal updates, the same rows, the same order at one seed, no held-out row presented, the optimizer carried."""
     bad: list[str] = []
-    n = len(plan["generations"])
+    arms = arms_of(pairs)
     updates: dict[str, list[int]] = {}
     order: dict[str, list[tuple[str, str]]] = {}
-    for arm in ARMS:
+    start: dict[str, dict[str, float]] = {}
+    for arm in arms:
         have = json.loads((run / arm / "arm.json").read_text())
         updates[arm], order[arm] = [], []
-        for k in range(1, n + 1):
+        for k in range(1, len(plan["generations"]) + 1):
             train = run / arm / "run" / f"gen_{k:04d}" / "train"
             if not (train / "manifest.json").exists():
                 bad.append(f"{arm}: window {k} is not sealed")
@@ -472,8 +501,14 @@ def run_checks(run: Path, plan: dict[str, Any]) -> tuple[list[str], dict[str, An
             s = json.loads((train / "manifest.json").read_text())["summary"]
             updates[arm].append(int(s["updates"]))
             order[arm].append(order_digest(train))
-            if s["updates"] != have["windows"][k - 1]["updates"] or s["optimizer_continued"] != (k > 1):
-                bad.append(f"{arm}: window {k} updates or optimizer state are not as planned")
+            if s["updates"] != have["windows"][k - 1]["updates"]:
+                bad.append(f"{arm}: window {k} made {s['updates']} updates, not the planned number")
+            if s["optimizer_continued"] != (k > 1):
+                bad.append(f"{arm}: window {k} did not carry the optimizer as planned")
+            if k == 1:
+                start[arm] = {key: s["heldout_before"][key] for key in ("policy_ce", "value_nll")}
+        if len(updates[arm]) < len(plan["generations"]):
+            continue
         ledger = json.loads((run / arm / "run" / "presentation_ledger.json").read_text())["generations"]
         if any(h["holdout_presented"] for h in ledger.values()):
             bad.append(f"{arm}: a held-out row was presented")
@@ -481,21 +516,53 @@ def run_checks(run: Path, plan: dict[str, Any]) -> tuple[list[str], dict[str, An
         bad.append("the arms did not make equal updates")
     if len({tuple(d[1] for d in o) for o in order.values()}) != 1:
         bad.append("the arms did not see the same rows")
-    start = {}
-    for arm in ARMS:   # the loop's held-out reading before the first update: growth must not have changed the function
-        m = json.loads((run / arm / "run" / "gen_0001" / "train" / "manifest.json").read_text())
-        start[arm] = {k: m["summary"]["heldout_before"][k] for k in ("policy_ce", "value_nll")}
-        if any(abs(start[arm][k] - start[ARMS[0]][k]) > 1e-3 for k in start[arm]):
-            bad.append(f"{arm} did not start at the control's held-out loss: {start[arm]} against {start[ARMS[0]]}")
-    for r in plan["seeds"]:
-        if [d[0] for d in order[f"small_{r}"]] != [d[0] for d in order[f"grown_{r}"]]:
-            bad.append(f"seed {r}: the two nets did not see the rows in the same order")
-    if [d[0] for d in order["small_1"]] == [d[0] for d in order["small_2"]]:
-        bad.append("the two seeds served the rows in one order")
-    for name, c in json.loads((run / "scores" / "checks.json").read_text()).items():
-        if abs(c["policy_ce"] - c["loop_policy_ce"]) > 1e-3 or abs(c["value_nll"] - c["loop_value_nll"]) > 1e-3:
-            bad.append(f"{name}: this scorer and the loop's own held-out reading differ: {c}")
+    for arm in start:   # the loop's reading before the first update: growth must not have changed the function
+        if any(abs(start[arm][key] - start[arms[0]][key]) > 1e-3 for key in start[arm]):
+            bad.append(f"{arm} did not start at the control's held-out loss")
+    served = {arm: tuple(d[0] for d in o) for arm, o in order.items()}
+    bad += [f"seed {r}: the two nets did not see the rows in the same order"
+            for r in pairs if served[f"small_{r}"] != served[f"grown_{r}"]]
+    if len({served[f"small_{r}"] for r in pairs}) != len(pairs):
+        bad.append("two seeds served the rows in one order")
+    bad += [f"{name}: this scorer and the loop's own held-out reading differ"
+            for name, c in json.loads((run / "scores" / "checks.json").read_text()).items()
+            if abs(c["policy_ce"] - c["loop_policy_ce"]) > 1e-3 or abs(c["value_nll"] - c["loop_value_nll"]) > 1e-3]
     return bad, {"updates_per_arm": {k: sum(v) for k, v in updates.items()}, "heldout_before_first_update": start}
+
+
+class Losses:
+    """The banked per-row losses of the references and of the pairs' nets, on the deciding rows or on all of them."""
+
+    def __init__(self, run: Path, plan: dict[str, Any], pairs: tuple[str, ...]) -> None:
+        with np.load(run / "scores" / "rows.npz") as z:
+            self.rows = {k: z[k] for k in z.files}
+        self.pairs, self.windows = pairs, plan["score_windows"]
+        names = [*REFERENCES, *(f"{arm}_w{k:02d}" for arm in arms_of(pairs) for k in self.windows)]
+        self.nets: dict[str, dict[str, np.ndarray]] = {}
+        for name in names:
+            with np.load(run / "scores" / f"{name}.npz") as z:
+                self.nets[name] = {"ce": z["ce"], "nll": z["nll"]}
+        self.deciding = np.isin(self.rows["generation"], plan["deciding_generations"])
+        self.every = np.ones(self.deciding.size, dtype=bool)
+
+    def select(self, kind: str, which: np.ndarray) -> tuple[dict[str, np.ndarray], np.ndarray]:
+        """(each net's losses, the rows' games) for kind "ce" (rows with a policy target) or "nll" (every row)."""
+        use = which & self.rows["has_policy"] if kind == "ce" else which
+        return {name: v[kind][use] for name, v in self.nets.items()}, self.rows["game_id"][use]
+
+    def level(self, name: str, which: np.ndarray) -> float:
+        return float(self.nets[name]["ce"][which & self.rows["has_policy"]].mean())
+
+    def control(self, window: int) -> float:
+        return sum(self.level(f"small_{r}_w{window:02d}", self.deciding) for r in self.pairs) / len(self.pairs)
+
+
+def learned_check(x: Losses) -> list[str]:
+    """The control covered at least half of the main line's way from F-423 to F-447, on the deciding rows."""
+    start, end, control = x.level("F423", x.deciding), x.level("F447", x.deciding), x.control(x.windows[-1])
+    if start - end <= 0 or control > start - (start - end) / 2:
+        return ["the control did not learn as the main line did"]
+    return []
 
 
 def interval(d: np.ndarray, inverse: np.ndarray, games: int) -> tuple[float, float]:
@@ -510,17 +577,24 @@ def interval(d: np.ndarray, inverse: np.ndarray, games: int) -> tuple[float, flo
     return float(d.mean()), float(np.concatenate(draws).std(ddof=1))
 
 
-def contrast(loss: dict[str, np.ndarray], window: int, inverse: np.ndarray, games: int) -> dict[str, Any]:
-    """Grown minus small, averaged over the two seeds, with an interval that holds both the games' sampling error and the
-    scatter between repeats of one net (two pairs, two degrees of freedom)."""
-    s1, g1, s2, g2 = (loss[f"{arm}_w{window:02d}"] for arm in ARMS)
-    d, se = interval(((g1 - s1) + (g2 - s2)) / 2, inverse, games)
-    small, grown = float((s1 - s2).mean()), float((g1 - g2).mean())
-    scatter = math.sqrt((small**2 + grown**2) / 4)          # one run's sd; also the sd of D from the four runs
-    half = math.sqrt((Z * se) ** 2 + (T_2DF * scatter) ** 2)
-    return {"window": window, "difference": d, "games_standard_error": se, "seed_1": float((g1 - s1).mean()),
-            "seed_2": float((g2 - s2).mean()), "small_repeat_difference": small, "grown_repeat_difference": grown,
-            "run_scatter": scatter, "half_width": half, "low": d - half, "high": d + half}
+def run_scatter(means: dict[str, list[float]]) -> float:
+    """The standard deviation of one run's loss, pooled over the two nets (one degree of freedom each a repeat)."""
+    return math.sqrt(sum(float(np.var(v, ddof=1)) for v in means.values()) / len(means))
+
+
+def contrast(loss: dict[str, np.ndarray], window: int, game: np.ndarray, pairs: tuple[str, ...]) -> dict[str, Any]:
+    """Grown minus small, averaged over the seed pairs, with an interval that holds both the games' sampling error and the
+    scatter between runs of one net."""
+    runs = {kind: [loss[f"{kind}_{r}_w{window:02d}"] for r in pairs] for kind in ("small", "grown")}
+    by_seed = [g - s for s, g in zip(runs["small"], runs["grown"], strict=True)]
+    _, inverse = np.unique(game, return_inverse=True)
+    games, n = int(inverse.max()) + 1, len(pairs)
+    d, se = interval(np.mean(by_seed, axis=0), inverse, games)
+    scatter = run_scatter({kind: [float(x.mean()) for x in v] for kind, v in runs.items()})
+    half = math.sqrt((Z * se) ** 2 + (QUANTILE[n] * scatter * math.sqrt(2 / n)) ** 2)
+    return {"window": window, "difference": d, "low": d - half, "high": d + half, "half_width": half,
+            "games_standard_error": se, "run_scatter": scatter, "quantile": QUANTILE[n], "pairs": n,
+            "by_seed": {r: float(x.mean()) for r, x in zip(pairs, by_seed, strict=True)}, "rows": int(game.size), "games": games}
 
 
 def verdict(low: float, high: float) -> str:
@@ -531,47 +605,67 @@ def verdict(low: float, high: float) -> str:
     return "UNRESOLVED"
 
 
+def first_scatter(x: Losses) -> float:
+    """The scatter after the last window on the deciding rows, from the first two pairs alone, whatever else is banked."""
+    last = x.windows[-1]
+    return run_scatter({kind: [x.level(f"{kind}_{r}_w{last:02d}", x.deciding) for r in FIRST_PAIRS]
+                        for kind in ("small", "grown")})
+
+
+def cmd_scatter(a: argparse.Namespace) -> int:
+    """Decide the third pair from the scatter of the first two. Neither the output nor scatter.json holds the difference
+    between the nets, nor anything it can be worked out from."""
+    run = Path(a.run)
+    plan = load_plan(Path(a.inputs))
+    bad, _ = run_checks(run, plan, FIRST_PAIRS)
+    x = None if bad else Losses(run, plan, FIRST_PAIRS)
+    if x is not None:
+        bad = learned_check(x)
+    if bad or x is None:
+        print("scatter: the run is INVALID, no third pair: " + "; ".join(bad))
+        return 1
+    scatter, limit = first_scatter(x), plan["third_pair_scatter"]
+    owed = scatter > limit
+    write_json(run / "scatter.json", {"run_scatter": scatter, "limit": limit, "third_pair": owed})
+    print(f"scatter of one run {scatter:.5f} nats, limit {limit}: " + ("the third pair is played" if owed else "two pairs decide"))
+    return 10 if owed else 0
+
+
 def cmd_read(a: argparse.Namespace) -> int:
-    run, inputs = Path(a.run), Path(a.inputs)
-    plan = load_plan(inputs)
-    bad, facts = run_checks(run, plan)
-    with np.load(run / "scores" / "rows.npz") as z:
-        rows = {k: z[k] for k in z.files}
-    has = rows["has_policy"]
-    nets = {p.stem: p for p in (run / "scores").glob("*.npz") if p.name != "rows.npz"}
-    ce, nll = {}, {}
-    for name, p in nets.items():
-        with np.load(p) as z:
-            ce[name], nll[name] = z["ce"][has], z["nll"]
-    _, inv_policy = np.unique(rows["game_id"][has], return_inverse=True)
-    _, inv_all = np.unique(rows["game_id"], return_inverse=True)
-    n_policy, n_all = int(inv_policy.max()) + 1, int(inv_all.max()) + 1
-    last = plan["score_windows"][-1]
-    level = {k: float(v.mean()) for k, v in sorted(ce.items())}
-    control = (level[f"small_1_w{last:02d}"] + level[f"small_2_w{last:02d}"]) / 2
-    learned = level["F423"] - level["F447"]
-    if learned <= 0 or control > level["F423"] - learned / 2:
-        bad.append(f"the control did not learn as the main line did: {level['F423']:.4f} at the start, {control:.4f} after "
-                   f"the replay, F-447 {level['F447']:.4f}")
-    policy = [contrast(ce, k, inv_policy, n_policy) for k in plan["score_windows"]]
-    value = [contrast(nll, k, inv_all, n_all) for k in plan["score_windows"]]
-    first = plan["score_windows"][-2]
-    pace = (sum(level[f"small_{r}_w{first:02d}"] for r in plan["seeds"]) / 2 - control) / (last - first)
-    out = {
-        "registered_plan": core(plan) == REGISTERED, "problems": bad,
-        "verdict": "INVALID" if bad else verdict(policy[-1]["low"], policy[-1]["high"]),
-        "threshold_nats": -THRESHOLD, "deciding": policy[-1], "policy_loss_by_window": policy,
-        "value_loss_by_window_reported_only": value, "policy_loss_level": level,
-        "value_loss_level": {k: float(v.mean()) for k, v in sorted(nll.items())},
-        "target_entropy": float(rows["target_entropy"][has].mean()),
-        "control_nats_per_window_reported_only": pace, "rows": int(rows["game_id"].size), "policy_rows": int(has.sum()),
-        "games": n_all, **facts}
+    run = Path(a.run)
+    plan = load_plan(Path(a.inputs))
+    pairs = pairs_played(run)
+    bad, facts = run_checks(run, plan, pairs)
+    x = None if bad else Losses(run, plan, pairs)
+    if x is not None:
+        bad = learned_check(x)
+        if (first_scatter(x) > plan["third_pair_scatter"]) != (THIRD in pairs):
+            bad.append("the number of seed pairs is not the one that the scatter of the first two asks for")
+    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "problems": bad, "threshold_nats": -THRESHOLD, **facts}
+    if bad or x is None:   # no reading of the difference, printed or written
+        write_json(Path(a.out), {**out, "verdict": "INVALID"})
+        print("INVALID: no reading")
+        for problem in bad:
+            print("  problem:", problem)
+        return 0
+    last, before = x.windows[-1], x.windows[-2]
+    tables = {}
+    for kind, which, name in (("ce", x.deciding, "policy_loss"), ("ce", x.every, "policy_loss_all_rows_reported_only"),
+                              ("nll", x.deciding, "value_loss_reported_only"),
+                              ("nll", x.every, "value_loss_all_rows_reported_only")):
+        loss, game = x.select(kind, which)
+        tables[name] = [contrast(loss, k, game, pairs) for k in x.windows]
+    d = tables["policy_loss"][-1]
+    out.update(verdict=verdict(d["low"], d["high"]), deciding=d, by_window=tables,
+               policy_loss_level={n: x.level(n, x.deciding) for n in x.nets},
+               policy_loss_level_all_rows={n: x.level(n, x.every) for n in x.nets},
+               target_entropy=float(x.rows["target_entropy"][x.deciding & x.rows["has_policy"]].mean()),
+               control_nats_per_window_reported_only=(x.control(before) - x.control(last)) / (last - before))
     write_json(Path(a.out), out)
-    d = policy[-1]
-    print(f"{out['verdict']}: grown - small {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}] nats of held-out "
-          f"policy loss at window {last} (threshold {-THRESHOLD:+.3f}; {n_policy} games)")
-    for x in bad:
-        print("  problem:", x)
+    every = tables["policy_loss_all_rows_reported_only"][-1]
+    print(f"{out['verdict']}: grown - small {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}] nats of held-out policy "
+          f"loss at window {last} (threshold {-THRESHOLD:+.3f}; {d['pairs']} pairs, {d['rows']} rows, {d['games']} games)")
+    print(f"  reported, all held-out rows: {every['difference']:+.4f} [{every['low']:+.4f}, {every['high']:+.4f}]")
     if not out["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0
@@ -583,7 +677,7 @@ def main() -> int:
     for name, needs in (("plan", ("pin", "inputs", "loop")), ("sources", ("pin", "inputs")),
                         ("setup", ("pin", "inputs", "run", "arm", "device")),
                         ("train", ("pin", "inputs", "run", "arm", "device")), ("score", ("pin", "inputs", "run", "device")),
-                        ("read", ("run", "inputs", "out"))):
+                        ("scatter", ("run", "inputs")), ("read", ("run", "inputs", "out"))):
         s = sub.add_parser(name)
         for flag in needs:
             s.add_argument(f"--{flag}", required=True, **({"choices": ARMS} if flag == "arm" else {}))
@@ -595,7 +689,7 @@ def main() -> int:
             s.add_argument("--stop-after", type=int, default=0, help="proof only: exit 9 after this window")
     a = p.parse_args()
     commands = {"plan": cmd_plan, "sources": cmd_sources, "setup": cmd_setup, "train": cmd_train, "score": cmd_score,
-                "read": cmd_read}
+                "scatter": cmd_scatter, "read": cmd_read}
     return commands[a.command](a)
 
 

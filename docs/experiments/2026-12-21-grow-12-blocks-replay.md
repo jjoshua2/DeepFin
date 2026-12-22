@@ -17,7 +17,7 @@ already banked.
   look.
 
 **Hypothesis.** From the same weights, on the same rows and with equal updates, the 12-block net reaches a lower held-out
-policy loss than the 8-block net, by at least 0.010 nats after 24 windows.
+policy loss than the 8-block net on the newest rows, by at least 0.011 nats after 24 windows.
 
 ## Design
 
@@ -27,18 +27,18 @@ policy loss than the 8-block net, by at least 0.010 nats after 24 windows.
 | Parameters | 16.0M | 22.1M |
 | Rows | F's banked generations 424 to 447, in order | the same rows in the same order |
 | Updates | 24 windows of the loop's own training phase, 6,214 in all | equal, window by window |
-| Runs | shuffle seeds 2026122101 and 2026122102 | the same two seeds; each run has its own growth seed too |
+| Runs | shuffle seeds 2026122101 and 2026122102; 2026122103 only if [the scatter asks for it](#the-third-pair) | the same seeds; each run has its own growth seed too |
 
 - **Why generation 423.** F-447 has trained on these rows, so neither it nor a copy of it can start here. F-447 is no control
   either: the stored targets come from its own line. It is scored for reference only.
 - **Growth changes no output.** `scripts/grow_checkpoint.py` checks this on 1,024 of these rows (512 in double
   precision). In double precision, with the LayerNorm epsilon at zero, all heads agree to about 6e-14. The written nets agree with F-423 to 2.6e-4 on every head. The
-  reader also refuses the run if the four runs' held-out losses before the first update differ by more than 0.001.
+  reader also refuses the run if the runs' held-out losses before the first update differ by more than 0.001.
 - **Recipe.** Generation 447's own settings: NAdamW at 2.5e-4, batch 512, each row presented twice over a two-generation
   window, value loss weight 0.25, value-head rate × 0.5, `sqrt` game weighting, and a weight average with decay 0.996. The tool
   compares every setting with generation 447's manifest and refuses a difference. Only three may differ: the shuffle seed, the
   mid-phase snapshot and the gradient probe. The last two are readings and change no update.
-- **Optimizer state: fresh for all four runs.** Carrying it would favour the control, because the new blocks have no state to
+- **Optimizer state: fresh for every run.** Carrying it would favour the control, because the new blocks have no state to
   carry. All runs therefore repeat the 500-update warm-up (about the first two and a half windows), and all start a new weight
   average.
 - **First window.** It holds generation 424 only, so it has half the updates, in all runs. Generation 447 is presented once.
@@ -48,9 +48,9 @@ policy loss than the 8-block net, by at least 0.010 nats after 24 windows.
 
 ## The deciding yardstick
 
-Held-out policy loss: the mean cross entropy to the stored search target, over all held-out rows of generations 424 to 447.
-These are 82,962 rows from 4,477 games. The loop holds out 5% of games by a hash of the game's id, so no phase of F or of
-this run ever trained on them. The nets scored are the weight averages after window 24. The command, on the CPU:
+Held-out policy loss: the mean cross entropy to the stored search target, over the held-out rows of **generations 440 to 447**:
+28,044 rows from 1,512 games. The loop holds out 5% of games by a hash of the game's id, so no phase of F or of this run ever
+trained on them. The nets scored are the weight averages after window 24. The command, on the CPU:
 
 ```bash
 python -IBu gr_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json
@@ -59,50 +59,107 @@ python -IBu gr_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>
 The tool is [`gr_tool.py.txt`](source/2026-12-21-grow-12-blocks-replay/gr_tool.py.txt); the bank `GROW-REPLAY-20261221` runs a
 byte-identical copy.
 
-- **D** = grown − small, averaged over the two seeds, row by row on the same rows.
-- **The interval** adds two errors in quadrature. One is 1.96 standard errors from 10,000 resamples of whole games. The other
-  is 4.303 times the scatter between runs.
-- **The interval is on the wide side.** It treats the four runs as independent. In the CPU proof most of the shuffle's effect
-  was shared by both nets at one seed, and pairing removes that part from D. An interval from the two paired differences alone
-  would rest on one degree of freedom, so the wider one is registered. The reader prints both seeds' differences.
-- **The scatter is measured in this run.** It is unknown today. The two `small` runs differ only in their shuffle, and the two
-  `grown` runs in shuffle and growth seed. With differences d₁ and d₂ inside the two pairs, the scatter is
-  √((d₁² + d₂²) / 4), which is also the standard error that it gives D. Two pairs are two degrees of freedom, hence 4.303.
+- **Why the newest rows.** Nets of this line get better on the newest targets and worse on older ones. On the held-out rows of
+  all 24 generations the two cancel: there F-447 is no better than F-431 (+0.003 [−0.005, +0.011], from the review's sample of
+  one game in eight). A net that was simply some generations ahead would read about zero on them. The first version of this
+  record decided on all 24 generations; its review found the fault before launch.
+- **D** = grown − small, averaged over the seeds, row by row on the same rows.
+- **The interval** adds two errors in quadrature: 1.96 standard errors from 10,000 resamples of whole games, and the scatter
+  between runs of one net times a quantile, 4.303 with two seed pairs and 3.6 with three.
+- **The scatter is measured in this run.** It is unknown today. It is the standard deviation of one run's loss, pooled over the
+  two nets. D's error from it is scatter × √(2 / pairs).
+- **The interval is on the wide side.** It treats the runs as independent. In the CPU proof most of the shuffle's effect was
+  shared by both nets at one seed, and pairing removes that part from D.
+
+### The third pair
+
+After the first two pairs the command `gr_tool.py scatter` reads the scatter alone. **If the scatter is above 0.002, a third
+seed pair is played**, and all three pairs are read. If not, two pairs decide. The command shows and stores only the scatter,
+never D, and it runs before `read`. The driver obeys it, `train` refuses a third pair that it did not ask for, and `read`
+refuses a run with the wrong number of pairs. The loop's own log does show each run's held-out losses, but nobody chooses here:
+the limit is registered and the driver applies it.
+
+**Does choosing by the scatter keep the interval honest? Not with the plain t values.** D itself stays unbiased, because the
+scatter of the first pairs says nothing about D's error. But stopping when the scatter *looks* small keeps the runs whose
+scatter was underestimated. With 4.303 and 2.776 the interval covers the truth in as little as 93% of runs. So the three-pair
+quantile is 3.6 instead of 2.776. By simulation the procedure then covers at least 95% for any scatter, as long as the games'
+error is 0.001 or more (94.6% at worst if it were zero; about 0.002 is expected here).
+
+That holds for the procedure as a whole. If the true scatter were as large as 0.005, 15% of runs would still stop after two
+pairs, and those intervals would cover only 79%.
+
+**Power**, simulated with a games' error of 0.002. Each cell gives WORTH / NOT WORTH / UNRESOLVED in percent.
+
+| True scatter (third pair played) | True D | two pairs read | three pairs read |
+|---|---:|---:|---:|
+| 0.001 (2%) | 0 | 0 / 98 / 2 | 0 / 98 / 2 |
+| | −0.011 | 1 / 1 / 98 | 0 / 0 / 100 |
+| | −0.020 | 91 / 0 / 9 | 88 / 0 / 12 |
+| | −0.030 | 100 / 0 / 0 | 100 / 0 / 0 |
+| 0.002 (37%) | 0 | 0 / 91 / 9 | 0 / 84 / 16 |
+| | −0.011 | 2 / 2 / 96 | 0 / 0 / 100 |
+| | −0.020 | 77 / 0 / 23 | 63 / 0 / 37 |
+| | −0.030 | 100 / 0 / 0 | 100 / 0 / 0 |
+| 0.003 (64%) | 0 | 0 / 85 / 15 | 0 / 59 / 41 |
+| | −0.011 | 4 / 4 / 92 | 0 / 0 / 99 |
+| | −0.020 | 70 / 0 / 30 | 39 / 0 / 61 |
+| | −0.030 | 100 / 0 / 0 | 98 / 0 / 2 |
+| 0.005 (85%) | 0 | 0 / 76 / 24 | 0 / 27 / 73 |
+| | −0.011 | 11 / 11 / 79 | 1 / 1 / 99 |
+| | −0.020 | 64 / 0 / 36 | 17 / 0 / 83 |
+| | −0.030 | 98 / 0 / 2 | 73 / 0 / 27 |
+
+A true difference at the threshold reads UNRESOLVED by design.
 
 ## The threshold, fixed now from the cost
 
 - Twelve blocks make a generation about 18% dearer: about 440 s against 374 s, from VGR's measured speed ratios (searches
   0.825, updates 0.801) and today's timings.
-- 24 generations with 12 blocks therefore take the time of 28.3 with 8 blocks. The control could use that time for 4.3 more.
-- The main line's held-out policy loss fell by 0.035 nats [0.010, 0.059] over 16 generations (F-431 to F-447, #2101), or 0.0022
-  a generation. 4.3 generations are worth 0.0094.
-- **Threshold: −0.010 nats.** The pace is known only roughly (its interval would allow 0.003 to 0.016). The threshold stays at
-  0.010 whatever this run shows about the pace.
+- 24 generations with 12 blocks therefore take the time of 28.2 with 8 blocks. The control could use that time for 4.2 more.
+- **The pace on the deciding rows**, measured for this record on all of them with the tool's own scorer (F's averages, 95%
+  intervals over games):
+
+| Difference in policy loss | nats | worth of 4.2 generations at that pace |
+|---|---:|---:|
+| F-447 − F-431 (16 generations) | −0.0399 [−0.0442, −0.0358] | **−0.0106 [−0.0117, −0.0095]** |
+| F-447 − F-439 (the last 8 of them) | −0.0075 [−0.0112, −0.0037] | −0.0040 [−0.0059, −0.0020] |
+
+- **Threshold: −0.011 nats.** It is the pace over 16 generations, rounded.
+- **The pace is uneven, and this choice is on the strict side for the larger net.** The last 8 generations gained at a rate worth
+  only 0.004. A true difference between −0.004 and −0.011 would beat that recent pace and still not count as worth its cost.
+- The threshold stays where it is whatever this run shows about the pace.
 
 | Outcome | Rule | What it leads to |
 |---|---|---|
-| **WORTH ITS COST** | the whole interval is at or below −0.010 | Register an 800-pair match, `grown` against `small`, at 256 searches (about 0.5 GPU-hours). Only if that is won, register a live arm at equal time. |
-| **NOT WORTH ITS COST** | the whole interval is above −0.010 | Net size goes behind the other levers. No GPU time for it unless the main line gives new evidence. |
-| **UNRESOLVED** | the interval contains −0.010 | No support for spending more. No seed is added to this run; a longer test needs its own record. |
-| **INVALID** | a check below fails | No reading of D. Find the cause first. |
+| **WORTH ITS COST** | the whole interval is at or below −0.011 | Register an 800-pair match at 256 searches between the averages after window 24 of the first seed's pair, `grown_1` against `small_1` (about 0.5 GPU-hours). Only if that is won, register a live arm at equal time. |
+| **NOT WORTH ITS COST** | the whole interval is above −0.011 | No arm for size now, and this test is not repeated. The question stays open. |
+| **UNRESOLVED** | the interval contains −0.011 | No support for spending more. No further seed is added; a longer test needs its own record. |
+| **INVALID** | a check below fails | No reading: D is neither printed nor written. Find the cause first. |
 
-**Checks before D is read.** Every run has 24 sealed windows with equal updates. All runs saw the same rows, and the two nets
-saw them in the same order at each seed. No held-out row was presented. The scorer reproduces the loop's own held-out reading of
-every scored net to 0.001. The control learned: its loss covers at least half of the way from F-423's to F-447's.
+**Checks before D is read.** Every run has 24 sealed windows with equal updates and a carried optimizer. All runs saw the same
+rows; the two nets saw them in the same order at each seed, and the seeds in different orders. No held-out row was presented.
+The nets of all runs started at the same held-out loss. The scorer reproduces the loop's own held-out reading of every scored
+net to 0.001. The number of pairs is the one that the scatter asks for. And the control learned: on the deciding rows it covers
+at least half of the way from F-423 to F-447 (@SHARE@).
 
-**Reported, not deciding.** The same contrast after windows 12 and 18; the loss of the value head on the game outcomes; the
-control's own pace over the last six windows.
+**Reported, not deciding.** The same contrast on the held-out rows of all 24 generations, which shows how much of the older
+targets each net keeps; the contrasts after windows 12 and 18; the loss of the value head on the game outcomes; the control's own
+pace over the last six windows.
 
 ## Cost
 
-About **1.9 GPU-hours** (range 1.6 to 2.3): four runs one after another, then about 5 minutes of scoring.
+About **1.9 GPU-hours** (range 1.6 to 2.3): four runs one after another, then about 5 minutes of scoring. **With the third pair
+about 2.8** (2.4 to 3.6).
 
 - F's own training phases on these generations took 64 to 160 s each, 78 s on average, of which 33 s are updates. This run
   leaves out the process start, the snapshot and the gradient probe of each phase, so about 60 s a window is expected for
   8 blocks and 70 s for 12.
 - An earlier estimate of 117 s a window, from VL2's bring-ups, was for older code.
 - The second seed of both nets is about half of the cost. It is the only way to know the scatter.
-- Each run has a wall limit of 50 minutes and the scoring one of 20. Disk: about 4 GB.
+- **Start nothing else on the GPU while this runs.** `gr_tool.py` is not in the GPU gate's list of entry points, so another
+  launcher cannot see it while a stage is loading. Adding it would not help: the other runs' pinned code has the old list, and
+  the tool's CPU stages would then count as GPU work.
+- Each run has a wall limit of 50 minutes and the scoring one of 20. Disk: about 5 GB.
 
 ## Recovery
 
@@ -119,8 +176,10 @@ About **1.9 GPU-hours** (range 1.6 to 2.3): four runs one after another, then ab
 - **A null lowers the priority of size and does not close the question.**
 - **Fit is not strength.** A lower policy loss does not show that a net plays better.
 - Four blocks more at 256 wide is one way to add size. Width is not tested.
-- The scatter rests on two pairs, so the interval is wide on purpose. A true gain just past the threshold will probably read
-  UNRESOLVED.
+- **The pace is not a constant.** Fixed rows favour nets of their own time, so a pace read on them mixes learning with fitting
+  the current targets. D has the same mixture, but the exchange between the two is approximate.
+- The scatter rests on two or three pairs, so the interval is wide on purpose. A true gain just past the threshold will
+  probably read UNRESOLVED.
 
 ## Proven before launch, on the CPU
 

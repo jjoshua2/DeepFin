@@ -1,10 +1,14 @@
-"""Run GR's reader (docs/experiments/2026-12-21-grow-12-blocks-replay.md): the rule's three outcomes at their edges, the
-contrast and its interval on planted differences, and the record's figures against the tool's constants. Numpy only."""
+"""Run GR's reader (docs/experiments/2026-12-21-grow-12-blocks-replay.md) on a synthetic run directory: the difference and its
+interval, the rows that decide, the third seed pair, the rule at its edges, and one planted failure for every check that makes
+the run INVALID. Numpy only."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
+import json
 import math
+from collections.abc import Callable
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -14,6 +18,10 @@ import pytest
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
 SLUG = "2026-12-21-grow-12-blocks-replay"
+WINDOWS = 24
+GAMES, PLIES = 40, 5  # held-out games a generation, rows a game
+QUIET = {"small_1": 0.0, "grown_1": -0.0300, "small_2": 0.0010, "grown_2": -0.0300}  # scatter 0.0005: two pairs decide
+LOUD = {"small_1": 0.0, "grown_1": -0.0300, "small_2": 0.0030, "grown_2": -0.0270}  # scatter 0.0021: the third is owed
 
 
 @pytest.fixture(scope="module")
@@ -23,48 +31,236 @@ def tool() -> Any:
     assert spec is not None
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
+    vars(module)["BOOT"] = 1000  # the interval's games error needs no more here
     return module
 
 
-def _losses(tool: Any, shift: dict[str, float], games: int = 400, rows: int = 20) -> tuple[dict[str, np.ndarray], np.ndarray]:
-    """One loss per row and arm: a shared part, noise per game and arm, and each arm's planted shift (exact in the mean)."""
+def _edit(path: Path, change: Callable[[Any], None]) -> None:
+    value = json.loads(path.read_text())
+    change(value)
+    path.write_text(json.dumps(value))
+
+
+class Run:
+    """The files that the reader opens, as a finished run leaves them: every window sealed, every net scored."""
+
+    def __init__(self, tool: Any, root: Path, shift: dict[str, float], old_rows: float = 0.0) -> None:
+        self.tool, self.inputs, self.run = tool, root / "inputs", root / "run"
+        self.inputs.mkdir()
+        (self.run / "scores").mkdir(parents=True)
+        sources = self.inputs / "sources.json"
+        sources.write_text("[]")
+        digest = hashlib.sha256(sources.read_bytes()).hexdigest()
+        (self.inputs / "plan.json").write_text(json.dumps({**tool.REGISTERED, "sources_sha256": digest}))
+        rng = np.random.default_rng(0)
+        generation = np.repeat(np.arange(424, 448), GAMES * PLIES)
+        self.shared, self.old = rng.normal(1.2, 0.5, generation.size), generation < 440
+        self.old_rows = old_rows
+        np.savez(self.run / "scores" / "rows.npz", generation=generation, has_policy=np.ones(generation.size, dtype=bool),
+                 game_id=np.repeat(np.arange(24 * GAMES), PLIES), target_entropy=np.full(generation.size, 0.4))
+        for name, level in (("F423", 0.054), ("F447", 0.0)):
+            self.score(name, level)
+        (self.run / "scores" / "checks.json").write_text("{}")
+        for arm, value in shift.items():
+            self.arm(arm, value)
+
+    def score(self, name: str, level: float) -> None:
+        loss = self.shared + level + np.where(self.old, self.old_rows if name.startswith("grown") else 0.0, 0.0)
+        np.savez(self.run / "scores" / f"{name}.npz", ce=loss, nll=loss)
+
+    def arm(self, arm: str, level: float) -> None:
+        for window in (12, 18, 24):
+            self.score(f"{arm}_w{window}", level)
+        _edit(self.run / "scores" / "checks.json", lambda c: c.update({f"{arm}_w24": {
+            "policy_ce": 1.2, "loop_policy_ce": 1.2, "value_nll": 0.8, "loop_value_nll": 0.8}}))
+        seed = int(arm[-1])
+        for window in range(1, WINDOWS + 1):
+            self.serve(arm, window, np.random.default_rng([seed, window]).permutation(30))
+            (self.train(arm, window) / "manifest.json").write_text(json.dumps({"summary": {
+                "updates": 260, "optimizer_continued": window > 1, "heldout_before": {"policy_ce": 1.25, "value_nll": 0.82}}}))
+        (self.run / arm / "arm.json").write_text(json.dumps({"windows": [{"updates": 260}] * WINDOWS}))
+        (self.run / arm / "run" / "presentation_ledger.json").write_text(json.dumps({"generations": {
+            str(k): {"holdout_presented": 0} for k in range(1, WINDOWS + 1)}}))
+
+    def train(self, arm: str, window: int) -> Path:
+        path = self.run / arm / "run" / f"gen_{window:04d}" / "train"
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+    def serve(self, arm: str, window: int, rows: np.ndarray) -> None:
+        np.savez(self.train(arm, window) / "presented.npz", gen=np.full(rows.size, window), row=rows)
+
+    def summary(self, arm: str, window: int, **values: Any) -> None:
+        _edit(self.train(arm, window) / "manifest.json", lambda m: m["summary"].update(values))
+
+    def scatter(self) -> int:
+        return self.tool.cmd_scatter(self.tool.argparse.Namespace(run=str(self.run), inputs=str(self.inputs)))
+
+    def read(self) -> dict[str, Any]:
+        out = self.run / "decision.json"
+        self.tool.cmd_read(self.tool.argparse.Namespace(run=str(self.run), inputs=str(self.inputs), out=str(out)))
+        return json.loads(out.read_text())
+
+
+def test_two_pairs_decide_on_the_newest_rows_and_the_older_rows_are_only_reported(tool: Any, tmp_path: Path) -> None:
+    run = Run(tool, tmp_path, QUIET, old_rows=0.0300)  # on the older rows the grown nets give all of it back
+    assert run.scatter() == 0
+    got = run.read()
+    d = got["deciding"]
+    assert (got["problems"], got["registered_plan"], d["pairs"], d["quantile"]) == ([], True, 2, 4.303)
+    assert d["difference"] == pytest.approx(-0.0305, abs=1e-9)
+    assert d["by_seed"] == {"1": pytest.approx(-0.030, abs=1e-9), "2": pytest.approx(-0.031, abs=1e-9)}
+    assert (d["rows"], d["games"]) == (8 * GAMES * PLIES, 8 * GAMES)
+    assert d["run_scatter"] == pytest.approx(math.sqrt((0.001**2 + 0.0) / 4), abs=1e-9)
+    half = 4.303 * d["run_scatter"]
+    assert (d["low"], d["high"]) == (pytest.approx(d["difference"] - half), pytest.approx(d["difference"] + half))
+    assert got["verdict"] == "WORTH ITS COST"
+    every = got["by_window"]["policy_loss_all_rows_reported_only"][-1]
+    assert every["difference"] == pytest.approx(-0.0305 + 0.0300 * 16 / 24, abs=1e-9)
+
+
+def test_a_large_scatter_asks_for_the_third_pair_without_showing_the_difference(
+        tool: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    run = Run(tool, tmp_path, LOUD)
+    assert run.scatter() == 10
+    shown = capsys.readouterr().out + (run.run / "scatter.json").read_text()
+    asked = json.loads((run.run / "scatter.json").read_text())
+    assert asked == {"run_scatter": pytest.approx(math.sqrt(2 * 0.003**2 / 4)), "limit": 0.002, "third_pair": True}
+    assert "0.030" not in shown
+    assert "-0" not in shown
+    run.arm("small_3", 0.0015)
+    run.arm("grown_3", -0.0285)
+    d = run.read()["deciding"]  # the scatter of all three pairs is below the limit; the first two still decide on the third
+    assert (d["pairs"], d["quantile"], d["difference"]) == (3, 3.6, pytest.approx(-0.030, abs=1e-9))
+    assert d["run_scatter"] == pytest.approx(0.0015, abs=1e-9)
+    assert d["half_width"] == pytest.approx(3.6 * 0.0015 * math.sqrt(2 / 3), abs=1e-9)
+
+
+def test_the_third_pair_is_neither_trained_nor_left_out_against_the_rule(tool: Any, tmp_path: Path) -> None:
+    run = Run(tool, tmp_path, LOUD)
+    assert tool.pairs_played(run.run) == ("1", "2")
+    skipped = run.read()  # the scatter asks for a third pair and nobody ran `scatter`
+    assert skipped["verdict"] == "INVALID"
+    assert skipped["problems"] == ["the number of seed pairs is not the one that the scatter of the first two asks for"]
+    (run.run / "scatter.json").write_text(json.dumps({"third_pair": True}))
+    assert tool.pairs_played(run.run) == ("1", "2", "3")
+
+
+def test_an_unfinished_third_pair_is_not_scored_and_an_unfinished_first_pair_is_refused(tool: Any, tmp_path: Path) -> None:
+    run = Run(tool, tmp_path, LOUD)
+    plan = {**tool.REGISTERED, "files": dict.fromkeys(tool.REFERENCES.values(), "x")}
+    for arm in LOUD:
+        for window in (12, 18, 24):
+            _edit(run.train(arm, window) / "manifest.json", lambda m: m.update(outputs={"model_avg": {"sha256": "y"}}))
+    assert run.scatter() == 10
+    run.train("small_3", 12)  # cut in the third pair: a relaunch scores the first two again and goes on training
+    names = [*tool.REFERENCES, *(f"{arm}_w{k}" for arm in LOUD for k in (12, 18, 24))]
+    assert sorted(tool.net_files(plan, run.inputs, run.run)) == sorted(names)
+    (run.train("grown_2", 24) / "manifest.json").unlink()
+    with pytest.raises(SystemExit, match="grown_2"):
+        tool.net_files(plan, run.inputs, run.run)
+
+
+def _no_updates_planned(run: Run) -> None:
+    run.summary("grown_2", 5, updates=259)
+
+
+def _unequal_updates(run: Run) -> None:
+    run.summary("grown_2", 5, updates=259)
+    _edit(run.run / "grown_2" / "arm.json", lambda a: a["windows"].__setitem__(4, {"updates": 259}))
+
+
+def _other_rows(run: Run) -> None:
+    for arm in ("small_2", "grown_2"):
+        run.serve(arm, 9, np.random.default_rng([2, 9]).permutation(31))
+
+
+def _one_order(run: Run) -> None:
+    for arm in ("small_2", "grown_2"):
+        for window in range(1, WINDOWS + 1):
+            run.serve(arm, window, np.random.default_rng([1, window]).permutation(30))
+
+
+def _scorer(key: str) -> Callable[[Run], None]:
+    return lambda run: _edit(run.run / "scores" / "checks.json", lambda c: c["grown_1_w24"].update({key: 1.5}))
+
+
+def _control(level: float) -> Callable[[Run], None]:
+    def plant(run: Run) -> None:
+        for arm in ("small_1", "small_2"):
+            run.score(f"{arm}_w24", level)
+    return plant
+
+
+@pytest.mark.parametrize(("plant", "problem"), [
+    (lambda run: (run.train("grown_1", 7) / "manifest.json").unlink(), "grown_1: window 7 is not sealed"),
+    (_no_updates_planned, "grown_2: window 5 made 259 updates, not the planned number"),
+    (_unequal_updates, "the arms did not make equal updates"),
+    (lambda run: run.summary("small_1", 3, optimizer_continued=False), "small_1: window 3 did not carry the optimizer as planned"),
+    (lambda run: run.summary("small_1", 1, optimizer_continued=True), "small_1: window 1 did not carry the optimizer as planned"),
+    (lambda run: _edit(run.run / "small_2" / "run" / "presentation_ledger.json",
+                       lambda x: x["generations"]["4"].update(holdout_presented=1)), "small_2: a held-out row was presented"),
+    (_other_rows, "the arms did not see the same rows"),
+    (lambda run: run.summary("grown_1", 1, heldout_before={"policy_ce": 1.252, "value_nll": 0.82}),
+     "grown_1 did not start at the control's held-out loss"),
+    (lambda run: run.summary("grown_2", 1, heldout_before={"policy_ce": 1.25, "value_nll": 0.822}),
+     "grown_2 did not start at the control's held-out loss"),
+    (lambda run: run.serve("grown_2", 6, np.arange(30)), "seed 2: the two nets did not see the rows in the same order"),
+    (_one_order, "two seeds served the rows in one order"),
+    (_scorer("policy_ce"), "grown_1_w24: this scorer and the loop's own held-out reading differ"),
+    (_scorer("value_nll"), "grown_1_w24: this scorer and the loop's own held-out reading differ"),
+    (_control(0.0280), "the control did not learn as the main line did"),
+    (lambda run: run.score("F447", 0.06), "the control did not learn as the main line did"),
+])
+def test_each_failed_check_makes_the_run_invalid_and_hides_the_difference(
+        tool: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], plant: Callable[[Run], None], problem: str) -> None:
+    run = Run(tool, tmp_path, QUIET)
+    plant(run)
+    got = run.read()
+    assert got["verdict"] == "INVALID"
+    assert problem in got["problems"]
+    assert not {"deciding", "by_window", "policy_loss_level", "policy_loss_level_all_rows"} & set(got)
+    assert capsys.readouterr().out.startswith("INVALID: no reading")
+    assert run.scatter() == 1  # and it asks for no third pair
+    assert not (run.run / "scatter.json").exists()
+
+
+def test_a_control_that_covers_half_of_the_way_has_learned(tool: Any, tmp_path: Path) -> None:
+    run = Run(tool, tmp_path, QUIET)
+    _control(0.0260)(run)
+    assert run.read()["problems"] == []
+
+
+def test_the_games_error_is_the_standard_error_over_whole_games(tool: Any) -> None:
     rng = np.random.default_rng(0)
-    inverse = np.repeat(np.arange(games), rows)
-    shared = rng.normal(1.2, 0.5, inverse.size)
-    out = {}
-    for arm in tool.ARMS:
-        noise = np.repeat(rng.normal(0, 0.05, games), rows)
-        out[f"{arm}_w24"] = shared + noise - noise.mean() + shift[arm]
-    return out, inverse
-
-
-def test_the_contrast_reads_the_planted_difference_and_the_scatter_between_repeats(tool: Any) -> None:
-    loss, inverse = _losses(tool, {"small_1": 0.0, "grown_1": -0.030, "small_2": 0.004, "grown_2": -0.020})
-    c = tool.contrast(loss, 24, inverse, 400)
-    assert c["difference"] == pytest.approx(((-0.030 - 0.0) + (-0.020 - 0.004)) / 2, abs=1e-9)
-    assert (c["seed_1"], c["seed_2"]) == (pytest.approx(-0.030, abs=1e-9), pytest.approx(-0.024, abs=1e-9))
-    assert c["run_scatter"] == pytest.approx(math.sqrt((0.004**2 + 0.010**2) / 4), abs=1e-9)
-    # Four independent game-level noises of 0.05, two of them in each half of D: 0.05 a game, over 400 games.
+    game = np.repeat(np.arange(400), 20)
+    loss = {f"{arm}_w24": np.repeat(rng.normal(0, 0.05, 400), 20) for arm in QUIET}
+    c = tool.contrast(loss, 24, game, ("1", "2"))
+    # Four independent noises of 0.05 a game, halved in D: 0.05 a game, over 400 games.
     assert c["games_standard_error"] == pytest.approx(0.05 / math.sqrt(400), rel=0.15)
-    half = math.sqrt((1.96 * c["games_standard_error"]) ** 2 + (4.303 * c["run_scatter"]) ** 2)
-    assert (c["low"], c["high"]) == (pytest.approx(c["difference"] - half), pytest.approx(c["difference"] + half))
+    assert c["half_width"] == pytest.approx(math.hypot(1.96 * c["games_standard_error"], 4.303 * c["run_scatter"]))
 
 
 @pytest.mark.parametrize(("low", "high", "word"), [
-    (-0.030, -0.010, "WORTH ITS COST"), (-0.030, -0.0099, "UNRESOLVED"), (-0.010, 0.020, "UNRESOLVED"),
-    (-0.0099, 0.020, "NOT WORTH ITS COST"), (0.001, 0.020, "NOT WORTH ITS COST")])
-def test_the_rule_at_its_edges(tool: Any, low: float, high: float, word: str) -> None:
-    assert tool.verdict(low, high) == word
+    (-3.0, -1.0, "WORTH ITS COST"), (-3.0, -0.99, "UNRESOLVED"), (-1.0, 2.0, "UNRESOLVED"),
+    (-0.99, 2.0, "NOT WORTH ITS COST"), (0.1, 2.0, "NOT WORTH ITS COST")])
+def test_the_rule_at_its_edges_in_units_of_the_threshold(tool: Any, low: float, high: float, word: str) -> None:
+    assert tool.verdict(low * tool.THRESHOLD, high * tool.THRESHOLD) == word
 
 
 def test_the_record_states_the_tools_constants(tool: Any) -> None:
     text = (RECORDS / f"{SLUG}.md").read_text()
     plan = tool.REGISTERED
-    assert "**Threshold: −0.010 nats.**" in text
-    assert "4.303 times the scatter" in text
-    assert (tool.THRESHOLD, tool.T_2DF) == (0.010, 4.303)
+    assert f"**Threshold: −{tool.THRESHOLD:.3f} nats.**" in text
+    assert "generations 440 to 447" in text
+    assert plan["deciding_generations"] == list(range(440, 448))
+    assert "scatter is above 0.002" in text
+    assert plan["third_pair_scatter"] == 0.002
+    assert tool.QUANTILE == {2: 4.303, 3: 3.6}
+    assert "4.303" in text
+    assert "3.6" in text
     assert plan["generations"] == list(range(424, 448))
-    assert plan["score_windows"][-1] == 24
+    assert plan["score_windows"][-1] == WINDOWS
     for seed in plan["seeds"].values():
         assert str(seed) in text
     flags = dict(zip(*[iter([f for f in plan["train_flags"] if f != "--reapply-optimizer-hparams"])] * 2, strict=True))
