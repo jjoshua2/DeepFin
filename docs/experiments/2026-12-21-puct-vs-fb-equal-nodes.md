@@ -10,7 +10,8 @@ setting of any run and builds no collector. It plays PUCT only as a *player*.
 Registered before any game of the replay. The books, the two seats' option strings, the net, the node counts, the pairs, the
 floors, the wall limits, the thresholds, the futility rule, the reader and the deciding command are the ones above. The code under
 the seats is newer: the replay runs at a new PIN, and since `e0f9bc491` the tree (`_mcts_tree.c`), the encoder, the two extensions
-for LC0 planes and tablebases, and `inference.py` have changed. [A free check](#the-stopped-runs-games-again-a-free-check) covers it.
+for LC0 planes and tablebases, `inference.py` and `tablebase.py` have changed. The engines load all of these, and the harness
+adjudicates with the last. [A free check](#the-stopped-runs-games-again-a-free-check) covers them.
 
 **What happened.** PF was started at 18:24 on 2026-12-21. Both smokes read SMOKE OK. `P_100` began at 18:34 and was stopped by the
 coordinator at 19:44 (TERM, exit 143), with 50 of its 400 games in the log, to give the GPU to run VP.
@@ -72,8 +73,9 @@ registered.
 ### The stopped run's games again: a free check
 
 Registered before the start. The replay plays games that the stopped run has already played, so the two can be compared at no cost.
-Compared are, ply by ply, the seat to move, its move, its node count and PUCT's batch counts. **The result of a game is never
-compared, read or printed.** `pf_tool.py repeat` does it; the launcher runs it and writes `repeats/<cell>.json`.
+Compared are, ply by ply, the seat to move, its move, its node count and PUCT's batch counts. **The stopped cell is never read as a
+result, here either**: `pf_tool.py repeat` opens only the logs of moves and of counts, not the game log, and prints no result. The
+launcher runs it and writes `repeat.json` into the new cell: SAME, DIFFERENT, or NOT COMPARED.
 
 | New | Against the stopped run's | Games | What differs between them |
 |---|---|---:|---|
@@ -81,16 +83,33 @@ compared, read or printed.** `pf_tool.py repeat` does it; the launcher runs it a
 | `S256` | `S256` | 2 | the same |
 | `P_100`, games 1 to 50 | `P_100` | 50 | the PIN and the slots: other games beside it, and engines that have played other pairs |
 
-What follows from a difference, fixed now:
+What follows, fixed now:
 
-- **In a smoke: stop, and find the cause before any counted game.** The launcher ends the smoke stage with exit 1, plays no smoke
-  with several slots, and refuses the run stage. What was found goes into a dated note here before the run is started.
-- **In `P_100`: its reading stands, and so do the futility rule and the verdict rule.** The seats, nodes and openings are the
-  registered ones, and the comparison does not know who won. But "the engines choose the same moves" is then false, and the first 25
-  pairs are then new games on openings for which a running score had been seen. The verdict must say both, with the number of games
-  that differ and the first ply of each. The cause is found before another match is played in several slots.
-- The launcher takes the stopped run's directory as `PF1_O`, only reads it, and refuses to start unless its three move logs have
-  the hashes registered in the launcher.
+- **A difference in a smoke: stop, and find the cause before any counted game.** The launcher ends the smoke stage with exit 1, plays
+  no smoke with several slots, and refuses the run stage. What was found goes into a dated note here before the run is started.
+- **A difference in `P_100`: its reading stands, and so do the futility rule and the verdict rule, but the run stops before
+  `P_256`.** The games are compared as soon as `P_100`'s reading is banked. By then its score is known, so discarding the reading
+  for a difference would be the second chance that this record avoids. Stopping before `P_256` discards nothing and does not look at
+  who won. If the futility rule plays `P_256` and a game differs, the launcher ends with **exit 9** and writes no decision. It goes on
+  only when `STAGE=run` is started with `P_100_NOTE`, the commit that holds a dated note here on the cause. The launcher checks
+  that this commit changes this record; it cannot check what the note says.
+- **The decision says it.** `decision.json`, which the run prints, has beside the word how many of the 50 games differ, 0 included,
+  the first different ply of each, and the note after which `P_256` was played. The verdict written here says the same. The word never
+  depends on it. If games differ, "the engines choose the same moves" is false, and those are new games on openings for which a
+  running score had been seen.
+- **Not compared is not a difference, and it also stops before `P_256`.** If the stopped run's files are gone or changed when `P_100`
+  ends, the outcome is NOT COMPARED, with exit 9 as above. With the files back, the next start compares them and goes on by itself.
+  So the stopped run's directory stays where it is until the verdict.
+- **What voids `P_100`: only a cause which shows that the slots or the new engine code changed a search.** That is a wrong net,
+  book, setting or node budget, state carried over from one game into another, or a slot that got another slot's moves. Then the
+  instrument was broken: a dated amendment calls `P_100` UNREAD and says what is played again. **Any other difference leaves
+  `P_100` standing with the disclosure**, such as a tie that rounding broke the other way, or a difference whose cause is not found.
+- **No cause may be looked for in the results.** The search for it uses the moves, node counts, batch counts, options and logs, never
+  who won a game or what the score would be without it. First step: the first pair that differs once more, in one slot at the same
+  PIN. If it repeats the stopped run, that points to the slots; if not, to the engine code.
+- The launcher takes the stopped run's directory as `PF1_O`, only reads it, and refuses to start unless its logs of moves and of
+  counts have the hashes registered in the launcher.
+- **With `SLOTS=1` nothing is compared**, although the code is new then too. The decision says "not compared".
 
 ### The wall limit and the number of slots
 
@@ -114,7 +133,9 @@ however many pairs it holds.
   eight.
 - *Host memory.* Each engine process holds about 1.4 GB of the machine's own memory, so the 12 engines of six slots take about
   17 GB and the 16 of eight about 23 GB. That much must be free beside whatever else the machine runs. Look at it before the start
-  and again during `N100_<SLOTS>`, when all engines are open.
+  and again during `N100_<SLOTS>`, when all engines are open. The 1.4 GB is one reading of `VmRSS` in `/proc/<pid>/status` for each
+  of the two engines during the stopped `P_100` (1,422,100 and 1,427,048 kB). `VmRSS` counts library pages that several processes
+  share in each of them, so the sums are rather too high.
 
 **The new cost**, if each of six slots keeps the pace of one. That is an assumption; `N100_<SLOTS>` and `N256_<SLOTS>` measure it,
 and each prints the hours it means for the cell of its node count.
@@ -139,6 +160,7 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
   `bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9`, at PIN `e0f9bc491`. The table under
   [Commands](#commands) gives the files as amended.
 - To try another number of slots, set `SLOTS` and start `STAGE=smoke` again: only the two slots smokes of that number are played.
+- `P_100_NOTE` is set only after exit 9. The launcher refuses it before `P_100` is read.
 - Setup still refuses unless each book has its registered hash. The stopped cell is not among the four directories from which
   the books exclude played lines.
 - Tests, all with scripted engines and without a GPU:
@@ -391,8 +413,8 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `8ffb241549bafeb9796168baf18b27aa0ee780e9a9b73af0f7b38cc25deacfa6` |
-| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace; as amended, the slots' readings and smokes, and the stopped run's games again) | `2ea57d37ab928f579d96668e6383a688c2e1a7aee67bff680864721d342b5796` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `c346af4dbda8414ff9d86e9b711a126362d978927da6f52b43b2863634ca158d` |
+| [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace; as amended, the slots' readings and smokes, and the stopped run's games again) | `1a8fcfea476de60ccbb80706b2a75f3815590c13390bbcfd9277eade62bf27ce` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
 - **PIN was `e0f9bc491`** for the first launch (main when this was registered; it has GPF's reader and harness, `VLStopAtPending`, `QSpreadFloor` and
@@ -422,8 +444,9 @@ STAGE=setup bash pf.sh.txt && STAGE=smoke bash pf.sh.txt && STAGE=run bash pf.sh
   `--syzygy-adjudicate-path "$TB"`, and the game log, PGN, per-move CSV and per-move `info string` log banked in the cell's
   directory.
 - **Exit codes**: 0 the stage is done (`P_256` skipped by the futility rule included); 1 a smoke failed, or a cell is UNREAD;
-  2 refused, nothing played; 8 the GPU gate refused for ten minutes, or `PF_GUARD` refused, so start the stage again; 143
-  stopped by TERM, INT or HUP with nothing left running.
+  2 refused, nothing played; 8 the GPU gate refused for ten minutes, or `PF_GUARD` refused, so start the stage again; 9, with
+  several slots only, `P_100` is read but not shown to repeat the stopped run's games, so `P_256` waits for `P_100_NOTE`
+  ([Amendment 1](#the-stopped-runs-games-again-a-free-check)); 143 stopped by TERM, INT or HUP with nothing left running.
 - **To stop it**: TERM to the launcher's process group, then wait for its lock, `flock "$O.lock" true`. The launcher ends the
   harness's group (the harness and both engines) before it exits. A cell cut while it is played keeps its files and gets no
   reading, and the launcher refuses to start the stage again until it is moved aside (Recovery). **A stop that arrives once

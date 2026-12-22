@@ -11,6 +11,7 @@ a copy with a plain name, so these tests may run beside a live GPU run.
 """
 from __future__ import annotations
 
+import contextlib
 import csv
 import json
 import os
@@ -172,6 +173,16 @@ def _alive(pid: int) -> bool:
     except OSError:
         return False
     return state != "Z"
+
+
+def _group_is_there(group: int) -> bool:
+    """Is there a process of this group that has not ended?"""
+    for stat in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            state, _, of = stat.read_text().rsplit(")", 1)[1].split()[:3]
+            if int(of) == group and state != "Z":
+                return True
+    return False
 
 
 def _all_gone(pids: list[int], timeout_s: float = 20.0) -> bool:
@@ -489,6 +500,76 @@ def test_a_stop_leaves_no_engine_of_any_slot(tmp_path: Path, how: str) -> None:
             os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=30)
     assert "Score 95% CI" not in _log(out)
+
+
+def test_an_interrupt_while_the_engines_start_opens_no_more_and_waits_for_none(tmp_path: Path) -> None:
+    """Every A engine loads for 25 s when the interrupt comes. Waiting for them, and then for the B engines, would take 50 s."""
+    out = tmp_path / "starting"
+    command = _command(out, 4, "--slots", "3", "--engine-start-timeout-s", "100", a=["--slow-ready", "25"], b=["--slow-ready", "25"])
+    before = signal.signal(signal.SIGINT, signal.default_int_handler)
+    try:
+        with (out / "match.log").open("a") as log:
+            proc = subprocess.Popen(command, cwd=out, env=ENV, stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
+    finally:
+        signal.signal(signal.SIGINT, before)
+    try:
+        end = time.monotonic() + 60
+        while len(re.findall(r"^\[match\] slot \d A   id=", _log(out), re.MULTILINE)) < 3:
+            assert proc.poll() is None, _log(out)
+            assert time.monotonic() < end
+            time.sleep(0.05)
+        os.kill(proc.pid, signal.SIGINT)
+        started = time.monotonic()
+        assert proc.wait(timeout=90) != 0
+        assert time.monotonic() - started < 20
+        assert " B " not in _log(out), "a second engine was opened after the interrupt"
+        # The engines are in the harness's process group, which now has nobody left in it.
+        end = time.monotonic() + 20
+        while _group_is_there(proc.pid):
+            assert time.monotonic() < end, "an engine was left running"
+            time.sleep(0.05)
+    finally:
+        if _group_is_there(proc.pid):
+            os.killpg(proc.pid, signal.SIGKILL)
+
+
+def test_one_engine_that_fails_to_start_stops_the_start_of_the_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The pool's third thread fails while the second one's engine loads and the first one's has not answered ``uci`` yet."""
+    module = _module()
+    under_way = threading.Barrier(3)
+    engines = [SimpleNamespace(closed=threading.Event()) for _ in range(3)]
+    asked: list[str] = []
+    went_on: list[int] = []
+
+    def close(engine: Any, *, wedged: bool) -> None:
+        assert wedged
+        engine.closed.set()
+
+    def open_seat(seat: str, _say: Any, on_process: Any) -> Any:
+        asked.append(seat)
+        k = int(threading.current_thread().name[-1])
+        if k > 0:
+            on_process(engines[k])
+        under_way.wait(timeout=30)
+        if k == 2:
+            raise RuntimeError("no net")
+        if not engines[1].closed.wait(timeout=15):
+            went_on.append(k)
+        if k == 0:
+            on_process(engines[0])   # refused: the start was stopped meanwhile
+            went_on.append(k)
+        raise RuntimeError("closed while loading")
+
+    monkeypatch.setattr(module, "_release_engine", close)
+    opened: list[Any] = []
+    wedged: set[int] = set()
+    with pytest.raises(RuntimeError, match="no net"):
+        module._open_slots(3, open_seat, opened=opened, wedged=wedged)
+    assert went_on == []
+    assert asked == ["A", "A", "A"]
+    assert all(engine.closed.is_set() for engine in engines)
+    assert wedged == {id(engine) for engine in engines[1:]}
+    assert opened == []
 
 
 def test_an_engine_that_cannot_start_leaves_no_other_slot_behind(tmp_path: Path) -> None:

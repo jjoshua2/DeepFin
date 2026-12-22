@@ -595,7 +595,8 @@ def _reading(path: Path, at: int, elo: tuple[float, float, float], **over: Any) 
 def _decide(tmp_path: Path, p100: Path, p256: Path) -> tuple[int, dict[str, Any]]:
     net = tmp_path / "net.json"
     net.write_text(json.dumps({"line": "F"}))
-    done = subprocess.run([sys.executable, str(TOOL), "decide", str(p100), str(p256), str(net), _seat("PUCT"), _seat("FB")],
+    done = subprocess.run([sys.executable, str(TOOL), "decide", str(p100), str(p256), str(net), _seat("PUCT"), _seat("FB"),
+                           str(tmp_path / "repeat.json"), str(tmp_path / "repeat.note")],
                           capture_output=True, text=True, check=False)
     return done.returncode, json.loads(done.stdout)
 
@@ -614,6 +615,37 @@ def test_the_rule_needs_both_lower_bounds_above_0_and_both_points_at_40(
     assert (code, out["word"], out["p_256"]) == (0, word, "played")
     assert out["time_per_move"]["P_100"]["puct_over_fb_mean"] == 1.5
     assert ("below the design note's +80" in out["action"]) == (word == "PUCT CLEARLY AHEAD" and min(e100[0], e256[0]) < 80)
+
+
+@pytest.mark.parametrize(("repeat", "comparison", "different", "says"), [
+    (None, "NOT COMPARED", None, "were not compared with the stopped run's: P_100 was not played in several slots."),
+    ({"verdict": "NOT COMPARED", "why": "the files are missing"}, "NOT COMPARED", None,
+     "were not compared with the stopped run's: the files are missing."),
+    ({"verdict": "SAME", "games": 50, "first_differences": {}}, "SAME", 0,
+     "0 of the stopped run's 50 games were played differently in P_100."),
+    ({"verdict": "DIFFERENT", "games": 50, "first_differences": {"5": {"ply": 12}, "6": {"ply": 8}}}, "DIFFERENT", 2,
+     "2 of the stopped run's 50 games were played differently in P_100. First different ply: game 5: 12, game 6: 8. So the "),
+    ({"verdict": "DIFFERENT", "games": 50, "first_differences": {"5": {"ply": 12}}, "games_absent": [49, 50],
+      "why": "2 of the 50 games are not in both cells"}, "DIFFERENT", 1, "had been seen. 2 of the 50 games are not in both cells."),
+])
+@pytest.mark.parametrize(("e100", "e256"), [((60, 20, 100), (45, 5, 85)), ((30, 5, 55), None), ((60, 20, 100), None)])
+def test_the_decision_says_how_many_games_differ_and_its_word_does_not_move(
+    tmp_path: Path, e100: tuple[float, float, float], e256: tuple[float, float, float] | None, repeat: dict[str, Any] | None,
+    comparison: str, different: int | None, says: str,
+) -> None:
+    p100 = _reading(tmp_path / "a.json", 100, e100)
+    p256 = tmp_path / "b.json" if e256 is None else _reading(tmp_path / "b.json", 256, e256)
+    code, without = _decide(tmp_path, p100, p256)
+    if repeat is not None:
+        (tmp_path / "repeat.json").write_text(json.dumps(repeat))
+        (tmp_path / "repeat.note").write_text("abc1234\n")
+    now, out = _decide(tmp_path, p100, p256)
+    said = out.pop("stopped_run_s_games")
+    assert (said["comparison"], said["games_different"]) == (comparison, different)
+    assert says in said["says"]
+    assert said.get("p_256_played_after_the_note_in") == (None if repeat is None else "abc1234")
+    del without["stopped_run_s_games"]
+    assert (now, out) == (code, without)
 
 
 @pytest.mark.parametrize("over", [

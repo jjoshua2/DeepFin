@@ -6,10 +6,11 @@ launcher, a harness with several slots and a reader written for two engines agre
 neutral name, and the GPU gate, which would probe the card, is replaced by its one line.
 
 The replay plays the games of the stopped first run again and compares them. That run is played here once, by the same
-launcher with one slot.
+launcher with one slot. The replay's setup and smoke are played once too; each test of the run stage starts from a copy.
 """
 from __future__ import annotations
 
+import copy
 import csv
 import json
 import re
@@ -21,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from tests.test_puct_vs_fb_scripts import TOOL, Rig, _cells, _sha
+from tests.test_puct_vs_fb_scripts import NAME, TOOL, Rig, _cells, _sha
 
 ROOT = Path(__file__).resolve().parents[1]
 SLOTS = 3
@@ -133,7 +134,7 @@ for raw in sys.stdin:
 class SlotsRig(Rig):
     """PF's rig with the real harness, small cells and several slots; ``stopped`` is the first run's directory."""
 
-    def __init__(self, root: Path, stopped: Path | None, *, limit: int = 600, finish: int = 600) -> None:
+    def __init__(self, root: Path, stopped: Path | None) -> None:
         super().__init__(root)
         tree = Path(self.env["W"])
         (tree / "scripts" / "stub.py").write_text(HARNESS)
@@ -142,19 +143,53 @@ class SlotsRig(Rig):
         (tree / "stub" / "engine.py").write_text(ENGINE)
         self._git(tree, "add", "-A")
         self._git(tree, "-c", "user.name=x", "-c", "user.email=x@example.org", "commit", "-qm", "y")
-        text = self.launcher.read_text(encoding="utf-8")
-        for old, new in ((r"(?m)^CELLS=\(.*\)$", f'CELLS=("P_100 100 100 {PAIRS} {FLOOR} {limit}" "P_256 256 256 {PAIRS} {FLOOR} {limit}")'),
-                         (r"(?m)^FINISH_S=\d+", f"FINISH_S={finish}")):
-            text, n = re.subn(old, new, text)
-            assert n == 1, old
         self.env |= {"PIN": self._git(tree, "rev-parse", "HEAD"), "SLOTS": "1"}
+        self.limits()
         if stopped is not None:
             for cell, games in (("smoke/S100", 2), ("smoke/S256", 2), ("cells/P_100", AGAIN)):
-                now = f"{games} {_sha(stopped / cell / 'moves.csv')}"
-                text, n = re.subn(rf'(?<=\[{cell}\]=")\d+ [0-9a-f]{{64}}(?=")', now, text)
-                assert n == 1, cell
+                hashes = " ".join(_sha(stopped / cell / name) for name in ("moves.csv", "info.jsonl"))
+                self.launcher_line(rf'(?<=\[{cell}\]=")\d+ [0-9a-f]{{64}} [0-9a-f]{{64}}(?=")', f"{games} {hashes}")
             self.env |= {"PF1_O": str(stopped), "SLOTS": str(SLOTS)}
+
+    def launcher_line(self, old: str, new: str) -> None:
+        text, n = re.subn(old, new, self.launcher.read_text(encoding="utf-8"))
+        assert n == 1, old
         self.launcher.write_text(text, encoding="utf-8")
+
+    def limits(self, *, limit: int = 600, finish: int = 600) -> None:
+        """The cells' wall limit, and the time ``timeout`` gives the started pairs after it."""
+        self.launcher_line(r"(?m)^CELLS=\(.*\)$",
+                           f'CELLS=("P_100 100 100 {PAIRS} {FLOOR} {limit}" "P_256 256 256 {PAIRS} {FLOOR} {limit}")')
+        self.launcher_line(r"(?m)^FINISH_S=\d+", f"FINISH_S={finish}")
+
+    def copy_to(self, root: Path) -> SlotsRig:
+        """This rig as it stands, with its files, its worktree and its run, in another directory."""
+        shutil.copytree(self.root, root)
+        twin = copy.copy(self)
+        for name, value in vars(self).items():
+            if isinstance(value, Path):
+                setattr(twin, name, Path(str(value).replace(str(self.root), str(root))))
+        env: dict[str, str] = self.env
+        twin.env = {k: v.replace(str(self.root), str(root)) for k, v in env.items()}
+        return twin
+
+    def play_p_256(self) -> None:
+        """From here on the tool finds that P_100 allows PUCT CLEARLY AHEAD, so that the futility rule plays P_256."""
+        tool = self.out / "pf_tool.py"
+        old, new = "return low > 0 and point >= AHEAD_ELO", "return True"
+        assert tool.read_text(encoding="utf-8").count(old) == 1
+        tool.write_text(tool.read_text(encoding="utf-8").replace(old, new), encoding="utf-8")
+
+    def commit_a_note(self) -> str:
+        """A commit that changes the record, as the dated note's does. The worktree stays at PIN."""
+        tree = Path(self.env["W"])
+        record = tree / "docs" / "experiments" / f"{NAME}.md"
+        record.write_text("the note\n")
+        self._git(tree, "add", "-A")
+        self._git(tree, "-c", "user.name=x", "-c", "user.email=x@example.org", "commit", "-qm", "note")
+        commit = self._git(tree, "rev-parse", "HEAD")
+        self._git(tree, "reset", "-q", "--hard", self.env["PIN"])
+        return commit
 
     def engines(self, **plan: Any) -> None:
         self.env["STUB_ENGINE"] = json.dumps(plan)
@@ -174,14 +209,24 @@ def stopped(tmp_path_factory: pytest.TempPathFactory) -> Path:
     rig = SlotsRig(tmp_path_factory.mktemp("first"), None)
     for stage in ("setup", "smoke", "run"):
         assert rig.stage(stage) == 0, rig.said
-    assert not (rig.out / "repeats").exists()
+    assert not list(rig.out.glob("*/*/repeat.json"))
+    said = rig.read("decision.json")["stopped_run_s_games"]
+    assert (said["comparison"], said["games_different"]) == ("NOT COMPARED", None)
+    assert "P_100 was not played in several slots" in said["says"]
     return rig.out
 
 
-def test_a_replay_in_several_slots_smokes_plays_and_is_read(tmp_path: Path, stopped: Path) -> None:
-    rig = SlotsRig(tmp_path, stopped)
+@pytest.fixture(scope="module")
+def smoked(tmp_path_factory: pytest.TempPathFactory, stopped: Path) -> SlotsRig:
+    """The replay after its smoke, which passed. For ``copy_to`` only."""
+    rig = SlotsRig(tmp_path_factory.mktemp("smoked"), stopped)
     assert rig.stage("setup") == 0, rig.said
     assert rig.stage("smoke") == 0, rig.said
+    return rig
+
+
+def test_a_replay_in_several_slots_smokes_plays_and_is_read(tmp_path: Path, smoked: SlotsRig, stopped: Path) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
     # Two smokes of one pair in one slot, then each one's line in every slot at once.
     in_every_slot = {"--games": str(2 * SLOTS), "--slots": str(SLOTS), "--wall-limit-s": "1800", "--openings-limit": "1"}
     assert rig.calls() == [*2 * [{"--games": "2", "--openings-limit": "1"}], in_every_slot, in_every_slot]
@@ -213,10 +258,13 @@ def test_a_replay_in_several_slots_smokes_plays_and_is_read(tmp_path: Path, stop
     assert rig.read("decision.json")["cells"]["P_100"]["slots"] == SLOTS
 
     # The games of the stopped run were played again, with one slot in the smokes and beside other games in P_100.
-    again = {name: rig.read(f"repeats/{name}.json") for name in ("S100", "S256", "P_100")}
+    again = {cell.split("/")[1]: rig.read(f"{cell}/repeat.json") for cell in ("smoke/S100", "smoke/S256", "cells/P_100")}
     assert {name: (x["verdict"], x["games"], x["games_equal"]) for name, x in again.items()} == {
         "S100": ("SAME", 2, 2), "S256": ("SAME", 2, 2), "P_100": ("SAME", AGAIN, AGAIN)}
     assert again["P_100"]["stopped"] == str(stopped / "cells" / "P_100")
+    said = rig.read("decision.json")["stopped_run_s_games"]
+    assert (said["comparison"], said["games_different"], said["first_different_ply"]) == ("SAME", 0, {})
+    assert said["says"] == f"0 of the stopped run's {AGAIN} games were played differently in P_100."
 
     # Each slot's view holds the lines of its own two engines and the whole of everything else.
     cell = rig.out / "cells" / "P_100"
@@ -227,12 +275,10 @@ def test_a_replay_in_several_slots_smokes_plays_and_is_read(tmp_path: Path, stop
     assert all([x for x in v if "(pid=" not in x] == [x for x in log if "(pid=" not in x] for v in views)
 
 
-def test_one_engine_without_a_reply_makes_the_cell_unread(tmp_path: Path, stopped: Path) -> None:
+def test_one_engine_without_a_reply_makes_the_cell_unread(tmp_path: Path, smoked: SlotsRig) -> None:
     """The fifth engine of the cell leaves out one option's reply. A count over all engines would have to be told how many
     there are; the reading per slot finds it and says which slot."""
-    rig = SlotsRig(tmp_path, stopped)
-    assert rig.stage("setup") == 0, rig.said
-    assert rig.stage("smoke") == 0, rig.said
+    rig = smoked.copy_to(tmp_path / "rig")
     Path(rig.env["STUB_PIDS"]).write_text("")
     rig.engines(silent=5)
     assert rig.stage("run") == 1
@@ -268,7 +314,7 @@ def test_a_smoke_that_does_not_repeat_the_stopped_run_stops_before_any_other_gam
     assert rig.stage("setup") == 0, rig.said
     rig.engines(other={rig.first_moves("smoke", line): "x"})
     assert rig.stage("smoke") == 1
-    verdicts = [rig.read(f"repeats/{x}.json")["verdict"] for x in ("S100", "S256")]
+    verdicts = [rig.read(f"smoke/{x}/repeat.json")["verdict"] for x in ("S100", "S256")]
     assert verdicts == ["DIFFERENT" if k == line else "SAME" for k in (0, 1)]
     assert [rig.read(f"smoke/{x}/read.json")["verdict"] for x in ("S100", "S256")] == 2 * ["SMOKE OK"]
     assert len(rig.calls()) == 2, "no smoke with several slots after a difference"
@@ -277,40 +323,118 @@ def test_a_smoke_that_does_not_repeat_the_stopped_run_stops_before_any_other_gam
     assert rig.played() == []
 
 
-def test_a_difference_in_the_counted_cell_is_reported_and_its_reading_stands(tmp_path: Path, stopped: Path) -> None:
-    rig = SlotsRig(tmp_path, stopped)
-    assert rig.stage("setup") == 0, rig.said
-    assert rig.stage("smoke") == 0, rig.said
+def test_a_difference_in_p_100_leaves_its_reading_and_the_futility_rule_and_is_disclosed(tmp_path: Path, smoked: SlotsRig) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
     rig.engines(other={rig.first_moves("100", 2): "x"})
     assert rig.stage("run") == 0, rig.said
-    again = rig.read("repeats/P_100.json")
+    again = rig.read("cells/P_100/repeat.json")
     assert (again["verdict"], again["games_equal"], list(again["first_differences"])) == ("DIFFERENT", AGAIN - 2, ["5", "6"])
-    assert "P_100: not the stopped run's games" in rig.said
     assert rig.read("readings/P_100.json")["invalid"] == []
-    assert rig.read("decision.json")["word"] != "UNREAD"
+    assert "== P_256: skipped by the futility rule" in rig.said
+    decision = rig.read("decision.json")
+    assert decision["word"] == "NOT CLEARLY AHEAD"
+    said = decision["stopped_run_s_games"]
+    plies = {game: x["ply"] for game, x in again["first_differences"].items()}
+    assert (said["comparison"], said["games_different"], said["first_different_ply"]) == ("DIFFERENT", 2, plies)
+    assert f"2 of the stopped run's {AGAIN} games were played differently in P_100" in rig.said
 
 
-@pytest.mark.parametrize("wrong", ["none", "changed"])
+def test_a_difference_in_p_100_stops_before_p_256_until_a_note_is_named(tmp_path: Path, smoked: SlotsRig) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.play_p_256()
+    rig.engines(other={rig.first_moves("100", 2): "x"})
+    assert rig.stage("run") == 9
+    assert len(rig.calls()) == 1
+    assert rig.said.index("the stopped run's games again: cells/P_100") < rig.said.index("stopped before P_256")
+    assert rig.read("readings/P_100.json")["invalid"] == []
+    # Nothing but a commit that changes the record lets it go on: not the same again, one slot, PIN itself or an unknown commit.
+    for change in ({}, {"SLOTS": "1"}, {"P_100_NOTE": rig.env["PIN"]}, {"P_100_NOTE": "0123456789"}, {"P_100_NOTE": "yes"}):
+        before, rig.env = rig.env, {**rig.env, **change}
+        assert rig.stage("run") == 9, change
+        assert rig.played() == []
+        assert ("is no known commit that changes" in rig.said) == ("P_100_NOTE" in change)
+        rig.env = before
+    assert not (rig.out / "decision.json").exists()
+    assert not (rig.out / "cells" / "P_256").exists()
+
+    rig.env["P_100_NOTE"] = note = rig.commit_a_note()
+    assert rig.stage("run") == 0, rig.said
+    assert len(rig.calls()) == 1
+    decision = rig.read("decision.json")
+    assert (decision["word"], decision["p_256"]) == ("PUCT CLEARLY AHEAD", "played")
+    said = decision["stopped_run_s_games"]
+    assert (said["comparison"], said["games_different"], said["p_256_played_after_the_note_in"]) == ("DIFFERENT", 2, note)
+
+
+@pytest.mark.parametrize("what", ["gone", "changed"])
+def test_a_stopped_run_lost_during_p_100_is_not_compared_which_also_stops_before_p_256(
+    tmp_path: Path, smoked: SlotsRig, stopped: Path, what: str,
+) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.play_p_256()
+    kept, away = tmp_path / "stopped", tmp_path / "away"
+    shutil.copytree(stopped, kept)
+    counts = kept / "cells" / "P_100" / "info.jsonl"
+    before = counts.read_bytes()
+    guard = tmp_path / "guard"
+    guard.write_text(f"#!/bin/sh\n[ $1 != P_100 ] || {f'mv {kept} {away}' if what == 'gone' else f'echo >> {counts}'}\n")
+    guard.chmod(0o755)
+    rig.env |= {"PF1_O": str(kept), "PF_GUARD": str(guard)}
+    assert rig.stage("run") == 9
+    assert len(rig.calls()) == 1
+    for _ in range(2):   # as it stands after P_100, and when it is started again
+        again = rig.read("cells/P_100/repeat.json")
+        assert again["verdict"] == "NOT COMPARED"
+        assert "missing, or are not the registered ones" in again["why"]
+        assert rig.stage("run") == 9
+        assert rig.played() == []
+    assert not (rig.out / "decision.json").exists()
+
+    # With the files back it is compared, and the run goes on without a note.
+    if what == "gone":
+        away.rename(kept)
+    else:
+        counts.write_bytes(before)
+    assert rig.stage("run") == 0, rig.said
+    assert len(rig.calls()) == 1
+    said = rig.read("decision.json")["stopped_run_s_games"]
+    assert (said["comparison"], said["games_different"]) == ("SAME", 0)
+    assert "p_256_played_after_the_note_in" not in said
+    # What was compared stays compared, whatever becomes of the stopped run now.
+    kept.rename(away)
+    assert rig.stage("run") == 0, rig.said
+    assert rig.read("decision.json")["stopped_run_s_games"] == said
+
+
+def test_a_note_named_before_p_100_is_read_is_refused(tmp_path: Path, smoked: SlotsRig) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.env["P_100_NOTE"] = rig.commit_a_note()
+    for stage in ("smoke", "run"):
+        assert rig.stage(stage) == 2
+        assert "has not been made yet" in rig.said
+        assert rig.played() == []
+
+
+@pytest.mark.parametrize("wrong", ["none", "moves.csv", "info.jsonl"])
 def test_several_slots_want_the_stopped_run(tmp_path: Path, stopped: Path, wrong: str) -> None:
     rig = SlotsRig(tmp_path / "rig", stopped)
     if wrong == "none":
         del rig.env["PF1_O"]
     else:
-        copy = tmp_path / "copy"
+        changed = tmp_path / "changed"
         for cell in ("smoke/S100", "smoke/S256", "cells/P_100"):
-            shutil.copytree(stopped / cell, copy / cell)
-        with (copy / "smoke" / "S256" / "moves.csv").open("a") as f:
+            shutil.copytree(stopped / cell, changed / cell)
+        with (changed / "smoke" / "S256" / wrong).open("a") as f:
             f.write("\n")
-        rig.env["PF1_O"] = str(copy)
+        rig.env["PF1_O"] = str(changed)
     assert rig.stage("setup") == 2
     assert "PF1_O must be the run directory of PF's stopped first run" in rig.said
     assert not rig.out.exists()
 
 
-def test_the_wall_limit_is_the_harness_s_and_the_reading_covers_the_started_pairs(tmp_path: Path, stopped: Path) -> None:
-    rig = SlotsRig(tmp_path, stopped, limit=4)
-    assert rig.stage("setup") == 0, rig.said
-    assert rig.stage("smoke") == 0, rig.said
+def test_the_wall_limit_is_the_harness_s_and_the_reading_covers_the_started_pairs(tmp_path: Path, smoked: SlotsRig) -> None:
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.limits(limit=4)
     # The first pair outlasts the limit; the others take a part of it each.
     rig.engines(slow={rig.first_moves("100", 0): 0.06}, each=0.01)
     assert rig.stage("run") == 0, rig.said
@@ -325,12 +449,11 @@ def test_the_wall_limit_is_the_harness_s_and_the_reading_covers_the_started_pair
     assert rows[0]["duration_s"] + rows[1]["duration_s"] > 4
 
 
-def test_games_cut_off_by_the_backstop_are_never_read(tmp_path: Path, stopped: Path) -> None:
+def test_games_cut_off_by_the_backstop_are_never_read(tmp_path: Path, smoked: SlotsRig) -> None:
     """`timeout` around the harness ends it while pairs are still being finished: the complete pairs in the log are enough
     for the floor, but which ones they are depends on their length, so the cell is UNREAD."""
-    rig = SlotsRig(tmp_path, stopped, limit=18, finish=4)
-    assert rig.stage("setup") == 0, rig.said
-    assert rig.stage("smoke") == 0, rig.said
+    rig = smoked.copy_to(tmp_path / "rig")
+    rig.limits(limit=18, finish=4)
     # Every slot soon has a pair that no wait would see finished.
     rig.engines(slow={rig.first_moves("100", k): 60.0 for k in range(FLOOR + 1, PAIRS)})
     assert rig.stage("run") == 1
@@ -450,9 +573,13 @@ def test_the_stopped_run_s_games_are_compared_by_moves_and_counts_and_no_result_
         there = there[:1]
     elif change == "later":
         here[2] = _changed(here[2], "move")   # past the games that the stopped run played
-    code, out, said = _tool("repeat", _played_cell(tmp_path / "here", here), _played_cell(tmp_path / "there", there), 2)
-    same = change in (None, "later")
-    assert (code, out["verdict"], out["games_equal"]) == ((0, "SAME", 2) if same else (1, "DIFFERENT", 1))
+    cells = [_played_cell(tmp_path / "here", here), _played_cell(tmp_path / "there", there)]
+    for cell in cells:
+        (cell / "games.jsonl").unlink()   # the file with the results: it is not opened
+    code, out, said = _tool("repeat", *cells, 2)
+    verdict = "SAME" if change in (None, "later") else "DIFFERENT" if change in CHANGES else "NOT COMPARED"
+    assert (code, out["verdict"], out["games_equal"]) == ((0, verdict, 2) if verdict == "SAME" else (1, verdict, 1))
+    assert out["why"] == ("1 of the 2 games are not in both cells" if verdict == "NOT COMPARED" else None)
     assert out["games_absent"] == ([2] if str(change).startswith("absent") else [])
     assert list(out["first_differences"]) == (["2"] if change in CHANGES else [])
     assert not [x for x in ("0-1", "0.25", "result", "score") if x in said]

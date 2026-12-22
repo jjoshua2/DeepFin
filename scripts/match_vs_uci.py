@@ -512,10 +512,13 @@ def _open_warm_engine(
     warmup_timeout_s: float,
     start_timeout_s: float = _ENGINE_COMMAND_TIMEOUT_S,
     say: Callable[..., None] = print,
+    on_process: Callable[[chess.engine.SimpleEngine], None] | None = None,
 ) -> chess.engine.SimpleEngine:
     """Open an engine, warm it off-clock, and hand back a engine on the plain backstop.
 
-    ``say`` prints the progress lines; slots pass one that names the slot.
+    ``say`` prints the progress lines; slots pass one that names the slot. ``on_process``
+    gets the engine once it has answered ``uci``, before its options, load and warmup, so
+    that another thread can close it meanwhile.
 
     ``start_timeout_s`` bounds the START: the ``uci`` handshake, the options and
     an ``isready`` ping (``eng.ping()``), which returns only once the engine
@@ -551,6 +554,8 @@ def _open_warm_engine(
         eng = _open_engine(spec, timeout_s=start_s)
         try:
             try:
+                if on_process is not None:
+                    on_process(eng)
                 _set_options(eng, opts)
                 say(f"[match]   id={eng.id.get('name', '?')!r}")
                 ping = getattr(eng, "ping", None)
@@ -1898,9 +1903,10 @@ def _slot_say(slot: int, seat: str) -> Callable[..., None]:
 
 def _open_slots(
     n: int,
-    open_seat: Callable[[str, Callable[..., None]], EngineSide],
+    open_seat: Callable[[str, Callable[..., None], Callable[[chess.engine.SimpleEngine], None]], EngineSide],
     *,
     opened: list[chess.engine.SimpleEngine],
+    wedged: set[int],
 ) -> list[Slot]:
     """Open N slots' engines, the slots at the same time, A before B in each.
 
@@ -1908,19 +1914,45 @@ def _open_slots(
     slot that fails to start leaves none behind. Each engine's process id is printed:
     python-chess tags what an engine says with it, which is how a reader of the log
     tells the slots apart.
+
+    The first failure, or an interrupt, opens no further engine and closes the started
+    ones at once, those that still load or warm up too (``wedged``: not to be asked to quit).
     """
+    stop = threading.Event()
+    started: list[chess.engine.SimpleEngine] = []
+
+    def begin(engine: chess.engine.SimpleEngine | None = None) -> None:
+        # Listed before the look at ``stop``, so either this thread closes it or the one below does.
+        if engine is not None:
+            started.append(engine)
+        if stop.is_set():
+            if engine is not None:
+                _release_engine(engine, wedged=True)
+            raise RuntimeError("the start of the slots was stopped")
+
     def open_slot(number: int) -> Slot:
         sides = []
         for seat in ("A", "B"):
+            begin()
             say = _slot_say(number, seat)
-            side = open_seat(seat, say)
+            side = open_seat(seat, say, begin)
             opened.append(side.engine)
             say(f"[match] pid {side.engine.transport.get_pid()}")
             sides.append(side)
         return Slot(number, *sides)
 
     with concurrent.futures.ThreadPoolExecutor(max_workers=n) as pool:
-        return list(pool.map(open_slot, range(1, n + 1)))
+        jobs = [pool.submit(open_slot, number) for number in range(1, n + 1)]
+        try:
+            for job in concurrent.futures.as_completed(jobs):
+                job.result()
+        except BaseException:
+            stop.set()
+            for engine in started:
+                wedged.add(id(engine))
+                _release_engine(engine, wedged=True)
+            raise
+        return [job.result() for job in jobs]
 
 
 class SlotFailure(Exception):
@@ -2359,16 +2391,20 @@ def main() -> None:
             if resumed is None:
                 args.info_log_out.write_text("", encoding="utf-8")
 
-        def open_seat(seat: str, say: Callable[..., None] | None = None) -> EngineSide:
+        def open_seat(
+            seat: str, say: Callable[..., None] | None = None,
+            on_process: Callable[[chess.engine.SimpleEngine], None] | None = None,
+        ) -> EngineSide:
             a = seat == "A"
             spec = args.engine_a if a else args.engine_b
             (say or print)(f"[match] opening {seat}: {spec}")
             label = args.label_a if a else args.label_b
+            of_a_slot: dict[str, Any] = {} if say is None else {"say": say, "on_process": on_process}
             engine = _open_warm_engine(
                 spec, opts_a if a else opts_b, nodes=warmup_nodes_a if a else warmup_nodes_b, label=label,
                 warmup_timeout_s=float(args.warmup_timeout_s),
                 start_timeout_s=float(args.engine_start_timeout_s),
-                **({} if say is None else {"say": say}),
+                **of_a_slot,
             )
             return EngineSide(
                 label=label,
@@ -2382,7 +2418,7 @@ def main() -> None:
 
         slots: list[Slot] = []
         if args.slots > 1:
-            slots = _open_slots(args.slots, open_seat, opened=engines)
+            slots = _open_slots(args.slots, open_seat, opened=engines, wedged=wedged)
             side_a, side_b = slots[0].side_a, slots[0].side_b
         else:
             side_a = open_seat("A")
