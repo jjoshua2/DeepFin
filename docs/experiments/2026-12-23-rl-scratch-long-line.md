@@ -318,7 +318,7 @@ Undisturbed, about 170 to 178 hours in all. The owner's use of the machine comes
 ## Before the launch
 
 1. **VP's verdict is merged,** its decision names the line, and the gaps here are filled in.
-2. **The code is merged:** one line in a table, links, waiting at the gate, `close`, and the panel against the fork. It must first reproduce VP's start record, end seal and decision.
+2. **The code is merged:** one line in a table, links, waiting at the gate, `close`, and the panel against the fork. It must first reproduce VP's start record, end seal and decision. [What the new pin changes](#the-pin) is below.
 3. **The table and this record hold the same values,** checked by a test.
 4. **The line's permit** names the table, the pin, the links' folder, at most 14 links and nine days. Each link's own permit names it by its digest.
 5. **The openings** stand in the bank with the digest named here, and none of them ends where one of VP's panel does.
@@ -335,6 +335,34 @@ Undisturbed, about 170 to 178 hours in all. The owner's use of the machine comes
 | A look at the first sealed generation, and one at the first change of link. The line does not wait for it | after the start | the coordinator, with a dated note in this record |
 
 The table still says `smoke_waived: true`, because the code knows only this value or a refusal of the claim. Here it means "replaced by these three checks" and nothing more.
+
+### The pin
+
+VP ran at `1f181c72b`. The line runs at ⟨REVISION, once #2114 and #2126 are merged⟩. **The line may start at the new pin on two conditions:**
+
+1. **Both pins make the same generations. Met on the CPU, for line A's settings.** The author of the code let both make the same two generations from VP's sealed A-495: 4 games of at most 60 plies, 2 collect processes, one optimizer step a
+   phase. Of 1,069 files 1,052 are identical, and so are all 1,199 tensors of both generations' nets with their optimizer state, and the averaged nets. The other 17 files hold clocks, paths and digests of paths.
+2. **The identity collect of link 1 gives the known digests. Open until the claim.** It plays the 3,840 games of a sealed collect of 12-16 again on the GPU. If it differs, the link stops for good.
+
+What was compared is #2126 at `663578d7b`. The later push `9e4df8593` changes only `run_close.py`, `run_reading.py` and tests.
+
+| What differs between the pins | In this line |
+|---|---|
+| One evaluator shared by the collect processes | not active, no setting turns it on |
+| Start lines (games from given positions) | not active, their share is 0 |
+| The default of the search's Q scale is 2.0 | not active, the line and the identity collect name theirs |
+| `inference.py`: the forward on captured graphs is split into two functions | **active,** the same operations in the same order |
+| `learn.py`: refuses or reports a phase whose hold-out leaves nothing to train or to hold out | **active,** it changes no row |
+| `game_weighting.py`: one line moved into a function | **active,** the same value |
+| The GPU gate can share the card with another job | **active,** it decides when a job starts and not what it computes |
+| `uci/`: names for a timeout | not used by the line |
+| The C sources; the code of the net, the search, the replay window and the optimizer | no difference |
+
+**What the two conditions do not cover:**
+
+- **Captured graphs on the GPU with the line's own search.** The comparison ran on the CPU, and the identity collect plays with the old Q scale (1e-8) and not with the line's 2.0. That the split of `inference.py` changes nothing under the line's search follows from the code and from
+  these two together. No test shows it directly.
+- **The settings of B and H.** ⟨If B or H leads: repeat the comparison with that line's settings, or say why not⟩
 
 **At every change of link** the claim checks again: a clean checkout at the pin with fresh builds, the link before sealed, the permit, a reading that is due and has not ended the line, the last generation inside the limits, and the disk.
 
@@ -366,7 +394,7 @@ The table still says `smoke_waived: true`, because the code knows only this valu
 ## Open points
 
 - The least free disk at a claim, the start opponents, and where the openings lie in the bank.
-- Everything said here about code. The parts on links, `close`, skipping and permits were compared with #2126 at 663578d7b on 2026-12-22. All of it has to be compared with the merged code.
+- Everything said here about code. The parts on links, `close`, skipping and permits were compared with #2126 at `663578d7b` on 2026-12-22. All of it has to be compared with the merged code.
 
 ## Where the numbers come from
 
@@ -374,3 +402,4 @@ The table still says `smoke_waived: true`, because the code knows only this valu
   them (2026-12-22, `operations/BIG-LEVERS-20261222/review/`). The forecasts for this line's generations come from the same code with this line's numbers (`operations/LONG-LINE-RECORD-20261222/`: `forecast.py` by the author of this record, `longline.py` by the reviewer).
 - **Seconds a generation and shares** are VP's, up to generation 487. **Sizes on disk** and the times of a change of link are from the design (`operations/LONG-LINE-20261222/DESIGN.md`).
 - **Seconds a panel cell** (143 with everything around it) are VO's.
+- **The comparison of the pins** was run by the author of the code, and nobody has repeated it. The author of this record checked the list of differences against the two revisions.
