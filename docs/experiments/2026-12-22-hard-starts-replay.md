@@ -32,7 +32,7 @@ least 0.010 more in expected score than a net trained with equally many games th
 - **One in six rows is replaced** (about 17%), another shard each generation. The live arm would give a quarter of its games to
   the list, and such games are shorter, so about the same share of rows.
 - **They weigh more than their rows.** F's recipe weighs a game in the value loss by the square root of its rows, so short games count
-  for more. By F's game lengths the start games will carry about 21% of the value loss. The mixing step measures this in both groups. If
+  for more. By F's game lengths the start games will carry about 21% of the value loss in S and 20% in P. The mixing step measures this in both groups. If
   S and P differ by more than 0.03, it stops before any training.
 - **Same places.** The new shard holds exactly as many training rows in S as in P. At one seed both groups therefore fill the same
   places of every batch, and all other rows are identical. Without that, two groups could differ by the order of rows alone.
@@ -49,10 +49,10 @@ Both lists are made on the CPU before the run, from F's banked games of the two 
    looks again with 20,000. A **mistake** loses 0.10 or more there. A **sound move** is a randomly drawn one that is not
    Stockfish's first choice and loses at most 0.02 in both looks. Two starts from one game lie at least 8 plies apart.
 2. **S.** The game's moves up to the mistake, then Stockfish's move. A start is kept if the net that will play it still rates that
-   move at least 0.10 below Stockfish (about half are).
+   move at least 0.10 below Stockfish (53% are).
 3. **P.** For each S start, the unused sound move of the same phase (at least 23 men, 13 to 22, 7 to 12) with the nearest Stockfish
    value. It also begins right after Stockfish's move. It is not vetted.
-4. At most 1,500 starts a group and generation, about 1,450 (being made) in fact. No line is used twice, and no game gives starts to two lists.
+4. At most 1,500 starts a group and generation, 1,368 to 1,500 in fact. No line is used twice, and no game gives starts to two lists.
    Every start has passed the collector's own check of a line, so no bad row can stop the collection.
 
 **The list files.** One file a generation holds every start with its group, the banked game it comes from, the ply, the move played,
@@ -220,7 +220,8 @@ copy, beside a byte-identical copy of GR's [`gr_tool.py.txt`](source/2026-12-21-
 
 | Step | Command |
 |---|---|
-| Before the run, CPU (done) | `cpu.sh find --only deciding`, `cpu.sh deciding`, `cpu.sh find`, `cpu.sh lists`, `cpu.sh plan` |
+| Before the run, CPU (done) | `cpu.sh find --only deciding`, `cpu.sh deciding`, `cpu.sh find`, `cpu.sh lists` |
+| The plan, the hashes and a dry check, once run VP and its panel are over | `bash <bank>/finish.sh` |
 | Check without starting | `DRY=1 bash <bank>/launch.sh` |
 | Start, or go on after a stop | `bash <bank>/launch.sh` |
 | What it runs, in order | `hs_tool.py play`, `mix`, `setup` for ten arms, `train` S_1, P_1, S_2, P_2 and so on to P_5, `score`, `read` |
@@ -247,7 +248,34 @@ only if S passes and the wrong move turns out to be what still keeps the order w
 
 ## The frozen inputs
 
-**The start lists are still being made on one core. Their hashes, sizes and matching are added here before the record is merged.**
+The twelve lists were finished on 2026-12-22 at 09:30, before anything of this run had been played or trained.
+
+| File | Pairs | sha256 |
+|---|---:|---|
+| `starts_436.jsonl` | 1,497 | `02cace60bcd558e1e2ade86085773aff9d13c5554572d0327c14c0f912d5c118` |
+| `starts_437.jsonl` | 1,500 | `93391a6d6aa9b525536a5c99655f95efc540d15b4ec00a13d86ce82bca3791e9` |
+| `starts_438.jsonl` | 1,500 | `7a717276f9faf55fed8975c7b3fe858abda0b5021524394dc054f4722180b199` |
+| `starts_439.jsonl` | 1,500 | `d4da57b186b7af9210b714f0e4a918978668b90b006e831c7b7be14d7d4b3365` |
+| `starts_440.jsonl` | 1,492 | `6d1b2cdf6c9b51c07154f84a329806dcfe8d4d4178b76368dd38fe47fac59cd5` |
+| `starts_441.jsonl` | 1,459 | `231274261ccd9e3ebbdddd9edaa32b2f76b97699e4572454ac8ae78214382343` |
+| `starts_442.jsonl` | 1,454 | `6665406de8df0af34f0a8ad373b88f842cde225dfde52cc05a34a94ade3ca59e` |
+| `starts_443.jsonl` | 1,412 | `162ac4e09adacc98ea5b05314fdab492af615917a33e184cd14b33069b717e1d` |
+| `starts_444.jsonl` | 1,458 | `21525a4a320c7761339f546006662d162dc74b059b936d1018146d40be2accf6` |
+| `starts_445.jsonl` | 1,470 | `82355e3c98dbb716b8bb58a626e6ace67be7699174b23922a855a913ea30a523` |
+| `starts_446.jsonl` | 1,368 | `b0aa06f27932def6e7c9872e233cfcdf97472a34a2d322bd9703674089176bbc` |
+| `starts_447.jsonl` | 1,500 | `3586bfe483c9b403f30a373dc8e27983a6f918e34f4ca80f02ae39c9ca2e1e36` |
+| `deciding.jsonl` | 596 mistakes, 494 sound moves | `52da17b13453eac438a252b82c2a564289de4c911c61e240e372d9b8d4b3efdc` |
+
+- **The two groups' starts, on average:** Stockfish's value 0.500 (S) and 0.502 (P), 19.3 and 19.8 men, ply 63 and 59. The matched values differ by 0.014 on
+  average and by 0.150 at most. The net's raw value is 0.292 at S's starts and 0.449 at P's: that is the vet at work.
+- **S's games will probably be shorter.** In the banked games 37 plies followed S's starts and 45 followed P's. If the new games are as long, S needs about 1,280 games
+  for the shard's rows and P about 1,050. The lists then suffice in every generation (S reaches 108% to 122% of the places), and the start games carry 21% of the
+  value loss in S and 20% in P.
+- **Left out:** five starts that share a game or a position with the deciding set.
+- **Checked by a separate script:** the vet at every S start, the pairing, the deciding set's games and positions, no line used twice, and no game in two
+  lists. Eight positions occur two or three times, reached by different moves.
+- **`plan.json` is still to be made.** It holds these hashes, the constants of the registered plan, and the hashes of F's banked rows and nets. Making it reads all those
+  rows, about 190,000 small files, which the rules of run VP do not allow while VP plays. The launch refuses without it, and checks every hash in it again.
 
 ## Recovery
 
