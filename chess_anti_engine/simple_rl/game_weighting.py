@@ -182,6 +182,12 @@ def dense_game_index(source: np.ndarray, game_id: np.ndarray) -> tuple[np.ndarra
     return inverse.reshape(-1).astype(np.int64), uniq[:, 0], uniq[:, 1]
 
 
+def stored_game_ids(keys: np.ndarray, lines: Sequence[dict[str, Any] | None]) -> np.ndarray:
+    """Per game, the id its rows carry: that of its line, for a repeated id the one its key replaced."""
+    return np.asarray([key if line is None else line.get("game_id", key)
+                       for key, line in zip(keys, lines, strict=True)], dtype=np.int64)
+
+
 def refuse_cross_source_games(game_source: np.ndarray, game_ids: np.ndarray, *, labels: Sequence[str],
                               lines: Sequence[dict[str, Any] | None]) -> list[dict[str, Any]]:
     """Refuse a window that holds a collect beside a copy of its games; returns the games that were played again.
@@ -191,8 +197,7 @@ def refuse_cross_source_games(game_source: np.ndarray, game_ids: np.ndarray, *, 
     games.jsonl lines. A copy, a union and a retarget keep them, and with them ``dole_index``, the game's place in its
     collect process's deal. So an id is taken for two games only if every line records another place; the rest of the
     line can agree for two games as well. A copy with new places would still share more than ``MAX_PLAYED_AGAIN``."""
-    ids = np.asarray([g if line is None else line.get("game_id", g) for g, line in zip(game_ids, lines, strict=True)],
-                     dtype=np.int64)  # the ids, not the keys: a copy of a repeated game is found as well
+    ids = stored_game_ids(game_ids, lines)  # not the keys: a copy of a repeated game is found as well
     _, inverse, counts = np.unique(ids, return_inverse=True, return_counts=True)
     holders: dict[int, list[int]] = {}
     for at in np.flatnonzero(counts[inverse.reshape(-1)] > 1):
