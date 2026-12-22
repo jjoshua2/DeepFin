@@ -24,7 +24,8 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import rl_vn_phase, tied_phase_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search, vp_checks, vp_control
+from scripts import rl_vn_phase, tied_phase_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search
+from scripts import vp_checks, vp_continue, vp_control
 from scripts import vp_values as v
 from scripts.tied_prepare import files, read, sha, write
 
@@ -90,11 +91,12 @@ def calls_a_ply(stats: dict) -> float:
     return {1: 0.24, 4: 0.40}[len(stats["procs"])]  # by process count: the parent's, A's and B's; H's
 
 
-def inventory(src: Path, _b: int) -> dict[str, str]:
-    """Every file of the parent's generations, and the two of its loop: the tiny parent has no 125-step snapshot, which the
-    real inventory asks for."""
+def inventory(src: Path, b: int) -> dict[str, str]:
+    """Every file of the generations up to ``b``, and the two of the loop: the tiny parent has no 125-step snapshot, which the
+    real inventory asks for. As there, the receipt of ``b`` is not one of them."""
     return {str(rel): sha(q) for q in files(src)
-            if (rel := q.relative_to(src)).parts[0].startswith("gen_") or str(rel) in ("probe.npz", "run_config.json")}
+            if str(rel := q.relative_to(src)) in ("probe.npz", "run_config.json")
+            or (rel.parts[0].startswith("gen_") and int(rel.parts[0][4:]) <= b and str(rel) != f"gen_{b:04d}/phase.json")}
 
 
 @contextlib.contextmanager
@@ -141,22 +143,26 @@ W = TypeVar("W", bound="Walk")
 
 class Walk:
     """VP's supervisor over the lines of ``replaced``, from the boundary ``bound``. ``child`` runs a generation; ``lost``:
-    jobs in which the supervisor dies while the child is at work."""
+    jobs in which the supervisor dies while the child is at work; ``first``: the stopped run that this one continues, whose
+    directory, bank and evidence it shares, as run ``name`` at ``revision``."""
 
-    def __init__(self, tmp: Path, bound: dict, lost: tuple[str, ...] = (), child: Any = None) -> None:
+    def __init__(self, tmp: Path, bound: dict, lost: tuple[str, ...] = (), child: Any = None, *, first: Path | None = None,
+                 name: str = "VP-20261221", revision: str = "d" * 40) -> None:
         tmp = tmp.resolve()
-        self.run = tmp / "VP-20261221"
+        self.run = tmp / name
         self.launched: list[str] = []
         self.a: dict = {}
         self.lost = set(lost)
         self.child = child or produce
         vsc = tmp / "VSC"
-        vsc.mkdir(parents=True)
-        (vsc / "end.json").write_text("{}")
-        permit = tmp / "permit.json"
-        write(permit, {"run": str(self.run), "bank": str(tmp / "bank"), "revision": REVISION["sha"], "native": {},
-                       "gpu_python": "/py", "vsc": str(vsc), "parent": {}})
-        (tmp / "bank").mkdir()
+        if first is None:
+            vsc.mkdir(parents=True)
+            (vsc / "end.json").write_text("{}")
+            (tmp / "bank").mkdir()
+        permit = tmp / f"permit-{name}.json"
+        write(permit, {"run": str(self.run), "bank": str(tmp / "bank"), "revision": revision, "native": {},
+                       "gpu_python": "/py", "vsc": str(vsc), "parent": {},
+                       **({} if first is None else {"predecessor": vp_continue.permit_entry(first)})})
         room = SimpleNamespace(total=2**50, used=0, free=2**50)
         self.patches: list[Any] = [
             # the host's free disk and memory, which a CI runner has less of than the run's floors

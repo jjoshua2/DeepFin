@@ -22,7 +22,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
-from scripts import vm_checks, vn_checks, vo_checks, vo_search, vp_proofs
+from scripts import vm_checks, vn_checks, vo_checks, vo_search, vp_continue, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
@@ -289,7 +289,8 @@ def registered(si: dict) -> bool:
             and si["run_collect"] == v.RUN_COLLECT and si["disk_floor"] == v.DISK_FLOOR_GIB * 2**30
             and si["bases"] == {k: p["lines"][k]["base"] for k in table} == dict.fromkeys(table, p["origin"])
             and si["origin"] == p["origin"] and "carry_games" not in si and si.get("skip_resume_files", False) is SKIP_RESUME_FILES
-            and set(p["lines"]) == set(table) and all(x["source"] == PARENT_LINE for x in p["lines"].values()))
+            and set(p["lines"]) == set(table) and all(x["source"] == PARENT_LINE for x in p["lines"].values())
+            and vp_continue.registered(si))
 
 
 def prepare(run: Path, ready=lambda: None) -> dict:
@@ -313,12 +314,30 @@ class VpPhase(VoPhase):
 
     def __init__(self, run: Path, line: str, generation: int) -> None:
         super().__init__(run, line, generation)
+        # A continued run's directory holds copies of the first part's generations; they are audited where they were made.
+        require(generation > vn_checks.seam(self.start, line), "made by the run's first part")
         own = read(run / "start.json")["table"][line]
         self.shape = {k: self.collect[k] for k in DEEP}
         self.RESIGN_AT = self.collect["resign_threshold"]
         self.deeper = bool(own["collect"])
         self.mix = v.B_MIX if own["train"] else 0.0
         self.value_target: dict = {}
+
+    def revision_of(self, s: dict, generation: int) -> str:
+        first_part = vn_checks.fork(s, self.line) < generation <= vn_checks.seam(s, self.line)
+        return s["predecessor"]["revision"] if first_part else super().revision_of(s, generation)
+
+    def start_of(self, generation: int) -> str:
+        start: dict = self.start
+        first_part = generation <= vn_checks.seam(start, self.line)
+        return start["predecessor"]["start_sha256"] if first_part else super().start_of(generation)
+
+    def collect_check(self) -> dict:
+        games = super().collect_check()
+        again = vp_continue.same_games(self.d, self.start, self.line, self.g)
+        if again is not None:
+            self.collected["replayed"] = again
+        return games
 
     def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
         d = self.d / "collect"

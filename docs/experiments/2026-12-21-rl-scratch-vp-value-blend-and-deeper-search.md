@@ -4,6 +4,9 @@
 follows this record; [its conditions](#before-the-launch) are below. A coordinator who did not write this record reviews,
 merges and starts the run.
 
+**Amended on 2026-12-22, after generation 471:** [the run goes on as `VP-20261222`](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222).
+No registered value, limit or rule changes.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games: it plays a generation of games with
 a search on the current net, trains on them, and repeats. Its last run,
 [VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#verdict-on-2026-12-21), found that a corrected search in
@@ -94,6 +97,7 @@ plays is F-447's playing average, sha256 `d0d769c6af1b0755ab83a631113fdc0b26f8b5
 | `BOTH_CLEAR` | `"B"` |
 | `BOOK` | `("openings_vp/vp_2400.jsonl", "e42885a4d1b36fab0511c9c1c4d75a8032ded6d91201d0e4e6a92acdd3515d9c")` |
 | `VN_H` | `{"point": 15.893482340443281, "se": 8.03300734291144, "decision_sha256": "35f7a3fdf839a3616ee1a2920196d8da5bdec0b5aa3add7662b720864a284988"}` |
+| `CONTINUES` | `{"run": "VP-20261221", "start_sha256": "b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11", "records_sha256": "95c99f730561cb27ecf6b79abaa445dd7f597c17bb5a3766f700e51c59e281e4", "sealed": {"A": 471, "B": 471, "H": 461}, "failed": "A-472", "as": "VP-20261222"}` |
 
 <!-- END OF THE REGISTERED VALUES -->
 
@@ -617,3 +621,77 @@ Wall limit: 96 hours from the claim. The design note estimated 14.5 hours for th
 - **The Stockfish comparison of values:** the design note of 2026-12-21, exploratory and not registered.
 - **The targets of 200 searches:** the [CPU check](2026-12-21-net-size-and-search-budget-cpu-checks.md) of 2026-12-21, 797 positions, exploratory. Its
   word is unresolved.
+
+## Amendment of 2026-12-22: the run goes on as `VP-20261222`
+
+**What happened.** `VP-20261221` paused at 04:20, 8.6 hours after its claim. Its job A-472 had played all 3,840 games of its generation. The
+learn step then refused to train: one game id stood in the collects of 471 and of 472. A and B were sealed through 471 (24 of 48
+generations each), H through 461 (14 of 29).
+
+**The check was wrong, not the data.** It is there to catch a collect that is a copy of another. But a game id is a hash of the opening, the moves
+and the result, so the same game played twice has the same id. The corrected check takes one id for two games when their records name two
+different places in the deal, whether in two collects or within one.
+
+- **Generation 472 is where the large training book starts over.** It has 143,274 openings, and a generation uses about 3,650 of them. Each
+  pass has its own order, so openings from the end of one pass can return at the start of the next.
+- **Two neighbouring generations share a few openings there, in every line.** 71 of the 3,840 openings of generation 472 were also in 471, and
+  25 come twice within 472 itself. B-472 and H-472 draw the same openings as A-472. Earlier passes did the same: VO's lines shared 94 at
+  generation 433.
+- **From one shared opening, two nets played the same game:** ten half-moves, with 2 training rows in 471 and 3 in 472, at other places in the two
+  deals. Over the 472 generations of this lineage it is the only game that two neighbours have in common.
+
+**Why this run cannot simply resume.** A collect is deterministic, so the replay fails again, and the second failure of one job ends the
+run for good. The [restart rule](#the-restart-rule) covers rejections of rounds 1 and 2 only. So this is its own registration.
+
+**It is blind to results.** No panel game of any VP net has been played. Known so far are only the health lines of the jobs, such as losses, resignations,
+drift readings and times. None of them led to this decision: the cause is the false alarm alone.
+
+### What goes on, unchanged
+
+The same three lines, from their last sealed generations to the registered ends: A-495, B-495 and H-476. The [registered
+values](#registered-values), the schedule, the stops, the caps, the reading and the outcome table stay as they are. **It is read as one run** of
+48, 48 and 29 generations that lies in two directories.
+
+| | |
+|---|---|
+| **The code** | The old revision `2a10aef1f` with two additions: the corrected check, and the code that continues the run. Everything that main has gained since then stays out, so that the pace does not change in the middle of a reading at equal time |
+| **Nets and data** | Each line starts from a copy of its last sealed generation with its whole lineage, checked file by file, as VP itself started from F-447 |
+| **Time** | Counted from generation 448. The job times of the first part count as they were recorded. The failed A-472 (317 s) is a lost attempt, in no total. The hours between the parts are not job time |
+| **The 96 hours** | Run on from the first claim, 2026-12-21 19:45. There is no new budget |
+| **Failures** | A-472 has failed once. A second failure of it ends the run, and so does the fourth failure in both parts together |
+| **False resignations, drift** | Counted and compared across the seam: from the fork, and against the last net of the first part |
+| **Identity collect** | Runs once more. It shows that the new revision plays as the old one did |
+
+### What is bound, so that nobody can choose anything at the seam
+
+- **Which run, and where.** `CONTINUES` above names the run, the digest of its start record and of all its records, the last generation of each line
+  and the failed job. The claim accepts nothing else, and no copy of that run in another place. It also compares every field of the start
+  record with the first part's, apart from the run's own ones (paths, times, revision and builds).
+- **One continuation.** `CONTINUES` also names the second part, `VP-20261222`, beside the first. When that run has ended for good, no
+  third directory can go on from the first part with a new failure count.
+- **Every record of the first part**, in the one registered digest: its start record, attempt, job records and logs, identity collect and drift readings, the receipts of all 62
+  generations, and every file of the failed one. `run`, `resume` and `verify` each compute it again.
+- **Every generation of the first part** is audited again by the code that audited it before, against the first part's own start record.
+- **The discarded collect.** A-472's games stay where they are and are never trained on. The new A-472 plays from the same net, openings and
+  seeds, and **its games must be the same, byte for byte**. If they are not, it is rejected before any training, and the run ends.
+
+`VP-20261221` and its worktree stay as they are, as evidence. They are only read, and its supervisor's lock is held, so it cannot be
+resumed while the second part runs. `verify` needs both directories, so both must stay on disk.
+
+### What else the seam changes
+
+- **The two parts are two processes of work with hours between them.** Other jobs used the GPU in that time. That touches no job time.
+- **The new check can let a real copy pass** only if the copy gives its games other places in the deal and shares at most eight of them. Nothing in this
+  loop makes such a copy.
+
+### Command
+
+`FIRST` is the directory of `VP-20261221`. The rest is as [above](#commands-of-the-run), at the new revision; `run`, `resume` and `verify` are the same
+commands.
+
+```sh
+"$CPU_PY" -IB "$ROOT/scripts/vp_operator.py" --continues "$FIRST" before-permit --run "$NEW_RUN" --bank "$BANK" --gpu-python "$PY" --vsc "$VSC" \
+  --parent "$VO" --end-sha256 "$VO_END" --decision "$VO_PANEL/decision.json" --decision-sha256 "$VO_DECISION" > "$CHECKED"
+```
+
+The panel reads both directories. That code is a separate pull request, needed before the panel and not before the run goes on.

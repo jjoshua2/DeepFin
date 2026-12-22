@@ -23,6 +23,8 @@ caps and the recovery are VN's code. New here:
     failure: the resume plays the generation again, as after a signal. The run says how often that happened to the job. After
     the third time its child is started with ``--own-gpu``: it waits for a card that nobody holds, and when it runs out of
     memory there, that is its own failure and is counted.
+  - A permit with a ``predecessor`` continues VP's stopped first part (scripts/vp_continue.py): the walk goes through that
+    part's records and generations first (``Before``), then through the jobs that are left, as one run.
 
 The parent (a sealed VO run and its deciding panel's decision file) is named in the permit; vp_checks binds it.
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
@@ -38,6 +40,7 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Every
 from __future__ import annotations
 
 import contextlib
+import fcntl
 import json
 import os
 import shutil
@@ -49,12 +52,12 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import vn_control, vo_control, vp_checks, vp_proofs
+from scripts import vn_control, vo_control, vp_checks, vp_continue, vp_proofs
 from scripts import vp_values as v
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import EXIT_INVALID, INVALID
-from scripts.vm_control import GIB, boot_id, completion_file
-from scripts.vn_checks import fork, job_label
+from scripts.vm_control import GIB, IDENTITY_LABEL, boot_id, completion_file
+from scripts.vn_checks import fork, job_label, seam
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/vp_control.py"
@@ -82,10 +85,12 @@ def authorization(permit: Path, pin: str) -> dict:
 
 
 def registered_start(a: dict) -> dict:
-    """VO's start fields under this run's table, with the run-level settings and the disk floor. Writes nothing."""
+    """VO's start fields under this run's table, with the run-level settings and the disk floor, and the stopped run that
+    a permit with a ``predecessor`` continues. Writes nothing."""
     check(vn_control.OVERLAP_VALIDATION is False, "overlapped validation stays off in this run")
-    return {**vo_control.registered_start(a, vp_checks, recount_decision),
-            "run_collect": dict(v.RUN_COLLECT), "disk_floor": v.DISK_FLOOR_GIB * GIB}
+    start = {**vo_control.registered_start({k: x for k, x in a.items() if k != "predecessor"}, vp_checks, recount_decision),
+             "run_collect": dict(v.RUN_COLLECT), "disk_floor": v.DISK_FLOOR_GIB * GIB}
+    return vp_continue.continued(start, a["predecessor"]) if "predecessor" in a else start
 
 
 def claim_need(si: dict, jobs: list[dict]) -> int:
@@ -107,10 +112,22 @@ class Run(vo_control.Run):
         self.can_drift = [x for x in si["lines"] if si["table"][x]["train"]]
         self.drift: dict[str, list[dict]] = {x: [] for x in si["lines"] if x == self.CHECKS.CONTROL or x in self.can_drift}
         self.net_values: dict[str, Any] = {}  # line -> its last read net's values
+        self.before = Before(si["predecessor"], live) if "predecessor" in si else None
 
     @staticmethod
     def planned(si: dict) -> list[dict]:
-        return plan_of(si)
+        return vp_continue.remaining(si["predecessor"], plan_of(si)) if "predecessor" in si else plan_of(si)
+
+    def begun(self) -> dict[str, list[dict]]:
+        """A continued run goes on from what its first part left: the rows, the drift readings and the failures count on."""
+        if self.before is None:
+            return super().begun()
+        results = self.before.walk()
+        self.drift, self.net_values, self.failures = self.before.drift, self.before.net_values, self.before.failures
+        if self.live:
+            print(f"continues {self.before.run.name}: its {sum(map(len, results.values()))} sealed generations hold, and "
+                  f"{self.failures} failed once", flush=True)
+        return results
 
     def memory_pauses(self, label: str) -> int:
         """How often a foreign job's memory ended this job, in the records walked so far."""
@@ -191,8 +208,8 @@ class Run(vo_control.Run):
         return {"rejected": gone}
 
     def round_of(self, spec: dict) -> int:
-        """The round of a generation job: a round begins with the control's generation."""
-        order = [(j["label"], j.get("line")) for j in self.planned(self.si)]
+        """The round of a generation job in the registered plan: a round begins with the control's generation."""
+        order = [(j["label"], j.get("line")) for j in plan_of(self.si)]
         return [line for _, line in order[:[x for x, _ in order].index(spec["label"]) + 1]].count(self.CHECKS.CONTROL)
 
     def report(self, spec: dict, out: dict) -> None:
@@ -251,9 +268,83 @@ class Run(vo_control.Run):
         out = super().finish()
         folder = self.run / DRIFT
         banked = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
-        check(banked == {f"{job_label(x, r['generation'])}.json" for x, rows in self.drift.items() for r in rows},
-              "value drift roster")
-        return {**out, "rejected": self.rejected}
+        check(banked == {f"{job_label(x, r['generation'])}.json" for x, rows in self.drift.items() for r in rows
+                         if r["generation"] > seam(self.si, x)}, "value drift roster")
+        out = {**out, "rejected": self.rejected}
+        return out if self.before is None else self.before.joined(out)
+
+
+class Before(Run):
+    """The stopped first part of a continued run, walked as its own supervisor would: every record and log against the start
+    record and the command they were made under, every generation by its audit, and the failed job last. Reads only."""
+
+    def __init__(self, p: dict, live: bool) -> None:
+        self.CONTROL = Path(p["supervisor"])
+        self.PHASE = self.CONTROL.with_name(PHASE.name)
+        super().__init__(read(Path(p["run"]) / "start.json"), False)
+        self.p, self.for_live, self.identity = p, live, {}
+        self.held = None
+        if live:  # as a resume of it would: no supervisor has it now, and none can take it up while this one lives
+            self.held = (self.run / "supervisor.lock").open("r")
+            try:
+                fcntl.flock(self.held, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("a supervisor holds the first part") from exc
+
+    def audit(self, spec: dict) -> dict:
+        """The recount of a sealed run also takes every net's actor through a round trip; a live walk does not."""
+        if self.for_live:
+            return self.CHECKS.check_generation(self.run, spec["line"], spec["generation"])
+        return super().audit(spec)
+
+    def walk(self) -> dict[str, list[dict]]:
+        """The rows of its sealed generations. Raises on any record, file or generation that is not as it was left."""
+        results: dict[str, list[dict]] = {line: [] for line in self.si["lines"]}
+        sealed = len(self.plan) - len(vp_continue.remaining(self.p, self.plan)) + 1
+        self.CHECKS.verify_prepared(self.run, quick=self.for_live)
+        for index, spec in enumerate(self.plan[:sealed]):
+            ns = self.job(index)
+            out = self.post(spec, results)
+            out["ns"] = ns
+            if spec["kind"] == "identity":
+                self.identity = out
+        check(not self.stopped and not self.rejected, "a line of the first part had ended")
+        self.last_job(self.plan[sealed])
+        self.rosters(results)
+        return results
+
+    def last_job(self, spec: dict) -> None:
+        """The job that stopped it: admitted, failed once, no complete output, and nothing replayed or moved since."""
+        refusals: dict[int, int] = {}
+        for path, rec in self.records(spec["label"]):
+            check(not self.accept(spec, path, rec, vn_control.RESERVE_S[spec["kind"]], refusals), "the failed job is sealed")
+        check(self.failures == [self.p["failed"]["label"]] == [spec["label"]] and self.trace[-1]["interrupted"] == "failed"
+              and len(self.attempts) == 1, "the first part did not stop at one failed job")
+
+    def rosters(self, results: dict[str, list[dict]]) -> None:
+        """Nothing beyond what the walk read: no further generation, job, reading or attempt."""
+        line, _, g = self.p["failed"]["label"].partition("-")
+        for x in results:
+            check(results[x][-1]["seal"] == self.p["lines"][x]["seal"], f"the net of {x} that is copied is not the audited one")
+            last = self.p["lines"][x]["base"] + (x == line)
+            check({q.name for q in (self.run / x / "loop").glob("gen_*")} == {f"gen_{k:04d}" for k in range(last + 1)},
+                  f"generations of {x} in the first part")
+        check(self.p["lines"][line]["base"] + 1 == int(g), "the failed job is not the line's next")
+        check({q.name for q in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")}
+              and {q.name for q in (self.run / "identity").iterdir()} == {IDENTITY_LABEL}
+              and {q.name for q in (self.run / DRIFT).iterdir()}
+              == {f"{job_label(x, r['generation'])}.json" for x, rows in self.drift.items() for r in rows}
+              and all(not os.path.lexists(self.run / name) for name in vp_continue.ENDED), "rosters of the first part")
+
+    def joined(self, out: dict) -> dict:
+        """The end record of the whole run: the first part's jobs, each naming that run, before the second's. (Its one attempt
+        ended with its last job's record, so it lost nothing without one.)"""
+        name = self.run.name
+        return {**out, "jobs": [*({**r, "run": name} for r in self.trace), *out["jobs"]],
+                "first_part": {"run": name, "start": self.start_hash, "records": self.p["records_sha256"],
+                               "attempts": [sha(self.run / "attempts" / f"{k:02d}.json") for k in range(len(self.attempts))],
+                               "identity": self.identity, "failed": self.p["failed"],
+                               "sealed": {x: self.p["lines"][x]["base"] for x in self.si["lines"]}}}
 
 
 # ── Claim and recount ──────────────────────────────────────────────────────
@@ -265,9 +356,13 @@ def claim(a: dict, argv: list[str]) -> int:
     draws = vp_checks.unused_draws(a["parent"], a["table"])  # refuses before the permit is used
     print("unused draws " + json.dumps(draws, sort_keys=True), flush=True)
     si = vn_control.start(a, os.getpid(), time.time_ns(), time.monotonic_ns(), boot_id())
-    jobs = plan_of(si)
+    jobs = Run.planned(si)
     need, free = claim_need(si, jobs), shutil.disk_usage(Path(a["run"]).parent).free
     print(f"lines {a['lines']} from VO's {a['source']} at {a['bases']}; generations {a['n']}; rates {a['lr']}", flush=True)
+    if "predecessor" in a:
+        p = a["predecessor"]
+        print(f"continues {p['run']} after {({x: b['base'] for x, b in p['lines'].items()})}, whose {p['failed']['label']} "
+              f"failed; {(p['deadline'] - si['wall']) / 3.6e12:.1f} of the {si['budget_s'] / 3600:.0f} hours are left", flush=True)
     print(f"claim needs {need / GIB:.1f} GiB free and {free / GIB:.1f} are: {len(a['lines'])} lineage copies of "
           f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs, the identity collect "
           f"and the {v.DISK_FLOOR_GIB} GiB floor, and at least {v.CLAIM_MIN_GIB} GiB", flush=True)
@@ -279,6 +374,8 @@ def recount(a: dict, seal: str) -> dict:
     out = vo_control.recount(a, seal, Run)
     si, end = (read(Path(a["run"]) / f"{x}.json") for x in ("start", "end"))
     out["elapsed"]["lines"] = vp_checks.elapsed(si, end["jobs"], end["host_losses"])
+    if "first_part" in end:
+        out["first_part"] = end["first_part"]
     return {**out, "decides": "nothing: B and H are read against A on the registered Stockfish panel after the end seal",
             "rejected": end["rejected"],
             "value_drift": [r["value_drift"] for rows in end["generations"].values() for r in rows if "value_drift" in r]}
