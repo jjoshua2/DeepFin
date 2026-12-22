@@ -17,7 +17,9 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from scripts import rl_run_phase, rl_vn_phase, run_control, run_table, vm_control, vn_control
+import chess
+
+from scripts import rl_run_phase, rl_vn_phase, run_checks, run_control, run_table, vm_control, vn_control
 from scripts.tied_prepare import sha, write
 from tests import vp_tiny
 
@@ -29,7 +31,31 @@ DEEPER = {"sims": 200, "fast_sims": 32, "collect_procs": 4}
 BLEND = {"value_search_weight": 1.0}
 VALUE = {"search_seen_min": 0.98, "survivor_min": 0.9, "fallback_max": 0.1, "target_apart": 0.05, "target_apart_min": 0.5}
 RECORD = "docs/experiments/2026-12-31-example.md"
-BOOK = "".join(json.dumps({"id": f"o{i}", "line": "x | y"}) + "\n" for i in range(1800))  # the openings of the panel, never read here
+
+
+def _book(most: int) -> str:
+    """Openings of three plies that end in different positions."""
+    rows, seen, start = [], set(), chess.Board()
+    for one in start.legal_moves:
+        for two in _after(start, one).legal_moves:
+            board = _after(start, one, two)
+            for three in list(board.legal_moves)[::2]:
+                end = _after(board, three).epd()
+                if end not in seen and len(rows) < most:
+                    seen.add(end)
+                    rows.append(json.dumps({"id": f"o{len(rows)}", "line": f"{chess.STARTING_FEN} | {one} {two} {three}"}))
+    assert len(rows) == most
+    return "\n".join(rows) + "\n"
+
+
+def _after(board: chess.Board, *moves: chess.Move) -> chess.Board:
+    out = board.copy(stack=False)
+    for m in moves:
+        out.push(m)
+    return out
+
+
+BOOK, THEIRS = _book(1800), json.dumps({"id": "t", "line": f"{chess.STARTING_FEN} | e2e4 c7c5 g1f3 d7d6"}) + "\n"
 
 
 def _line(base: dict, change: dict, n: int, calls: tuple[float, float], *, control: bool = False, **more: Any) -> dict:
@@ -112,16 +138,18 @@ class Walk(vp_tiny.Walk):
         book = bank / "openings/next.jsonl"  # the example tables' own, whatever this one names
         book.parent.mkdir(parents=True)
         book.write_text(BOOK)
+        book.with_name("theirs.jsonl").write_text(THEIRS)
         self.permit = tmp / "permit.json"
         d = bank / "decision.json"
         write(d, {})
         write(self.permit, {"run": str(self.run), "bank": str(bank), "revision": vp_tiny.REVISION["sha"], "native": {}, "gpu_python": "/py", "vsc": str(vsc),
                             "parent": {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": {"file": str(d), "sha256": sha(d)}}})
         room = SimpleNamespace(total=2**50, used=0, free=2**50)
-        said = {"next_main_line": table_["parent"]["line"], "owner_decides": [], "unread_arms": [], "openings": ["x", "2" * 64], **(decision or {})}
+        said = {"next_main_line": table_["parent"]["line"], "owner_decides": [], "unread_arms": [],
+                "openings": ["openings/theirs.jsonl", hashlib.sha256(THEIRS.encode()).hexdigest()], **(decision or {})}
         self.patches = [
             patch.object(run_table, "N_MIN", 1), patch.object(run_table, "load", lambda name: {**(known or {}), table_["name"]: table_}[name]),
-            patch.object(run_table, "check_record", lambda *a: None),
+            patch.object(run_table, "check_record", lambda *a: None), patch.object(run_checks, "card_mib", lambda: 32607),
             patch.object(run_control, "recount_decision", lambda run, bank, file, end, panel: said),
             patch.object(vn_control.shutil, "disk_usage", lambda path: room), patch.object(vn_control, "mem_available_kib", lambda: 2**40),
             patch.object(vn_control, "VSC_NAME", "VSC"), patch.object(vn_control, "VSC_END", sha(vsc / "end.json")),

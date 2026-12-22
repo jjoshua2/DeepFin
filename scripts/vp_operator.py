@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import sys
 from pathlib import Path
 from typing import Any
@@ -88,7 +89,7 @@ def command(a: argparse.Namespace, checks: Any = vp_checks, control: Any = vp_co
 
 def main() -> int:
     a = vo_operator.parser(__doc__).parse_args()
-    if a.run.name.startswith(f"{vp_checks.RUN_PREFIX}-"):
+    if re.fullmatch(f"(?!{vp_checks.RUN_PREFIX}-)[A-Z][A-Z]-.+", a.run.name) is None:  # no name of a run with a table
         return command(a)
     from scripts import run_checks, run_control
 

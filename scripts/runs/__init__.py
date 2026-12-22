@@ -3,7 +3,8 @@
 The author of the run's record owns the values. Write the table and the record in the same commit, before the claim.
 ``python scripts/run_table.py <NAME>`` prints the block that the record must hold. The code is scripts/run_table.py (what a table
 may say), scripts/run_checks.py, scripts/run_control.py, scripts/rl_run_phase.py and scripts/run_panel.py. No value has a default, and a
-value that nothing reads is refused, at every start of the code and so at the claim.
+value that nothing reads is refused, at every start of the code and so at the claim. The claim also refuses what a later step
+would: a line that does not fit on the GPU, a book that the match cannot read, limits that the base line's last generation fails.
 
     name                two capitals; the run's directory is <NAME>-<date>, and its name chooses the table
     record              docs/experiments/<file>.md
@@ -22,7 +23,8 @@ value that nothing reads is refused, at every start of the code and so at the cl
         measured_at     fork and line: the six settings at which the limits below were measured. They must be what the fork's
                         generation and this line realise.
         calls           least and most of the evaluator's calls a ply against the fork's generation. A line that searches otherwise
-                        needs a band without 1, any other one a band around it (unless the run changes the cache).
+                        needs a band without 1 that its searches can reach, any other one a band around 1 (unless the run
+                        changes the cache).
         full_visits_min least share of the full rows whose root has exactly the line's visits
         value           for a line that realises the value blend, its own or the base line's: search_seen_min, survivor_min, fallback_max,
                         target_apart, target_apart_min (scripts/vp_values.py says what each one is)
@@ -31,13 +33,14 @@ value that nothing reads is refused, at every start of the code and so at the cl
       min_sealed        arms: the fewest sealed generations at which an arm that ended early is still read
       qualifies         arms: "clear gain", or "point": it may become the main line on the better point estimate too
     value_drift         null when no line realises the value blend, else
-      positions, probe  how many of the first positions of the base line's probe file are read, and the file's sha256
+      positions, probe  how many of the first positions of the base line's probe file are read, at most all, and the file's sha256
       stops_control     whether the stop applies to the control as well. It ends the whole run there, so the record must
                         say it either way. (An arm with the blend always has the stop, and ends alone.)
     disk                floor_gib: below it the run pauses; claim_min_gib: the least that is free at the claim
     panel
-      book              file (in the bank) and sha256 of the openings, which the parent's panel must not have played
-      ladder            Stockfish's node counts, n<nodes>, rising; start_rungs: the first one for the 100 and the 256 searches
+      book              file (in the bank) and sha256 of the openings; none may end where another one or one of the parent's book does
+      ladder            Stockfish's node counts, rising, of those that the panel's match knows (scripts/tied_matches.py, NODES);
+                        start_rungs: the first one for the 100 and the 256 searches
       pilot_chunks      the chunks of 100 openings of the pilot, from 16 on
       order             all arms: the first one with a CLEAR GAIN is the next main line, else the first one ahead by its point
 """

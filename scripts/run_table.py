@@ -31,6 +31,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts.tied_matches import NODES  # the opponents that the panel can play, full-strength Stockfish at so many nodes
 from scripts.tied_prepare import check
 from scripts.vm_checks import GAMES  # a generation's, which the collect processes share evenly
 
@@ -38,6 +39,7 @@ ROOT = Path(__file__).resolve().parents[1]
 N_MIN = 4  # the panel reads a line at four generations
 DEPTHS = ("100", "256")  # the panel's two
 PANEL_CHUNKS = 16  # the panel's own chunks of 100 openings; the pilot's come after them
+ROOT_MOVES = 16  # a full search visits every one of its 16 candidates, which the proof of its width counts
 OLD_RUNS = frozenset({"VK", "VL", "VM", "VN", "VO", "VP"})  # runs with code of their own
 
 
@@ -62,7 +64,7 @@ SHARE, FLAG, DIGEST = _number(0, 1), (lambda x: type(x) is bool), _text("[0-9a-f
 
 # Every setting that a table can change, and what it may be. A line's base settings and ``measured_at`` name them all.
 SETTINGS: dict[str, Callable[[Any], bool]] = {
-    "sims": _whole(2), "fast_sims": _whole(1), "collect_procs": lambda x: _whole(1)(x) and GAMES % x == 0,
+    "sims": _whole(ROOT_MOVES), "fast_sims": _whole(1), "collect_procs": lambda x: _whole(1)(x) and GAMES % x == 0,
     "gumbel_leaf_cache_entries": _whole(0), "resign_threshold": lambda x: type(x) is float and -1 < x < 0,
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
@@ -178,7 +180,7 @@ class Table:
         self.disk_floor_gib: int = r.take("disk", "floor_gib", of=_whole(1))
         self.claim_min_gib: int = r.take("disk", "claim_min_gib", of=_whole(self.disk_floor_gib))
         self.book: tuple[str, str] = (r.take("panel", "book", "file", of=_text(r"[\w./-]+\.jsonl")), r.take("panel", "book", "sha256", of=DIGEST))
-        self.ladder: list[str] = r.take("panel", "ladder", of=lambda x: isinstance(x, list) and all(map(_text(r"n[1-9]\d*"), x))
+        self.ladder: list[str] = r.take("panel", "ladder", of=lambda x: isinstance(x, list) and all(k in NODES for k in x)
                                         and [int(k[1:]) for k in x] == sorted({int(k[1:]) for k in x}))
         self.start_rungs: dict[str, str] = {s: r.take("panel", "start_rungs", s, of=_one_of(*self.ladder)) for s in DEPTHS}
         self.pilot_chunks: list[int] = r.take("panel", "pilot_chunks", of=lambda x: isinstance(x, list) and len(x) > 0
@@ -229,11 +231,16 @@ class Table:
         check(calls[0] < calls[1], f"line {x}: limits.calls: the least is not below the most")
         if searches:
             check(not calls[0] <= 1 <= calls[1], f"line {x}: its limits of the calls must tell its searches from the fork's")
-        elif "gumbel_leaf_cache_entries" not in self.run_change:
-            check(calls[0] <= 1 <= calls[1], f"line {x}: it searches as the fork did, which its limits of the calls exclude")
+        if "gumbel_leaf_cache_entries" not in self.run_change:  # a ply costs at most as many calls more as its searches got deeper
+            factors = (1.0, *(settings[k] / self.base[k] for k in ("sims", "fast_sims")))
+            check(calls[0] < max(factors) and calls[1] > min(factors) if searches else calls[0] <= 1 <= calls[1],
+                  f"line {x}: its limits of the calls, {calls[0]} to {calls[1]}, exclude what its searches can cost: {min(factors)} to "
+                  f"{max(factors)} times the fork's")
         limits = {"FULL_VISITS_MIN": r.take(*at, "limits", "full_visits_min", of=SHARE)}
         if mix(settings) > 0:
             limits |= {name: r.take(*at, "limits", "value", k, of=SHARE) for k, name in VALUE_LIMITS.items()}
+            check(limits["TARGET_APART"] < mix(settings), f"line {x}: limits.value.target_apart: with {mix(settings)} of the search's value "
+                                                          "in it no target is further than that from the outcome")
         apart = "value_search_weight" in change
         if apart:
             limits["LOSS_APART"] = r.take(*at, "limits", "loss_apart", of=SHARE)

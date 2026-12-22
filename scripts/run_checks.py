@@ -14,13 +14,30 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from scripts import run_table, vn_checks, vo_checks, vp_checks
+from scripts import run_table, vn_checks, vo_checks, vp_checks, vp_proofs
 from scripts.run_table import TRAIN, VALUE_TARGET, Table
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
 from scripts.vp_checks import OFF, VpPhase
 
 SHARED_SPARE_MIB = 4096  # free GPU memory beside a foreign job, above what the collect's own check demands
+
+
+def card_mib() -> int:
+    """The GPU's whole memory, as the gate asks for the free part of it; of several cards the smallest."""
+    from chess_anti_engine.utils import gpu_gate
+
+    return min(gpu_gate._int_lines(gpu_gate._run_smi(["--query-gpu=memory.total", "--format=csv,noheader,nounits"]), "memory.total"))
+
+
+def last_positions(book: Path, most: int) -> list[str]:
+    """Where the first ``most`` openings of a panel's book end, read as its match reads them."""
+    from scripts.bt4_node_odds_match import load_openings
+
+    try:
+        return [board.epd() for _, _, board in load_openings(book, 0, most)]
+    except (ValueError, KeyError, AttributeError, TypeError) as exc:
+        raise ValueError(f"VTP fork: {book.name} is no list of openings that the panel's match can read: {type(exc).__name__}: {exc}") from exc
 
 
 def of_parent(kind: str) -> Any:
@@ -106,6 +123,7 @@ class Checks:
             check(line in d["owner_decides"], f"the decision of {run.name} leaves {d['owner_decides'] or 'no line'} to the owner, not {line}")
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
         self._base_as_claimed(bound)
+        self._limits_admit_the_base(bound)
         self._openings(bank, d)
         return {"kind": self.PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
                 "main_line": d["next_main_line"], "chosen_by": self.t.chosen_by, "unread_arms": d["unread_arms"], "origin": bound["base"],
@@ -121,32 +139,72 @@ class Checks:
         other = {k: f"{realised[k]} and not {x}" for k, x in want.items() if realised[k] != x}
         check(not other, f"base_settings: {self.PARENT_KIND}'s line {self.PARENT_LINE} recorded {other}")
         if self.t.drift is not None:
-            check(sha(Path(bound["loop"]) / "probe.npz") == self.t.drift.probe, "value_drift.probe is not the base line's probe file")
+            import numpy as np
+
+            probe = Path(bound["loop"]) / "probe.npz"
+            check(sha(probe) == self.t.drift.probe, "value_drift.probe is not the base line's probe file")
+            with np.load(probe) as z:
+                held = len(z["x"])
+            check(self.t.drift.positions <= held, f"value_drift.positions: {self.t.drift.positions}, and the probe holds {held}")
+
+    def _limits_admit_the_base(self, bound: dict) -> None:
+        """The base line's last generation passes the limits of every line that repeats its settings, the control first of all.
+        Limits it does not pass would reject the control's first generation, and with it the run."""
+        last = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
+        train = read(last / "train/manifest.json")
+        for x, line in self.t.lines.items():
+            if any(line.settings[k] != y for k, y in self.t.base.items() if k not in TRAIN):
+                continue  # it searches otherwise, and its limits were measured elsewhere
+            try:
+                vp_proofs.visits_shown(x, last / "collect", line.settings["sims"], line.limits)
+                if line.mix > 0 and not line.apart:
+                    window = [last.with_name(f"gen_{bound['base'] - 1:04d}") / "collect", last / "collect"]
+                    vp_proofs.value_mix_shown(x, line.mix, train["summary"], window, train["config"]["settings"]["holdout_frac"], line.limits)
+            except ValueError as exc:
+                raise ValueError(f"VTP fork: line {x}: its limits refuse the base line's last generation, which has its settings: {exc}") from exc
 
     def _openings(self, bank: Path, d: dict) -> None:
-        """The panel's openings are there, enough of them, and new."""
+        """The panel's openings are there, enough of them, each once, and none that the parent's panel had in its book."""
         name, digest = self.t.book
         path = bank / name
         check(path.is_file() and sha(path) == digest, f"panel.book: {name} in the bank is not the registered file")
         need = 100 * (max(self.t.pilot_chunks) + 1)
         check(len(path.read_text().splitlines()) >= need, f"panel.book holds fewer than the {need} openings that the pilot reaches")
-        check(d["openings"][1] != digest, "panel.book: the parent's panel, which chose the base line, played the same openings")
+        ends, theirs = last_positions(path, need), bank / d["openings"][0]
+        check(len(set(ends)) == need, f"panel.book: {need - len(set(ends))} of its first {need} openings end where another one does")
+        check(theirs.is_file() and sha(theirs) == d["openings"][1], f"the book of the parent's panel, {d['openings'][0]}, is not in the bank")
+        shared = set(ends) & set(last_positions(theirs, len(theirs.read_text().splitlines())))
+        check(not shared, f"panel.book: {len(shared)} of its openings are in the book of the parent's panel, which chose the base line")
 
     def settings_round_trip(self, parent: dict, table: dict[str, dict]) -> None:
         """VP's: the classes of this revision record every line's settings, and they give the value target of the table."""
         vp_checks.settings_round_trip(parent, table, self)
 
-    def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
-        """Free GPU memory a job needs beside a foreign one: the most that the collect's own check demands of a line, and spare.
-        With less a job would pass the gate and be refused by the collect."""
+    def collect_needs_mib(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
+        """The GPU memory that the collect's own check demands of each line."""
         from chess_anti_engine.simple_rl import collect
 
-        need = []
+        need = {}
         for x, p in parent["lines"].items():
             c = read(Path(p["loop"]) / f"gen_{p['base']:04d}/collect/manifest.json")["config"]["settings"]
             own = collect.CollectSettings(**self.line_settings(table[x], c, {})[0])
-            need.append(collect.vram_settings_detail(own)["need_gib"] * 1024)
-        return round(max(need)) + SHARED_SPARE_MIB
+            need[x] = collect.vram_settings_detail(own)["need_gib"] * 1024
+        return need
+
+    def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
+        """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
+        job would pass the gate and be refused by the collect."""
+        return round(max(self.collect_needs_mib(parent, table).values())) + SHARED_SPARE_MIB
+
+    def fits_the_card(self, parent: dict, table: dict[str, dict]) -> None:
+        """Every line's collect can run on this GPU with nothing beside it: the collect's own demand and its own limit. One that
+        cannot would pause the run once and then end it, with all its lines."""
+        from chess_anti_engine.simple_rl.collect import VRAM_USABLE_FRACTION
+
+        usable = VRAM_USABLE_FRACTION * card_mib()
+        over = {x: f"{need / 1024:.1f} GiB with {self.t.lines[x].settings['collect_procs']} processes at {self.t.lines[x].settings['sims']} searches"
+                for x, need in self.collect_needs_mib(parent, table).items() if need > usable}
+        check(not over, f"the collect can use {usable / 1024:.1f} GiB of this GPU, and these lines need more: {over}")
 
     # ── The run ──
 
