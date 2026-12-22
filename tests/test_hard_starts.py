@@ -407,7 +407,7 @@ def _table(probe: str = "", n: tuple[int, int] = (2, 2), base: dict | None = Non
 def vp(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """The sealed tiny VP run."""
     root = tmp_path_factory.mktemp("vp").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
+    with vp_tiny.replaced(), pytest.MonkeyPatch.context() as mp:
         loop, train_jsonl = vp_tiny.parent(root, mp)
         with vp_tiny.Walk(root / "walk", vp_tiny.boundary(loop, train_jsonl)) as w:
             assert w.start() == 0

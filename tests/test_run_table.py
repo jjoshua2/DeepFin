@@ -66,7 +66,7 @@ def few(monkeypatch):
 def vp(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """The sealed tiny VP run: A and B two generations each, H one."""
     root = tmp_path_factory.mktemp("vp").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
+    with vp_tiny.replaced(), pytest.MonkeyPatch.context() as mp:
         loop, train_jsonl = vp_tiny.parent(root, mp)
         with vp_tiny.Walk(root / "walk", vp_tiny.boundary(loop, train_jsonl)) as w:
             assert w.start() == 0
@@ -91,7 +91,7 @@ def walked(request, vp, tmp_path_factory) -> SimpleNamespace:
 def split(tmp_path_factory) -> SimpleNamespace:
     """The sealed tiny VP run in two parts: A-3, B-3 and H-3 in the first one's directory, the fourth generations in the second's."""
     root = tmp_path_factory.mktemp("split").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced(vp_tiny.EVEN), vp_tiny.two_parts(root, mp) as made:
+    with vp_tiny.replaced(vp_tiny.EVEN), pytest.MonkeyPatch.context() as mp, vp_tiny.two_parts(root, mp) as made:
         return SimpleNamespace(first=made.one.run, run=made.two.run, probe=sha(made.two.run / "A/loop/probe.npz"))
 
 
