@@ -1,7 +1,7 @@
 # 2026-12-23 · LL · Does the scratch main line keep growing when it simply runs for days?
 
 **DRAFT of a registration. Not launched.** Written on 2026-12-22, before VP's panel was played. `⟨…⟩` is a gap. [What VP's verdict fills in](#what-vps-verdict-fills-in) and [what is still open](#open-points)
-are listed at the end. What is said here about links, readings and `close` is the plan of code that is not merged yet. The record must be merged without a gap before the run starts. A coordinator who did not write
+are listed at the end. What is said here about links, readings and `close` follows pull request #2126, which is not merged yet. The record must be merged without a gap before the run starts. A coordinator who did not write
 it reviews, merges and starts the run.
 
 **What this is about.** The scratch loop trains a chess net from nothing but its own games. In the last days most of its time went into testing changes: from 12-18 to 12-21 the main line itself had about 14% of
@@ -69,16 +69,19 @@ The line is a chain of ordinary sealed runs. Each link is one run with one line,
 These numbers hold for a start from generation 495. [The table at the end](#what-vps-verdict-fills-in) has the others.
 
 - **Why links.** The end seal of a link is a checkpoint that later links build on. A resume has to check one link and not the whole line. Between two links there is a place for a panel, for a repair and for a second line.
-- **Days are counted in generations, not in hours.** "Day two" is the first change of link with at least 480 generations since the fork. "Day four" is the first one with at least 480 since the reading of day two. With whole
+- **Days are counted in generations, not in hours.** "Day two" is the first change of link with at least 480 generations since the fork. "Day four" is the first one with at least 480 since the reading of day two. The newest link must have made at least four generations itself. With whole
   links that is after links 4 and 8. If a link is closed early, the reading comes one link later, and the limits stay as they are.
 - **`close`** turns a link that has stopped for good into a shorter link, so that the next one can start from it. The program closes at the last sound generation, and nobody chooses it. What is set aside is named in the end
   record, and nothing is deleted. Each use needs its own permit from the coordinator, with the link, the cause, the new pin and the digest of the stop's record. After a close the count of wrong resignations carries over into the
   next link, and that link's start record names the close.
-  - **Allowed for three causes only:** the number of failures, the budget, or a generation that the job's own check rejected and a new pin explains.
+  - **Allowed for three causes only:** the number of failures, the end of the link's own hours, or a generation that the job's own check rejected and a new pin explains.
   - **Refused** after a stop for wrong resignations, for value drift or for a collect that differs on replay, and when a sealed generation no longer passes its audit.
   - **A second close for the same cause** needs an amendment to this record.
-- **A link that ends before its first sealed generation** is skipped, not closed. The next link starts from the same parent under the next number, and a new permit names the skipped one. A link that has sealed a generation cannot be
-  skipped, so skipping is no way round a stop.
+  - **The next link runs at the pin that the close's permit names.** The line's permit can allow another one, but never the pin at which a generation was rejected.
+- **A link without a sealed generation can be skipped.** The next link then starts from the same parent under the next number, and the line's permit names the skipped one. If the link got further than its claim, it must be closed first,
+  for one of the same three causes and with the same kind of permit. It gets a record of the close and no end seal. A link that has sealed a generation cannot be skipped, so skipping is no way round a stop.
+- **One permit holds for the whole line.** It names the table, the pin, the folder in which all links lie, the number of links and of days, and what the coordinator has allowed: links skipped, another pin after a close, going on after a
+  second UNREAD. A change is a new file. A file `LL-REVOKED` beside the links stops every later claim under any permit. It does not stop a link that is running.
 - **Nine days after the first claim no further link starts.** If day four has not been read by then, one last reading is still played, [the one that is due or a closing one](#the-closing-reading).
 
 ### Registered values
@@ -247,10 +250,10 @@ draws (0.16%), and a stronger net may prove more draws. So the limit is 97% here
 
 **Time decides nothing here.** The readings count generations. A slow hour, a pause or a day without the GPU makes the line later. It changes neither the nets that are read nor the rule.
 
-- **Another job on the GPU:** the supervisor waits, without a limit.
+- **Another job on the GPU:** the supervisor waits as long as the link has hours. Each link has 96 from its claim, eight times what it needs. If they run out, the link ends, and `close` is allowed.
 - **The owner wants the machine:** `play.sh` frees the GPU within seconds and loses at most the generation in progress. `play.sh soon` waits for its end and loses nothing. `back.sh` goes on after the audit.
-- **A pause for disk, memory or clock, or a job's first failure:** the line resumes by itself, until three in a row bring no new generation.
-- **A job that ends before it has played a game** (no GPU, no memory) is tried again after ten minutes, at most three times. The end record counts these.
+- **A pause for disk, memory or clock, or a job's first failure:** the line resumes by itself. After five in a row without a new generation it waits for a person.
+- **A job that ends before it has played a game** (no GPU, no memory) is tried again after ten minutes. Three times this counts as a pause and not as a failure. The next such end is final for the link, and `close` is allowed. The end record counts these.
 - **A job that fails after it has played:** its second failure, or the fourth in a link, ends the link. A person looks, then `close` if it is allowed.
 - **Host restart:** one command by hand. Nothing starts at boot.
 - **Every pause, failure and restart is written down** with its time and the generation that ran.
@@ -275,7 +278,9 @@ A generation takes about 0.58 GB, so a day about 150 GB and a week about 1 TB. T
 
 - **Every link's end seal is a point to go back to.** The last sealed link always stays complete.
 - **If a link stops for a cause that `close` allows,** its sound generations are sealed, and the next link starts from the last of them.
-- **If it stops for another cause,** the line stands at the link before. Going on from there needs a dated amendment to this record that says what was wrong.
+- **If it stops for another cause** (wrong resignations, value drift, a failed audit), the line stands at the link before. Going on from there needs a dated amendment to this record that says what was wrong. The amendment alone is not enough:
+  the code allows no claim while the stopped link's folder lies beside the others. So it also needs a change of the code, or the coordinator's decision to move that folder away. The amendment names which.
+  - **Moving the folder away removes the stopped link from the chain.** The next link's start record does not name it, and its wrong resignations are not counted on. The amendment has to say both.
 - **If the line ends or is given up,** its last sealed generation is the main line. ⟨FORK⟩ and the averaged nets at every link's end stay until the next run has been read, so the main line can also go back to one of them.
 - **Nothing else depends on this run.** It touches no live training, no production configuration and no file of another run.
 
@@ -315,7 +320,7 @@ Undisturbed, about 170 to 178 hours in all. The owner's use of the machine comes
 1. **VP's verdict is merged,** its decision names the line, and the gaps here are filled in.
 2. **The code is merged:** one line in a table, links, waiting at the gate, `close`, and the panel against the fork. It must first reproduce VP's start record, end seal and decision.
 3. **The table and this record hold the same values,** checked by a test.
-4. **The permit** names the table, the pin, at most 14 links and nine days.
+4. **The line's permit** names the table, the pin, the links' folder, at most 14 links and nine days. Each link's own permit names it by its digest.
 5. **The openings** stand in the bank with the digest named here, and none of them ends where one of VP's panel does.
 6. **Room on the disk** for a full link, its copy and the floor of 40 GiB: about 125 GiB at the start. The peak is estimated at 205 GiB until packing and deletion keep up.
 7. **Packing and deletion have been tried on an older run** before link 1 is sealed. Until they work, a new link starts only if there is room for all of it.
@@ -327,7 +332,7 @@ Undisturbed, about 170 to 178 hours in all. The owner's use of the machine comes
 |---|---|---|
 | A tiny walk on the CPU through two links, with a change of link, a `close` and a resume | before the merge of the code | its tests |
 | The claim's identity collect, on the GPU and with the real nets: a sealed collect is replayed and must give the same games | at the claim, before the first generation | the program |
-| A look at the first sealed generation, and one at the first change of link | after the start | the coordinator, with a dated note in this record |
+| A look at the first sealed generation, and one at the first change of link. The line does not wait for it | after the start | the coordinator, with a dated note in this record |
 
 The table still says `smoke_waived: true`, because the code knows only this value or a refusal of the claim. Here it means "replaced by these three checks" and nothing more.
 
@@ -361,7 +366,7 @@ The table still says `smoke_waived: true`, because the code knows only this valu
 ## Open points
 
 - The least free disk at a claim, the start opponents, and where the openings lie in the bank.
-- Everything said here about code: it is written as planned on 2026-12-22 and has to be compared with the merged code.
+- Everything said here about code. The parts on links, `close`, skipping and permits were compared with #2126 at 663578d7b on 2026-12-22. All of it has to be compared with the merged code.
 
 ## Where the numbers come from
 
