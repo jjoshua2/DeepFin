@@ -323,6 +323,25 @@ def opponent_options(args: argparse.Namespace) -> tuple[list[tuple[str, str]], b
     return [("Threads", "1"), ("NNCacheSize", "0"), ("Backend", backend)], backend not in CPU_LC0_BACKENDS
 
 
+# Free GPU memory the games need beside a foreign job when only our net is on the card. Never measured for this script. Two
+# larger nets in the arena, with the same evaluator (4,096 rows, CUDA graphs, 256 simulations), peaked at 8,344 MiB
+# on the whole card, the desktop included (run G1c, 2026-12-06); 4 GiB on top.
+SHARED_NEED_MIB = 12_440
+SHARED_ROWS_MAX = 4096  # the evaluator rows of that measurement: a wider one needs more memory than was asked for
+
+
+def shared_need_mib(args: argparse.Namespace) -> int | None:
+    """What ``--share-gpu`` asks the launch gate for. The opponent must be Stockfish: any other engine may put a net on the
+    card, whose size this script cannot know (BT4 with 8 processes: 30,737 MiB on the whole card)."""
+    if not args.share_gpu:
+        return None
+    if not args.engine_option or args.lc0_weights is not None or not Path(shlex.split(args.lc0_cmd)[0]).name.startswith("stockfish"):
+        raise SystemExit("--share-gpu is for games against Stockfish (--lc0-cmd .../stockfish with --engine-option)")
+    if args.eval_max_batch > SHARED_ROWS_MAX:
+        raise SystemExit(f"--share-gpu is for --eval-max-batch up to {SHARED_ROWS_MAX}: the memory it asks for was measured with that")
+    return SHARED_NEED_MIB
+
+
 def opponent_name(args: argparse.Namespace) -> str:
     return args.opponent_name or f"BT4_n{args.lc0_nodes}"
 
@@ -379,6 +398,9 @@ def parse_args(argv: Sequence[str] | None = None) -> argparse.Namespace:
     ap.add_argument("--torch-threads", type=int, default=0)
     ap.add_argument("--out-dir", type=Path, required=True)
     ap.add_argument("--label", required=True)
+    ap.add_argument("--share-gpu", action="store_true",
+                    help="start beside foreign GPU jobs while the owner allows it (docs/operations.md 'GPU launch gate'); "
+                         "only against Stockfish")
     add_allow_busy_gpu_argument(ap)
     return ap.parse_args(argv)
 
@@ -391,7 +413,8 @@ def main(argv: Sequence[str] | None = None) -> int:
     # when both sides are CPU.
     lc0_opts, opponent_gpu = opponent_options(args)
     gate_device = "cuda" if opponent_gpu else args.device
-    require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=gate_device)
+    admission = require_gpu_idle("bt4_node_odds_match", allow_reason=args.allow_busy_gpu, device=gate_device,
+                                 shared_need_mib=shared_need_mib(args))
     from scripts.arena_standard import (
         _searches_on_python_path,
         apply_search_overrides,
@@ -403,6 +426,11 @@ def main(argv: Sequence[str] | None = None) -> int:
     refuse_match_owned_gumbel_keys(args.gumbel)
     side = apply_search_overrides(resolve_search_shape("training"), spec=args.gumbel)
     overrides = overrides_with_volatility(side, {})
+    if "q_spread_floor" not in [part.split("=", 1)[0].strip() for part in (args.gumbel or "").split(",")]:
+        # Not refused: the registered commands of the panels before run VO, and VO's `stock` one, do not name it.
+        print(f"[search] --gumbel names no q_spread_floor: our side plays at the training shape's "
+              f"{overrides['q_spread_floor']!r} (1e-08 is the old min-max Q scale; the scratch loop's runs default to "
+              "2.0)", file=sys.stderr, flush=True)
     volatility = _searches_on_python_path(overrides)
     if args.search_heads_only and volatility:
         raise SystemExit("--search-heads-only cannot serve a volatility search")
@@ -510,6 +538,8 @@ def main(argv: Sequence[str] | None = None) -> int:
         "git_head": subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True,
                                    check=False).stdout.strip(),
         "python": sys.executable, "torch": torch.__version__, "started": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
+        # Only in a chunk that started beside a foreign GPU job: what the gate saw. Its clock times are not comparable.
+        **({"gpu": {"status": admission.status, **admission.readings}} if admission.shared else {}),
     }
     with open(p_set, "x", encoding="utf-8") as fh:
         json.dump(settings, fh, indent=1)

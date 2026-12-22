@@ -7,12 +7,22 @@ caps and the recovery are VN's code. New here:
     that line and no other. The files stay where they are, no later job reads them, and the line's later places in the
     order are skipped, by this walk and by every resume. In the first RESTART_ROUNDS rounds the supervisor also sets the
     run's own PAUSE marker and leaves with exit 75 before the next job, so that the record's restart rule can still be
-    used; without the marker a resume goes on without the line. The same rejection of A stops the run, and so does everything
-    the child did not reject and the supervisor does: then the two disagree, and nothing more is run on that.
+    used; without the marker a resume goes on without the line. A stop (a signal, a pause marker) that arrives while the
+    rejected child is still shutting down changes none of this: the child's own evidence, when complete, decides, and the stop
+    ends the walk before the next job. The same rejection of A stops the run, and so does everything the child did not
+    reject and the supervisor does: then the two disagree, and nothing more is run on that.
   - B ends when the value of its averaged net on the probe's first positions moved, in the mean of the absolute changes, by
     more than vp_values.DRIFT_MAX from its previous generation's (F's last for the first). Every reading is banked in
     ``value_drift``, and every later walk recomputes it and judges the stop again. A's is read beside it and stops nothing.
+    A reading whose writing was cut short is moved aside by the resume and made again.
   - The run pauses (exit 75) when less than vp_values.DISK_FLOOR_GIB is free, between two jobs or inside one.
+  - A job may start beside foreign GPU processes while the owner allows it (the gate's ``OK shared``). What the gate saw at the
+    start of every job (the foreign processes, the memory in use, the utilisation) is in the job's log, its record and the
+    end seal's job list, and the time reports list each line's shared generations. The gate looks once. When a foreign job takes
+    the memory later and the child says in its log that the card had too little, the run pauses (75) and does not count a
+    failure: the resume plays the generation again, as after a signal. The run says how often that happened to the job. After
+    the third time its child is started with ``--own-gpu``: it waits for a card that nobody holds, and when it runs out of
+    memory there, that is its own failure and is counted.
   - A permit with a ``predecessor`` continues VP's stopped first part (scripts/vp_continue.py): the walk goes through that
     part's records and generations first (``Before``), then through the jobs that are left, as one run.
 
@@ -29,6 +39,7 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Every
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import json
 import os
@@ -46,7 +57,7 @@ from scripts import vp_values as v
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import GIB, IDENTITY_LABEL, boot_id, completion_file
-from scripts.vn_checks import fork, job_label, seam, write
+from scripts.vn_checks import fork, job_label, seam
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/vp_control.py"
@@ -92,9 +103,11 @@ class Run(vo_control.Run):
 
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
     CHECKS = vp_checks
+    GATE_PASSES = vp_checks.GATE_PASSES
 
     def __init__(self, si: dict, live: bool) -> None:
         super().__init__(si, live)
+        self.resumable = (*self.resumable, vp_checks.GPU_MEMORY)
         self.rejected: dict[str, dict] = {}  # line -> the rejection that ended it
         self.can_drift = [x for x in si["lines"] if si["table"][x]["train"]]
         self.drift: dict[str, list[dict]] = {x: [] for x in si["lines"] if x == self.CHECKS.CONTROL or x in self.can_drift}
@@ -116,21 +129,72 @@ class Run(vo_control.Run):
                   f"{self.failures} failed once", flush=True)
         return results
 
+    def memory_pauses(self, label: str) -> int:
+        """How often a foreign job's memory ended this job, in the records walked so far."""
+        return sum(j["interrupted"] == vp_checks.GPU_MEMORY and j["name"].rpartition("_a")[0] == label for j in self.trace)
+
+    def argv(self, spec: dict) -> list[str]:
+        alone = self.memory_pauses(spec["label"]) >= vp_checks.GPU_MEMORY_PAUSES
+        return [*super().argv(spec), *(["--own-gpu"] if alone else [])]
+
+    def classify(self, spec: dict, rec: dict, log_text: str) -> None:
+        """VN's, and what the gate saw at the job's start.
+
+        A stop that reached a child after it had rejected its generation, while it was shutting down: the rejection
+        stands when its evidence is complete. Otherwise the job stays interrupted, and a resume ends the run.
+
+        A child that started beside a foreign GPU process and says that the card had too little memory: a pause."""
+        super().classify(spec, rec, log_text)
+        if self.ends_line(spec) and rec["interrupted"] in self.resumable:
+            with contextlib.suppress(ValueError):
+                self.evidence(spec, rec, log_text)
+                rec["invalid"] = True
+        state = vp_checks.gpu_state(log_text)
+        if rec["interrupted"] == "failed" and not rec["complete"] and vp_checks.memory_taken(log_text):
+            rec["interrupted"] = vp_checks.GPU_MEMORY  # a pause each time, and never a failure that is counted
+            n = self.memory_pauses(spec["label"]) + 1
+            print(f"{spec['label']}: too little GPU memory beside a foreign job, pause {n} of this job for that cause"
+                  + ("; its next start asks for the card alone" if n >= vp_checks.GPU_MEMORY_PAUSES else ""), flush=True)
+        if state is not None:
+            rec["gpu"] = state
+            if state["status"] != "OK":
+                print(f"{spec['label']} started on a shared GPU " + json.dumps(state, sort_keys=True), flush=True)
+
+    def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
+        """VN's. What the gate saw goes from the log into the job list. The record, where a supervisor wrote one at the job's
+        end, must agree, and a job on a shared GPU must have said it (VP-20261221's jobs, all on ``OK``, say nothing)."""
+        done = super().accept(spec, path, rec, reserve, refusals)
+        text = path.with_suffix(".log").read_text()
+        state = vp_checks.gpu_state(text)
+        check((state is not None or f"gpu_gate: {self.TOOL}: OK shared" not in text.splitlines())
+              and (rec.get("gpu") == state or rec.get("recovered") is not None), "what the gate saw at the job's start")
+        check(rec["interrupted"] != vp_checks.GPU_MEMORY
+              or (self.admitted(text) and vp_checks.memory_taken(text) and rec["complete"] is False), "memory a foreign job took")
+        if state is not None:
+            self.trace[-1]["gpu"] = state
+        return done
+
     # A rejected generation of an arm
     def ends_line(self, spec: dict) -> bool:
         return spec["kind"] == "generation" and spec["line"] != self.CHECKS.CONTROL
 
     def reject(self, spec: dict, rec: dict, log_text: str) -> None:
-        """One admitted child's rejection of its own generation, from its record, its log and its ``invalid.json``.
-        Anything else of a rejection is terminal for the run."""
+        self.rejected[spec["line"]] = self.evidence(spec, rec, log_text)
+
+    def evidence(self, spec: dict, rec: dict, log_text: str) -> dict:
+        """One admitted child's rejection of its own generation, from its record, its log and its ``invalid.json``. Its exit
+        code is the rejection's, or that of a signal when a stop interrupted it. Anything else of a rejection is terminal
+        for the run."""
         line, g, dest = spec["line"], spec["generation"], self.dest(spec)
-        check(rec["code"] == EXIT_INVALID and rec["interrupted"] is None and self.admitted(log_text), "rejection record")
-        why = read(regular(dest / INVALID))
+        check(self.admitted(log_text) and (rec["code"] == EXIT_INVALID or (rec["interrupted"] is not None and rec["code"] < 0)),
+              "rejection record")
+        why: Any = read(regular(dest / INVALID))
+        check(isinstance(why, dict), f"{INVALID} holds no object")
         check(set(why) == {"stage", "generation", "line", "reason"} and why["stage"] in STAGES
               and (why["line"], why["generation"]) == (line, g) and isinstance(why["reason"], str)
               and sum(x.startswith(f"{self.TAG}_INVALID {why['stage']}: ") for x in log_text.splitlines()) == 1
               and not os.path.lexists(dest / completion_file(spec)), "rejection evidence")
-        self.rejected[line] = {"generation": g, "stage": why["stage"], "reason": why["reason"], "invalid": sha(dest / INVALID)}
+        return {"generation": g, "stage": why["stage"], "reason": why["reason"], "invalid": sha(dest / INVALID)}
 
     def post(self, spec: dict, results: dict[str, list[dict]]) -> dict:
         gone = self.rejected.get(spec["line"]) if spec["kind"] == "generation" else None
@@ -156,6 +220,13 @@ class Run(vo_control.Run):
                   + json.dumps(out["rejected"], sort_keys=True), flush=True)
 
     # The drift stop
+    @staticmethod
+    def unfinished(run: Path) -> list[Path]:
+        """Also a reading that was not published, or that does not parse: it says nothing, and is made again."""
+        folder = run / DRIFT
+        held = sorted(folder.iterdir()) if folder.is_dir() else []
+        return [*vo_control.Run.unfinished(run), *(q for q in held if q.suffix != ".json" or not vn_control.legible(q))]
+
     def tally(self, spec: dict, row: dict, results: dict[str, list[dict]], digest: str | None = None) -> dict:
         row = super().tally(spec, row, results, digest)
         line, g = spec["line"], spec["generation"]
@@ -184,7 +255,7 @@ class Run(vo_control.Run):
         if not os.path.lexists(path):
             check(self.live, f"no banked value drift of {label}")
             path.parent.mkdir(exist_ok=True)
-            write(path, reading)
+            vn_control.publish(path, reading)
             print(f"value drift {label} " + json.dumps(reading, sort_keys=True), flush=True)
             return reading
         banked = read(regular(path))
@@ -301,7 +372,8 @@ def claim(a: dict, argv: list[str]) -> int:
 
 def recount(a: dict, seal: str) -> dict:
     out = vo_control.recount(a, seal, Run)
-    end = read(Path(a["run"]) / "end.json")
+    si, end = (read(Path(a["run"]) / f"{x}.json") for x in ("start", "end"))
+    out["elapsed"]["lines"] = vp_checks.elapsed(si, end["jobs"], end["host_losses"])
     if "first_part" in end:
         out["first_part"] = end["first_part"]
     return {**out, "decides": "nothing: B and H are read against A on the registered Stockfish panel after the end seal",

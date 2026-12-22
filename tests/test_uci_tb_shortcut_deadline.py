@@ -466,6 +466,28 @@ def test_the_gate_hands_back_what_the_probe_raised() -> None:
     assert gate.run_bounded(lambda: 7, 1.0) == ("done", 7)
 
 
+class _SetWhileLooking(threading.Event):
+    """A `stop` as a waiter finds it that has lost the processor: looking at
+    it takes 50 ms, and it is set at the end."""
+
+    def is_set(self) -> bool:
+        time.sleep(0.05)
+        return True
+
+
+def test_a_give_up_past_the_limit_is_a_timeout_whatever_stop_says() -> None:
+    """The go's own deadline timer sets the same `stop`, always after the
+    limit: a waiter that looks late finds both, and what ended its wait was
+    the limit. Only a `stop` within the limit is `stopped`."""
+    release = threading.Event()
+    try:
+        assert TbProbeGate().run_bounded(lambda: release.wait(60), 0.02, stop=_SetWhileLooking()) == ("timeout", None)
+        assert TbProbeGate().run_bounded(lambda: release.wait(60), 3600.0, stop=_stopped()) == ("stopped", None)
+        assert TbProbeGate().run_bounded(lambda: release.wait(60), None, stop=_stopped()) == ("stopped", None)
+    finally:
+        release.set()
+
+
 # A `sitecustomize` holding every C root probe for 120 s, and marking entry.
 _HOLD = """\
 import os
@@ -1116,6 +1138,38 @@ def test_the_reuse_wait_is_bounded_by_this_gos_limit(capture, held, monkeypatch)
     outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
     assert "timeout" in outcomes, lines
     assert held.entered == [_KRK], held.entered
+
+
+def test_the_reuse_wait_past_its_limit_is_a_timeout_whatever_stop_says(capture, held, monkeypatch) -> None:
+    """As at the gate: the real phase's wait for the ponder phase's probe ends
+    at its limit, and the phase's deadline timer sets `stop` before the thread
+    goes on. The line says `timeout`."""
+    real_wait = _TbInflight.wait
+
+    def late_wait(self: Any, limit_s: float | None, stop: threading.Event) -> bool:
+        answered = real_wait(self, limit_s, stop)
+        assert not stop.is_set()  # the limit ended it
+        stop.set()
+        return answered
+
+    monkeypatch.setattr(_TbInflight, "wait", late_wait)
+    engine, worker = _engine(move_overhead_ms=0)
+    _fixed_limit(monkeypatch, worker, 20.0, clocked_only=True)
+    try:
+        held.hold.set()
+        engine.dispatch(parse_command(f"position fen {_KRK}"))
+        n0 = len(capture.text().splitlines())
+        engine.dispatch(parse_command("go ponder wtime 600000 btime 600000"))
+        assert _wait_for(lambda: len(held.entered) == 1, timeout=30.0)
+        engine.dispatch(parse_command("ponderhit"))
+        assert capture.wait_bestmoves(1, timeout=30.0)
+        lines = capture.text().splitlines()[n0:]
+        assert held.returned == []
+    finally:
+        held.release.set()
+        engine.close()
+    outcomes = [_fields(ln)["outcome"] for ln in lines if ln.startswith(_LINE)]
+    assert outcomes[-1] == "timeout", lines
 
 
 def test_stop_ends_the_reuse_wait(capture, held, monkeypatch) -> None:

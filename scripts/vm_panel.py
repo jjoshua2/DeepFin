@@ -231,7 +231,7 @@ def cells_dir(out: Path, row: dict) -> Path:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = _inputs(run, bank, start, row)
-    return tm.match_argv(bank, cells_dir(out, row), row, model, digest, start["syzygy"], EVENT)
+    return tm.match_argv(bank, cells_dir(out, row), {**row, "gumbel": tm.STOCK}, model, digest, start["syzygy"], EVENT)
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:

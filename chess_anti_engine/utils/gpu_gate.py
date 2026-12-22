@@ -40,12 +40,41 @@ clauses run, and every probe fails closed:
 Memory and utilisation cannot see a job that is still loading. During that phase the process scan
 is the defence.
 
+**Sharing with foreign jobs (off by default).** The owner can allow this repository's launches to share the card with
+jobs that are not this repository's. It takes both of these:
+
+* the launcher asks for it at its own call and states the free GPU memory it needs (``shared_need_mib``). A launcher that
+  does not ask is refused as the rule above says, whatever the file holds: all timing tools, clocked games, the older loops;
+* the file ``~/chess-artifacts/operations/GPU_SHARING_ALLOWED``. Its first line is a calendar date (``YYYY-MM-DD``) that is not
+  in the future and at most ``SHARING_DAYS`` days old; ``min_free_mib=<int>`` after it raises the need of every launcher and
+  cannot lower one. Every further line, at least one, names a folder of foreign jobs: ``foreign=<absolute folder>``. Anything
+  else in the file, and a folder that may not be named (:func:`foreign_folder`), means off, and the gate says so.
+
+Without both, nothing in this gate behaves differently. With them, a launch that the rule above would refuse passes with
+``OK shared`` when all of this holds:
+
+* no GPU entry point of this repository is running (the argv clause, unchanged);
+* every process that holds the device is foreign, and is named in a note. Foreign is only a process whose working folder or a
+  loaded file lies in a named folder, and that shows no evidence of being this repository's (:func:`own_evidence`).
+  Every other process counts as this repository's, one whose fds cannot be read with them;
+* the free GPU memory (``--query-gpu=memory.free``) covers the need. The idle ceiling does not apply, but memory above it with no
+  foreign process on this host still refuses: nobody could be named. Beside a foreign process that check is void: a game on
+  the Windows side is then not recognised;
+* utilisation is readable. It is reported and does not refuse.
+
+Whether a foreign process uses the card or merely holds the device open cannot be told: this host shows memory and
+utilisation for the whole card only. A shared pass therefore says whether the whole card was idle at that moment
+(``card_idle``: the memory and utilisation clauses hold), or that it is in use, by whom cannot be told. The gate looks
+once: a process that only holds the device can begin to use it a second later.
+
+An idle card that nobody holds still passes with ``OK``. The override is untouched, and is not needed for a shared pass.
+
 **Multi-process launches.** A launcher that starts K GPU processes gates ONCE in the parent. On a
 pass, the gate exports ``CAE_GPU_GATE_PASSED=<pid>:<tool>`` (``<pid>:<tool>:allowed`` after an override,
-so each child prints the override line too). A child whose ancestor chain (read from ``/proc``, not
+so each child prints the override line too; ``<pid>:<tool>:shared`` after a shared pass, which each child's line says). A child whose ancestor chain (read from ``/proc``, not
 trusted from the variable) contains that pid as a strict ancestor other than init passes with
 ``OK inherited``. A forged or stale value, pid 1, or the process's own pid is ignored, and the full
-check runs.
+check runs. So it does for a child of a shared pass that states no need of its own: it may not share.
 
 **No-GPU host.** With no ``/dev/dxg`` / ``/dev/nvidia*`` character device AND no ``nvidia-smi``
 on PATH, there is no GPU and so no job to protect: ``OK no-gpu`` (CI, CPU-only hosts). Either one
@@ -69,8 +98,11 @@ gate.
 from __future__ import annotations
 
 import argparse
+import datetime
 import os
+import re
 import shutil
+import site
 import stat
 import subprocess
 import sys
@@ -92,7 +124,13 @@ ENV_ALLOW = "CAE_ALLOW_BUSY_GPU"
 ENV_PASSED = "CAE_GPU_GATE_PASSED"
 ENV_TEST = "CAE_GPU_GATE_TEST"
 MARKER_ALLOWED = "allowed"  # suffix on the marker when the parent passed by override
+MARKER_SHARED = "shared"  # suffix on the marker when the parent passed beside foreign GPU processes
 BASELINE_FILE = "~/chess-artifacts/operations/GPU_IDLE_BASELINE"
+SHARING_FILE = "~/chess-artifacts/operations/GPU_SHARING_ALLOWED"
+SHARING_DAYS = 14  # a forgotten file ends by itself
+OWN_FOLDER = "chess-artifacts"  # under home: this repository's runs, banks and environments
+# Folders in which every program has files: no foreign job is told by them.
+SYSTEM_FOLDERS = frozenset({"bin", "boot", "dev", "etc", "lib", "lib64", "proc", "root", "run", "sbin", "sys", "usr", "var"})
 
 IDLE_MARGIN_MIB = 512
 BASELINE_SANITY_CAP_MIB = 4096
@@ -133,19 +171,28 @@ class Seams:
     sleep: Callable[[float], None] = time.sleep
     gpu_rdevs: Callable[[], set[int]] | None = None  # default: gpu_device_rdevs(dev_root)
     fd_stat: Callable[[Path], Any] = os.stat  # anything with st_mode / st_rdev
+    today: Callable[[], datetime.date] = datetime.date.today  # the sharing policy's date is judged by it
 
 
 @dataclass
 class GateDecision:
     code: int
-    status: str  # OK | OK cpu-only | OK no-gpu | OK inherited | OK allowed | REFUSED
+    status: str  # OK | OK shared | OK cpu-only | OK no-gpu | OK inherited | OK allowed | REFUSED
     reasons: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     marker: str | None = None  # CAE_GPU_GATE_PASSED value to export on a pass
+    # What a pass that probed the card saw: memory_used_mib, utilisation_pct, foreign (the named foreign processes)
+    # and, when shared, memory_free_mib, need_mib and card_idle (the memory and utilisation clauses hold).
+    readings: dict[str, Any] = field(default_factory=dict)
 
     @property
     def passed(self) -> bool:
         return self.code == EXIT_OK
+
+    @property
+    def shared(self) -> bool:
+        """This pass, or the parent's that it was inherited from, was beside foreign GPU processes."""
+        return self.passed and (self.marker or "").endswith(":" + MARKER_SHARED)
 
 
 # ---------------------------------------------------------------- probes
@@ -185,6 +232,103 @@ def memory_ceiling(home: Path) -> tuple[int, str]:
     if idle > BASELINE_SANITY_CAP_MIB:
         raise RuntimeError(f"{BASELINE_FILE} idle_mib {idle} > {BASELINE_SANITY_CAP_MIB} (sanity cap)")
     return idle + IDLE_MARGIN_MIB, f"{BASELINE_FILE} idle_mib={idle} + {IDLE_MARGIN_MIB}"
+
+
+@dataclass(frozen=True)
+class Sharing:
+    """The owner's leave to share the card with foreign jobs, for one launch (module text)."""
+
+    need_mib: int  # the launcher's own need, or the file's number when that is larger
+    dated: str
+    folders: tuple[Path, ...]  # where the foreign jobs run from (real paths)
+
+
+def sharing_policy(home: Path, need_mib: int, today: datetime.date) -> tuple[Sharing | None, str | None]:
+    """(the policy for a launcher with this need, or None when it is off; what is wrong with the file, or None)."""
+    try:
+        text = (home / SHARING_FILE.removeprefix("~/")).read_text()
+    except FileNotFoundError:
+        return None, None
+    except (OSError, ValueError) as exc:
+        return None, f"sharing is off: {SHARING_FILE} cannot be read ({exc})"
+    first, *rest = [x.strip() for x in text.strip().split("\n")]
+    m = re.fullmatch(r"([0-9]{4}-[0-9]{2}-[0-9]{2})(?:[ \t]+min_free_mib=([0-9]{1,9}))?", first)
+    if m is None:
+        return None, (f"sharing is off: the first line of {SHARING_FILE} must hold a date (YYYY-MM-DD), min_free_mib=<int> after it "
+                      f"if wanted, and nothing else; it holds {one_line(first)!r}")
+    try:
+        age = (today - datetime.date.fromisoformat(m[1])).days
+    except ValueError:
+        return None, f"sharing is off: the date in {SHARING_FILE} is not in the calendar: {m[1]}"
+    if not 0 <= age <= SHARING_DAYS:
+        return None, (f"sharing is off: the date in {SHARING_FILE}, {m[1]}, is "
+                      + ("in the future" if age < 0 else f"more than {SHARING_DAYS} days old"))
+    if not rest:
+        return None, f"sharing is off: {SHARING_FILE} names no folder of foreign jobs (foreign=<absolute folder>, one a line)"
+    folders = []
+    for line in rest:
+        try:
+            key, _, named = line.partition("=")
+            if key != "foreign":
+                raise ValueError("a line after the first must be foreign=<absolute folder>")
+            folders.append(foreign_folder(named, home))
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            return None, f"sharing is off: {SHARING_FILE} holds {one_line(line)!r}: {one_line(str(exc))}"
+    return Sharing(max(need_mib, int(m[2] or 0)), m[1], tuple(folders)), None
+
+
+def foreign_folder(named: str, home: Path) -> Path:
+    """The real path of a folder that the owner names as one of foreign jobs. ValueError when it is not written out in full,
+    does not exist, or is so wide that a process of this repository could have its working folder or a loaded file in it."""
+    if not named.startswith("/") or os.path.normpath(named) != named or not named.isprintable() or set(named) & set("*?[]"):
+        raise ValueError("it must be an absolute folder, written out in full")
+    at = Path(os.path.realpath(named))
+    if not at.is_dir():
+        raise ValueError("there is no such folder")
+    real_home = Path(os.path.realpath(home))
+    if (len(at.parts) < 3 or at.parts[1] in SYSTEM_FOLDERS or os.path.ismount(at) or at.parent == Path("/home")
+            or real_home.is_relative_to(at)):
+        raise ValueError("it is a folder of the whole system or of a user")
+    if at.is_relative_to(real_home) and at.relative_to(real_home).parts[0].startswith("."):
+        raise ValueError("it is a hidden folder of the home folder, where programs of every kind keep files")
+    if own := next((x for x in our_folders(home) if x.is_relative_to(at)), None):
+        raise ValueError(f"this repository's {own} lies in it")
+    if _own_path(str(at), "/", home):
+        raise ValueError("it is this repository's")
+    for x in [at, *(x for x in at.iterdir() if x.is_dir())]:
+        if _holds_package(x) or any(map(_holds_package, x.glob("lib/python*/site-packages"))):
+            raise ValueError(f"{x} is a checkout of this repository, or an environment that holds its package")
+    return at
+
+
+def our_folders(home: Path) -> list[Path]:
+    """This repository's folders that can be listed: its runs, its checkouts, and this process's own runtime. A runtime
+    elsewhere that does not hold our package is not known here; what runs from it is ours all the same, because it is foreign
+    only from a folder that the owner names."""
+    here = Path(__file__).resolve().parents[2]
+    said = subprocess.run(["git", "-C", str(here), "worktree", "list", "--porcelain"], capture_output=True, text=True,
+                          timeout=_SMI_TIMEOUT_S, check=False, env={k: v for k, v in os.environ.items() if not k.startswith("GIT_")})
+    checkouts = [Path(x.partition(" ")[2]) for x in said.stdout.splitlines() if x.startswith("worktree ")]
+    if said.returncode or not checkouts:
+        raise ValueError("the checkouts of this repository cannot be listed")
+    return [Path(os.path.realpath(x)) for x in (home / OWN_FOLDER, here, *checkouts, sys.prefix, sys.base_prefix,
+                                                site.getusersitepackages())]
+
+
+def one_line(text: str) -> str:
+    """Foreign text (a command line, the policy file) for a log whose lines are parsed: no line break, nothing unprintable."""
+    return "".join(c if c.isprintable() else " " for c in text).strip()[:200]
+
+
+def probe_free(smi: Callable[[Sequence[str]], str], sharing: Sharing) -> tuple[str | None, int]:
+    """(reason or None, the least free memory of any card in MiB)."""
+    try:
+        free = min(_int_lines(smi(["--query-gpu=memory.free", "--format=csv,noheader,nounits"]), "free memory"))
+    except Exception as exc:  # every probe fails closed
+        return f"free memory probe failed: {exc}", 0
+    if free < sharing.need_mib:
+        return f"free GPU memory {free} MiB < {sharing.need_mib} MiB, which this launch needs to share the card", free
+    return None, free
 
 
 def probe_memory(smi: Callable[[Sequence[str]], str], home: Path) -> tuple[str | None, str]:
@@ -399,8 +543,76 @@ def descendants(roots: set[int], table: Mapping[int, tuple[int, int]]) -> set[in
     return out
 
 
-def probe_processes(seams: Seams, self_pid: int, uid: int) -> tuple[str | None, str, list[str]]:
-    """(reason or None, what it saw, notes)."""
+def _holds_package(folder: Path) -> bool:
+    """A checkout of this repository, or the site-packages of an environment that holds its package."""
+    return (os.path.isdir(folder / "chess_anti_engine")
+            or (folder.name == "site-packages" and next(folder.glob("chess_anti_engine-*"), None) is not None))
+
+
+def _own_path(path: str, cwd: str, home: Path) -> bool:
+    """Whether a path (relative ones: from ``cwd``) lies in a checkout of this repository, in an environment that holds its package
+    or in the folder of its runs."""
+    at = Path(os.path.normpath(os.path.join(cwd, path)))
+    folders = [at, *at.parents]
+    return (any(own in folders for own in {home / OWN_FOLDER, Path(os.path.realpath(home / OWN_FOLDER))})
+            or any(_holds_package(d) for d in folders))
+
+
+def own_evidence(pdir: Path, argv: Sequence[str], table: Mapping[int, tuple[int, int]], home: Path,
+                 folders: Sequence[Path]) -> str | None:
+    """Why a process counts as this repository's; None: it is foreign. Evidence that it is ours: an entry point, the package's
+    name or a path of ours (:func:`_own_path`) in the command line; an entry point among the ancestors; the working folder, the
+    executable, ``PYTHONPATH``, ``VIRTUAL_ENV`` or a loaded file of ours; a ``CAE_*`` variable. Without any it is still ours
+    unless its working folder or a loaded file lies in one of ``folders``, which the owner names (real paths)."""
+    if not argv:
+        return "its command line is empty"
+    if hit := argv_entry_point(argv):
+        return f"it is {hit}"
+    if any("chess_anti_engine" in a for a in argv):
+        return "its command line names this repository's package"
+    for a in ancestors(int(pdir.name), table) - {int(pdir.name)}:
+        if hit := argv_entry_point(_read_nul(pdir.parent / str(a) / "cmdline") or []):
+            return f"its ancestor pid {a} is {hit}"
+    try:
+        links = {what: os.readlink(pdir / name) for what, name in (("working directory", "cwd"), ("executable", "exe"))}
+        environ = (pdir / "environ").read_bytes().decode("utf-8", "replace").split("\0")
+        maps = (pdir / "maps").read_bytes().decode("utf-8", "replace")
+    except OSError as exc:
+        return f"whose it is cannot be told ({exc})"
+    cwd = links["working directory"]
+    for what, link in links.items():
+        if link.endswith(" (deleted)"):
+            return f"its {what} was deleted, so whose it is cannot be told"
+        if _own_path(link, "/", home):
+            return f"its {what} is this repository's ({link})"
+    if name := next((e.partition("=")[0] for e in environ if e.startswith("CAE_")), None):
+        return f"its environment holds {name}"
+    for name in ("PYTHONPATH", "VIRTUAL_ENV"):
+        paths = next((e.partition("=")[2] for e in environ if e.startswith(f"{name}=")), "").split(":")
+        if any(p and _own_path(p, cwd, home) for p in paths):
+            return f"its {name} is this repository's"
+    if "/chess_anti_engine/" in maps:
+        return "it has loaded an extension of this repository's package"
+    # A script copied elsewhere and run by one of our environments: the executable is the system's Python, and the
+    # libraries it has loaded (torch first of all) are the environment's.
+    files = [x.split(None, 5)[5] for x in maps.splitlines() if len(x.split(None, 5)) == 6]
+    loaded = sorted({os.path.dirname(x) for x in files if x.startswith("/")})
+    for folder in loaded:
+        if _own_path(folder, "/", home):
+            return f"it has loaded files of this repository's ({folder})"
+    words = [x for a in argv for x in (a, a.partition("=")[2]) if "/" in x]  # --out=/a/b names /a/b
+    if own := next((x for x in words if _own_path(x, cwd, home)), None):
+        return f"its command line names {own}"
+    if not any(Path(x).is_relative_to(f) for x in (cwd, *loaded) for f in folders):
+        return f"it runs in no folder that {SHARING_FILE} names (its working directory is {cwd})"
+    return None
+
+
+def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | None = None,
+                    home: Path | None = None, foreign: list[str] | None = None) -> tuple[str | None, str, list[str]]:
+    """(reason or None, what it saw, notes). While ``sharing`` is on, every foreign process that holds the device is named in
+    ``foreign``, the caller's list, and does not refuse; the scan goes on to the last process."""
+    foreign = [] if foreign is None else foreign
     notes: list[str] = []
     rdevs = seams.gpu_rdevs() if seams.gpu_rdevs is not None else gpu_device_rdevs(seams.dev_root)
     if not rdevs:
@@ -414,6 +626,16 @@ def probe_processes(seams: Seams, self_pid: int, uid: int) -> tuple[str | None, 
     if self_pid not in table:
         return "the process scan cannot see its own process", "process scan: incomplete", notes
     excluded = ancestors(self_pid, table) | descendants({self_pid}, table)
+
+    def shares(pdir: Path, argv: list[str], what: str) -> tuple[bool, str]:
+        """(whether sharing is on and the process is foreign: it is named; else, what to add to the refusal)."""
+        if sharing is None:
+            return False, ""
+        why = own_evidence(pdir, argv, table, home or Path.home(), sharing.folders)
+        if why is None:
+            foreign.append(f"pid {pdir.name} {what}: {one_line(' '.join(argv))}")
+        return why is None, "" if why is None else f" (not shared with: {one_line(why)})"
+
     checked = 0
     for p in sorted(mine):
         if p in excluded:
@@ -464,8 +686,13 @@ def probe_processes(seams: Seams, self_pid: int, uid: int) -> tuple[str | None, 
                 return (f"cannot read fd {fd.name} of pid {p} ({shown[:120]}): {exc}; its GPU use cannot be checked",
                         "process scan: unreadable fds", notes)
             if stat.S_ISCHR(st.st_mode) and st.st_rdev in rdevs:
-                return (f"a process holds the GPU device: pid {p} via fd {fd.name}: {shown}",
+                ok, own = shares(pdir, argv, f"holds the GPU device via fd {fd.name}")
+                if ok:
+                    break
+                return (f"a process holds the GPU device: pid {p} via fd {fd.name}: {shown}{own}",
                         f"process scan: pid {p} holds the GPU device", notes)
+    if foreign:
+        return None, f"process scan: {checked} same-uid processes, {len(foreign)} foreign beside this launch", notes
     return None, f"process scan: {checked} same-uid processes, no GPU job", notes
 
 
@@ -489,11 +716,13 @@ def check(
     *,
     allow_reason: str | None = None,
     device: str | None = None,
+    shared_need_mib: int | None = None,
     env: Mapping[str, str] | None = None,
     for_pid: int | None = None,
     seams: Seams | None = None,
 ) -> GateDecision:
-    """Decide; never prints or exits. Raises GateUsageError for an empty override reason."""
+    """Decide; never prints or exits. Raises GateUsageError for an empty override reason. ``shared_need_mib``: this launch may
+    share the card with foreign jobs, and needs so much free GPU memory (module text); None: it may not."""
     env = os.environ if env is None else env
     seams = seams or Seams()
     reason = _allow_reason(allow_reason, env)
@@ -519,13 +748,17 @@ def check(
             lineage = set()
         # A strict ancestor other than init: pid 1 is every process's ancestor and the process's own pid
         # proves nothing, so neither may stand in for a gate that ran in a parent.
-        if head.isdigit() and int(head) > 1 and int(head) != self_pid and int(head) in lineage:
-            inherited = [f"{ENV_PASSED}={passed} names an ancestor"]
+        beside = "; it passed beside foreign GPU processes (OK shared)" if passed.endswith(":" + MARKER_SHARED) else ""
+        if beside and shared_need_mib is None:
+            notes.append(f"{ENV_PASSED}={passed!r} is of a shared pass, and this launch does not ask to share: ignored")
+        elif head.isdigit() and int(head) > 1 and int(head) != self_pid and int(head) in lineage:
+            inherited = [f"{ENV_PASSED}={passed} names an ancestor{beside}"]
             if passed.endswith(":" + MARKER_ALLOWED):
                 inherited.append(f"overridden: inherited from the parent gate ({ENV_PASSED}={passed}); "
                                  f"the parent passed with {FLAG}")
             return GateDecision(EXIT_OK, "OK inherited", notes=inherited, marker=passed)
-        notes.append(f"{ENV_PASSED}={passed!r} does not name a strict non-init ancestor of pid {self_pid}: ignored")
+        else:
+            notes.append(f"{ENV_PASSED}={passed!r} does not name a strict non-init ancestor of pid {self_pid}: ignored")
     if for_pid is not None:
         try:
             lineage = ancestors(self_pid, process_table(seams.proc_root))
@@ -542,22 +775,52 @@ def check(
         return GateDecision(EXIT_OK, "OK no-gpu", notes=[*notes, "no /dev/dxg or /dev/nvidia* device and no nvidia-smi"])
     home = seams.home if seams.home is not None else Path.home()
     uid = seams.uid if seams.uid is not None else os.getuid()
+    sharing: Sharing | None = None
+    if shared_need_mib is not None:
+        sharing, damage = sharing_policy(home, shared_need_mib, seams.today())
+        if damage:
+            notes.append(damage)
     reasons, seen = [], []
-    for r, s in (probe_memory(smi, home), probe_utilisation(smi, seams.sleep)):
+    memory, utilisation = probe_memory(smi, home), probe_utilisation(smi, seams.sleep)
+    for r, s in (memory, utilisation):
         seen.append(s)
         if r:
             reasons.append(r)
-    r, s, scan_notes = probe_processes(seams, self_pid, uid)
+    foreign: list[str] = []
+    r, s, scan_notes = probe_processes(seams, self_pid, uid, sharing, home, foreign)
     seen.append(s)
     notes += scan_notes
     if r:
         reasons.append(r)
-    if not reasons:
-        return GateDecision(EXIT_OK, "OK", notes=[*notes, "; ".join(seen)], marker=marker)
+    readings = {"memory_used_mib": _seen_int(r"memory\.used ([0-9/]+) MiB", memory[1]),
+                "utilisation_pct": _seen_int(r"utilisation (?:max )?([0-9]+) %", utilisation[1]), "foreign": foreign}
+    if not reasons and not foreign:
+        return GateDecision(EXIT_OK, "OK", notes=[*notes, "; ".join(seen)], marker=marker, readings=readings)
+    if sharing is not None and not r:
+        why, free = probe_free(smi, sharing)
+        if why is None and None in (readings["memory_used_mib"], readings["utilisation_pct"]):
+            why = "sharing needs a reading of the memory in use and of the utilisation"
+        if why is None and not foreign and memory[0]:
+            why = "no process on this host accounts for the memory in use, so nobody can be named to share with"
+        if why is None:
+            seen.append(f"free {free} MiB, needs {sharing.need_mib} MiB")
+            card_idle = not (memory[0] or utilisation[0])
+            seen.append("the card is idle now" if card_idle else "the card is in use now; by whom cannot be told")
+            return GateDecision(EXIT_OK, "OK shared", notes=[
+                *notes, f"sharing is allowed by {SHARING_FILE} of {sharing.dated}", *(f"shared with: {x}" for x in foreign),
+                "; ".join(seen)], marker=f"{marker}:{MARKER_SHARED}",
+                readings={**readings, "memory_free_mib": free, "need_mib": sharing.need_mib, "card_idle": card_idle})
+        reasons += [*(f"a foreign process: {x}" for x in foreign), why]
     if reason is not None:
         notes.append(f"overridden: reason={reason!r}; saw: {'; '.join(reasons)}")
         return GateDecision(EXIT_OK, "OK allowed", reasons=reasons, notes=notes, marker=f"{marker}:{MARKER_ALLOWED}")
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
+
+
+def _seen_int(pattern: str, seen: str) -> int | None:
+    """The largest number in what a probe saw (one per card); None when it could not read."""
+    m = re.search(pattern, seen)
+    return max(int(x) for x in m[1].split("/")) if m else None
 
 
 def _test_report(env: Mapping[str, str]) -> None:
@@ -580,10 +843,12 @@ def _emit(tool: str, decision: GateDecision) -> None:
               f"rerun with {FLAG} \"<reason>\" (agents may not).", file=sys.stderr, flush=True)
 
 
-def require_gpu_idle(tool: str, *, allow_reason: str | None = None, device: str | None = None) -> GateDecision:
-    """Gate the current process: exit 8 on refusal, exit 2 on a usage error; on a pass export the marker."""
+def require_gpu_idle(tool: str, *, allow_reason: str | None = None, device: str | None = None,
+                     shared_need_mib: int | None = None) -> GateDecision:
+    """Gate the current process: exit 8 on refusal, exit 2 on a usage error; on a pass export the marker.
+    ``shared_need_mib``: as :func:`check`'s; tests/test_gpu_gate_coverage.py lists the launchers that give it."""
     try:
-        decision = check(tool, allow_reason=allow_reason, device=device)
+        decision = check(tool, allow_reason=allow_reason, device=device, shared_need_mib=shared_need_mib)
     except GateUsageError as exc:
         print(f"gpu_gate: {tool}: usage: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_USAGE) from None

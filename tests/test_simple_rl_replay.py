@@ -343,6 +343,55 @@ def test_a_row_past_two_presentations_is_refused_before_anything_is_written(tmp_
     assert not out.exists()
 
 
+def _hold_out(src: Path, g: int) -> None:
+    """Give every row of source generation ``g`` to games of the hold-out, and seal it again."""
+    collect = src / f"gen_{g:04d}" / "collect"
+    ids = [i for i in range(1000 * g, 1000 * g + 500) if _held(i)][:math.ceil(ROWS / 4)]
+    meta = collect / "shards" / "shard_00000.meta.npz"
+    with np.load(meta) as z:
+        fields: dict[str, Any] = dict(z)
+    fields["game_id"] = np.repeat(np.asarray(ids, dtype=np.int64), 4)
+    np.savez(meta, **fields)
+    (collect / "games.jsonl").write_text("".join(json.dumps({"game_id": i}) + "\n" for i in ids))
+    manifest = json.loads((collect / "manifest.json").read_text())
+    for ref in manifest["outputs"].values():
+        ref["sha256"] = sha256_tree(Path(ref["path"]))
+    (collect / "manifest.json").write_text(json.dumps(manifest))
+
+
+@pytest.mark.parametrize(("held", "presentations", "window", "sources"), [
+    ((1,), "2", 1, (1,)),      # window 2 would have rows
+    ((2, 3), "2", 3, (2, 3)),  # windows 1 and 2 would train first
+    ((2,), "1", 2, (2,)),
+])
+def test_a_window_without_a_trainable_row_is_refused_before_anything_is_written(
+        tmp_path: Path, held: tuple[int, ...], presentations: str, window: int, sources: tuple[int, ...]) -> None:
+    from scripts import simple_rl_loop
+
+    src = _source_run(tmp_path, 3)
+    for g in held:
+        _hold_out(src, g)
+    names = ", ".join(f"source_run/gen_{g:04d}/collect" for g in sources)
+    out = tmp_path / "out"
+    with pytest.raises(SystemExit, match=rf"replay: window {window} has nothing to train on: holdout_frac 0\.25 holds out "
+                                         rf"every game of its source\(s\) {names}\. "):
+        simple_rl_loop.main([*_argv(out, _sources_file(tmp_path, src, [1, 2, 3]), _model_config(tmp_path)),
+                             "--presentations", presentations])
+    assert not out.exists()
+
+
+def test_a_wholly_held_out_source_beside_others_is_replayed_without_its_rows(tmp_path: Path) -> None:
+    from scripts import simple_rl_loop
+
+    src = _source_run(tmp_path, 3)
+    _hold_out(src, 2)
+    out = tmp_path / "out"
+    assert simple_rl_loop.main(_argv(out, _sources_file(tmp_path, src, [1, 2, 3]), _model_config(tmp_path))) == 0
+    m = json.loads((out / rp.REPLAY_MANIFEST).read_text())
+    assert [w["source_rows_presented"] for w in m["windows"]] == [_trainable(1), _trainable(1), _trainable(3)]
+    assert [s["presentations_histogram"] for s in m["sources"]] == [{"2": _trainable(1)}, {}, {"1": _trainable(3)}]
+
+
 @pytest.mark.parametrize("damage", ["unsealed", "short", "edited", "holdout", "encoding", "reference", "shard_count",
                                     "union", "link"])
 def test_an_unsealed_short_or_mismatched_source_is_refused(tmp_path: Path, damage: str) -> None:

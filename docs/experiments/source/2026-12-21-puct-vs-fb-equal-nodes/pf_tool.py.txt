@@ -12,16 +12,28 @@
         The futility rule, before P_256: exit 0 to play it (P_100 has a valid reading that still allows PUCT CLEARLY
         AHEAD), 3 to skip it (a valid reading that does not: the verdict is NOT CLEARLY AHEAD whatever P_256 would read),
         1 when P_100 has no valid reading.
-    pf_tool.py decide <P_100 reading> <P_256 reading> <net.json> <PUCT seat> <FB seat>
-        The registered rule. Exit 0 with a verdict (P_256 skipped by the futility rule included), 1 when UNREAD.
+    pf_tool.py decide <P_100 reading> <P_256 reading> <net.json> <PUCT seat> <FB seat> <repeat.json> <repeat.note>
+        The registered rule. Exit 0 with a verdict (P_256 skipped by the futility rule included), 1 when UNREAD. The last two
+        files, P_100's games against the stopped run's and the note after which P_256 was played, may be absent. They are
+        disclosed beside the word and change neither it nor a reading.
     pf_tool.py pace <S100 reading> <S256 reading> <P_100 spec> <P_256 spec>
         The smoke's pace, reported and deciding nothing: each seat's seconds a full move, FB's at 256 nodes against F's in
         SB's P_256, and each counted cell's hours at the smoke's seconds a game against its wall limit. A spec is the
         launcher's CELLS entry: name, nodes, book, pairs, floor, wall limit in seconds.
+    pf_tool.py slots <gpf_read.py> <slots> <cell dir> <nodes> <pairs> <floor> <path A> <options A> <path B> <options B>
+        The reading of a cell played in several slots: GPF's reader, unchanged, once per slot on the whole cell with the log
+        lines of that slot's two engines, so each engine's replies are checked. The readings must be one reading.
+    pf_tool.py same <cell dir> <one-slot smoke dir> <slots> <nodes> <P_100 spec> <P_256 spec>
+        A slots smoke: SMOKE OK if every slot played the two games of the one-slot smoke move for move, with its node counts
+        and PUCT batch counts. Reports the pace with all slots busy, and the hours it means for the cell of that node count.
+    pf_tool.py repeat <cell dir> <the stopped run's cell dir> <games>
+        SAME if the first <games> games of the two cells have the same moves, node counts and PUCT batch counts, DIFFERENT
+        if one of them has not, NOT COMPARED if none differs but one is absent. Opens moves.csv and info.jsonl only, and
+        reports no result of any game.
 
 Standard library only. The readings are those of GPF's reader (gpf_read.py), unchanged.
 """
-import glob, hashlib, json, os, sys
+import collections, csv, glob, hashlib, json, os, re, statistics, subprocess, sys
 
 BOOKS = (("100", 200), ("256", 100), ("smoke", 2))   # in this order from the pool
 GPF_PLAYED, T2_PAIRS = 200, 400                      # the held T380 replay's book, as SB's record defines it
@@ -29,6 +41,9 @@ CELLS = (("P_100", 100), ("P_256", 256))
 AHEAD_ELO = 40.0                                     # each point estimate must reach this, with each lower bound above 0
 NOTE_ELO = 80.0                                      # the design note's figure for putting the question to the owner
 GENERATION = 447
+CELL_FILES = ("match.rc", "games.jsonl", "match.pgn", "moves.csv", "info.jsonl")
+# What GPF's reader reports of one slot's engines, not of the cell: the only fields in which the slots' readings may differ.
+OF_THE_ENGINES = ("cell", "engine_stderr_lines", "engine_stderr_first", "other_engine_lines", "invalid", "verdict")
 F_256_S, PUCT_256_S = 0.143, 0.599                   # SB's P_256, same harness: F's and this PUCT seat's mean s a full move
 
 
@@ -166,11 +181,152 @@ def pace(s100, s256, *specs):
     print(json.dumps(out, indent=1))
 
 
-def decide(p100, p256, net, puct, fb):
+def slots(reader, n, cell, *rest):
+    """GPF's reader counts the replies of two engines. Here 2n engines replied, so it reads the cell n times, each time with
+    the log lines of one slot's engines (python-chess tags them with the process id, which the harness prints by slot)."""
+    n, bad, readings = int(n), [], []
+    with open(f"{cell}/match.log", encoding="utf-8", errors="replace") as f:
+        log = f.read().splitlines()
+    who = [re.fullmatch(r"\[match\] slot (\d+) ([AB]) pid (\d+)", x) for x in log]
+    engines = {m[3]: (int(m[1]), m[2]) for m in who if m}
+    if sorted(engines.values()) != [(k, seat) for k in range(1, n + 1) for seat in "AB"]:
+        bad.append(f"the log names the engines {sorted(engines.values())}, not two in each of {n} slots")
+    owner = []
+    for x in log:
+        pids = set(re.findall(r"\(pid=(\d+)\)>: ", x))
+        if len(pids) > 1 or not pids <= set(engines):
+            bad.append(f"a log line of no single known engine: {x[:160]}")
+        owner.append(engines.get(min(pids), (0, ""))[0] if pids else None)
+    for k in range(1, n + 1):
+        view = f"{cell}/slots/{k}"
+        os.makedirs(view, exist_ok=True)
+        with open(f"{view}/match.log", "w", encoding="utf-8") as f:
+            f.writelines(x + "\n" for x, slot in zip(log, owner) if slot in (None, k))
+        for name in CELL_FILES:
+            if os.path.exists(f"{cell}/{name}") and not os.path.lexists(f"{view}/{name}"):
+                os.symlink(f"../../{name}", f"{view}/{name}")
+        done = subprocess.run([sys.executable, reader, view, *rest], capture_output=True, text=True, check=False)
+        try:
+            readings.append(json.loads(done.stdout))
+        except ValueError:
+            readings.append({"verdict": "UNREAD", "invalid": ["the reader wrote no reading"]})
+        bad += [f"slot {k}: {x}" for x in readings[-1].get("invalid") or []]
+        if done.returncode and not readings[-1].get("invalid"):
+            bad.append(f"slot {k}: the reader exited {done.returncode}")
+    of_cell = [{k: v for k, v in r.items() if k not in OF_THE_ENGINES} for r in readings]
+    if any(r != of_cell[0] for r in of_cell):
+        bad.append("the slots' readings differ in more than their engines' lines")
+    out = {**readings[0], "cell": cell, "slots": n,
+           "engine_stderr_lines": sum(r.get("engine_stderr_lines", 0) for r in readings),
+           "other_engine_lines": sorted({x for r in readings for x in r.get("other_engine_lines", [])}), "invalid": bad}
+    if bad:
+        out["verdict"] = "UNREAD"
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    sys.exit(bool(bad))
+
+
+def moves_of(cell):
+    """Every game of a cell, by number: its moves with seat and node count, and the PUCT counts line of each. And each
+    seat's seconds a move."""
+    with open(f"{cell}/info.jsonl", encoding="utf-8") as f:
+        told = {(r["game"], r["ply"]): r["string"] for r in map(json.loads, f) if r["string"].startswith("pucv search ")}
+    games, seconds = collections.defaultdict(list), collections.defaultdict(list)
+    with open(f"{cell}/moves.csv", newline="", encoding="utf-8") as f:
+        for r in csv.DictReader(f):
+            game, ply = int(r["game"]), int(r["ply"])
+            games[game].append((ply, r["engine"], r["move"], r["nodes"], told.get((game, ply), "")))
+            seconds[r["engine"]].append(float(r["elapsed_s"]))
+    return games, {k: round(statistics.fmean(v), 4) for k, v in sorted(seconds.items())}
+
+
+def played(cell):
+    with open(f"{cell}/games.jsonl", encoding="utf-8") as f:
+        rows = [r for r in map(json.loads, f) if r.get("kind") == "game"]
+    return *moves_of(cell), rows
+
+
+def first_differences(games, other):
+    """Where each of these games first differs from the game ``other`` gives for its number."""
+    first = {}
+    for number, moves in sorted(games.items()):
+        ref = other(number)
+        if moves != ref:
+            at = next((i for i, (x, y) in enumerate(zip(moves, ref)) if x != y), min(len(moves), len(ref)))
+            first[number] = {"ply": at + 1, "here": moves[at][1:] if at < len(moves) else None,
+                             "there": ref[at][1:] if at < len(ref) else None}
+    return first
+
+
+def repeat(cell, stopped, n):
+    n = int(n)
+    here, there = moves_of(cell)[0], moves_of(stopped)[0]
+    absent = [k for k in range(1, n + 1) if k not in here or k not in there]
+    first = first_differences({k: here[k] for k in range(1, n + 1) if k not in absent}, there.get)
+    print(json.dumps({"cell": cell, "stopped": stopped,
+                      "verdict": "DIFFERENT" if first else "NOT COMPARED" if absent else "SAME",
+                      "why": f"{len(absent)} of the {n} games are not in both cells" if absent else None, "games": n,
+                      "games_absent": absent, "games_equal": n - len(absent) - len(first), "first_differences": first}, indent=1))
+    sys.exit(bool(absent or first))
+
+
+def same(cell, alone, n, nodes, *specs):
+    n, bad = int(n), []
+    with open(f"{cell}/match.rc", encoding="utf-8") as f:
+        rc = f.read().strip()
+    with open(f"{cell}/match.log", encoding="utf-8", errors="replace") as f:
+        log = f.read()
+    if rc != "0":
+        bad.append(f"exit code {rc}")
+    if "ABORTED" in log or "RESUMED" in log:
+        bad.append("resumed or aborted")
+    games, busy, rows = played(cell)
+    want, quiet, one = played(alone)
+    if sorted(games) != list(range(1, 2 * n + 1)) or sorted(want) != [1, 2]:
+        bad.append(f"{len(games)} games of {2 * n}, against {len(want)} of 2")
+    slot_of = [r.get("slot", 0) for r in rows]
+    if slot_of[::2] != slot_of[1::2] or sorted(slot_of[::2]) != list(range(1, n + 1)):
+        bad.append(f"not every slot played one pair: {slot_of}")
+    first = first_differences(games, lambda number: want.get(2 - number % 2, []))
+    if first:
+        bad.append(f"{len(first)} of {len(games)} games differ from the one-slot smoke's")
+    a_game = statistics.fmean(r["duration_s"] for r in rows) if rows else None
+    slower = a_game / statistics.fmean(r["duration_s"] for r in one) if rows and one else None
+    hours = {name: round(a_game * 2 * int(pairs) / n / 3600, 2)
+             for name, of_cell, _, pairs, *_ in (x.split() for x in specs) if of_cell == nodes and a_game}
+    print(json.dumps({"cell": cell, "slots": n, "verdict": "SMOKE FAILED" if bad else "SMOKE OK", "invalid": bad,
+                      "games": len(games), "games_equal": len(games) - len(first), "first_differences": first,
+                      "seconds_per_game": round(a_game, 2) if a_game else None,
+                      "seconds_per_game_over_one_slot": round(slower, 3) if slower else None,
+                      "seconds_per_move": {"all_slots": busy, "one_slot": quiet}, "hours_at_this_pace": hours}, indent=1))
+    sys.exit(bool(bad))
+
+
+def stopped_run(repeat_json, note):
+    """What the decision says about the stopped run's games, which P_100 played again."""
+    r = load(repeat_json)
+    word, n, first = r.get("verdict") or "NOT COMPARED", r.get("games"), r.get("first_differences") or {}
+    plies = {game: d["ply"] for game, d in first.items()}
+    if word == "NOT COMPARED":
+        text = f"P_100's games were not compared with the stopped run's: {r.get('why') or 'P_100 was not played in several slots'}."
+    else:
+        text = f"{len(plies)} of the stopped run's {n} games were played differently in P_100."
+        if plies:
+            text += (" First different ply: " + ", ".join(f"game {game}: {ply}" for game, ply in plies.items()) + ". So the engines "
+                     "did not choose the same moves, and these are new games on openings for which a running score had been seen.")
+        if r.get("games_absent"):
+            text += f" {r['why']}."
+    out = {"comparison": word, "says": text, "games": n, "games_different": len(plies) if n else None, "first_different_ply": plies}
+    if os.path.exists(note):
+        with open(note, encoding="utf-8") as f:
+            out["p_256_played_after_the_note_in"] = f.read().strip()
+    return out
+
+
+def decide(p100, p256, net, puct, fb, repeat_json, note):
     readings = {name: load(path) for (name, _), path in zip(CELLS, (p100, p256))}
     ok = {name: valid(readings[name], n, puct, fb) for name, n in CELLS}
     cells = {name: {k: readings[name].get(k) for k in ("verdict", "elo_a_minus_b", "score_a", "pairs", "pairs_scheduled",
-                                                      "stopped_at_wall_limit", "wdl_a", "pair_sd", "invalid")}
+                                                      "stopped_at_wall_limit", "slots", "wdl_a", "pair_sd", "invalid")}
              for name, _ in CELLS}
     p_256 = "played" if os.path.exists(p256) else "not played"
     unread = ("No request to the owner. A cell has no valid reading; anything further is a dated amendment of the "
@@ -197,7 +353,8 @@ def decide(p100, p256, net, puct, fb):
         else:
             word = "NOT CLEARLY AHEAD"
             action = "No request for a PUCT collector. PUCT stays a player only."
-    print(json.dumps({"word": word, "action": action, "p_256": p_256, "net": load(net), "cells": cells,
+    print(json.dumps({"word": word, "action": action, "p_256": p_256, "stopped_run_s_games": stopped_run(repeat_json, note),
+                      "net": load(net), "cells": cells,
                       "time_per_move": {name: time_readout(readings[name]) for name, _ in CELLS},
                       "rule": (f"PUCT CLEARLY AHEAD when both cells have a valid reading, each lower 95% bound of PUCT - FB "
                                f"is above 0 Elo and each point estimate is at least +{AHEAD_ELO:.0f}. Futility: P_256 is "
@@ -219,10 +376,16 @@ def main():
         netinfo(*rest)
     elif what == "go256" and len(rest) == 3:
         go256(*rest)
-    elif what == "decide" and len(rest) == 5:
+    elif what == "decide" and len(rest) == 7:
         decide(*rest)
     elif what == "pace" and len(rest) == 4:
         pace(*rest)
+    elif what == "slots" and len(rest) == 10:
+        slots(*rest)
+    elif what == "same" and len(rest) == 6:
+        same(*rest)
+    elif what == "repeat" and len(rest) == 3:
+        repeat(*rest)
     else:
         sys.exit(__doc__)
 

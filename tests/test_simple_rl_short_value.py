@@ -878,7 +878,9 @@ def test_compute_loss_refuses_a_target_it_cannot_train() -> None:
 # the loop, on rows a real collect wrote
 # ---------------------------------------------------------------------------
 
-CAP = ("--full-prob", "0.5", "--fast-sims", "4")   # playout cap: fast plies are played and store no row
+# Playout cap: fast plies are played and store no row. The Q scale is named because the hold-out follows the games
+# played: the four games this seed plays at 2.0 are all held out, which leaves nothing to train on.
+CAP = ("--full-prob", "0.5", "--fast-sims", "4", "--q-spread-floor", "1e-8")
 
 
 @pytest.fixture(scope="module")

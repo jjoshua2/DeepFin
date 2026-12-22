@@ -189,7 +189,7 @@ def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = vk_panel._inputs(run, bank, start, row)
-    return tm.match_argv(bank, cells_dir(out, row), row, model, digest, start["syzygy"], EVENT)
+    return tm.match_argv(bank, cells_dir(out, row), {**row, "gumbel": tm.STOCK}, model, digest, start["syzygy"], EVENT)
 
 
 _audit = vk_panel._audit  # the cell audit and seal are VK's, unchanged (they read the row's own line and generation)

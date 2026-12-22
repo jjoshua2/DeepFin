@@ -28,14 +28,17 @@ it is never the next main line. The generation that ended it is never read, whet
 and a point above 0, unless it reads HARM at 100 simulations (UNREAD at 100 is not HARM). A CLEAR GAIN goes before a better
 point: H by CLEAR GAIN leads a B that is only ahead, and B is then tested on top of it (``test_on_top``). With two CLEAR
 GAINs vp_values.BOTH_CLEAR (B) leads. With none, A. ``owner_decides`` names H, whose generations cost more than its reading
-charges, when it is ahead by its point only, and when it has its CLEAR GAIN beside B's.
+charges, when it is ahead by its point only, and when it has its CLEAR GAIN beside B's. Of an arm that is ahead by its point
+only, ``decide`` and ``check`` also say so on stderr, beside ``basis``. The file's own words stay as they are: a run that
+continues from this one recounts the decision that was written at this run's pinned revision.
 
 Reported, deciding nothing: the 100-simulation words; A's last four against its fork's (VO's F 444-447, whose nets are read
 from the VO run and played here at the same rungs and openings); and H pooled with VN's own H (``pooled_h``): the
 inverse-variance mean of the two 256-simulation points, each with the variance SE^2 + 50.
 
 Beside each time match: the choice had the lost attempts been charged (``if_losses_charged``, VO's), and had every
-generation taken its line's median time (``if_undisturbed``).
+generation taken its line's median time (``if_undisturbed``), and the generations of either side whose job started beside a
+foreign GPU process (``shared_generations``).
 
 Pilot (never in the panel): the last generation read of A and of each arm that is not already UNREAD, on chunks 16 and 17 (openings 1600-1799), VK's rule.
 """
@@ -97,11 +100,13 @@ def _start(run: Path, rungs: dict[str, str], end_sha: str) -> dict:
     few = {x: g for x, g in ended.items() if readable[x] < v.MIN_SEALED[x]}
     out = vo_panel.with_matches(
         dict(start, rungs=rungs, n=readable, stopped=few, ended=ended, rejected=end["rejected"], host_losses=end["host_losses"],
-             elapsed=vo_checks.elapsed(start, end["jobs"], end["host_losses"]),
+             elapsed=vp_checks.elapsed(start, end["jobs"], end["host_losses"]),
              generation_ns=vo_checks.job_times(start, end["jobs"]),
              lost_ns={x: vo_checks.lost_ns(end["jobs"], x) for x in start["lines"]}), CONTRASTS)
     for (arm, control), m in out["matched"].items():
         m["if_undisturbed"] = undisturbed(out, arm, control)
+        if "shared_generations" in out["elapsed"][arm]:
+            m["shared_generations"] = {x: out["elapsed"][x]["shared_generations"] for x in (arm, control)}
     return out
 
 
@@ -165,7 +170,9 @@ def _cell(row: dict) -> dict:
 
 def argv(run: Path, bank: Path, out: Path, start: dict, row: dict) -> list[str]:
     model, digest, _, _ = _inputs(run, bank, start, _cell(row))
-    return tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}")
+    # A cell may be played beside a foreign GPU job while the owner allows it: its score is a count of games at fixed simulations
+    # and nodes, which a slower card does not change.
+    return [*tm.match_argv(bank, cells_dir(out, row), _cell(row), model, digest, start["syzygy"], f"{EVENT}-{search_of(out)}"), "--share-gpu"]
 
 
 def _audit(run: Path, bank: Path, out: Path, start: dict, row: dict, *, commit: bool) -> tuple[dict, dict]:
@@ -267,7 +274,12 @@ def decide(run: Path, bank: Path, out: Path, rungs: dict[str, str], end_sha: str
         else:
             arms[arm] = {**read(arm, control, m["arm_g"], m["control_g"]), "matched": m}
     progress = read(CONTROL, PARENT_LINE, last(start, CONTROL), fork(start, CONTROL))
-    return decision(arms, progress, chosen, start)
+    data = decision(arms, progress, chosen, start)
+    for x in data["owner_decides"]:
+        if on_point(arms[x]):
+            print(f"next main line {data['next_main_line']}, basis {data['basis']!r}; {x} is ahead by its point only, "
+                  "which the owner decides", file=sys.stderr, flush=True)
+    return data
 
 
 def main() -> int:

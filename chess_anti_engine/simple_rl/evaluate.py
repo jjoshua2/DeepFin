@@ -16,7 +16,14 @@ from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
-from chess_anti_engine.simple_rl.common import REPO_ROOT, append_jsonl, input_ref, read_manifest, write_manifest
+from chess_anti_engine.simple_rl.common import (
+    NEW_RUN_Q_SPREAD_FLOOR,
+    REPO_ROOT,
+    append_jsonl,
+    input_ref,
+    read_manifest,
+    write_manifest,
+)
 from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE
 
 LEDGER = "ledger.jsonl"
@@ -37,9 +44,12 @@ _LOOP_ARENA_OPTIONS = (
 
 
 def validate_arena_options(games: int, extra_args: tuple[str, ...], *, sims: int, seed: int,
-                           max_plies: int, max_concurrent_games: int, opening_plies: int | None) -> None:
+                           max_plies: int, max_concurrent_games: int, opening_plies: int | None,
+                           q_spread_floor: float) -> None:
     if type(games) is not int or games <= 0 or games % 2:
         raise ValueError("--eval-games must be a positive even number (paired openings)")
+    if not 0.0 < float(q_spread_floor) <= 2.0:
+        raise ValueError(f"--eval-q-spread-floor must be in (0, 2], got {q_spread_floor!r}")
     for flag, count in (("sims", sims), ("max-plies", max_plies), ("concurrency", max_concurrent_games),
                         ("opening-plies", opening_plies)):
         if count is None and flag == "opening-plies":  # inferred from the split once available
@@ -82,12 +92,16 @@ class EvalSettings:
     # passes --eval-draw-rule, else the run's collect rule (--draw-rule); both
     # are pinned in run_config.json, as the rule the arena plays.
     draw_rule: str = DEFAULT_DRAW_RULE
+    # The Q scale of BOTH seats (GumbelConfig.q_spread_floor), always named to the arena: its training shape takes the
+    # scale from the production yaml, which is the old one. The loop passes --eval-q-spread-floor, else the run's
+    # collect scale; pinned in run_config.json.
+    q_spread_floor: float = NEW_RUN_Q_SPREAD_FLOOR
     extra_args: tuple[str, ...] = field(default_factory=tuple)
 
     def __post_init__(self) -> None:
         validate_arena_options(self.games, self.extra_args, sims=self.sims, seed=self.seed,
                                max_plies=self.max_plies, max_concurrent_games=self.max_concurrent_games,
-                               opening_plies=self.opening_plies)
+                               opening_plies=self.opening_plies, q_spread_floor=self.q_spread_floor)
 
 
 def _engine_name(checkpoint: Path) -> str:
@@ -97,6 +111,34 @@ def _engine_name(checkpoint: Path) -> str:
         if part.startswith("gen_"):
             return part
     return p.stem
+
+
+_SEAT_SEARCH_OPTIONS = ("--cand-gumbel", "--ref-gumbel")
+
+
+def _with_q_scale(extra_args: tuple[str, ...], floor: float) -> list[str]:
+    """``extra_args`` with ``q_spread_floor=floor`` in both seats' search. The arena keeps only the LAST spec given
+    for a seat, so a separate one would be dropped: the scale heads every spec the caller passes (a scale the caller
+    names there comes later and wins), and a seat the caller leaves alone gets a spec of its own."""
+    named = f"q_spread_floor={float(floor)!r}"
+    out: list[str] = []
+    seen: set[str] = set()
+    is_spec = False  # this argument is the value of the seat option before it
+    for arg in extra_args:
+        if is_spec:
+            out.append(f"{named},{arg}")
+            is_spec = False
+            continue
+        option, sep, value = arg.partition("=")
+        # The arena accepts a prefix; validate_arena_options refused every one short enough to mean another option.
+        seat = next((s for s in _SEAT_SEARCH_OPTIONS if option.startswith("--") and s.startswith(option)), None)
+        if seat is None:
+            out.append(arg)
+            continue
+        seen.add(seat)
+        is_spec = not sep
+        out.append(f"{option}={named},{value}" if sep else arg)
+    return [*(f"{s}={named}" for s in _SEAT_SEARCH_OPTIONS if s not in seen), *out]
 
 
 def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: Path, label: str,
@@ -120,7 +162,7 @@ def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: 
         cmd.append("--no-gumbel-noise")
     if settings.syzygy:
         cmd += ["--syzygy", settings.syzygy]
-    return cmd + list(settings.extra_args)
+    return cmd + _with_q_scale(settings.extra_args, settings.q_spread_floor)
 
 
 def run_arena(cmd: list[str], *, out: Path, log: Path) -> dict[str, Any]:

@@ -66,9 +66,18 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "gumbel_leaf_cache_entries": 0,
     # Before the key every collect played its games to their end.
     "carry_games": False,
+    # Before the keys every game began from the opening book (simple_rl/start_lines.py).
+    "start_lines": "", "start_share": 0.0,
     # Before the key every collect made a P1 Stockfish label query on every network-turn record.
     "sf_labels": True,
+    # Before the keys every collect process ran its own evaluator (simple_rl/shared_evaluator.py).
+    "collect_evaluator": "per-process", "collect_coalesce_rows": 0, "collect_coalesce_wait_ms": 1.0,
 }
+
+# What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_recorded_search): the completed Q
+# is divided by a fixed 2.0, not by its own spread. Run VO's line F read CLEAR GAIN with it. It is not the default of
+# CollectSettings: a settings object rebuilt from a record without the key must get the legacy value above.
+NEW_RUN_Q_SPREAD_FLOOR = 2.0
 
 
 def refuse_legacy_stockfish_mix(manifest: dict[str, Any]) -> None:

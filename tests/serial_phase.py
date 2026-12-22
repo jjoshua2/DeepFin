@@ -27,6 +27,23 @@ _SERIAL_SOURCE = re.compile(
     r"|timeout(_s|_seconds)?\s*=\s*0?\.\d|time\.(monotonic|perf_counter|time|sleep)\("
     r"|threading\.Thread\(|ThreadPoolExecutor|elapsed\s*[<>]"
 )
+# CPU-bound files that only run a program to its end and check what it wrote. For them the word `subprocess` alone is no
+# reason to run in one process. Any other match of the rule above still is, and so is a match of _HURRIES_A_PROGRAM:
+# a program that is not simply waited for, or a timeout below a minute. Like the rule, this reads the text only: a
+# timeout in a variable, or a program started by an imported helper, is not seen.
+_HURRIES_A_PROGRAM = re.compile(
+    r"\bPopen\b|\.(kill|terminate|send_signal)\(|timeout(_s|_seconds)?\s*=\s*[0-5]?\d(\.\d*)?(?![\d._])"
+)
+RUNS_PROGRAMS_TO_THE_END = frozenset({
+    "test_change_scoped_script_tests.py",
+    "test_era_forgetting_probe.py",
+    "test_packaging_extras.py",
+    "test_position_api.py",
+    "test_repair_corpus_history.py",
+    "test_simple_rl_collect_damage.py",
+    "test_simple_rl_collect_damage_records.py",
+    "test_simple_rl_retarget.py",
+})
 # Load-sensitive files the rule does not reach: they race threads against
 # wall-clock deadlines without touching processes or signals.
 SERIAL_TEST_FILES = frozenset({
@@ -43,5 +60,10 @@ def runs_in_serial_phase(path: os.PathLike[str]) -> bool:
     if key not in _serial_by_path:
         name = os.path.basename(key)
         with open(key, encoding="utf-8") as handle:
-            _serial_by_path[key] = name in SERIAL_TEST_FILES or bool(_SERIAL_SOURCE.search(handle.read()))
+            source = handle.read()
+        serial = name in SERIAL_TEST_FILES
+        if name in RUNS_PROGRAMS_TO_THE_END:
+            serial = serial or bool(_HURRIES_A_PROGRAM.search(source))
+            source = re.sub(r"\bsubprocess\b", "", source)
+        _serial_by_path[key] = serial or bool(_SERIAL_SOURCE.search(source))
     return _serial_by_path[key]

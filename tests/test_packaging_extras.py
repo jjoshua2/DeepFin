@@ -8,6 +8,7 @@ import reaching ``uci/`` therefore fails here, not on an operator's install.
 """
 from __future__ import annotations
 
+import functools
 import importlib
 import importlib.metadata
 import json
@@ -16,6 +17,7 @@ import re
 import subprocess
 import sys
 import textwrap
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -120,10 +122,14 @@ def test_console_script_targets_import_light_cli() -> None:
     assert _project()["scripts"]["deepfin"] == "chess_anti_engine.uci.cli:main"
 
 
+@functools.cache  # reads every installed distribution's file list: ~1 s a call
+def _module_owners() -> Mapping[str, list[str]]:
+    return importlib.metadata.packages_distributions()
+
+
 def _import_names(dist: str) -> set[str]:
     """Top-level import names for a distribution, from installed metadata."""
-    owners = importlib.metadata.packages_distributions()
-    found = {mod for mod, dists in owners.items()
+    found = {mod for mod, dists in _module_owners().items()
              if any(d.lower().replace("_", "-") == dist for d in dists)}
     return found or {dist.replace("-", "_")}
 

@@ -57,6 +57,7 @@ from typing import Any
 
 import numpy as np
 
+from chess_anti_engine.simple_rl.start_lines import START_LINES
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
     COLLECT_SETTINGS_ADDED_SINCE,
@@ -207,6 +208,9 @@ def _check_source(run_dir: Path, generation: int) -> tuple[Path, dict[str, Any],
                          f"({manifest[COLLECT_REFERENCE]['source_run_dir']})")
     if UNION in manifest:
         raise ValueError(f"union: {src} is itself a union; pool its sources directly")
+    if START_LINES in manifest:
+        raise ValueError(f"union: {src} took games from a list of start lines; its per-source record and its lines are "
+                         "not pooled")
     refuse_legacy_stockfish_mix(manifest)
     for name, ref in sorted(manifest.get("outputs", {}).items()):
         p = src / Path(ref["path"]).name

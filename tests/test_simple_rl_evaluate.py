@@ -117,7 +117,9 @@ def test_arena_search_tuning_is_still_forwarded(tmp_path: Path) -> None:
     cmd = ev.arena_command(candidate=tmp_path / "a.pt", reference=tmp_path / "b.pt",
                            openings_pgn=tmp_path / "o.pgn", out=tmp_path / "out.jsonl", label="test",
                            settings=ev.EvalSettings(extra_args=extra))
-    assert cmd[-len(extra):] == list(extra)
+    # Each seat's spec also carries the loop's Q scale (tests/test_scratch_q_scale_default.py).
+    assert cmd[-len(extra):] == ["--cand-gumbel", "q_spread_floor=2.0,topk=8",
+                                 "--ref-gumbel=q_spread_floor=2.0,topk=8", "--temperature=0.2"]
 
 
 def test_wrong_size_second_match_cannot_replace_ledger_or_seal_eval(

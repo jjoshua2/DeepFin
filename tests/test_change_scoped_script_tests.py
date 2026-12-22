@@ -6,6 +6,7 @@ and every fallback, against a small synthetic tree unless stated otherwise.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 import os
 from pathlib import Path
 import subprocess
@@ -301,6 +302,30 @@ def test_a_failed_parent_fetch_disables_scoping(upstream: Path, monkeypatch: pyt
     assert "change detection failed" in reason
 
 
+def _once(rule: Callable[..., Any]) -> Callable[..., Any]:
+    """``rule``, computed once for each set of arguments."""
+    results: dict[str, Any] = {}
+
+    def once(*args: Any, **kwargs: Any) -> Any:
+        key = repr((args, kwargs))
+        if key not in results:
+            results[key] = rule(*args, **kwargs)
+        return results[key]
+
+    return once
+
+
+_SCRIPT_RULE, _IMPACT_RULE = _once(validate.script_test_deselection), _once(validate.test_impact.impact_deselection)
+
+
+@pytest.fixture
+def rules_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each rule scans the real tree (3 to 15 s in CI), and a test asks for the answer the run it checks was given.
+    The run still calls the rules itself, and gets the answer for the arguments it passes."""
+    monkeypatch.setattr(validate, "script_test_deselection", _SCRIPT_RULE)
+    monkeypatch.setattr(validate.test_impact, "impact_deselection", _IMPACT_RULE)
+
+
 def _fake_pytest_runs(monkeypatch: pytest.MonkeyPatch, codes: tuple[int, ...]) -> list[str | None]:
     """Record, per pytest phase, the deselection list it was handed (None if none)."""
     seen: list[str | None] = []
@@ -339,6 +364,7 @@ def test_change_detection_failure_runs_everything(
     assert "change scoping: off" in capsys.readouterr().out
 
 
+@pytest.mark.usefixtures("rules_once")
 def test_scoped_run_hands_both_phases_one_list_and_still_fails_an_empty_phase(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tmp_path: Path,
 ) -> None:
@@ -362,6 +388,7 @@ def test_scoped_run_hands_both_phases_one_list_and_still_fails_an_empty_phase(
     assert f"deselecting {len(expected)} " in out
 
 
+@pytest.mark.usefixtures("rules_once")
 def test_a_shard_without_a_plan_keeps_only_the_script_only_rule(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path,
 ) -> None:

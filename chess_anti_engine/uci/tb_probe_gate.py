@@ -78,8 +78,10 @@ class TbProbeGate:
           is re-raised here instead);
         * ``("skipped_pending", None)`` -- an earlier probe is still running;
           nothing was started;
-        * ``("timeout", None)`` -- ``limit_s`` passed first (None: no limit);
-        * ``("stopped", None)`` -- ``stop`` was set first;
+        * ``("timeout", None)`` -- ``limit_s`` has passed (None: no limit), also
+          when ``stop`` is set by now: the go's own deadline timer sets it too,
+          always after the limit, and a waiter that looks late finds both;
+        * ``("stopped", None)`` -- ``stop`` was set within the limit;
         * ``("no_thread", None)`` -- no thread could be started.
 
         A helper given up on is abandoned and keeps the reservation until its
@@ -111,10 +113,11 @@ class TbProbeGate:
             wait_s = _STOP_POLL_S if end is None else min(_STOP_POLL_S, max(0.0, end - time.monotonic()))
             if done.wait(wait_s):
                 break
-            if stop is not None and stop.is_set():
-                return "stopped", None
+            stopped = stop is not None and stop.is_set()  # read before the clock: set after the limit, it is no `stopped`
             if end is not None and time.monotonic() >= end:
                 return "timeout", None
+            if stopped:
+                return "stopped", None
         if "exc" in box:
             raise box["exc"]
         return "done", box.get("value")

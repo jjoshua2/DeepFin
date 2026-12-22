@@ -12,7 +12,7 @@ import sys
 import threading
 import time
 import zlib
-from collections.abc import Generator, Iterable, Mapping, Sequence
+from collections.abc import Callable, Generator, Iterable, Mapping, Sequence
 from dataclasses import dataclass, fields as dataclass_fields, replace as dataclass_replace
 from multiprocessing.shared_memory import SharedMemory
 from pathlib import Path
@@ -771,13 +771,21 @@ class _EagerForwardGraphs:
         return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
 
     def _static_input(self, host: torch.Tensor) -> torch.Tensor:
-        buf = self._static_in.get(host.dtype)
+        return self._static_buffer(host.dtype, tuple(host.shape[1:]))
+
+    def _static_buffer(self, dtype: torch.dtype, row_shape: tuple[int, ...]) -> torch.Tensor:
+        buf = self._static_in.get(dtype)
         if buf is None:
             o = self._owner
             rows = min(self._max_rows, o._max_batch)
-            buf = torch.zeros((rows, *host.shape[1:]), dtype=host.dtype, device=o.device)
-            self._static_in[host.dtype] = buf
+            buf = torch.zeros((rows, *row_shape), dtype=dtype, device=o.device)
+            self._static_in[dtype] = buf
         return buf
+
+    @property
+    def max_rows(self) -> int:
+        """The largest batch a graph is captured for (and the static input's rows, within ``max_batch``)."""
+        return min(self._max_rows, self._owner._max_batch)
 
     def _capture(self, xt: torch.Tensor) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]:
         caller = torch.cuda.current_stream(xt.device)
@@ -804,7 +812,24 @@ class _EagerForwardGraphs:
         static = self._static_input(host)
         xt = static[:bsz]
         xt.copy_(host, non_blocking=True)
-        key = (bsz, host.dtype)
+        return self._replay(xt, host.dtype)
+
+    def run_filled(
+        self, bsz: int, dtype: torch.dtype, row_shape: tuple[int, ...], fill: Callable[[torch.Tensor], None],
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """``run`` for ``bsz`` rows the caller writes into the static input itself: ``fill(xt)`` enqueues the
+        writes on the current stream (the collect owner's ``direct`` transport copies rows from several host
+        buffers). Graph outputs, as from ``run``: valid until the next replay of any graph."""
+        if not 0 < bsz <= self.max_rows:
+            raise ValueError(f"run_filled: {bsz} rows outside the static input's 1..{self.max_rows}")
+        self._check_binding()
+        xt = self._static_buffer(dtype, row_shape)[:bsz]
+        fill(xt)
+        return self._replay(xt, dtype)
+
+    def _replay(self, xt: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+        """The graph for ``xt``'s rows (captured on first sight), replayed; eager past ``max_graphs``."""
+        key = (int(xt.shape[0]), dtype)
         entry = self._graphs.get(key)
         if entry is None:
             if len(self._graphs) >= self._max_graphs:
@@ -955,6 +980,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         self._forward_chunk_rows: int | None = chunk
         self._chunked_forwards = 0  # calls split into chunks
         self._forward_chunks = 0    # chunks those calls ran as
+        # The collect owner's completion event (``evaluate_collect_host`` / ``evaluate_collect_parts``).
+        self._collect_done: torch.cuda.Event | None = None
 
     @property
     def cuda_graphs(self) -> bool:
@@ -1269,6 +1296,99 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             return pol_np.copy(), wdl_np.copy()
         return pol_np, wdl_np
 
+    # ------------------------------------------------------------------
+    # The shared collect owner (simple_rl/shared_evaluator.py). One caller, synchronous, never interleaved
+    # with the async entries; the per-process collect never calls these.
+    # ------------------------------------------------------------------
+
+    def _collect_owner_checks(self, rows: int, forward_rows: int) -> None:
+        if self._pad_to_buckets or not self._use_cuda or self._n_slots != 1:
+            raise ValueError("the collect owner runs a one-slot CUDA evaluator without bucket padding")
+        if not 0 < rows <= forward_rows <= self._max_batch:
+            raise ValueError(f"collect owner batch of {rows} rows ({forward_rows} forwarded) outside "
+                             f"1..{self._max_batch}")
+        ensure_usable(self)
+
+    def _collect_event(self) -> torch.cuda.Event:
+        if self._collect_done is None:
+            self._collect_done = torch.cuda.Event()
+        return self._collect_done
+
+    def evaluate_collect_host(
+        self, rows: int, forward_rows: int, *, live_rows: int, timings: dict[str, float],
+    ) -> tuple[np.ndarray, np.ndarray, int]:
+        """Collect owner, ``host`` transport: forward the first ``forward_rows`` rows the caller wrote into
+        ``get_input_buffer`` (rows past ``rows`` are padding it zeroed). The forward is ``_run_forward``'s:
+        the same chunk spans and graphs. Returns views of the pinned outputs (valid until the next call) and
+        the number of forward chunks."""
+        self._collect_owner_checks(rows, forward_rows)
+        self._forward_rows(forward_rows, "sync", live_rows)
+        chunks = _trace_chunks(forward_rows, self._forward_chunk_rows)
+        stream = torch.cuda.current_stream(torch.device(self.device))
+        clock = time.perf_counter
+        with launch_guard(self, stream):
+            if self._eager_graphs is not None and self._stream is not None:
+                stream.wait_stream(self._stream)  # as _run_forward: graphs share one static input
+            t0 = clock()
+            pol_d, wdl_d = self._dense_forward_on_stream(forward_rows, slot=0, relations=None)
+            self._pinned_pols[0][:forward_rows].copy_(pol_d, non_blocking=True)
+            self._pinned_wdls[0][:forward_rows].copy_(wdl_d, non_blocking=True)
+            done = self._collect_event()
+            done.record(stream)
+            t1 = clock()
+            done.synchronize()
+            timings.update(forward=t1 - t0, sync=clock() - t1)
+        return self._pinned_pols_np[0][:rows], self._pinned_wdls_np[0][:rows], chunks
+
+    def collect_direct_refusal(self) -> str | None:
+        """Why ``evaluate_collect_parts`` cannot run on this evaluator (None: it can)."""
+        graphs = self._eager_graphs
+        if self._pad_to_buckets or not self._use_cuda or self._n_slots != 1:
+            return "not a one-slot CUDA evaluator without bucket padding"
+        if graphs is None:
+            return "CUDA graphs are off (the direct transport writes the captured graphs' input)"
+        if self._pinned_inputs_bf16 is not None:
+            return "bf16 input staging is on"
+        chunk = self._forward_chunk_rows
+        if chunk is None or chunk > graphs.max_rows:
+            return f"forward chunks of {chunk} rows exceed the {graphs.max_rows}-row captured graphs"
+        return None
+
+    def evaluate_collect_parts(
+        self, parts: Sequence[tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]], rows: int,
+        forward_rows: int, *, live_rows: int, timings: dict[str, float],
+    ) -> int:
+        """Collect owner, ``direct`` transport: forward ``rows`` rows held in several host buffers.
+
+        ``parts`` are ``(input rows, policy destination, wdl destination, batch lo, batch hi)`` in batch order,
+        covering ``[0, rows)``; rows ``[rows, forward_rows)`` are zero padding. Each chunk of ``forward_rows``
+        (``forward_chunk_rows``, the same spans ``_run_forward`` uses) is copied from the parts straight into
+        the captured graphs' static input, replayed, and its outputs copied straight to the destinations, all
+        on the current stream; one synchronize at the end. With page-locked parts every copy is a DMA. Returns
+        the number of forward chunks."""
+        why = self.collect_direct_refusal()
+        if why is not None:
+            raise ValueError(f"evaluate_collect_parts: {why}")
+        self._collect_owner_checks(rows, forward_rows)
+        self._forward_rows(forward_rows, "sync", live_rows)
+        spans = self._chunk_spans(forward_rows) or ((0, forward_rows),)
+        graphs = cast(_EagerForwardGraphs, self._eager_graphs)
+        row_shape = tuple(self._pinned_inputs[0].shape[1:])
+        stream = torch.cuda.current_stream(torch.device(self.device))
+        clock = time.perf_counter
+        with launch_guard(self, stream):
+            if self._stream is not None:
+                stream.wait_stream(self._stream)  # as _run_forward: graphs share one static input
+            t0 = clock()
+            forward_parts(parts, rows, spans,
+                          lambda n, fill: graphs.run_filled(n, torch.float32, row_shape, fill))
+            done = self._collect_event()
+            done.record(stream)
+            t1 = clock()
+            done.synchronize()
+            timings.update(forward=t1 - t0, sync=clock() - t1)
+        return len(spans)
+
     def _cpu_async(
         self, rows: int, *, slot: int, relations: np.ndarray | None,
     ) -> tuple[torch.Tensor, torch.Tensor, CompletionEvent | None]:
@@ -1580,6 +1700,36 @@ def forward_chunk_spans(rows: int, chunk_rows: int) -> tuple[tuple[int, int], ..
     if chunk_rows < 1:
         raise ValueError(f"chunk_rows must be >= 1, got {chunk_rows}")
     return tuple((lo, min(lo + chunk_rows, rows)) for lo in range(0, max(0, int(rows)), int(chunk_rows)))
+
+
+def forward_parts(
+    parts: Sequence[tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int]], rows: int,
+    spans: Sequence[tuple[int, int]],
+    run_chunk: Callable[[int, Callable[[torch.Tensor], None]], tuple[torch.Tensor, torch.Tensor]],
+) -> None:
+    """Forward a batch whose rows live in several buffers, chunk by chunk, without assembling it.
+
+    ``parts``: ``(input rows, policy destination, wdl destination, lo, hi)``, the batch rows ``[lo, hi)`` each
+    covers, in order and covering ``[0, rows)``. ``spans``: the forward chunks over ``[0, forward_rows)``
+    (``forward_rows >= rows``; the rows past ``rows`` are zero padding). For each chunk, ``run_chunk(n, fill)``
+    runs one forward of ``n`` rows after ``fill(xt)`` wrote them into its input ``xt``, and returns
+    ``(policy, wdl)``; each part's slice of them is copied to its destinations. Copies are ``non_blocking``:
+    on CUDA they are ordered on the current stream and the caller synchronizes once."""
+    for lo, hi in spans:
+        pieces = [(src, pol_dst, wdl_dst, max(a, lo), min(b, hi), a)
+                  for src, pol_dst, wdl_dst, a, b in parts if a < hi and b > lo]
+
+        def fill(xt: torch.Tensor, lo: int = lo, hi: int = hi,
+                 pieces: list[tuple[torch.Tensor, torch.Tensor, torch.Tensor, int, int, int]] = pieces) -> None:
+            for src, _, _, start, stop, a in pieces:
+                xt[start - lo:stop - lo].copy_(src[start - a:stop - a], non_blocking=True)
+            if hi > rows:
+                xt[max(rows, lo) - lo:].zero_()
+
+        pol, wdl = run_chunk(hi - lo, fill)
+        for _, pol_dst, wdl_dst, start, stop, a in pieces:
+            pol_dst[start - a:stop - a].copy_(pol[start - lo:stop - lo], non_blocking=True)
+            wdl_dst[start - a:stop - a].copy_(wdl[start - lo:stop - lo], non_blocking=True)
 
 
 # Bucket ladder for compiled batched GPU forwards. Coarser than the per-batch
