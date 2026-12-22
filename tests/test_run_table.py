@@ -724,7 +724,7 @@ def test_each_part_of_the_parent_has_its_own_revision(split):
 
 def test_a_rejection_is_dated_by_the_tables_own_rounds(walked):
     """The restart rule asks for the round of a rejected generation: how often the control had been planned by then."""
-    kind = walked.walk.command.Run
+    kind = run_control.Run.of(Checks(walked.table))
     run: Any = SimpleNamespace(si=read(walked.run / "start.json"), CHECKS=kind.CHECKS)
     order = [x for x in dict.fromkeys(walked.walk.launched) if x != "I"]
     for i, label in enumerate(order):
@@ -984,6 +984,7 @@ def test_the_panel_plays_the_tables_lines_on_its_own_openings(monkeypatch):
     table = rt.after_a()
     assert (said["--openings"], said["--openings-sha256"]) == ("/bank/openings/next.jsonl", table["panel"]["book"]["sha256"])
     assert (said["--pgn-event"], argv[-1]) == ("scratch-wa-fixed", "--share-gpu")
+    assert (vp_panel.SHARES_GPU, run_panel.Panel.SHARES_GPU) == (False, True)
     assert said["--gumbel"].endswith("q_spread_floor=2.0")
     with pytest.raises(ValueError, match="must be named fixed"):
         panel.argv(Path("/r"), Path("/bank"), Path("/o/other"), {"syzygy": "/a:/b"}, row)
@@ -1011,9 +1012,10 @@ def test_the_next_main_line_by_the_tables_rule(d, e, line, basis, on_top, owner)
 
 def test_a_decision_reports_its_own_lines_and_no_pooled_reading():
     arms = {x: {"verdict": "NO CLEAR GAIN", "256": {"point": 1.0}, "reported_100": "NO CLEAR GAIN"} for x in "DE"}
-    start = {"ended": {}, "elapsed": {}, "host_losses": [], "origin": 9, "rejected": {}, "n": {}}
+    start = {"ended": {}, "elapsed": {}, "host_losses": [], "origin": 9, "rejected": {}, "n": {}, "revision": "f" * 40}
     out = _panel().decision(arms, {"p": 1}, {}, start)
     assert (out["next_main_line"], out["reported"], out["openings"][0]) == ("E", {"progress": {"p": 1}}, "openings/next.jsonl")
+    assert out["played_at"] == "f" * 40
     assert out["rule"]["decides"].startswith("256 simulations, arm minus C, ")
     assert (out["rule"]["min_sealed"], out["rule"]["on_point"]) == ({"D": 1, "E": 1}, ["E"])
 

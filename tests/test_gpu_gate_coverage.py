@@ -145,7 +145,7 @@ def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
     assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"],
                     "scripts/rl_run_phase.py": ["need"], "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
     flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
-    assert flagged == ["bt4_node_odds_match.py"]
+    assert sorted(flagged) == ["bt4_node_odds_match.py", "vp_panel.py"]  # the second for a run with a table, not for VP
 
 
 def test_only_vps_child_and_the_tables_take_a_shared_card_of_those_that_ask_for_the_gates_word():
