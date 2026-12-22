@@ -480,13 +480,15 @@ def fork(si: dict, line: str) -> int:
     return si["bases"][line] if "bases" in si else si["base"]
 
 
+def seam(si: dict, line: str) -> int:
+    """The last generation of ``line`` that this run's own jobs did not make, up to which its loop is a copy: the fork, or, in
+    a run continued from its stopped first part (scripts/vp_continue.py), that part's last sealed generation."""
+    return si["predecessor"]["lines"][line]["base"] if "predecessor" in si else fork(si, line)
+
+
 def copied(si: dict, line: str) -> tuple[dict, int]:
-    """(the boundary whose lineage the run's copy for ``line`` holds, its generation): the parent's, which the line forks.
-    In a run continued from its stopped first part (scripts/vp_continue.py), that part's last sealed generation."""
-    if "predecessor" in si:
-        p = si["predecessor"]["lines"][line]
-        return p, p["base"]
-    return si["parent"]["lines"][line], fork(si, line)
+    """(the boundary whose lineage the run's copy for ``line`` holds, its generation): the parent's, or the first part's."""
+    return si["predecessor" if "predecessor" in si else "parent"]["lines"][line], seam(si, line)
 
 
 def copy_items(si: dict, line: str) -> dict[str, str]:
@@ -592,7 +594,7 @@ def verify_prepared(run: Path, *, quick: bool = False, table: Callable[[dict], b
     prepared = read(run / "prepared.json")
     for line in si["lines"]:
         check(prepared["diagnostics"][line] == diagnostics(
-            read(run / line / f"loop/gen_{copied(si, line)[1]:04d}/collect/manifest.json")), f"diagnostics roster of {line}")
+            read(run / line / f"loop/gen_{seam(si, line):04d}/collect/manifest.json")), f"diagnostics roster of {line}")
     check(prepared == {**record(run), "inventory_sha256": prepared["inventory_sha256"],
                        "diagnostics": prepared["diagnostics"]}, "changed identities")
     if quick:
@@ -625,7 +627,7 @@ def check_carried_diagnostics(run: Path, line: str) -> None:
     carried = read(run / "prepared.json")["diagnostics"][line]
     for rel, digest in carried.items():
         check(sha(loop / rel) == digest, f"carried diagnostics {line}/{rel}")
-    check(carried == diagnostics(read(loop / f"gen_{copied(si, line)[1]:04d}/collect/manifest.json")), "diagnostics roster")
+    check(carried == diagnostics(read(loop / f"gen_{seam(si, line):04d}/collect/manifest.json")), "diagnostics roster")
 
 
 # ── One generation ─────────────────────────────────────────────────────────

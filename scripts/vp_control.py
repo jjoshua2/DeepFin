@@ -46,7 +46,7 @@ from scripts import vp_values as v
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import EXIT_INVALID, INVALID
 from scripts.vm_control import GIB, IDENTITY_LABEL, boot_id, completion_file
-from scripts.vn_checks import fork, job_label, write
+from scripts.vn_checks import fork, job_label, seam, write
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/vp_control.py"
@@ -198,7 +198,7 @@ class Run(vo_control.Run):
         folder = self.run / DRIFT
         banked = {p.name for p in folder.iterdir()} if folder.is_dir() else set()
         check(banked == {f"{job_label(x, r['generation'])}.json" for x, rows in self.drift.items() for r in rows
-                         if r["generation"] > vp_continue.seam(self.si, x)}, "value drift roster")
+                         if r["generation"] > seam(self.si, x)}, "value drift roster")
         out = {**out, "rejected": self.rejected}
         return out if self.before is None else self.before.joined(out)
 

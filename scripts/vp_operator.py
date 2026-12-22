@@ -35,7 +35,7 @@ from scripts import vo_operator, vp_checks, vp_continue, vp_control
 from scripts.tied_prepare import COLLECT, check, read
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS
-from scripts.vn_checks import job_label
+from scripts.vn_checks import job_label, seam
 from scripts.vn_control import games_digest
 
 
@@ -76,7 +76,7 @@ def first(run: Path) -> list[dict]:
     si = read(run / "start.json")
     check(vp_checks.registered(si), "not a VP run of this revision's table")
     wanted = [(line, g) for line, g in vp_checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"])
-              if 0 < g - vp_continue.seam(si, line) <= 2]
+              if 0 < g - seam(si, line) <= 2]
     return [reading(run, line, g) for line, g in wanted
             if any(os.path.lexists(run / line / f"loop/gen_{g:04d}" / x) for x in ("phase.json", INVALID))]
 

@@ -266,7 +266,7 @@ class VpPhase(VoPhase):
     def __init__(self, run: Path, line: str, generation: int) -> None:
         super().__init__(run, line, generation)
         # A continued run's directory holds copies of the first part's generations; they are audited where they were made.
-        require(generation > vp_continue.seam(self.start, line), "made by the run's first part")
+        require(generation > vn_checks.seam(self.start, line), "made by the run's first part")
         own = read(run / "start.json")["table"][line]
         self.shape = {k: self.collect[k] for k in DEEP}
         self.RESIGN_AT = self.collect["resign_threshold"]
@@ -275,12 +275,12 @@ class VpPhase(VoPhase):
         self.value_target: dict = {}
 
     def revision_of(self, s: dict, generation: int) -> str:
-        first_part = vn_checks.fork(s, self.line) < generation <= vp_continue.seam(s, self.line)
+        first_part = vn_checks.fork(s, self.line) < generation <= vn_checks.seam(s, self.line)
         return s["predecessor"]["revision"] if first_part else super().revision_of(s, generation)
 
     def start_of(self, generation: int) -> str:
         start: dict = self.start
-        first_part = generation <= vp_continue.seam(start, self.line)
+        first_part = generation <= vn_checks.seam(start, self.line)
         return start["predecessor"]["start_sha256"] if first_part else super().start_of(generation)
 
     def collect_check(self) -> dict:

@@ -34,11 +34,6 @@ ENDED = ("end.json", "stopped.json", "active.json", "lines_stopped")  # a run th
 OWN = {"run", "permit", "pin", "revision", "native", "lineage_bytes", "pid", "wall", "mono", "boot", "deadline", "predecessor"}
 
 
-def seam(si: dict, line: str) -> int:
-    """The last generation of ``line`` that this run's own jobs did not make."""
-    return si["predecessor"]["lines"][line]["base"] if "predecessor" in si else fork(si, line)
-
-
 def remaining(p: dict, jobs: list[dict]) -> list[dict]:
     """What is left of the registered plan: the identity collect again, at the new pin, then every generation after the seam.
     The first part's are the plan's beginning, and the job that failed comes next, or the seam is not the registered order's."""

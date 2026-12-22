@@ -356,7 +356,7 @@ def test_a_supervised_tiny_job_gives_a_table_that_adds_up(tmp_path: Path, monkey
                                                      "--start-sha", sha(run / "start.json"), "--line", "M",
                                                      "--generation", "1"]}
     log = run / "jobs/M-1_a00_0.log"
-    supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None)
+    supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None, outcome=lambda _why: None)
     rec = vn_control.Run.launch(supervisor, request, log, 0, 0)  # pyright: ignore[reportArgumentType]
     assert rec["code"] == 0, log.read_text()
     write(log.with_suffix(".json"), rec)
