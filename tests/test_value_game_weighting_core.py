@@ -2,7 +2,9 @@
 and their normalisation, the game-table checks, the weight report and the held-out screen's metrics. No torch."""
 from __future__ import annotations
 
+import json
 import math
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -100,7 +102,7 @@ def test_a_game_id_in_two_collects_is_a_copy_unless_it_was_dealt_at_another_plac
         {"game_id": 6, "collects": ["a", "b", "c"], "dole_index": [251, 625, 0]}]
     copies: list[dict[int, int | None]] = [{7: 0, 6: 251}, {7: 0, 6: None}]
     for copy in copies:  # one copied game is enough, and so is a place that was not recorded
-        with pytest.raises(gw.GameTableRefused, match=r"more than one collect.*another place"):
+        with pytest.raises(gw.GameTableRefused, match=r"more than once in the window.*another place"):
             _shared({5: 0, 6: 251}, copy)
     with pytest.raises(gw.GameTableRefused, match="another place"):
         _shared({6: 1}, {6: 2}, {6: 1})
@@ -109,8 +111,35 @@ def test_a_game_id_in_two_collects_is_a_copy_unless_it_was_dealt_at_another_plac
     limit = gw.MAX_PLAYED_AGAIN
     first: dict[int, int | None] = {g: g for g in range(20)}
     assert len(_shared(first, {g: g + 1 for g in range(limit)})) == limit
-    with pytest.raises(gw.GameTableRefused, match=f"more than {limit} games shared by two"):
+    with pytest.raises(gw.GameTableRefused, match=f"more than {limit} games come twice"):
         _shared(first, {g: g + 1 for g in range(limit + 1)})
+
+
+def test_two_games_of_one_id_in_a_collect_are_told_apart_by_the_order_of_the_lines(tmp_path: Path) -> None:
+    def keys(games: list[tuple[int, int | None, int]], ids: list[int]) -> tuple[list[int], list[int]]:
+        path = tmp_path / "games.jsonl"
+        path.write_text("".join(json.dumps({"game_id": g, "dole_index": i, "rows": n}) + "\n" for g, i, n in games))
+        lines = gw.read_games_jsonl(path)
+        assert lines is not None
+        return list(lines), gw.game_keys(np.array(ids), lines, label="c").tolist()
+
+    assert keys([(5, 0, 2), (6, 1, 1)], [6, 5, 5]) == ([5, 6], [6, 5, 5])  # no repeated id: the order is not asked for
+    assert keys([(5, 0, 2), (6, 1, 1), (5, 2, 3), (5, 3, 1)], [5, 5, 6, 5, 5, 5, 5]) == (
+        [5, 6, -2, -3], [5, 5, 6, -2, -2, -2, -3])
+    assert keys([(5, 0, 0), (5, 1, 2)], [5, 5]) == ([5, -1], [-1, -1])  # as in run VP's generation 40: one has no row
+    for ids in ([5, 6, 5, 5], [5, 5, 6], [5, 5, 5, 6]):
+        with pytest.raises(gw.GameTableRefused, match="do not follow"):
+            keys([(5, 0, 2), (6, 1, 1), (5, 2, 1)], ids)
+    for second in (0, None):
+        with pytest.raises(gw.GameTableRefused, match="doubled record"):
+            keys([(5, 0, 2), (5, second, 2)], [5] * 4)
+    with pytest.raises(gw.GameTableRefused, match="doubled record"):
+        keys([(5, None, 2), (5, 0, 2)], [5] * 4)
+    again = [{"game_id": 5, "dole_index": 1}, {"game_id": 5, "dole_index": 2}, {"game_id": 5, "dole_index": 2}]
+    with pytest.raises(gw.GameTableRefused, match="another place"):  # a copy of the second game is found by its id
+        gw.refuse_cross_source_games(np.array([0, 0, 1]), np.array([5, -1, 5]), labels=["a", "b"], lines=again)
+    assert gw.refuse_cross_source_games(np.array([0, 0]), np.array([5, -1]), labels=["a", "b"], lines=again[:2]) == [
+        {"game_id": 5, "collects": ["a", "a"], "dole_index": [1, 2]}]
 
 
 def _sf_replay() -> dict[str, np.ndarray]:

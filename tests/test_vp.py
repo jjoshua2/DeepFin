@@ -384,7 +384,17 @@ def test_the_audits_threshold_is_the_runs_and_minus_point_nine_before_vp(tmp_pat
     (d,) = {p.parent for p in (tmp_path / "as_before").rglob("collect/stats.json") if read(p).get("resign")}
     stats = read(d / "stats.json")
     stats["resign"]["threshold"] = -0.93
-    assert tied_phase_checks.game_counts(d / "games.jsonl", stats, resign_at=-0.93)["resigned"] == 900
+    from chess_anti_engine.simple_rl.common import is_holdout_game
+
+    counts = tied_phase_checks.game_counts(d / "games.jsonl", stats, resign_at=-0.93)
+    assert counts["resigned"] == 900
+    # a short game played twice alike in one collect: one id at two places in the deal, still 3,840 games
+    lines = [json.loads(x) for x in (d / "games.jsonl").read_text().splitlines()]
+    a, b = [g for g in lines if not is_holdout_game(g["game_id"], 0.05)][:2]
+    b["game_id"] = a["game_id"]
+    (tmp_path / "twice.jsonl").write_text("".join(json.dumps(g) + "\n" for g in lines))
+    assert a["dole_index"] != b["dole_index"]
+    assert tied_phase_checks.game_counts(tmp_path / "twice.jsonl", stats, resign_at=-0.93) == counts
     stats["resign"]["threshold"] = -0.96  # the games' own -0.95 lies above it
     with pytest.raises(ValueError, match="resign"):
         tied_phase_checks.game_counts(d / "games.jsonl", stats, resign_at=-0.96)

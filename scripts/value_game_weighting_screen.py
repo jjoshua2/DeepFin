@@ -78,7 +78,7 @@ def _load(src: dict[str, Any], *, held: bool, keys: tuple[str, ...]) -> dict[str
     for name, x in rows.items():
         if not name.startswith("_") and (x.ndim == 0 or len(x) != count or not np.isfinite(x).all()):
             raise ValueError(f"{src['label']}: invalid row count or nonfinite {name}")
-    rows["_game_id"] = src["table"].game_id[mask]
+    rows["_game_id"] = src["table"].key[mask]
     return rows
 
 

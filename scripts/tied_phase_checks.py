@@ -81,8 +81,10 @@ def game_counts(path: Path, stats: dict, full: int = 100, fast: int = 16, carrie
         for row in games:
             game = json.loads(row)
             gid = game["game_id"]
-            require(gid not in seen, "duplicate game")
-            seen.add(gid)
+            # A hash of the moves: a short game played twice alike has one id, but two places in the deal.
+            key = gid, game.get("dole_index")
+            require(key not in seen, "duplicate game")
+            seen.add(key)
             rows += game["rows"]
             plies += game["total_plies"] - game["start_ply"]
             split = hashlib.sha256(f"holdout:{gid}".encode()).digest()
