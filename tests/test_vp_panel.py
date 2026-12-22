@@ -4,6 +4,7 @@ played; cell files are synthetic."""
 
 from __future__ import annotations
 
+import functools
 import json
 import math
 from pathlib import Path
@@ -313,22 +314,51 @@ def test_another_runs_cells_keep_their_book():
     assert op.tm.book_of(op._cell({"label": "x"})) == v.BOOK
 
 
-def _play(bank: Path, argv: list[str], book: str, **gpu: Any) -> None:
-    """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
-    drawn but the first, which the net won as White. ``gpu``: what the gate saw, of a cell that started on a shared card."""
-    from scripts.arena_standard import SideSearch, apply_search_overrides
+# The search record of the bank's reference (scripts/tied_matches.py, REF), as the file holds it. It is written out and not built by the
+# code under test: a search setting added since then is in every new cell and not in this record.
+REFERENCE: dict[str, Any] = {
+    "shape": "training",
+    "source": "pbt2_small.yaml -> reco -> worker SearchConfig + "
+              "CLI(c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold)",
+    "gumbel": {
+        "c_scale": 1.0, "c_scale_root": -1.0, "c_visit": 50.0, "c_visit_root": -1.0, "full_tree": True, "halving_div": 2,
+        "policy_temp": 1.0, "q_spread_floor": 1e-08, "q_visit_exp_root": 99.0, "repetition_draw": "in_tree_twofold",
+        "root_full_width": False, "target_max_visit_cap": 0, "target_q_rescale": True, "target_untempered_prior": False,
+        "topk": 16, "volatility_anchor": 0.05, "volatility_factor_clip": 4.0, "volatility_fpu": 0.0, "volatility_q_scale": 0.0},
+    "vloss_weight": 1, "target_batch": 0, "tree_reuse": "cold"}
 
-    assert argv[-1] == "--share-gpu"  # the one flag without a value: a cell may be played beside a foreign GPU job
-    pairs = list(zip(argv[:-1:2], argv[1:-1:2], strict=True))
+
+START = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+
+
+def write_reference(bank: Path) -> None:
+    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
+    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
+
+
+@functools.cache
+def _shape() -> Any:
+    """The search that today's runner starts from. Reading the production configuration once is enough."""
+    from scripts.arena_standard import resolve_search_shape
+
+    return resolve_search_shape("training")
+
+
+def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", **gpu: Any) -> None:
+    """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
+    drawn but the first, which the net won as White. The search is what this code's runner makes of the arguments, and the
+    bank's reference is the real one. ``gpu``: what the gate saw, of a cell that started on a shared card."""
+    from scripts.arena_standard import apply_search_overrides
+
+    assert "--share-gpu" not in argv  # the panel has the card to itself, and the runner at VP's pin does not know the flag
+    pairs = list(zip(argv[::2], argv[1::2], strict=True))
     said = dict(pairs)
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
-    base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
-    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
-    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": apply_search_overrides(base, spec=op.tm.GUMBEL).as_record()}) + "\n")
-    side = apply_search_overrides(base, spec=said["--gumbel"])
+    write_reference(bank)
+    side = apply_search_overrides(_shape(), spec=said["--gumbel"])
     settings = {
-        "label": label, "git_head": "d" * 40, "torch": "t", "draw_rule": "threefold", "max_plies": 600,
+        "label": label, "git_head": revision, "torch": torch, "draw_rule": "threefold", "max_plies": 600,
         "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
         "openings": {"file": str(bank / book), "sha256": dict([(op.tm.BOOK, op.tm.BOOK_SHA), v.BOOK])[book], "pair_offset": lo,
                      "pairs": 100, "ids": [x["id"] for x in openings]},
@@ -368,10 +398,9 @@ def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monke
     bank, out = tmp_path / "bank", tmp_path / "fixed"
     (tmp_path / "manifest.json").write_text("{}")
     monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
-    fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
     for name, moves in ((op.tm.BOOK, "e2e4 e7e5"), (v.BOOK[0], "d2d4 d7d5")):
         (bank / name).parent.mkdir(parents=True, exist_ok=True)
-        (bank / name).write_text("".join(json.dumps({"id": f"{moves[:4]}-{i}", "line": f"{fen} | {moves}"}) + "\n" for i in range(200)))
+        (bank / name).write_text("".join(json.dumps({"id": f"{moves[:4]}-{i}", "line": f"{START} | {moves}"}) + "\n" for i in range(200)))
     start = _started(tmp_path / "run")
     row = op.find(start, "n768_B-492_s100_c1")
     argv = op.argv(tmp_path / "run", bank, out, start, row)
@@ -400,6 +429,50 @@ def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monke
     games.write_text(games.read_text().replace("d2d4", "e2e4"))
     with pytest.raises(ValueError, match="opening identity"):
         audit(False)
+
+
+def test_a_search_setting_that_came_after_the_reference_is_named_with_its_off_value():
+    """When this fails, the panel of a run at this revision would refuse every cell it plays. Name the new setting in
+    ``tied_matches.ADDED``, if the value that a cell records leaves the search as it was."""
+    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+
+    record = apply_search_overrides(resolve_search_shape("training"), spec=op.tm.GUMBEL).as_record()
+    gumbel = record["gumbel"]
+    assert {k: x for k, x in gumbel.items() if REFERENCE["gumbel"].get(k) != x} == op.tm.ADDED
+    assert {**record, "gumbel": {k: gumbel[k] for k in REFERENCE["gumbel"]}} == REFERENCE
+
+
+@pytest.mark.parametrize(("change", "sealed"), [
+    ({}, True), ({"interior_raw_value": None}, True),  # None: left out, as in the cells of the runs before it
+    ({"interior_raw_value": True}, False), ({"interior_raw_value": 0}, False), ({"interior_raw_value": "off"}, False),
+    ({"later_setting": False}, False), ({"q_spread_floor": 1e-8}, False), ({"topk": None}, False)])
+@pytest.mark.parametrize("where", ["search", "gumbel"])
+def test_a_cells_search_is_the_references_with_the_rows_change(tmp_path, monkeypatch, change, sealed, where):
+    """``where``: which of the two places of the settings holds the change, the record of the search or the settings it ran with."""
+    bank, out = tmp_path / "bank", tmp_path / "fixed"
+    (tmp_path / "manifest.json").write_text("{}")
+    monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
+    (bank / v.BOOK[0]).parent.mkdir(parents=True)
+    (bank / v.BOOK[0]).write_text("".join(json.dumps({"id": str(i), "line": f"{START} | d2d4 d7d5"}) + "\n" for i in range(200)))
+    start = _started(tmp_path / "run")
+    row = op.find(start, "n768_B-492_s100_c1")
+    _play(bank, op.argv(tmp_path / "run", bank, out, start, row), v.BOOK[0])
+    path = out / "cells" / row["label"] / f"settings_{row['label']}.json"
+    settings = json.loads(path.read_text())
+    held = settings["ours"]["search"]["gumbel"] if where == "search" else settings["ours"]["gumbel"]
+    assert held["interior_raw_value"] is False
+    held.update(change)
+    for k in [k for k, x in change.items() if x is None]:
+        del held[k]
+    path.write_text(json.dumps(settings))
+    if sealed:
+        assert len(op._audit(tmp_path / "run", bank, out, start, row, commit=True)[0]) == 100
+        return
+    # a setting of the reference that is not among those the cell ran with is refused by its name
+    kind, why = (KeyError, "^'topk'$") if where == "gumbel" and "topk" in change else (ValueError, "^search$")
+    with pytest.raises(kind, match=why):
+        op._audit(tmp_path / "run", bank, out, start, row, commit=True)
+    assert not (path.parent / "DONE").exists()
 
 
 def test_the_books_digest_is_checked_before_a_cell_is_built(tmp_path, monkeypatch):
@@ -442,6 +515,73 @@ def test_the_forks_nets_are_read_from_the_sealed_vo_run(tmp_path, monkeypatch):
     start["parent"]["end_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="parent end seal"):
         op._inputs(run, tmp_path, start, row)
+
+
+def test_a_continued_runs_nets_are_read_where_they_were_made(tmp_path, monkeypatch):
+    """Up to the seam from the first part, at its revision; after it from the second. Each part's own first generation is the
+    producer that VK's cell audit asks: the second part's directory holds the first one's manifests too."""
+    first, run = tmp_path / "VP-20261221", tmp_path / "VP-20261222"
+    write_ = lambda p, d: (p.parent.mkdir(parents=True, exist_ok=True), p.write_text(json.dumps(d)))  # noqa: E731
+    made = {"B": range(448, 472), "A": range(448, 472), "H": range(448, 462)}
+    rows: dict[str, list[dict]] = {}
+
+    def manifest(sha_: str) -> dict:
+        return {"schema": "SIMPLE_RL_STAGE_V1", "git": {"sha": sha_, "dirty": False}}
+
+    for line, gens in made.items():
+        rows[line] = []
+        for g in gens:
+            gen = first / line / f"loop/gen_{g:04d}"
+            write_(gen / "train/manifest.json", manifest("a" * 40))
+            write_(gen / "phase.json", {"train_sha": sha(gen / "train/manifest.json"), "g": g})
+            write_(run / line / f"loop/gen_{g:04d}/train/manifest.json", manifest("a" * 40))  # the lineage's copy
+            rows[line].append({"generation": g, "seal": sha(gen / "phase.json")})
+        write_(run / line / f"loop/gen_{gens[-1] + 1:04d}/train/manifest.json", manifest("d" * 40))
+    write_(first / "start.json", {"first": 1})
+    write_(run / "end.json", {"generations": rows})
+    start = {**_start_record(), "predecessor": {"run": str(first), "start_sha256": sha(first / "start.json"), "revision": "a" * 40,
+                                                "lines": {x: {"base": gens[-1]} for x, gens in made.items()}}}
+    seen: list = []
+
+    def source(home: Path, view: dict, row: dict) -> tuple:
+        producer = json.loads((home / row["line"] / f"loop/gen_{view['base'] + 1:04d}/train/manifest.json").read_text())
+        assert producer["git"]["sha"] == view["revision"]  # as VK's _source requires it
+        seen.append((home.name, view["base"], view["revision"][0]))
+        return Path("/net"), "d", Path("/m"), "t"
+
+    monkeypatch.setattr(vk_panel, "_inputs", lambda home, bank, view, row: source(home, view, row))
+    for line, g in (("A", 471), ("A", 472), ("B", 448), ("H", 461), ("H", 462), ("H", 476)):
+        op._inputs(run, tmp_path, start, {"line": line, "generation": g})
+    assert seen == [("VP-20261221", 447, "a"), ("VP-20261222", 471, "d"), ("VP-20261221", 447, "a"), ("VP-20261221", 447, "a"),
+                    ("VP-20261222", 461, "d"), ("VP-20261222", 461, "d")]
+    row = {"line": "B", "generation": 470}
+    held = (first / "B/loop/gen_0470/phase.json").read_text()
+    for path, bad in ((first / "B/loop/gen_0470/phase.json", {**json.loads(held), "g": 1}),
+                      (first / "B/loop/gen_0470/train/manifest.json", manifest("b" * 40)), (first / "start.json", {"first": 2})):
+        good = path.read_text()
+        write_(path, bad)
+        with pytest.raises(ValueError, match="first part's generation seal"):
+            op._inputs(run, tmp_path, start, row)
+        path.write_text(good)
+    op._inputs(run, tmp_path, start, row)
+
+
+def test_the_time_match_counts_both_parts_and_no_failed_attempt(tmp_path):
+    """The joined job list of a continued run gives the match of an unbroken one; the failed job is a lost attempt."""
+    whole = _end()
+    plain = _started(tmp_path / "a", whole)
+
+    def early(job: dict) -> bool:
+        return int(job["name"][2:5]) <= (461 if job["name"][0] == "H" else 471)
+
+    failed = {"run": "VP-20261221", "name": "A-472_a00_0", "code": 1, "ns": 317 * S, "recovered": None, "interrupted": "failed"}
+    jobs = [*({**j, "run": "VP-20261221"} for j in whole["jobs"] if early(j)), failed, *(j for j in whole["jobs"] if not early(j))]
+    joined = _started(tmp_path / "b", {**whole, "jobs": jobs})
+    for pair in (BA, HA):
+        same = {k: x for k, x in joined["matched"][pair].items() if k != "if_losses_charged"}
+        assert same == {k: x for k, x in plain["matched"][pair].items() if k != "if_losses_charged"}
+    assert joined["lost_ns"] == {"A": {472: 317 * S}, "B": {}, "H": {}}
+    assert joined["elapsed"]["A"]["this_run"]["generations"] == 48
 
 
 # ── H, pooled with VN's ────────────────────────────────────────────────────

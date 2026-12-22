@@ -1,12 +1,17 @@
 """The record of run VP against the code: every row of its registered-values block is a constant of scripts/vp_values.py and no
 constant is missing there; its schedule, claim disk, lines table, panel block and operator commands are the scripts'. In the
-records suite, so a pull request that edits only the record still runs it. No torch."""
+records suite, so a pull request that edits only the record still runs it. The amended panel block also runs in bash, over stand-in
+worktrees. No torch."""
 
 from __future__ import annotations
 
 import ast
+import json
+import os
 import re
 import shlex
+import subprocess
+import sys
 from pathlib import Path
 
 from scripts import vn_checks, vp_checks, vp_control, vp_openings, vp_operator, vp_panel
@@ -96,3 +101,92 @@ def test_the_smoke_test_the_waiver_rests_on_exists():
     assert f"def {name[1]}(" in (Path(__file__).parent / "test_vp.py").read_text()
     assert v.SMOKE_WAIVED is True
     assert vn_checks.job_label("A", 448) in _text()
+
+
+# ── The panel block of the continued run ─────────────────────────────────
+
+RUNNER = "scripts/bt4_node_odds_match.py"
+PANEL_STUB = '''
+import json, sys
+from pathlib import Path
+START_RUNG = {"100": "r1", "256": "r2"}
+def _start(run, rungs, end): return {}
+def search_of(out): return out.name
+def pilot_rows(start, s, rung): return [{"label": f"pilot_{rung}_s{s}_c{k}"} for k in (16, 17)]
+def plan(start, rungs, search): return [{"label": f"{rungs[s]}_s{s}_c0"} for s in rungs]
+def main():
+    a = dict(zip(sys.argv[2::2], sys.argv[3::2])); out = Path(a["--out"]); action = sys.argv[1]
+    d = out / ("pilot" if a.get("--label", "").startswith("pilot_") else "cells") / a.get("--label", "")
+    with (out / "actions").open("a") as f: f.write(action + " " + a.get("--label", "") + "\\n")
+    if action == "argv": print("--out-dir"); print(d); print("--label"); print(a["--label"])
+    if action == "seal":
+        assert (d / "git_head").read_text() == json.loads((Path(a["--run"]) / "start.json").read_text())["revision"]
+        (d / "DONE").write_text("")
+    if action == "pilot":
+        done = {s: all((out / "pilot" / r["label"] / "DONE").exists() for r in pilot_rows({}, s, x)) for s, x in START_RUNG.items()}
+        print(json.dumps({s: {"chosen": START_RUNG[s]} if done[s] else {"next": START_RUNG[s]} for s in done}))
+    if action == "decide": Path(a["--decision-out"]).write_text(a["--rungs"])
+if __name__ == "__main__": main()
+'''
+RUNNER_STUB = '''
+import subprocess, sys
+from pathlib import Path
+a = dict(zip(sys.argv[1::2], sys.argv[2::2])); d = Path(a["--out-dir"]); d.mkdir(parents=True)
+(d / "git_head").write_text(subprocess.run(["git", "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip())
+'''
+
+
+def repo(path: Path, files: dict[str, str]) -> str:
+    """A git worktree with one commit; its HEAD."""
+    for name, text in files.items():
+        (path / name).parent.mkdir(parents=True, exist_ok=True)
+        (path / name).write_text(text)
+    git = ["git", "-C", str(path), "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false"]
+    for args in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", path.name]):
+        subprocess.run([*git, *args], check=True)
+    return subprocess.run([*git, "rev-parse", "HEAD"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def _bash() -> list[str]:
+    return [x.split("\n```", 1)[0] for x in _text().split("```bash\n")[1:]]
+
+
+def test_the_amendments_block_is_the_registered_one_with_the_panels_worktree():
+    registered, amended = _bash()
+    old, new = registered.splitlines(), amended.splitlines()
+    added = [x for x in new if x not in old]
+    assert len(new) == len(old) + 1
+    assert [x for x in old if x not in new] == [x for x in old if '"${W:?}"' in x or "status --porcelain" in x
+                                                or x.startswith(("P() ", '  PYTHONPATH="$W" "$PY" -c'))]
+    assert len(added) == 5
+    assert all('"$T' in x or "${T:?}" in x or "rev-parse HEAD" in x for x in added)
+    assert [x for x in new if RUNNER in x] == [x for x in old if RUNNER in x]
+
+
+def test_the_amendments_block_runs(tmp_path):
+    """In bash, over stand-ins for the two worktrees: the runner of ``W`` plays and the panel code of ``T`` does the rest. With
+    ``W`` at another revision nothing is played. The stand-in runner has a name of its own: the GPU gates of a live run look for
+    the real one on every command line."""
+    text, player = _bash()[1], "scripts/stand_in.py"
+    assert text.count(RUNNER) == 1
+    never = "raise SystemExit('the wrong worktree')\n"
+    w, t, run, out = (tmp_path / x for x in ("W", "T", "VP-20261222", "panel/fixed"))
+    head = repo(w, {player: RUNNER_STUB, "scripts/vp_panel.py": never, "scripts/__init__.py": ""})
+    repo(t, {player: never, "scripts/vp_panel.py": PANEL_STUB, "scripts/__init__.py": ""})
+
+    def block(revision: str) -> subprocess.CompletedProcess:
+        run.mkdir(exist_ok=True)
+        (run / "start.json").write_text(json.dumps({"revision": revision}))
+        env = {**os.environ, "W": str(w), "T": str(t), "PY": sys.executable, "RUN": str(run), "END": "e" * 64, "BANK": str(tmp_path / "bank"),
+               "O": str(out), "PYTHONDONTWRITEBYTECODE": "1"}
+        return subprocess.run(["bash", "-c", text.replace(RUNNER, player)], env=env, capture_output=True, text=True, check=False, cwd=tmp_path)
+
+    refused = block("a" * 40)
+    assert refused.returncode != 0
+    assert not (out / "actions").exists()
+    done = block(head)
+    assert done.returncode == 0, done.stderr
+    assert json.loads((out / "decision.json").read_text()) == {"100": "r1", "256": "r2"}
+    played = [x.split()[1] for x in (out / "actions").read_text().splitlines() if x.startswith("argv")]
+    assert played == ["pilot_r1_s100_c16", "pilot_r1_s100_c17", "pilot_r2_s256_c16", "pilot_r2_s256_c17", "r1_s100_c0", "r2_s256_c0"]
+    assert [x.split()[1] for x in (out / "actions").read_text().splitlines() if x.startswith("seal")] == played

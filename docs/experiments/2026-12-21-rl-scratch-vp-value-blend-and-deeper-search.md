@@ -694,4 +694,71 @@ commands.
   --parent "$VO" --end-sha256 "$VO_END" --decision "$VO_PANEL/decision.json" --decision-sha256 "$VO_DECISION" > "$CHECKED"
 ```
 
-The panel reads both directories. That code is a separate pull request, needed before the panel and not before the run goes on.
+### The panel, with two worktrees
+
+The panel is the registered one: the same cells, openings, opponent, pilot, rule and words. `RUN` is the directory of `VP-20261222`. A net up to the
+seam is read from the first part, by the receipt that the end seal holds.
+
+**The games are played by the run's own pin.** `W` is a clean worktree at the revision of `VP-20261222`, as the [registered block](#commands) says.
+So the player, its search and its compiled modules are those that the second part's collects used. Against the first part's pin only the corrected check and
+the continuation differ, and the runner uses neither. Main's later changes to the evaluator and the search code stay out. The audit refuses every cell whose settings
+name another revision, and the decision file says which one it was (`played_at`).
+
+**The panel's code comes from another worktree, `T`.** The pin's own panel code reads one directory only and refuses the second part's nets. `T` is a clean
+worktree at a revision of main that holds the change for two directories. It names the cells, checks them and writes the decision, and plays
+nothing.
+
+**The games have the GPU to themselves.** The runner at the pin knows no sharing: its gate refuses to start while any other process holds the card. The panel
+code on main does not ask for sharing either, for this run.
+
+The block is the registered one with `T` added in four places. The added third line stops it before any game when `W` is not at the run's revision.
+
+```bash
+set -euo pipefail
+: "${W:?}" "${T:?}" "${PY:?}" "${RUN:?}" "${END:?}" "${BANK:?}" "${O:?}"
+cd "$W"; [[ -z "$(git status --porcelain)" && -z "$(git -C "$T" status --porcelain)" ]]; mkdir -p "$O"
+[[ "$(git rev-parse HEAD)" == "$("$PY" -c "import json,sys;print(json.load(open(sys.argv[1]))['revision'])" "$RUN/start.json")" ]]
+P() { PYTHONPATH="$T" "$PY" "$T/scripts/vp_panel.py" "$@" --run "$RUN" --bank "$BANK" --out "$O" --end-sha256 "$END"; }
+cell() {  # cell <label> [rungs-json]: skip if sealed; retry a clean gate refusal; stop on any other failure
+  local label=$1 rungs=${2:-} d args n k log rc
+  if [[ $label == pilot_* ]]; then d="$O/pilot/$label"; else d="$O/cells/$label"; fi
+  [[ -e "$d/DONE" ]] && return 0
+  args=$(P argv --label "$label" ${rungs:+--rungs "$rungs"})  # a plain assignment: set -e stops on failure
+  mapfile -t A <<< "$args"
+  for n in $(seq 1 30); do
+    k=0; while [[ -e "$O/$label.$k.log" ]]; do k=$((k + 1)); done  # never overwrite an earlier run's log
+    log="$O/$label.$k.log"; rc=0
+    PYTHONPATH="$W" "$PY" -Bsu scripts/bt4_node_odds_match.py "${A[@]}" > "$log" 2>&1 || rc=$?
+    if (( rc == 0 )); then P seal --label "$label" ${rungs:+--rungs "$rungs"}; return 0; fi
+    if (( rc == 8 )) && ! compgen -G "$d/games_*" > /dev/null && ! compgen -G "$d/settings_*" > /dev/null; then
+      sleep 20; continue  # refused at the gate before any work: not an attempt
+    fi
+    echo "cell $label: exit $rc (log $log); left unsealed, stopping" >&2; exit 1
+  done
+  echo "cell $label: GPU gate refused 30 times; rerun the block later" >&2; exit 1
+}
+next() { P pilot | "$PY" -c "import json,sys;print(json.load(sys.stdin)['$1'].get('next',''))"; }
+plan() {  # plan pilot <depth> <rung> | plan panel <rungs-json>: the registered labels, in order
+  cd "$T"; PYTHONPATH="$T" "$PY" -c "import json,sys;from pathlib import Path;from scripts import vp_panel as v
+s=v._start(Path(sys.argv[1]), dict(v.START_RUNG), sys.argv[2])
+rows=v.pilot_rows(s, sys.argv[4], sys.argv[5]) if sys.argv[3]=='pilot' else v.plan(s, json.loads(sys.argv[4]), v.search_of(Path(sys.argv[5])))
+print(' '.join(r['label'] for r in rows))" "$RUN" "$END" "$@" "$O"
+}
+# Before any game: the time match from the end seal. A contrast unread on time stops the block here (exit 1); rerun
+# with TIMES_READ=1 once its amendment, or the decision to leave it unread, is registered.
+[[ -n "${TIMES_READ:-}" ]] || P times
+# Pilot: play the cells of each rung `P pilot` names as "next", until both depths say "chosen".
+for s in 100 256; do
+  rung=$(next "$s")
+  while [[ -n "$rung" ]]; do
+    labels=$(plan pilot "$s" "$rung")
+    for label in $labels; do cell "$label"; done
+    rung=$(next "$s")
+  done
+done
+RUNGS=$(P pilot | "$PY" -c "import json,sys;d=json.load(sys.stdin);print(json.dumps({s:d[s]['chosen'] for s in d}))")
+# Panel: every registered cell, then the decision.
+labels=$(plan panel "$RUNGS")
+for label in $labels; do cell "$label" "$RUNGS"; done
+P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm is UNREAD, still written
+```
