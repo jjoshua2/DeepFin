@@ -14,6 +14,9 @@ The lines are ranked by sha256(salt, line), so the choice depends on the text of
 file, and the first ``LINES`` that pass are written in that order. The same inputs give the same bytes. CPU only.
 
     PYTHONPATH=. python scripts/vp_openings.py --raw RawData.zip --split OPENINGS_DIR --out vp_2400.jsonl
+
+A later run's book is drawn by the same rules with a ``--salt`` of its own, and ``--avoid`` names every book that the split does not
+hold, VP's first of all: no line may meet one of theirs either. The output names each such file with its hash.
 """
 
 from __future__ import annotations
@@ -113,7 +116,20 @@ def meets(pool: list[BookLine], split: list[BookLine]) -> set[int]:
     return out
 
 
-def build(raw: Path, split_dir: Path) -> tuple[list[BookLine], dict]:
+def read_book(path: Path) -> list[BookLine]:
+    """The openings of a book: JSON rows with a ``line``, or the bare lines, ``<start position> | <moves>``."""
+    out = []
+    for text in path.read_text().splitlines():
+        fen, bar, moves = (json.loads(text)["line"] if text.startswith("{") else text).partition("|")
+        if not bar or not moves.split():
+            raise ValueError(f"{path} holds something that is no opening: {text[:80]!r}")
+        out.append(BookLine(book=BOOK, root_fen=fen.strip(), moves=tuple(moves.split())))
+    if not out:
+        raise ValueError(f"{path} holds no opening")
+    return out
+
+
+def build(raw: Path, split_dir: Path, salt: str = SALT, avoid: list[Path] | None = None) -> tuple[list[BookLine], dict]:
     count: Counter[str] = Counter()
     lines: dict[str, BookLine] = {}
     for cp, movetext in games(raw):
@@ -127,10 +143,11 @@ def build(raw: Path, split_dir: Path) -> tuple[list[BookLine], dict]:
             continue
         lines.setdefault(line.line, line)
     count["distinct"] = len(lines)
-    ranked = sorted(lines.values(), key=lambda x: hashlib.sha256(f"{SALT}\n{x.line}".encode()).hexdigest())[:POOL]
+    ranked = sorted(lines.values(), key=lambda x: hashlib.sha256(f"{salt}\n{x.line}".encode()).hexdigest())[:POOL]
     split = [BookLine(book=r["book"], root_fen=r["line"].split("|")[0].strip(), moves=tuple(r["line"].split("|")[1].split()))
              for name in SPLIT_SHA for r in map(json.loads, (split_dir / name).read_text().splitlines())]
-    met, seen, chosen = meets(ranked, split), set(), []
+    other = [x for path in avoid or [] for x in read_book(path)]
+    met, met_other, seen, chosen = meets(ranked, split), meets(ranked, other), set(), []
     for i, line in enumerate(ranked):
         if len(chosen) == LINES:
             break
@@ -138,6 +155,8 @@ def build(raw: Path, split_dir: Path) -> tuple[list[BookLine], dict]:
         keys = _overlap_keys(line.final_board())
         if i in met:
             count["meets_the_split"] += 1
+        elif i in met_other:
+            count["meets_an_avoided_book"] += 1
         elif not usable(line):
             count["unusable"] += 1
         elif keys & seen:
@@ -155,14 +174,19 @@ def main() -> int:
     p.add_argument("--raw", type=Path, required=True)
     p.add_argument("--split", type=Path, required=True)
     p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--salt", default=SALT, help="ranks the lines; another one gives another book")
+    p.add_argument("--avoid", type=Path, action="append", default=[], help="a book that no line may meet; repeat for more")
     a = p.parse_args()
     if sha(a.raw) != RAW_SHA or any(sha(a.split / k) != v for k, v in SPLIT_SHA.items()):
         raise ValueError("an input is not the registered file")
-    chosen, count = build(a.raw, a.split)
+    if (a.salt == SALT) != (not a.avoid):
+        raise ValueError("another salt than VP's needs --avoid with the books that are not in the split, VP's among them, and VP's takes none")
+    chosen, count = build(a.raw, a.split, a.salt, a.avoid)
     with a.out.open("x") as f:
         for line in chosen:
             f.write(json.dumps({"id": line_id(line.line), "book": line.book, "line": line.line}) + "\n")
-    print(json.dumps({**count, "lines": len(chosen), "sha256": sha(a.out)}))
+    more = {"salt": a.salt, "avoided": {path.name: sha(path) for path in a.avoid}} if a.avoid else {}
+    print(json.dumps({**count, **more, "lines": len(chosen), "sha256": sha(a.out)}))
     return 0
 
 
