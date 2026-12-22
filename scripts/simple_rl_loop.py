@@ -64,7 +64,7 @@ from chess_anti_engine.simple_rl.evaluate import (
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
-    check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
+    check_holdout_split, check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
 )
@@ -879,6 +879,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
                 # later stages before train_generation gets to load_window.
                 if a.command == "train" and a.redo:
                     preflight_train_redo(run_dir, g, settings)
+                check_holdout_split(run_dir, g, settings)  # its notice is train_generation's to print
                 # Knowable only once the phase's collects are sealed; otherwise
                 # train_generation refuses before its first update.
                 planned = planned_phase_updates(run_dir, g, settings)
@@ -1903,6 +1904,11 @@ def replay_plan(a: argparse.Namespace, settings: TrainSettings) -> dict[str, Any
         plan = []
         for k, window in enumerate(windows, start=1):
             rows = sum(records[g - 1]["trainable_rows"] for g in window)
+            if not rows:  # its training phase would refuse, with the windows before it already trained
+                raise rp.ReplayRefused(
+                    f"window {k} has nothing to train on: holdout_frac {float(settings.holdout_frac)} holds out every "
+                    f"game of its source(s) {', '.join(records[g - 1]['label'] for g in window)}. Leave such a source "
+                    "out of --sources-file, or place it so that every window also has a source with trainable rows")
             updates = updates_for_rows(rows, settings)
             snaps = snapshot_updates_for_phase_rows(rows, settings)
             check_snapshot_plan(snaps, updates)
