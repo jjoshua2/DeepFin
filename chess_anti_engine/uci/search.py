@@ -3316,6 +3316,9 @@ class SearchWorker:
                                 stats = record.stats  # it returned just after the give-up
                             gave_up = True
                             self._tb_inflight = record
+                left_ms = deadline.remaining_ms()
+                if status == "stopped" and left_ms is not None and left_ms <= 0:
+                    status = "timeout"  # the go's own timer set the event, not a `stop`
                 outcome = (status if status != "done"
                            else "answered" if short is not None
                            else "refused" if stats is not None and stats.refused

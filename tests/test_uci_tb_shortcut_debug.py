@@ -435,6 +435,37 @@ def test_a_waiter_that_looks_after_the_deadline_still_names_its_limit(capture, t
     assert float(mine[0]["ms"]) > float(mine[0]["limit_ms"]), lines
 
 
+def test_a_wait_that_begins_late_and_ends_at_the_deadline_is_a_timeout(capture, timed_c, capsys, monkeypatch) -> None:
+    """The other way to find `stop` set by the go's own timer. The limit is
+    what is left of the go's deadline less the reserve (12 ms here), but the
+    gate counts it from the helper thread's start. If the steps before that
+    lose more than the reserve, the timer comes first, within the limit. Here
+    they lose 50 ms. The deadline ended the wait: `timeout`, on stderr if the
+    watchdog has answered by then."""
+    timed_c.hold = threading.Event()
+    engine, worker = _engine()
+    reserve = worker._tb_gate.reserve
+
+    def slow_reserve() -> threading.Event | None:
+        time.sleep(0.05)
+        return reserve()
+
+    monkeypatch.setattr(worker._tb_gate, "reserve", slow_reserve)
+    try:
+        engine.dispatch(CmdSetOption(name="SyzygyPath", value="stub-tables"))
+        engine.dispatch(CmdSetOption(name="MoveOverheadMs", value="30"))
+        set_uci_debug(True)
+        engine.dispatch(parse_command(f"position fen {_KRK_FEN}"))
+        engine.dispatch(parse_command(f"go movetime {_SLOW_PROBE_MOVETIME_MS}"))
+        _release_after_the_go(engine, capture, timed_c)
+        for thread in timed_c.threads:
+            thread.join(5)  # its `late_return` line is written
+    finally:
+        engine.close()
+    lines = [ln for ln in [*capture.text().splitlines(), *capsys.readouterr().err.splitlines()] if ln.startswith(_LINE)]
+    assert [f["outcome"] for f in map(_fields, lines) if f["outcome"] != "late_return"] == ["timeout"], lines
+
+
 def test_a_refusal_never_reports_the_previous_probes_numbers() -> None:
     """Codex P2 on #1792, the C half: every root entry zeroes this thread's
     numbers first, so a position the C prober refuses after a real probe

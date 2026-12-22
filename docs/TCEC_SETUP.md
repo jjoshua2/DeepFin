@@ -627,8 +627,9 @@ one is measured). One root probe at a time per engine: a
 go that finds the previous one still running searches at once instead of
 waiting behind it. `debug on` shows each case on a `debug: tb_shortcut` line
 (`outcome=answered|timeout|skipped_pending|stopped|...`, `limit_ms`, times and
-table look-ups). `timeout` means that the limit had passed, `stopped` that a
-`stop` came before that.
+table look-ups). `stopped` means that a `stop` was seen before the limit or the
+go's deadline had passed, `timeout` that one of them had passed; a `stop` seen
+only after that also reads `timeout`.
 
 **The production layout is a pair of directories, given together.** The first holds
 the 3- to 6-man WDL tables and the 3- to 5-man DTZ tables, the second the 6-man DTZ
