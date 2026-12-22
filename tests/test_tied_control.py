@@ -94,6 +94,13 @@ def test_admission(phase):
     ):
         with pytest.raises(ValueError, match=r"refusal|failed child|override"):
             c.admission(log, phase, code)
+    shared = ok.replace("OK", "OK shared")
+    with pytest.raises(ValueError, match="failed child"):
+        c.admission(shared, phase, 0)
+    c.admission(shared, phase, 0, passes=("OK", "OK shared"))
+    for log, code in ((ok + shared, 0), (shared, 8), (shared.replace("shared", "allowed"), 0)):
+        with pytest.raises(ValueError, match=r"refusal|failed child|override"):
+            c.admission(log, phase, code, passes=("OK", "OK shared"))
 
 
 def test_job_trace(tmp_path):

@@ -69,9 +69,12 @@ def harness(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
     gates: list[str] = []
     calls: list[dict[str, Any]] = []
 
-    def fake_gate(_tool: str, *, allow_reason: str | None = None, device: str = "cuda") -> None:
+    def fake_gate(_tool: str, *, allow_reason: str | None = None, device: str = "cuda",
+                  shared_need_mib: int | None = None) -> gpu_gate.GateDecision:
+        assert shared_need_mib is None  # not told to share the card
         del allow_reason
         gates.append(device)
+        return gpu_gate.GateDecision(0, "OK", marker="1:x", readings={"foreign": []})
 
     def fake_pick(_model: object, boards: list[chess.Board], **kw: Any) -> list[int]:
         calls.append(kw)
@@ -169,6 +172,22 @@ def test_gumbel_overrides_and_engine_options_reach_their_consumers(harness) -> N
     assert gates == ["cuda"]   # an engine of unknown device counts as a GPU user
 
 
+@pytest.mark.parametrize(("status", "marker", "says"), [("OK", "1:x", False), ("OK shared", "1:x:shared", True), ("OK inherited", "1:x:shared", True)])
+def test_a_chunk_that_started_on_a_shared_card_says_so(harness, monkeypatch, tmp_path, status, marker, says) -> None:
+    """Its settings file holds what the gate saw; that of every other chunk has no such field, as before."""
+    from chess_anti_engine.utils import gpu_gate
+
+    run, _, _, stub, engine_log = harness
+    readings = {"foreign": ["pid 700 holds the GPU device via fd 3: chain.py"], "memory_free_mib": 29000}
+    monkeypatch.setattr(gpu_gate, "require_gpu_idle", lambda _tool, **kw: gpu_gate.GateDecision(0, status, marker=marker, readings=readings))
+    engine = tmp_path / "stockfish"
+    engine.write_text(f"#!/bin/sh\nexec {shlex.quote(sys.executable)} \"$@\"\n")
+    engine.chmod(0o755)
+    settings = run(*SF_OPTS, "--share-gpu", cmd=shlex.join([str(engine), str(stub), str(engine_log)]))["settings"]
+    assert settings.get("gpu") == ({"status": status, **readings} if says else None)
+    assert ("gpu" in settings) is says
+
+
 def test_without_gumbel_our_side_is_the_plain_training_shape(harness) -> None:
     from scripts.arena_standard import overrides_with_volatility, resolve_search_shape
 
@@ -179,6 +198,16 @@ def test_without_gumbel_our_side_is_the_plain_training_shape(harness) -> None:
     assert all(kw["gumbel_overrides"] == base for kw in calls)
     assert got["settings"]["ours"]["gumbel_spec"] is None
     assert '[Black "BT4_n1"]' in got["pgn"]
+
+
+def test_a_q_scale_nobody_named_is_said(harness, capsys: pytest.CaptureFixture[str]) -> None:
+    run, calls, *_ = harness
+    run(*SF_OPTS, "--gumbel", SPEC)
+    assert calls[-1]["gumbel_overrides"]["q_spread_floor"] == 1e-8
+    assert "names no q_spread_floor: our side plays at the training shape's 1e-08" in capsys.readouterr().err
+    run(*SF_OPTS, "--gumbel", f"{SPEC},q_spread_floor=2.0", label="F")
+    assert calls[-1]["gumbel_overrides"]["q_spread_floor"] == 2.0
+    assert "names no q_spread_floor" not in capsys.readouterr().err
 
 
 def test_an_option_the_engine_does_not_advertise_is_refused(harness) -> None:

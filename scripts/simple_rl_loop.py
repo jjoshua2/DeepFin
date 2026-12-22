@@ -32,6 +32,7 @@ if __package__ in (None, ""):
 from chess_anti_engine.replay.augment import MIRROR_RULES
 from chess_anti_engine.simple_rl.collect import (
     CollectDrained,
+    PLAN,
     UNSEALED_MANIFEST,
     CollectSettings,
     CollectUnreplayable,
@@ -43,6 +44,7 @@ from chess_anti_engine.simple_rl.collect import (
 from chess_anti_engine.simple_rl.common import (
     blocking_markers,
     COLLECT_SETTINGS_ADDED_SINCE,
+    NEW_RUN_Q_SPREAD_FLOOR,
     input_ref,
     read_manifest,
     sha256_tree,
@@ -62,7 +64,7 @@ from chess_anti_engine.simple_rl.evaluate import (
 )
 from chess_anti_engine.simple_rl.learn import (
     GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
-    check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
+    check_holdout_split, check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
 )
@@ -219,8 +221,8 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         c_visit=a.c_visit, target_q_rescale=not a.no_target_q_rescale, policy_temp=a.policy_temp,
         target_untempered_prior=a.target_untempered_prior, root_full_width=a.root_full_width,
         repetition_draw=a.repetition_draw,
-        q_spread_floor=a.q_spread_floor,
-        vloss_weight=a.vloss_weight, gumbel_target_batch=a.gumbel_target_batch,
+        **{k: value for k, (value, _) in resolve_recorded_search(a).items()},
+        vloss_weight=a.vloss_weight,
         interior_raw_value=a.interior_raw_value, **interior_puct_settings(a.interior_puct),
         gumbel_per_board_rounds=a.gumbel_per_board_rounds,
         gumbel_leaf_cache_entries=a.gumbel_leaf_cache_entries,
@@ -247,7 +249,20 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         device=a.device, eval_max_batch=a.eval_max_batch, eval_chunk_rows=a.eval_chunk_rows,
         search_heads_only=a.search_heads_only, short_value_horizons=a.short_value_horizons,
         carry_games=a.carry_games, collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
+        collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
+        collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
+        start_lines=a.start_lines, start_share=a.start_share,
     )
+
+
+def _coalesce_rows(value: str) -> int:
+    """``--collect-coalesce-rows``: an integer, or ``auto`` (-1)."""
+    if value == "auto":
+        return -1
+    try:
+        return int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(f"expected an integer or auto, got {value!r}") from exc
 
 
 def collect_devices(a: argparse.Namespace) -> tuple[str, ...]:
@@ -347,13 +362,27 @@ def eval_draw_rule(a: argparse.Namespace) -> str:
     return a.eval_draw_rule or a.draw_rule
 
 
+def eval_q_spread_floor(a: argparse.Namespace) -> float:
+    """The arena's Q scale: --eval-q-spread-floor, else what the run pinned, else (a run of standalone stages pins no
+    file) what its newest sealed evaluation played, else, for a run not evaluated yet, its collect scale. A record
+    without the key is 1e-8: the arenas before the flag took the production yaml's."""
+    if a.eval_q_spread_floor is not None:
+        return float(a.eval_q_spread_floor)
+    run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING["eval_q_spread_floor"]
+    played = _pinned_value(run / RUN_CONFIG, "eval_q_spread_floor", legacy)
+    sealed = max(run.glob("gen_*/eval/manifest.json"), default=None)
+    if played is None and sealed is not None:
+        played = json.loads(sealed.read_text()).get("config", {}).get("settings", {}).get("q_spread_floor", legacy)
+    return resolve_recorded_search(a)["q_spread_floor"][0] if played is None else float(played)
+
+
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
     return EvalSettings(games=a.eval_games, sims=a.eval_sims, seed=a.eval_seed,
                         device=a.eval_device or a.device,
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
                         root_noise=a.eval_root_noise, draw_rule=eval_draw_rule(a),
-                        extra_args=tuple(a.arena_arg or ()))
+                        q_spread_floor=eval_q_spread_floor(a), extra_args=tuple(a.arena_arg or ()))
 
 
 def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
@@ -557,6 +586,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "repetition_draw": "any_twofold",
                        # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
                        "q_spread_floor": 1e-8,
+                       # Every run before --eval-q-spread-floor played its arenas at the production yaml's 1e-8,
+                       # whatever scale it collected at.
+                       "eval_q_spread_floor": 1e-8,
                        # Every run before --w-sibling trained no sibling term.
                        "w_sibling": 0.0, "sibling_rows": 128, "sibling_dir": None,
                        # Every run before --sibling-chunk-pairs forwarded the step's pairs in one graph; the chunked
@@ -598,7 +630,12 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --carry-games played each generation's games to their end.
                        "carry_games": False,
                        # Every run before --no-sf-labels made a P1 Stockfish label query on every network turn.
-                       "sf_labels": True}
+                       "sf_labels": True,
+                       # Every run before --collect-evaluator ran an evaluator in each collect process.
+                       "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
+                       "collect_coalesce_wait_ms": 1.0,
+                       # Every run before --start-lines started each game from the opening book.
+                       "start_lines": "", "start_share": 0.0}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -655,6 +692,96 @@ def resolve_collect_procs(a: argparse.Namespace) -> int:
     return resolve_collect_shape(a)[0]
 
 
+# The two collect settings run VO changed together, with the value of a run that has no record. The scale has a new
+# default; the batch has not (VO cannot tell which of the two helped).
+RECORDED_SEARCH: dict[str, Any] = {"q_spread_floor": NEW_RUN_Q_SPREAD_FLOOR, "gumbel_target_batch": 0}
+
+
+def _search_flags(values: dict[str, Any]) -> str:
+    return " ".join(f"--{k.replace('_', '-')} {v}" for k, v in values.items())
+
+
+def _collect_records(run: Path) -> list[tuple[str, dict[str, Any]]]:
+    """(file, RECORDED_SEARCH as it says) for every record a run has of the search it collects with: run_config.json,
+    its newest sealed collect, and a later collect that was interrupted. A key a record lacks is the legacy value.
+
+    An interrupted collect left its plan, or the manifest a killed ``--redo`` had unsealed, in place or in the attempt
+    it moved aside. One that does not parse is skipped when anything else is on record (the collect itself refuses
+    it); as the only trace of a run it is refused here, because the run is then not new and its search is unknown."""
+    def search(settings: dict[str, Any]) -> dict[str, Any]:
+        return {k: type(new)(settings.get(k, COLLECT_SETTINGS_ADDED_SINCE[k])) for k, new in RECORDED_SEARCH.items()}
+
+    out: list[tuple[str, dict[str, Any]]] = []
+    if (run / RUN_CONFIG).is_file():
+        out.append((RUN_CONFIG, search(json.loads((run / RUN_CONFIG).read_text())["settings"])))
+    sealed = max(run.glob("gen_*/collect/manifest.json"), default=None)
+    if sealed is not None:
+        out.append((str(sealed.relative_to(run)),
+                    search(json.loads(sealed.read_text()).get("config", {}).get("settings", {}))))
+    unread = None
+    for gen in sorted(run.glob("gen_*"), reverse=True):
+        if sealed is not None and gen.name <= sealed.parent.parent.name:
+            break
+        for path in (gen / "collect" / PLAN, gen / "collect" / UNSEALED_MANIFEST,
+                     *sorted(gen.glob(f"collect.*/{UNSEALED_MANIFEST}"), reverse=True),
+                     *sorted(gen.glob(f"collect.*/{PLAN}"), reverse=True)):
+            if not path.is_file():
+                continue
+            try:
+                left = json.loads(path.read_text())
+                settings = (left if path.name == PLAN else left["config"])["settings"]
+                out.append((str(path.relative_to(run)), search(settings)))
+            except (OSError, ValueError, KeyError, TypeError, AttributeError):
+                unread = path
+                continue
+            return out
+    if unread is not None and not out:
+        raise SystemExit(f"{unread}: the only record of this run's collects does not read, so the search it played is "
+                         f"unknown. Name it: {_search_flags(dict.fromkeys(RECORDED_SEARCH, '<value>'))}")
+    return out
+
+
+def resolve_recorded_search(a: argparse.Namespace) -> dict[str, tuple[Any, str]]:
+    """{setting: (value, where it comes from)} for ``--q-spread-floor`` and ``--gumbel-target-batch``. A named value is
+    kept. A flag not given takes what the run has on record, then, for an arm, what its source has; only a run with no
+    record at all is new and gets RECORDED_SEARCH's value.
+
+    Records that disagree about a flag not given are refused, never ranked. A supervised line inherits its parent's
+    run_config.json and never updates it, so there the collects are right; after an allowed change the file is right
+    until the next collect is sealed."""
+    out = {k: (type(new)(getattr(a, k)), "named") for k, new in RECORDED_SEARCH.items() if getattr(a, k) is not None}
+    runs = [(Path(a.run_dir), "this run's record")]
+    if a.collect_from:
+        runs.append((Path(a.collect_from), "the --collect-from run's record"))
+    for run, origin in runs:
+        open_ = [k for k in RECORDED_SEARCH if k not in out]
+        records = _collect_records(run) if open_ else []
+        if any(values[k] != records[0][1][k] for _, values in records for k in open_):
+            said = "; ".join(f"{name}: " + ", ".join(f"{k} {values[k]}" for k in open_) for name, values in records)
+            played = next((values for name, values in records if name.endswith("collect/manifest.json")), None)
+            raise SystemExit(
+                f"{run}: the records of this run disagree about the search it collects with, and this launch does not "
+                f"name it. {said}. Pass {' and '.join('--' + k.replace('_', '-') for k in open_)}."
+                + ("" if played is None else " What the newest sealed collect was played with: "
+                   + _search_flags({k: played[k] for k in open_}))
+                + (" (a value that differs from this run's run_config.json also needs --allow-config-change)"
+                   if run == Path(a.run_dir) and (run / RUN_CONFIG).is_file() else ""))
+        for k in open_ if records else []:
+            out[k] = (records[0][1][k], origin)
+    return {k: out.get(k, (new, "the default of a new run")) for k, new in RECORDED_SEARCH.items()}
+
+
+def collect_search_line(a: argparse.Namespace) -> str:
+    """The search this launch collects with (an arm: its source collected with), and where each value comes from: a
+    value nobody chose is said, not hidden."""
+    (floor, floor_from), (batch, batch_from) = resolve_recorded_search(a).values()
+    scale = "a fixed scale" if floor >= 2.0 else "Q stretched by its own spread, down to this floor"
+    note = ("the C search's 1,024 leaves over all boards; run VO's line F used 64 with the fixed scale"
+            if batch == 0 else "leaves over all boards")
+    return (f"[simple_rl] collect search: q_spread_floor {floor:g} ({floor_from}; {scale}), "
+            f"gumbel_target_batch {batch} ({batch_from}; {note})")
+
+
 def _check_opening_draw(run_dir: Path, generation: int, train_jsonl: Path, settings: CollectSettings) -> None:
     from chess_anti_engine.selfplay.opening import _fen_reject_reason, seed_board_from_line
     from chess_anti_engine.simple_rl.openings import BookLine
@@ -691,7 +818,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     try:
         validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
                                max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
-                               opening_plies=a.eval_opening_plies)
+                               opening_plies=a.eval_opening_plies, q_spread_floor=eval_q_spread_floor(a))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -755,6 +882,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
                 # later stages before train_generation gets to load_window.
                 if a.command == "train" and a.redo:
                     preflight_train_redo(run_dir, g, settings)
+                check_holdout_split(run_dir, g, settings)  # its notice is train_generation's to print
                 # Knowable only once the phase's collects are sealed; otherwise
                 # train_generation refuses before its first update.
                 planned = planned_phase_updates(run_dir, g, settings)
@@ -824,6 +952,10 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
+    # The search played, not the flags' raw values (None = the run's record, else a new run's default). main() has
+    # resolved them already; this is for a caller that pins straight from parsed flags.
+    current.update({k: value for k, (value, _) in resolve_recorded_search(a).items()})
+    current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
     if not recorded.get("search_heads_only"):
@@ -1051,14 +1183,18 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
                         "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
                         "a repeat of a position at or after the search root; pre-root history needs a threefold)")
-    c.add_argument("--q-spread-floor", type=float, default=1e-8,
+    c.add_argument("--q-spread-floor", type=float, default=None,
                    help="floor on the completed-Q spread the min-max rescale divides by (GumbelConfig."
-                        "q_spread_floor, #1582); 1e-8 = the legacy epsilon")
+                        "q_spread_floor, #1582), in (0, 2]. Default: what the run (for an arm, its source) has on "
+                        "record, 1e-8 where the record predates the flag, refused where its records disagree; a new "
+                        "run gets 2.0, a fixed scale (run VO's line F). 1e-8 = the legacy epsilon: Q is stretched by "
+                        "its own spread")
     c.add_argument("--vloss-weight", type=int, default=1)
-    c.add_argument("--gumbel-target-batch", type=int, default=0, metavar="N",
+    c.add_argument("--gumbel-target-batch", type=int, default=None, metavar="N",
                    help="leaves one search call gathers over all its games before they are evaluated (SearchConfig."
-                        "gumbel_target_batch): 0 (default) = the C search's 1024, which spans several visits of a "
-                        "halving round; smaller = fresher tree, more and smaller network calls; 1 = every visit")
+                        "gumbel_target_batch): 0 = the C search's 1024, which spans several visits of a halving round; "
+                        "smaller = fresher tree, more and smaller network calls; 1 = every visit. Default: what the "
+                        "run (for an arm, its source) has on record; 0 for a new run")
     c.add_argument("--interior-raw-value", action="store_true",
                    help="the Gumbel descent completes unvisited children from the network value of the node, as "
                         "mctx does, instead of the running mean (GumbelConfig.interior_raw_value). stats.json counts "
@@ -1156,6 +1292,14 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--opening-sampling", choices=("cycle", "independent"), default="cycle",
                    help="cycle (default): walk each book's seeded permutation across generations, reusing no line "
                         "before the book is used up; independent: a fresh draw every generation")
+    c.add_argument("--start-lines", default="", metavar="FILE",
+                   help="with --start-share: a list of starts (JSON lines, {\"id\", \"line\"}, a line in the opening book's "
+                        "grammar) that begin a share of the games in place of their book line. '{generation}' in the path "
+                        "is the generation, four digits. Off by default (simple_rl/start_lines.py). Pinned")
+    c.add_argument("--start-share", type=float, default=0.0, metavar="SHARE",
+                   help="with --start-lines: the share of the generation's games that begin from the list (above 0, at "
+                        "most 0.5, rounded down). A list with fewer rows left gives fewer games; the rest stay with the "
+                        "book. The seed and the generation choose the games. Pinned")
     c.add_argument("--dup-sketch-budget", type=int, default=4_000_000,
                    help="hashes kept by the constant-memory cross-generation duplicate estimator (~8 bytes each)")
     c.add_argument("--exact-repeat-vs-previous", action="store_true",
@@ -1179,6 +1323,20 @@ def _common(p: argparse.ArgumentParser) -> None:
                         "ones with the generation, and play them on in the next one with its net. No game is dropped. "
                         "Needs --no-tree-reuse. Pinned, off by default: a run with unfinished games cannot switch it off. "
                         "The first generation after an empty start finishes the shorter games (once)")
+    c.add_argument("--collect-evaluator", choices=("per-process", "shared"), default="per-process",
+                   help="who runs the network: per-process (default) = each collect process loads the model and "
+                        "runs its own evaluator; shared = the collect processes search on the CPU only and ONE owner "
+                        "process holds the model on --device and serves them all through shared memory (one CUDA "
+                        "context). Without --collect-coalesce-rows it forwards each request alone, the per-process "
+                        "forwards (simple_rl/shared_evaluator.py). Pinned")
+    c.add_argument("--collect-coalesce-rows", type=_coalesce_rows, default=0, metavar="N|auto",
+                   help="--collect-evaluator shared only: merge the queued requests of several collect processes "
+                        "into one forward batch of at most N rows; auto = the largest multiple of the forward chunk "
+                        "within the evaluator's capacity. 0 (default) = off. Can change bf16 outputs (rows share "
+                        "other forwards): pinned, not execution-only")
+    c.add_argument("--collect-coalesce-wait-ms", type=float, default=1.0, metavar="MS",
+                   help="with --collect-coalesce-rows: how long the oldest queued request waits for other "
+                        "processes' requests before its batch goes (default 1 ms). Pinned")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "
@@ -1460,6 +1618,9 @@ def _eval_args(p: argparse.ArgumentParser) -> None:
                    help="the arena's game-end draw rule (#1604); default: the run's --draw-rule. Pinned in "
                         "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
                         "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
+    e.add_argument("--eval-q-spread-floor", type=float, default=None,
+                   help="the arena's Q scale (q_spread_floor, in (0, 2]), both seats. Default: the run's collect scale. "
+                        "Pinned in run_config.json; a run pinned before the flag keeps the 1e-8 its arenas played at")
     e.add_argument("--reference-checkpoint", default=None, help="new-vs-reference opponent (default: generation 0)")
     e.add_argument("--arena-arg", action="append",
                    help="extra arena tuning argument (repeatable); cannot override loop-controlled settings")
@@ -1754,6 +1915,11 @@ def replay_plan(a: argparse.Namespace, settings: TrainSettings) -> dict[str, Any
         plan = []
         for k, window in enumerate(windows, start=1):
             rows = sum(records[g - 1]["trainable_rows"] for g in window)
+            if not rows:  # its training phase would refuse, with the windows before it already trained
+                raise rp.ReplayRefused(
+                    f"window {k} has nothing to train on: holdout_frac {float(settings.holdout_frac)} holds out every "
+                    f"game of its source(s) {', '.join(records[g - 1]['label'] for g in window)}. Leave such a source "
+                    "out of --sources-file, or place it so that every window also has a source with trainable rows")
             updates = updates_for_rows(rows, settings)
             snaps = snapshot_updates_for_phase_rows(rows, settings)
             check_snapshot_plan(snaps, updates)
@@ -1961,6 +2127,11 @@ def main(argv: list[str] | None = None) -> int:
         a.cwd = None
     if hasattr(a, "collect_procs"):
         a.collect_procs, a.concurrency = resolve_collect_shape(a)
+        if a.command in ("run", "collect"):
+            print(collect_search_line(a), file=sys.stderr, flush=True)
+        # The arena's scale follows the collect's, so all are resolved from the flags as given.
+        a.eval_q_spread_floor, search = eval_q_spread_floor(a), resolve_recorded_search(a)
+        a.q_spread_floor, a.gumbel_target_batch = (value for value, _ in search.values())
     if getattr(a, "threads", 0):
         import torch
 

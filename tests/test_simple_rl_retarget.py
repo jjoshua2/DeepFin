@@ -33,8 +33,11 @@ TEMP0 = ("--temp-start", "0", "--temp-floor", "0")
 
 
 def _collect(tmp_path: Path, name: str, openings: Path, model_config: Path, *extra: str) -> Path:
+    """At the old Q scale, like the collects this was written for: at a new run's fixed 2.0 the rescale divides by a
+    constant, so turning it off hardly moves the target and the comparisons below would be vacuous."""
     run = tmp_path / name
-    assert simple_rl_loop.main(_stage(_argv(run, openings, model_config, *TEMP0, *extra), "collect")) == 0
+    assert simple_rl_loop.main(_stage(_argv(run, openings, model_config, *TEMP0, "--q-spread-floor", "1e-8", *extra),
+                                      "collect")) == 0
     return run
 
 

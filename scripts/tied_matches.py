@@ -26,6 +26,9 @@ SF_SHA = "2764e7ef36bee844347586c8025ba81464315352128ef250f8c609f76044a68e"
 REF = "run_x_V_V/arenas/g0021_V_vs_Vg16_cs1.0/results.jsonl"
 REF_SHA = "c8a2b1cbfce0ae866be817e6858d137e0452638f49ac1d3d39ed5978193d48b1"
 GUMBEL = "c_scale=1.0,c_visit=50,topk=16,policy_temp=1.0,repetition_draw=in_tree_twofold"
+# A row's ``gumbel`` for the search of every panel before run VO's: GUMBEL and nothing else, so the old Q scale
+# (q_spread_floor 1e-8, which GUMBEL does not name). A panel of the fixed scale has {"q_spread_floor": 2.0}.
+STOCK: dict = {}
 SEED = 2026120814
 DEPTHS = (100, 256)
 LINES = ("M", "T")
@@ -154,7 +157,7 @@ def _opponent(rung, tb):
 def argv(run: Path, bank: Path, row: dict) -> list[str]:
     """Arguments only for a fresh, normally admitted bt4_node_odds_match process."""
     start, (model, digest, _, _) = _inputs(run, bank, row)
-    return match_argv(bank, run / "cells", row, model, digest, start["syzygy"], "scratch-vtp")
+    return match_argv(bank, run / "cells", {**row, "gumbel": STOCK}, model, digest, start["syzygy"], "scratch-vtp")
 
 
 def book_of(row: dict) -> tuple[str, str]:
@@ -168,8 +171,12 @@ def _spec(row: dict) -> str:
 
 
 def match_argv(bank: Path, cells: Path, row: dict, model: Path, digest: str, tb: str, event: str) -> list[str]:
-    """One registered cell against the fixed book, opponent and search. Shared with VLC."""
+    """One registered cell against the fixed book, opponent and search. Shared with VLC. The row must name its search:
+    left out, it would be played at the old Q scale and nothing would say so. (``_settings``, which reads a panel
+    that was played, takes a row without one as STOCK: the panels before VO recorded none.)"""
     label, rung = row["label"], row["rung"]
+    _need("gumbel" in row, f"{label}: the row names no search: set row['gumbel'], {{'q_spread_floor': 2.0}} for the "
+                           "loop's fixed Q scale or STOCK for the old one")
     nodes, opts = _opponent(rung, tb)
     book, book_sha = book_of(row)
     return [

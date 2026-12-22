@@ -873,6 +873,8 @@ _ALLOW = re.compile(r"#\s*gpu-guard:\s*allow:\s*(\S.*)$")
 def _allowed_lines(source: str) -> dict[int, str]:
     """``line -> reason`` for every line a marker waives."""
     out: dict[int, str] = {}
+    if "gpu-guard:" not in source:  # every marker holds this text: do not tokenize ~1,000 files for the few that do
+        return out
     lines = source.splitlines()
     try:
         tokens = list(tokenize.generate_tokens(io.StringIO(source).readline))

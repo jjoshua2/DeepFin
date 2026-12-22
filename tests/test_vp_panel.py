@@ -143,15 +143,21 @@ def _decide(monkeypatch, tmp: Path, cycles: dict[str, Any], end: dict | None = N
     ({"H": "gain"}, ("NO CLEAR GAIN", "CLEAR GAIN"), "H", []),
     ({"B": "gain", "H": "gain"}, ("CLEAR GAIN", "CLEAR GAIN"), "B", ["H"]),
     ({"H": {256: "slight", 100: "base"}}, ("NO CLEAR GAIN", "NO CLEAR GAIN"), "A", ["H"]),
+    ({"B": "gain", "H": {256: "slight", 100: "base"}}, ("CLEAR GAIN", "NO CLEAR GAIN"), "B", ["H"]),
     ({"B": {256: "slight", 100: "base"}}, ("NO CLEAR GAIN", "NO CLEAR GAIN"), "B", []),
     ({"B": {256: "slight", 100: "out"}}, ("NO CLEAR GAIN", "NO CLEAR GAIN"), "B", []),
     ({"B": {256: "gain", 100: "harm"}}, ("CLEAR GAIN", "NO CLEAR GAIN"), "A", []),
     ({"B": "harm", "H": "gain"}, ("HARM", "CLEAR GAIN"), "H", []),
     ({"B": "out", "H": "harm"}, ("UNREAD", "HARM"), "A", [])])
-def test_the_decision_file_from_scores(monkeypatch, tmp_path, cycles, words, line, owner):
+def test_the_decision_file_from_scores(monkeypatch, tmp_path, capsys, cycles, words, line, owner):
     data = _decide(monkeypatch, tmp_path, cycles)
     assert (data["arms"]["B"]["verdict"], data["arms"]["H"]["verdict"]) == words
     assert (data["next_main_line"], data["owner_decides"], data["ended_arms"]) == (line, owner, {})
+    # the file keeps the words of the pinned revision, which a later run's recount compares; the question is said beside it
+    assert data["basis"] in ("clear gain", "point estimate", "harm at 100 simulations", "no arm ahead")
+    said = capsys.readouterr().err
+    assert said == (f"next main line {line}, basis {data['basis']!r}; H is ahead by its point only, which the owner decides\n"
+                    if isinstance(cycles.get("H"), dict) else "")
     b, h = data["arms"]["B"], data["arms"]["H"]
     assert (b["control"], b["generations"]) == ("A", {"B": [492, 493, 494, 495], "A": [492, 493, 494, 495]})
     assert h["generations"]["H"][-1] == h["matched"]["arm_g"] <= FORK + v.N_H
@@ -305,6 +311,95 @@ def test_every_cell_plays_the_new_book_with_the_corrected_search(tmp_path, monke
 def test_another_runs_cells_keep_their_book():
     assert op.tm.book_of({"label": "x"}) == (op.tm.BOOK, op.tm.BOOK_SHA) != v.BOOK
     assert op.tm.book_of(op._cell({"label": "x"})) == v.BOOK
+
+
+def _play(bank: Path, argv: list[str], book: str, **gpu: Any) -> None:
+    """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
+    drawn but the first, which the net won as White. ``gpu``: what the gate saw, of a cell that started on a shared card."""
+    from scripts.arena_standard import SideSearch, apply_search_overrides
+
+    assert argv[-1] == "--share-gpu"  # the one flag without a value: a cell may be played beside a foreign GPU job
+    pairs = list(zip(argv[:-1:2], argv[1:-1:2], strict=True))
+    said = dict(pairs)
+    lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
+    openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
+    base = SideSearch(shape="training", source="yaml", gumbel={"volatility_q_scale": 0.0}, vloss_weight=1, target_batch=0)
+    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
+    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": apply_search_overrides(base, spec=op.tm.GUMBEL).as_record()}) + "\n")
+    side = apply_search_overrides(base, spec=said["--gumbel"])
+    settings = {
+        "label": label, "git_head": "d" * 40, "torch": "t", "draw_rule": "threefold", "max_plies": 600,
+        "adjudication": "is_game_over_for_rule, then rule50_match_result <= 6 men; both sides, every ply",
+        "openings": {"file": str(bank / book), "sha256": dict([(op.tm.BOOK, op.tm.BOOK_SHA), v.BOOK])[book], "pair_offset": lo,
+                     "pairs": 100, "ids": [x["id"] for x in openings]},
+        "ours": {"checkpoint": said["--checkpoint"], "sha256": said["--checkpoint-sha256"], "sims": int(said["--sims"]),
+                 "device": "cuda", "cuda_graphs": True, "syzygy": said["--syzygy"], "tb_max_pieces": 6, "eval_max_batch": 4096,
+                 "seed": op.tm.SEED, "rng": f"default_rng([{op.tm.SEED}, {lo}])", "temperature": 0.1, "gumbel_add_noise": False,
+                 "search": side.as_record(), "gumbel_spec": said["--gumbel"], "mode": "arena matched_sims side",
+                 "search_shape": "training", "vloss_weight": side.vloss_weight, "target_batch": side.target_batch,
+                 "tree_reuse": side.tree_reuse, "gumbel": side.realized_gumbel()},
+        "lc0": {"binary": str(bank / op.tm.SF), "cmd": [str(bank / op.tm.SF)], "binary_sha256": op.tm.SF_SHA, "weights": None,
+                "weights_sha256": None, "id": ["id name Stockfish dev-20260420-ed651aab"], "name": said["--opponent-name"],
+                "options_source": "--engine-option", "options": [x.split("=", 1) for k, x in pairs if k == "--engine-option"],
+                "procs": 8, "go": f"go nodes {nodes}", "per_move": "ucinewgame + position fen <root> moves <...>",
+                "tb_lines": ["info string Found 510 WDL and 510 DTZ tablebase files (up to 6-man)."]}}
+    games = []
+    for i, x in enumerate(openings, lo):
+        root, moves = x["line"].split("|")
+        for half in (0, 1):
+            won = (i, half) == (lo, 0)
+            games.append({"label": label, "pair_id": i, "half": half, "plies": 2, "moves": ["a2a3", "a7a6"], "opening_id": x["id"],
+                          "opening_root_fen": root.strip(), "opening_uci": moves.split(), "sims": int(said["--sims"]),
+                          "draw_rule": "threefold", "lc0_nodes": nodes, "we_are_white": half == 0, "lc0_reported_nodes": [nodes],
+                          "termination": "rules", "result": "1-0" if won else "1/2-1/2", "our_score": 1 if won else 0.5})
+    summary = {"label": label, "games": 200, "finished": 200, "unresolved_max_plies": 0, "score": 100.5 / 200, "W": 1, "D": 199, "L": 0,
+               "terminations": {"rules": 200}, "pair_offset": lo, "pairs": 100, "checkpoint_sha256": said["--checkpoint-sha256"],
+               "wall_s": 1.0, "ours_search_s": 1.0, "lc0_wall_s": 1.0}
+    out = Path(said["--out-dir"])
+    out.mkdir(parents=True, exist_ok=True)
+    (out / f"settings_{label}.json").write_text(json.dumps({**settings, **({"gpu": gpu} if gpu else {})}))
+    (out / f"games_{label}.jsonl").write_text("".join(json.dumps(x) + "\n" for x in games))
+    (out / f"summary_{label}.json").write_text(json.dumps(summary))
+
+
+def test_a_cell_is_sealed_on_this_runs_openings_and_on_no_others(tmp_path, monkeypatch):
+    """The whole audit of a cell's files, played with the arguments the panel gives: its openings are read from this run's
+    file. The same cell played on the earlier runs' file is refused, whichever of the two its settings name."""
+    bank, out = tmp_path / "bank", tmp_path / "fixed"
+    (tmp_path / "manifest.json").write_text("{}")
+    monkeypatch.setattr(op, "_inputs", lambda run, bank, start, row: (Path("/net.pt"), "n" * 64, tmp_path / "manifest.json", "t"))
+    fen = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1"
+    for name, moves in ((op.tm.BOOK, "e2e4 e7e5"), (v.BOOK[0], "d2d4 d7d5")):
+        (bank / name).parent.mkdir(parents=True, exist_ok=True)
+        (bank / name).write_text("".join(json.dumps({"id": f"{moves[:4]}-{i}", "line": f"{fen} | {moves}"}) + "\n" for i in range(200)))
+    start = _started(tmp_path / "run")
+    row = op.find(start, "n768_B-492_s100_c1")
+    argv = op.argv(tmp_path / "run", bank, out, start, row)
+    cell = out / "cells" / row["label"]
+
+    def audit(commit: bool) -> dict:
+        return op._audit(tmp_path / "run", bank, out, start, row, commit=commit)[0]
+
+    _play(bank, argv, op.tm.BOOK)
+    with pytest.raises(ValueError, match="opening schedule"):
+        audit(True)
+    settings = cell / f"settings_{row['label']}.json"
+    old = json.loads(settings.read_text())["openings"]
+    _play(bank, argv, v.BOOK[0], status="OK shared", foreign=["pid 700"])  # a cell played beside a foreign job is read as any other
+    ours = settings.read_text()
+    settings.write_text(json.dumps({**json.loads(ours), "openings": {**old, "file": str(bank / v.BOOK[0]), "sha256": v.BOOK[1]}}))
+    with pytest.raises(ValueError, match="opening schedule"):  # this run's file is named, and the old one's openings are listed
+        audit(True)
+    assert not (cell / "DONE").exists()
+    settings.write_text(ours)
+    scores = audit(True)
+    assert scores == {100: 0.75, **dict.fromkeys(range(101, 200), 0.5)}
+    assert (cell / "DONE").exists()
+    assert audit(False) == scores
+    games = cell / f"games_{row['label']}.jsonl"
+    games.write_text(games.read_text().replace("d2d4", "e2e4"))
+    with pytest.raises(ValueError, match="opening identity"):
+        audit(False)
 
 
 def test_the_books_digest_is_checked_before_a_cell_is_built(tmp_path, monkeypatch):

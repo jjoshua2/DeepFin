@@ -30,6 +30,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.utils.claimable_outcome import recorded_collect_draw_rule
+from chess_anti_engine.simple_rl.start_lines import START_LINES
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE, COLLECT_SETTINGS_ADDED_SINCE, UNION, input_ref, read_manifest, read_source_manifest,
     refuse_legacy_stockfish_mix, sha256_file, verified_shard_refs, write_manifest,
@@ -44,7 +45,12 @@ from chess_anti_engine.simple_rl.common import (
 EXECUTION_ONLY_SETTINGS = frozenset({"device", "collect_devices", "eval_max_batch", "eval_chunk_rows",
                                      "dup_sketch_budget", "exact_repeat_vs_previous",
                                      # Sets only the stats.json false-resign WARNING; no game changes.
-                                     "resign_false_max"})
+                                     "resign_false_max",
+                                     # Without coalescing the shared owner forwards each request alone, with the
+                                     # per-process evaluator's rows and chunks (identical on CPU; on CUDA the same
+                                     # graphs run the same rows, not yet measured). collect_coalesce_rows is NOT
+                                     # here: rows sharing a bf16 forward can change their outputs.
+                                     "collect_evaluator"})
 
 
 def source_collect_dir(source_run_dir: Path, generation: int) -> Path:
@@ -161,6 +167,8 @@ def reference_collect(*, collect_dir: Path, generation: int, source_run_dir: Pat
                    extra={"generation": int(generation), "stats": manifest.get("stats", {}),
                           "opening_cursor": manifest.get("opening_cursor"),
                           "opening_cursor_before": manifest.get("opening_cursor_before"),
+                          # a collect the arm plays itself later goes on in the same list where the source stopped
+                          **({START_LINES: manifest[START_LINES]} if START_LINES in manifest else {}),
                           COLLECT_REFERENCE: ref,
                           # a union's record travels with every reference to it (single-rule readers refuse it)
                           **({UNION: manifest[UNION]} if UNION in manifest else {})})

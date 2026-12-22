@@ -33,6 +33,7 @@ GATED_PY = {
     "scripts/e2e_strength_test.py": True,
     "scripts/bench_arena_identity.py": True,
     "scripts/bench_multi_worker.py": True,
+    "scripts/bench_collect_owner.py": True,  # `collect` on its --device; `transport` uses none (cpu pass)
     "scripts/bench_production_sf_workers.py": True,
     "scripts/bench_selfplay_identity.py": True,
     "scripts/profile_training.py": True,
@@ -128,6 +129,31 @@ def test_gated_shell_tool_calls_the_wrapper(path):
 @pytest.mark.parametrize("path", sorted(GATED_PY) + GATED_SH)
 def test_gated_tools_are_listed_entry_points(path):
     assert Path(path).name in GPU_ENTRY_POINT_NAMES
+
+
+def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
+    """A launch shares only when its own call states its need. Whoever is added here must work beside another job: no timing,
+    no game on a clock, and a need that covers everything it puts on the card."""
+    asks = {}
+    for path in sorted((REPO / "scripts").rglob("*.py")) + sorted((REPO / "chess_anti_engine").rglob("*.py")):
+        if "__pycache__" in path.parts or path.name == "gpu_gate.py":
+            continue
+        text = path.read_text()
+        if "shared_need_mib" in text:
+            asks[str(path.relative_to(REPO))] = re.findall(r"require_gpu_idle\((?:[^()]|\([^()]*\))*shared_need_mib=([\w.]+)", text)
+    assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"]}
+    flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
+    assert sorted(flagged) == ["bt4_node_odds_match.py", "vp_panel.py"]
+
+
+def test_only_vps_child_takes_a_shared_card_of_those_that_ask_for_the_gates_word():
+    """Every other supervised child, and the timing tools that read the decision's status, take a card of their own only."""
+    asks = {Path(path).stem: re.findall(r"\b(?:result|gate)\.status (==|!=|in) ([\w.\"]+)", (REPO / path).read_text()) for path in GATED_PY}
+    assert asks.pop("rl_vp_phase") == [("in", "vp_checks.GATE_PASSES")]
+    children = {name for name in asks if re.fullmatch(r"rl_\w+_phase", name)}
+    assert len(children) == 6
+    assert {name for name, said in asks.items() if said} == children | {"head_timing", "bench_optional_width", "value_game_weighting_screen"}
+    assert {word for said in asks.values() for _, word in said} == {'"OK"'}
 
 
 @pytest.mark.parametrize("path", NEVER_GATED)

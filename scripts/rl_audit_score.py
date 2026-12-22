@@ -672,11 +672,13 @@ def cmd_a2_sample(a: argparse.Namespace) -> int:
     from chess_anti_engine.moves.encode import index_to_move_for_encoding, legal_move_mask_for_encoding
     from chess_anti_engine.simple_rl.collect import load_generation_rows
     from chess_anti_engine.simple_rl.common import resolve_collect_dir
+    from chess_anti_engine.simple_rl.start_lines import used_lines
 
     collect = Path(a.collect_dir)
     manifest = json.loads((collect / "manifest.json").read_text())
     train_jsonl = Path(a.openings) if a.openings else Path(manifest["inputs"]["train_openings"]["path"])
     line_of = {json.loads(ln)["id"]: json.loads(ln)["line"] for ln in train_jsonl.read_text().splitlines() if ln}
+    line_of.update(used_lines(resolve_collect_dir(collect)))
     games = {int(g["game_id"]): g for g in map(json.loads, (collect / "games.jsonl").read_text().splitlines())}
     arrays, meta = load_generation_rows(collect)
     order = np.lexsort((meta["ply_index"], meta["game_id"]))
@@ -773,11 +775,13 @@ def _collect_position_keys(collect: Path) -> tuple[set[str], int]:
     from chess_anti_engine.moves.encode import index_to_move_for_encoding
     from chess_anti_engine.simple_rl.collect import load_generation_rows
     from chess_anti_engine.simple_rl.common import resolve_collect_dir
+    from chess_anti_engine.simple_rl.start_lines import used_lines
 
     collect = resolve_collect_dir(collect)
     manifest = json.loads((collect / "manifest.json").read_text())
     train_jsonl = Path(manifest["inputs"]["train_openings"]["path"])
     line_of = {json.loads(ln)["id"]: json.loads(ln)["line"] for ln in train_jsonl.read_text().splitlines() if ln}
+    line_of.update(used_lines(resolve_collect_dir(collect)))
     games = {int(g["game_id"]): g for g in map(json.loads, (collect / "games.jsonl").read_text().splitlines())}
     arrays, meta = load_generation_rows(collect, keys=("x", "policy_target", "played_move_index", "has_played_move"))
     order = np.lexsort((meta["ply_index"], meta["game_id"]))

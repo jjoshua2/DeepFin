@@ -292,8 +292,10 @@ def require_parent(run: Path, line: str, generation: int) -> None:
     ready(si)
 
 
-def admission(log: str, phase: bool, code: int, tool: str = "rl_tied_phase", tag: str = "VTP") -> None:
-    """``tool`` and ``tag`` name a generation child's gate and markers; matches always use bt4_node_odds_match."""
+def admission(log: str, phase: bool, code: int, tool: str = "rl_tied_phase", tag: str = "VTP",
+              passes: tuple[str, ...] = ("OK",)) -> None:
+    """``passes``: the gate's words the job may have started on (a shared card only for a run that says so).
+    ``tool`` and ``tag`` name a generation child's gate and markers; matches always use bt4_node_odds_match."""
     tool = tool if phase else "bt4_node_odds_match"
     prefix = f"gpu_gate: {tool}: "
     lines = log.splitlines()
@@ -315,7 +317,7 @@ def admission(log: str, phase: bool, code: int, tool: str = "rl_tied_phase", tag
     else:
         check(
             code == 0
-            and status == ["OK"]
+            and status in [[x] for x in passes]
             and (not phase or lines.count(f"{tag}_ADMITTED") == 1),
             "failed child or no fresh admission",
         )

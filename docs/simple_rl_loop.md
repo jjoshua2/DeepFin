@@ -108,7 +108,7 @@ The opening cursor lives in the collect manifests, so it rewinds with them.
   presentation_ledger.json   per-generation histogram of presentations per row (derived)
   gen_0000/model.pt          generation-0 actor (copy of --init-checkpoint, or random init)
   gen_NNNN/collect/          shards/shard_*.zarr (+ .meta.npz row sidecar), games.jsonl,
-                             starts.txt, stats.json, manifest.json
+                             starts.txt, stats.json, manifest.json (+ start_lines.jsonl with --start-lines)
                              (while unsealed also plan.json and procs/<k>/: see Collect processes)
   gen_NNNN/train/            model.pt (Trainer checkpoint: weights, optimizer, arch),
                              presented.npz (rows this phase presented), metrics.json, manifest.json,
@@ -251,6 +251,16 @@ the previous generation's net are measured on a fixed probe set. `metrics.json`
 also records the realised LR, value-target mix, target temperature, SL fraction
 and anchor diagnostics read off the objects that consumed them.
 
+In a very small run every game of a collect can land on one side. If that leaves
+the phase no row to train on, it is refused before anything is loaded or written,
+with the game and row counts; collect more games. If all of the newest games are
+held out but older rows are due (two presentations, a replacement window), the phase
+trains on those and says so on stderr. If no game is held out, the phase trains as
+usual and says on stderr that it has no held-out reading (`heldout_after` has 0
+rows, so a policy-entropy tripwire finds no value). `--holdout-frac 0` asks for that
+and is silent. `replay` refuses a schedule in which any window has no row to train
+on before it trains the first one.
+
 **evaluate.** `arena_standard --mode matched_sims --search-shape training` on
 `eval.pgn`, fixed seed, fixed N, no SPRT and (by default) no root noise, for
 new-vs-previous and new-vs-reference (default reference: generation 0). The arena
@@ -262,7 +272,11 @@ mid-line). Only each arena's final record is read, and it must be complete
 records are written to `ledger.jsonl` together, replacing any rows an interrupted
 attempt left for that generation, so a redo never duplicates them. `--search-shape
 training` takes c_scale/topk/policy temperature from this tree's production yaml,
-which can differ from the loop's own collection flags. Use repeated
+which can differ from the loop's own collection flags. The Q scale is the
+exception: the loop names it for both seats, at the run's collect scale or
+`--eval-q-spread-floor` (pinned). A run pinned before that flag keeps the 1e-8 its
+arenas played at, and a run of standalone stages, which pins nothing, keeps the
+scale of its newest sealed evaluation, so its matches stay comparable. Use repeated
 `--arena-arg` flags for search tuning, e.g. `--arena-arg=--cand-gumbel=topk=8`
 and `--arena-arg=--ref-gumbel=topk=8`. The loop refuses overrides of its
 checkpoints, openings, budgets, match settings or output paths before pinning
@@ -291,8 +305,9 @@ nonfinite limits exit 2 before starting a run or unsealing an evaluation.
 | Move temperature | 0.5 on the first ply after the book, linear to 0.1 over 10 plies, then 0.1 for the rest of the game | mild early diversity without random-looking games; counted in plies from the book's end (`TemperatureConfig.schedule_plies_from_start`), so 2-move and 8-move lines get the same window. The floor never reaches 0, so every played move is SAMPLED from the stored target, not the halving survivor (`played_move_index` and `root_survivor_index` are both stored) |
 | Root noise | Gumbel scale 1.0, to 0.5 over moves 12-15 | production self-play; counted in FULL MOVES from the start position (the book plies included), unlike the temperature clock |
 | Sims / topk / c_scale / c_visit | 64 / 16 / 0.1 / 50 | the F12 instrument and the D1 search-gain reads |
+| Q scale | `--q-spread-floor` 2.0 for a NEW run: Q is divided by a fixed 2.0 | run VO's line F, which collected with it (and a target batch of 64), read CLEAR GAIN over the old scale ([record](experiments/2026-12-20-rl-scratch-vo-deeper-collection-second-look.md#verdict-on-2026-12-21)). At the old 1e-8 the search divides Q by its own spread, so a small, noisy difference overrules the policy. A run on record keeps its scale; see [Q scale](#q-scale) |
 | Tree reuse | on (`--no-tree-reuse` to turn off) | the distributed trainer's production behaviour; the VN and VO runs pass `--no-tree-reuse` (with `--repetition-draw in_tree_twofold`); see below |
-| Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls |
+| Search batch | `--gumbel-target-batch 0` (1,024 leaves over all boards) | today's C default. A smaller value evaluates more often inside a halving round, so later visits see fresher results, for more and smaller network calls. Line F used 64 together with the fixed Q scale, and VO cannot say which of the two helped, so the batch has no new default. A run that continues F must pass both, `--q-spread-floor 2.0 --gumbel-target-batch 64`; a new run that names neither plays 2.0 with 1,024 leaves, a pair no VO line played, and should say so in its record |
 | Rule below the root | Gumbel, completing unvisited children from the running mean | `--interior-raw-value` completes them from the network value of the node, as mctx does; `--interior-puct C_PUCT,FPU` descends by PUCT below the Gumbel root. The two are refused together. Each is recorded only when on, and `stats.json` banks the C search's own count of the selection steps each rule took below the root (`interior_stats`: `raw_value_selections`, `puct_selections`; a frontier pick, where every child is unvisited and the highest prior is taken, counts in neither), 0 for a rule that is off |
 | Leaf cache | off (`--gumbel-leaf-cache-entries 0`) | N > 0 keeps N network results per collect process and answers a leaf whose encoded input the same network already evaluated (16384 holds about two plies of a 128-board process). How many leaves that is depends on two settings. Tree reuse (this loop's default) keeps the played move's subtree, so its leaves are never asked again. And with tree reuse off the search still keeps one tree with fresh roots: under `--repetition-draw any_twofold` (the default) its transposition table answers the repeats before the cache sees them, while under `in_tree_twofold` it rejects every donor from outside the current root's subtree and the cache gets them. CPU harness (real collect process, stub network, 128 boards): with `--no-tree-reuse` and `--repetition-draw in_tree_twofold` (what VO and the scratch-loop runs use), 19% of leaves at 100/16 sims and a 0.25 playout cap (rows -17%), 18-22% at other sim counts, playout caps and board counts, 8% with a perfectly flat policy; with `--no-tree-reuse` and `any_twofold`, 4% (rows -4%; the transposition table reused 83k donors, against none under `in_tree_twofold`; a reviewer's smaller run gave 1.2% against 9.8%); with tree reuse on, 4-7%. A real network's share is unmeasured until a GPU collect banks it. A hit keeps its place in its batch, so the search is unchanged for a forward that gives a row the same output in any batch; on a GPU a cached answer carries the numerics of the batch it was computed in. Emptied whenever the network changes; tablebase-eligible leaves are never cached. Banked per process as `leaf_cache` in `stats.json`; `leaf_cache_never_hit` lists the processes whose cache was emptied more than once and never hit (an evaluator attribute changing the network token on every search), also announced on stderr. With `--gumbel-per-board-rounds` the cache leaves the search unchanged too, under either repetition rule; the cache's all-hit batches are finished inside the C search and are not network calls in `gumbel_leaf_batches` |
 | Halving rounds | shared (`--gumbel-per-board-rounds` to give each game its own; needs `--gumbel-target-batch 1`) | with shared rounds every game waits at a round boundary for the game with the most visits per candidate in that round. Per-board rounds take fewer network calls (`gumbel_leaf_batches` below). Under `--repetition-draw in_tree_twofold` they keep each game's search exactly what it is alone; under `any_twofold` two games in the same position and history can take transpositions from each other's trees, and their searches can then differ. On a GPU a row's output can depend on its batch-mates, so a GPU A/B should not expect byte-identical rows |
@@ -324,6 +339,33 @@ substitutes. `target_q_rescale` exists in `GumbelConfig` but the self-play mappi
 from self-play config it could not be set. Both are now `SearchConfig` fields
 (`gumbel_target_q_rescale`, `gumbel_c_visit`) whose production defaults equal the
 `GumbelConfig` defaults, so production behaviour is unchanged.
+
+<a id="q-scale"></a>**Q scale (`--q-spread-floor`).** The search divides the completed Q by
+max(its spread, this floor) before sigma, at the root, below it and in the stored
+target. 2.0 is the whole range of Q, so it is a fixed scale; 1e-8 is the old
+min-max rescale. A launch that does not name the flag takes, in this order:
+
+1. what the run has on record: `run_config.json`, its newest sealed collect, and
+   what a later interrupted collect or redo left behind;
+2. for an arm (`--collect-from`), the same records of its source;
+3. 2.0, only when there is no record at all (a new run).
+
+`--gumbel-target-batch` is resolved the same way, with 0 for a new run. A record
+without a key was made before its flag and means the old value (1e-8, or 0), never
+the new default. So an old run resumes, is redone and is referenced at the scale it
+ran at, and going to 2.0 needs the flag and `--allow-config-change`.
+
+Records that disagree about a flag that is not given are refused, with every value
+and the flags to pass. That is the state of a line of a supervised run: VN, VO and
+VP copy their parent line's `run_config.json` when they fork and never update it.
+VO's line F, and every VP line forked from it, says 1e-8 and 0 there, while its
+collects were played at 2.0 and 64.
+
+Each launch that collects or references a collect prints both values and where each
+came from; the collect manifest records both (it leaves out a batch of 0).
+`CollectSettings` itself keeps 1e-8, because settings rebuilt from an old record go
+through it. Nothing outside this loop changed: the distributed trainer, the UCI
+engine and `GumbelConfig` keep 1e-8.
 
 **Tree reuse.** By default, as in production, the chosen child's subtree is
 carried into the next ply's search, so a "64-sim" target can include inherited
@@ -853,6 +895,51 @@ its own net. No game is dropped, and more boards a process cost no longer tail.
   the run carries them, and refuses a line that changes the search at such a
   boundary.
 
+**Games from a list of starts (`--start-lines FILE --start-share S`, off by
+default).** A share of the games begins at the end of a line from a list instead
+of a book line (`simple_rl/start_lines.py`). The collector does not know what the
+list holds: positions after a mistake of an earlier generation, or random stored
+positions as a control.
+
+- The file is JSON lines, `{"id": "...", "line": "<standard start FEN> | <uci>
+  ..."}`, in the book's canonical grammar, so the history planes are real. Other
+  keys are allowed. Ids and lines are unique, and no id is a book id. A row that
+  cannot start a game (an illegal move, a finished game or a claimable draw, one
+  legal move) refuses the collect and is named. A missing file is refused; a file
+  without rows leaves every game with the book.
+- `{generation}` in the path is the generation, four digits. The settings record
+  the path as given, so they are equal in every generation.
+- The whole book draw is made as without a list. A permutation of the game
+  indices, seeded by the run seed and the generation, names the games that
+  change: floor(S × games), or as many as the list has rows left. The i-th index
+  gets the i-th row. So neither the finishing order nor the process count moves
+  a start, and a smaller share or a shorter list changes a subset of the same
+  games. The book cursor moves as without a list: the replaced book lines count
+  as used.
+- Rows are taken in file order. A generation goes on in a file (same sha256)
+  where the newest earlier generation that used it stopped, also after
+  generations without a list or with another one. A file that no earlier
+  generation used begins at its first row. No row of a file is used twice, so a
+  list that has run out gives no more games. The collect prints a warning when it
+  got fewer than it wanted. A fork knows only the collects copied with it.
+- `games.jsonl` says `start_source` (`list` or `book`), `book` 0 for a list game,
+  and as always `opening_id` and `start_ply`. The manifest's `start_lines` record
+  holds the file's sha256, rows wanted and taken, the cursor, the realised share
+  of games and of rows, and for each source its games, rows, results,
+  resignations and wrong resignations. `start_lines.jsonl` in the collect keeps
+  the rows used, unchanged. The plan holds the sha256: a resume with a changed
+  list is refused.
+- The moves of the line are not played and give no row. `--max-plies`,
+  `--resign-min-ply` and the move temperature count from the end of the line; a
+  root-noise decay counts moves from the standard start, so a late start gets less
+  noise. The held-out split goes by game id and the outcome weighting by game,
+  whatever the source. `stats.json` pools both sources: read resignations and
+  game lengths per source from the record. Its `mean_game_plies` includes the
+  line; `mean_plies_after_book` is the one to compare.
+- Refused: Stockfish opponents, `--carry-games`, a share above 0.5, one option
+  without the other, and a union of such collects. A training arm may
+  `--collect-from` one.
+
 **Three ways to stop a collect:**
 
 | Stop | How | Unbiased? | Cost |
@@ -1001,6 +1088,109 @@ GPU and 13% in launching forwards; tablebase probing (8%), the C search (6%),
 Stockfish labels (6%) and encoding (3%) are each small. The GPU is the
 bottleneck there, so moving any one CPU cost into C buys single-digit percent at
 most.
+
+### One evaluator for every collect process (`--collect-evaluator shared`)
+
+Default off (`per-process`: every collect process loads the model and runs its
+own evaluator, as above). With `shared` the collect processes search on the CPU
+only, with CUDA hidden (`CUDA_VISIBLE_DEVICES` empty; a worker that initialized
+CUDA or holds a GPU device open fails before it writes `done.json`). One owner
+process holds the model on `--device` and serves every process's requests
+through its own shared-memory slot and pipe (`simple_rl/shared_evaluator.py`).
+The device then has one CUDA context and one set of evaluator buffers instead of
+K. The VRAM check charges the owner alone.
+
+**Without coalescing** (`--collect-coalesce-rows 0`, the default), the owner
+forwards each request alone with its own rows and chunk spans. These are the
+forwards the per-process evaluator would run, and the client mirrors that
+evaluator's capabilities, so the search takes the same code paths.
+`collect_evaluator` is execution-only for `--collect-from` arms. CPU tests
+compare every stored row, game, journal and manifest hash for `per-process`,
+`shared` and coalesced collects, through a worker kill and a resume. On CUDA,
+equal output is expected (the same graphs on the same rows) but not yet
+measured; if the GPU qualification finds a difference, the key leaves the
+execution-only list.
+
+**Coalescing** (`--collect-coalesce-rows N|auto`): the owner packs the queued
+requests of every process, in arrival (FIFO) order, into forward batches of at
+most N rows. It may split a request across batches, and a process gets its
+reply once its last row is back. A batch goes when every connected process has
+a request queued, when the rows reach N, or when the oldest request has waited
+`--collect-coalesce-wait-ms` (default 1 ms) since its submission. No process is
+ever more than K - 1 requests behind. `auto` is the largest multiple of the
+forward chunk within the evaluator's capacity. On CUDA a batch forwards whole
+chunks and rounds the tail up to a shape bucket, so a bounded set of graphs
+serves every batch size. Rows that share a bf16 forward can change their
+outputs, so coalescing is pinned and is not execution-only. Which rows share a
+batch depends on when the requests arrive, so on CUDA a coalesced collect need
+not repeat from its seed. It needs `--collect-procs` 2 or more: one process has
+one request outstanding, so there is nothing to merge. All three keys are
+recorded and planned only when they are not at their defaults.
+
+**Transport.** On CUDA the owner page-locks every slot once
+(`cudaHostRegister`). It then copies each forward chunk by DMA from the slots
+into the captured graph's input, and the outputs by DMA straight back into the
+slots, with one synchronize per batch (`direct`). `host` gathers into the
+evaluator's pinned input and scatters from its output instead.
+`CAE_COLLECT_OWNER_TRANSPORT` picks one: `auto` (the default) takes `direct`,
+and falls back to `host` when registration fails or a chunk would not fit a
+captured graph, with a printed warning and the reason in `stats.json
+shared_owner.transport_reason`; `direct` fails the collect where it cannot run
+(always on the CPU); `host` forces it for an A/B. Any other value is refused,
+on the CPU too. The per-request work
+(one pipe message each way, a few header reads) stays in Python: at
+production request rates (hundreds a second) it is microseconds per request,
+and the per-row copies were the owner's cost in the earlier prototype (#1840).
+
+**Failure.** An owner that dies closes every pipe. A waiting process reads EOF
+and a paused one sees it at its pause check. Both exit with code 70
+(`SharedEvaluatorOwnerDied`), and the collect fails resumably, keeping the
+finished processes. A process that waits `CAE_COLLECT_OWNER_TIMEOUT_S` (default
+1800 s) for one reply fails the same way, and the message says that the owner
+was still running. A failed process stops the attempt
+as in the per-process collect. SIGTERM stops the owner and every process and
+unlinks the segments. The owner never answers a request it did not forward: an
+error in a forward ends the owner. PAUSE holds the processes at their step
+boundaries, and STOP drains them.
+
+**Leaf cache.** The cross-ply leaf cache stays in each search process (a hit
+needs no request). It binds to the owner's network: the owner's
+`network_identity` digest with the checkpoint's sha256, sent once in its
+hello. The owner never changes weights, and it re-reads its identity every
+4096 batches and at the end. If it changed, the owner writes
+`procs/network_changed.json` and exits with code 71, and the attempt's whole
+process output, finished processes included, is moved aside
+(`<collect>.refused_<UTC>`, never deleted): the next attempt plays the
+generation again. If the driver is killed before it can move the output, the
+next attempt does it. Each collect starts new processes, so a new net starts
+with empty caches. The client's counters are volatile for the cache token.
+
+**Records.** `stats.json shared_owner` records the transport, batches,
+requests, rows, forward rows and chunks, `gpu_syncs`, multi-process batches,
+split requests, owner CPU seconds, spans (copy in/out, forward, sync, notify,
+waits), queue and service latency p50/p95/p99, a batch-size histogram, steady
+(every process connected) vs drain counters, and per-process counts. `rows`
+includes the search's padding; `live_rows` is null unless the search passed its
+own counts, which it does only for a forward-size trace (`CAE_BATCH_TRACE`).
+The evaluator fields (`cuda_graph_stats`, `eval_max_batch_realised`, ...) are the
+owner's. After a resume, both describe the last attempt's owner only (null when
+that attempt only merged). Each process's `done.json` adds `search_device: cpu`
+and its request counts.
+
+**Not yet.** Stockfish-opponent blocks (`--sf-opponent-one-in`) and more than
+one `--collect-devices` entry are refused with `shared`. CUDA identity, the
+coalesced bf16 drift and the throughput are for the GPU qualification,
+`scripts/bench_collect_owner.py`:
+
+- `collect` runs full collects per mode, counterbalanced, with peak VRAM and the
+  two `per-process` repeats compared with each other as the null control. It
+  exits non-zero when `shared` is not identical, the transport is not `direct`,
+  or a batch shape did not get a graph (`eager_over_max_graphs`).
+- `drift` searches one collect's positions again under each mode and compares the
+  policy targets and chosen moves.
+- `kill-resume` kills the owner during a collect and resumes it.
+- `verdict` applies the pre-registered rule to the three.
+- `transport` measures the owner loop on the CPU with a stub evaluator.
 
 ## Search outputs in finite collection
 

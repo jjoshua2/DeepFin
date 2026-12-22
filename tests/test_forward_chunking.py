@@ -10,6 +10,7 @@ full-width collect's round 0 handed ~5,000 rows to one forward per process
 """
 from __future__ import annotations
 
+import itertools
 from typing import Any
 
 import chess
@@ -304,8 +305,16 @@ def test_every_public_evaluate_entry_point_honours_the_bound() -> None:
         "evaluate_inplace_legal_bf16_async": staged(lambda: ev.evaluate_inplace_legal_bf16_async(rows, flat, counts)),
         "evaluate_legal_bf16": lambda: ev.evaluate_legal_bf16(x, flat, counts),
     }
+    # The shared collect owner's entry points run CUDA only (they refuse here); they forward with the same
+    # chunk spans (_dense_forward_on_stream / _chunk_spans), pinned by
+    # test_cuda_collect_owner_entry_points_equal_evaluate_inplace below.
+    cuda_only = {"evaluate_collect_host", "evaluate_collect_parts"}
+    for name in cuda_only:
+        with pytest.raises(ValueError, match="CUDA"):
+            getattr(ev, name)(*([[]] if name == "evaluate_collect_parts" else []), rows, rows, live_rows=rows,
+                              timings={})
     public = {n for n in dir(DirectGPUEvaluator) if n.startswith("evaluate") and callable(getattr(DirectGPUEvaluator, n))}
-    assert public == set(calls), f"entry points without a chunking decision: {public ^ set(calls)}"
+    assert public == set(calls) | cuda_only, f"entry points without a chunking decision: {public ^ (set(calls) | cuda_only)}"
     for name, call in calls.items():
         before = ev.forward_chunk_stats["chunked_forwards"]
         rec = _ForwardRows(model)
@@ -518,6 +527,45 @@ def test_cuda_graph_chunks_replay_and_match_one_eager_forward_within_bf16_roundi
     d_wdl = float(np.abs(wdl - wdl1).max())
     tol_wdl = 2 * _bf16_ulp(float(np.abs(wdl1).max()))
     assert d_wdl <= tol_wdl, (d_wdl, tol_wdl)
+
+
+@needs_cuda
+@pytest.mark.parametrize("rows", [37, CUDA_ROWS])
+def test_cuda_collect_owner_entry_points_equal_evaluate_inplace(rows: int) -> None:
+    """The shared collect owner's two transports forward a request as the per-process evaluator does: the same
+    chunks and graphs, so the outputs are bitwise those of ``evaluate_inplace`` on the same rows, whether the rows
+    come from the evaluator's own pinned input (host) or from several page-locked buffers (direct, here three
+    pinned tensors splitting the rows unevenly, including inside a chunk)."""
+    model = _model("cuda")
+    kw: dict[str, Any] = {"device": "cuda", "max_batch": CUDA_ROWS, "legal_bf16": False, "input_bf16": False,
+                          "n_slots": 1, "pad_to_compiled_buckets": False, "cuda_graphs": True,
+                          "cuda_graph_max_rows": CUDA_N, "forward_chunk_rows": CUDA_N}
+    ref = DirectGPUEvaluator(model, **kw)
+    planes = ref.get_input_buffer(1).shape[1]
+    x = _rows(np.random.default_rng(9), rows, planes)
+    ref.get_input_buffer(rows)[:] = x
+    want_pol, want_wdl = ref.evaluate_inplace(rows)
+    host = DirectGPUEvaluator(model, **kw)
+    host.get_input_buffer(rows)[:] = x
+    timings: dict[str, float] = {}
+    pol, wdl, chunks = host.evaluate_collect_host(rows, rows, live_rows=rows, timings=timings)
+    assert chunks == len(forward_chunk_spans(rows, CUDA_N))
+    assert set(timings) == {"forward", "sync"}
+    assert pol.tobytes() == want_pol.tobytes()
+    assert wdl.tobytes() == want_wdl.tobytes()
+    direct = DirectGPUEvaluator(model, **kw)
+    assert direct.collect_direct_refusal() is None
+    cuts = [0, 1, rows // 2 + 3, rows]
+    parts, outs = [], []
+    for lo, hi in itertools.pairwise(cuts):
+        src = torch.from_numpy(x[lo:hi].copy()).pin_memory()
+        pol_d = torch.empty((hi - lo, want_pol.shape[1]), dtype=torch.float32).pin_memory()
+        wdl_d = torch.empty((hi - lo, 3), dtype=torch.float32).pin_memory()
+        parts.append((src, pol_d, wdl_d, lo, hi))
+        outs.append((pol_d, wdl_d))
+    assert direct.evaluate_collect_parts(parts, rows, rows, live_rows=rows, timings={}) == chunks
+    assert torch.cat([p_ for p_, _ in outs]).numpy().tobytes() == want_pol.tobytes()
+    assert torch.cat([w_ for _, w_ in outs]).numpy().tobytes() == want_wdl.tobytes()
 
 
 @needs_cuda

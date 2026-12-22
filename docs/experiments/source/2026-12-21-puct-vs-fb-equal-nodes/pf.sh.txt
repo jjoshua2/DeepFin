@@ -6,17 +6,27 @@
 # A stop that arrives once a cell's harness has ended is held until the cell's reading is banked. PF_GUARD, if set, is run with
 # the cell's name before every cell is played (the operator's machine check); a refusal plays nothing. Exit codes: 0 the stage
 # is done (with or without P_256); 1 a smoke failed, or a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused for
-# ten minutes, or PF_GUARD refused, so the same stage may be started again; 143 stopped by a signal, with nothing left running.
+# ten minutes, or PF_GUARD refused, so the same stage may be started again; 9 P_100 is read, but its games are not shown to be
+# the stopped run's, so P_256 waits for P_100_NOTE (below); 143 stopped by a signal, with nothing left running.
 # After anything but 0 the next stage must not start. The harness, the PUCT seat, the reader and the stop are run GPF's
 # (2026-12-18-uci-gumbel-vs-puct-play); the stop is GPF's, with the reading held as above.
+# SLOTS (amendment of 2026-12-21): the opening pairs a counted cell plays at a time, each slot with its own two engines. 1 is
+# the command as first registered. Above 1 the harness itself keeps the wall limit (it starts no pair after it and finishes the
+# started ones), every slot's engines are checked by the reader, and the smoke also plays each of its lines in every slot at once.
+# Above 1 PF1_O is needed too, the run directory of the stopped first run, which is only read: the games of REPEATS below are
+# played again here and compared with it move for move, never by result. A difference in a smoke's games stops before any counted
+# game. P_100's are compared as soon as its reading is banked. Its reading and the futility rule stand whatever comes out, and the
+# decision says how many games differ. But unless all are the same the run stops before P_256 (exit 9). It goes on only with
+# P_100_NOTE, the commit that holds the dated note on the cause in the record's amendment.
 set -euo pipefail
 die() { echo "pf: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
   [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
 done
-for v in W PIN PY OPEN TB O GP1 GPF SB_O SB2_O VO_DECISION NETS STAGE; do
+for v in W PIN PY OPEN TB O GP1 GPF SB_O SB2_O VO_DECISION NETS SLOTS STAGE; do
   [[ -n "${!v:-}" ]] || die "$v is not set"
 done
+[[ $SLOTS =~ ^[1-9][0-9]?$ ]] || die "SLOTS must be a whole number from 1 to 99, not $SLOTS"
 HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # pf_tool.py.txt sits beside this file
 export PYTHONUTF8=1   # the engines' replies carry a dash that must reach the log as UTF-8
 cd "$W" || die "cannot enter the worktree $W"
@@ -50,6 +60,26 @@ READER="$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.p
 PUCT="UseVL=true,VLGather=32,VLStopAtPending=true,PUCVPendingMode=virtual-mean,VLossWeight=1,Threads=2"   # GPF's fair seat
 FB="Topk=16,CScale=1.0,CScaleRoot=-1,CVisitRoot=-1,QVisitExpRoot=99,VLossWeight=1,RepetitionDraw=in_tree_twofold,QSpreadFloor=2.0,MinibatchSize=1,Threads=3"
 SMOKE_LIMIT_S=1800   # wall limit of one smoke cell (two games)
+FINISH_S=3600        # with several slots: what `timeout` allows past the wall limit for the pairs already started to finish
+RECORD=docs/experiments/2026-12-21-puct-vs-fb-equal-nodes.md   # as it stands in the repository
+# The games of the stopped run that are played again: its cell, how many of its games, and its moves.csv and info.jsonl.
+declare -A REPEATS=(
+  [smoke/S100]="2 b1f9153ce062fc361e855fe2f5487bfff270c19b64a3b803816dfa8897b1e56a 5e2be14fddb7cf607035bbb814734d9fac7fd2a69657a108f6437bf256a80554"
+  [smoke/S256]="2 c1c59a9d188cb9abf3eeeb77644813244fe1e095f1906904eedd68182e2b9e4f 94e87599eefbb1f2abf8c0b7f68cbee55c2dfa44e2a49cc7c43574e3048ecb03"
+  [cells/P_100]="50 30d471353a82eb8f27a17ed6b861a1527d796c81a8333fe1324105839f576ed3 7ed5c75773ee77e96308b3b1aca1da1a6b1ee9a5256b31c07c6a0551804365ca")
+stopped_is() {  # stopped_is <smoke|cells>/<name>: does PF1_O hold the stopped run's files of this cell, byte for byte?
+  local moves counts; read -r _ moves counts <<< "${REPEATS[$1]}"
+  printf '%s  %s\n' "$moves" "${PF1_O:-}/$1/moves.csv" "$counts" "${PF1_O:-}/$1/info.jsonl" | sha256sum --strict --status -c - 2>/dev/null
+}
+if [[ $STAGE == run && -e $O/readings/P_100.json ]]; then :   # P_100 is played: a lost PF1_O is now "not compared" (repeats)
+else
+  if (( SLOTS > 1 )); then
+    for x in "${!REPEATS[@]}"; do
+      stopped_is "$x" || die "PF1_O must be the run directory of PF's stopped first run, with the files registered in REPEATS"
+    done
+  fi
+  [[ -z ${P_100_NOTE:-} ]] || die "P_100_NOTE answers the comparison of P_100's games, which has not been made yet: unset it"
+fi
 # The counted cells, in playing order: name, nodes, book, opening pairs, floor (complete pairs a cell stopped at its wall limit
 # needs to be read), wall limit in seconds: 8 h each, enough at the per-call cost's upper bound that SB's banked times allow.
 CELLS=("P_100 100 100 200 100 28800" "P_256 256 256 100 50 28800")
@@ -58,19 +88,59 @@ opts() {  # as in GPF: opts <a|b> <k=v,...>: the seat's options in order, Syzygy
   local list x; IFS=, read -ra list <<< "$2"
   for x in "${list[@]:0:${#list[@]}-1}" "SyzygyPath=$TB" "${list[-1]}"; do printf -- '--option-%s\0%s\0' "$1" "$x"; done
 }
+slots_of() { echo $(( $1 < SLOTS ? $1 : SLOTS )); }   # slots_of <pairs>: a cell of one pair is played in one slot
+# The slots smokes, N<nodes>_<SLOTS>, play one line in every slot at once; the name holds SLOTS, so each number has its own.
+in_every_slot() { [[ $1 == "$O"/smoke/N*_"$SLOTS" ]]; }
+repeats() {  # repeats <smoke|cells>/<name>: are this cell's first games those of the stopped run (REPEATS)? Writes repeat.json into
+  # the cell: SAME, DIFFERENT, or NOT COMPARED when the stopped run's files are gone or changed, or the comparison failed. An
+  # outcome is kept; one that is missing is worked out. No result is read.
+  local out=$O/$1/repeat.json why="the stopped run's files are missing, or are not the registered ones"
+  if ! says "$out" verdict SAME && ! says "$out" verdict DIFFERENT; then
+    : > "$out.part"
+    if stopped_is "$1"; then
+      why="the comparison ended without an outcome"
+      "$PY" "$O/pf_tool.py" repeat "$O/$1" "$PF1_O/$1" "${REPEATS[$1]%% *}" > "$out.part" || true
+    fi
+    says "$out.part" verdict ".*" || printf '{\n "verdict": "NOT COMPARED",\n "why": "%s"\n}\n' "$why" > "$out.part"
+    mv -f "$out.part" "$out"
+  fi
+  echo "== the stopped run's games again: $1"; cat "$out"
+  says "$out" verdict SAME
+}
+to_compare() { (( SLOTS > 1 )) || grep -qs '^ "slots": ' "$O/readings/P_100.json"; }   # several slots now, or when P_100 was played
+compare_p100() {  # whenever P_100 has a banked reading, before anything else
+  if to_compare && ! repeats cells/P_100; then
+    echo "== P_100's games are not shown to be the stopped run's: a dated note on the cause goes into the record before any verdict"
+  fi
+}
+outcome() { grep -sm1 '"verdict"' "$O/cells/P_100/repeat.json" || true; }
+noted() {  # is P_100_NOTE a commit after PIN that changes the record, and was the outcome that it answers there when this start
+  # began (SHOWN)? That a note is there is checked; what it says is not.
+  local r=0
+  [[ ${P_100_NOTE:-} =~ ^[0-9a-f]{7,40}$ && -n $SHOWN && $(outcome) == "$SHOWN" ]] || return 1
+  git merge-base --is-ancestor "$PIN" "$P_100_NOTE" 2>/dev/null || return 1
+  git diff --quiet "$PIN" "$P_100_NOTE" -- "$RECORD" 2>/dev/null || r=$?
+  (( r == 1 ))
+}
 play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.rc (124: stopped at the limit)
-  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0
-  local -a a b
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0 most=$2 lines=$6 n
+  local -a a b s=()
+  n=$(slots_of "$6")
+  if (( n > 1 )); then s=(--slots "$n" --wall-limit-s "$2"); most=$(( $2 + FINISH_S )); fi
+  if in_every_slot "$d"; then lines=1; fi
   mapfile -d '' -t a < <(opts a "$PUCT"); mapfile -d '' -t b < <(opts b "$FB")
   mkdir -p "$d"
-  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$2" "$PY" -u scripts/match_vs_uci.py \
+  PYTHONPATH="$W" timeout --signal=TERM --kill-after=60 "$most" "$PY" -u scripts/match_vs_uci.py \
     --engine-a "$eng" --engine-b "$eng" --label-a puct --label-b gumbel \
-    --nodes "$3" --games $((2 * $6)) --openings "$O/book_$4.txt" --openings-offset "$5" --openings-limit "$6" \
+    --nodes "$3" --games $((2 * $6)) --openings "$O/book_$4.txt" --openings-offset "$5" --openings-limit "$lines" \
     --max-plies 600 --draw-rule threefold --syzygy-adjudicate-path "$TB" "${a[@]}" "${b[@]}" \
-    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" "${s[@]}" \
     > "$d/match.log" 2>&1 &
   wait "$!" || rc=$?
   HELD=; trap 'HELD=1' TERM INT HUP   # the harness has ended: from here a stop is held until the cell is read (bank)
+  if (( n > 1 )); then   # the harness's own limit (3) is the reader's 124; `timeout` cut games off, which no reading may use
+    case $rc in 3) rc=124 ;; 124) rc="124 from timeout: games were cut off" ;; esac
+  fi
   echo "$rc" > "$d/match.rc"
 }
 cell() {  # cell <dir> <limit s> <nodes> <book> <offset> <pairs> <floor> [<bank file>]: play it once and read it (bank below);
@@ -105,8 +175,14 @@ bank() {  # bank <dir> <nodes> <pairs> <floor> [<bank file>]: read a played cell
 read_and_bank() {  # read_and_bank <dir> <nodes> <pairs> <floor> [<bank file>], only in bank's shielded subshell: GPF's reader,
   # the UNREAD fallback (a reader that wrote no verdict), and the renames into <dir>/read.json and the bank file. Exits 0 with a
   # reading, 1 with an UNREAD one, 2 when a file could not be written.
-  local d=$1 r=0
-  "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  local d=$1 r=0 n; n=$(slots_of "$3")
+  if in_every_slot "$d"; then
+    "$PY" "$O/pf_tool.py" same "$d" "$O/smoke/S$2" "$n" "$2" "${CELLS[@]}" > "$d/read.part" || r=$?
+  elif (( n > 1 )); then
+    "$PY" "$O/pf_tool.py" slots "$O/gpf_read.py" "$n" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  else
+    "$PY" "$O/gpf_read.py" "$d" "$2" "$3" "$4" pucv "$PUCT" gumbel "$FB" > "$d/read.part" || r=$?
+  fi
   says "$d/read.part" verdict ".*" \
     || { r=1; echo '{"verdict": "UNREAD", "invalid": ["the reader wrote no verdict"]}' > "$d/read.part"; }
   mv -f "$d/read.part" "$d/read.json" || exit 2
@@ -119,8 +195,9 @@ guard() {  # guard <cell>: PF_GUARD, if set, before anything of the cell is play
 }
 says() { grep -q "\"$2\": \"$3\"" "$1" 2>/dev/null; }   # says <file> <key> <value>
 smoked() { says "$O/smoke/$1/read.json" verdict "SMOKE OK"; }
-smoke() {  # smoke <name> <nodes> <offset>: one opening pair, on an opening that no counted game uses
-  if [[ ! -e "$O/smoke/$1/read.json" ]]; then guard "$1"; cell "$O/smoke/$1" "$SMOKE_LIMIT_S" "$2" smoke "$3" 1 1 || true; fi
+smoke() {  # smoke <name> <nodes> <offset> [<pairs>]: one opening pair, on an opening that no counted game uses
+  local p=${4:-1}
+  if [[ ! -e "$O/smoke/$1/read.json" ]]; then guard "$1"; cell "$O/smoke/$1" "$SMOKE_LIMIT_S" "$2" smoke "$3" "$p" "$p" || true; fi
   echo "== smoke $1"; cat "$O/smoke/$1/read.json"; smoked "$1"
 }
 
@@ -133,7 +210,7 @@ if [[ $STAGE == setup ]]; then
   "$PY" "$O/pf_tool.py" books "$OPEN/eval.jsonl" "$O" "$GP1" "$GPF" "$SB_O" "$SB2_O" || die "the opening books could not be written"
   sha256sum --strict -c <<EOF || die "the reader, the tool, the openings, a net or a book does not match its registered sha256"
 6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2  $O/gpf_read.py
-bbc335bde56c1c1200a53ba7f555ef6fdda25ed6ba2d54c2b8382291f3dc07a9  $O/pf_tool.py
+1a8fcfea476de60ccbb80706b2a75f3815590c13390bbcfd9277eade62bf27ce  $O/pf_tool.py
 1d3d13ed11d669d0b2c7263fbd0bdc35059cbc2bb02d2babb0023159e8b5e325  $OPEN/eval.jsonl
 d0d769c6af1b0755ab83a631113fdc0b26f8b5b4e717c7edf6fb67a0d3143970  $NETS/vo_F447_model_avg.pt
 92dfc3b9a92dc8c1826c58aa03fb006d394a0290f2d472032697f7319558bd08  $NETS/vo_M447_model_avg.pt
@@ -153,16 +230,33 @@ if [[ $STAGE == smoke ]]; then
   rc=0
   smoke S100 100 0 || rc=1
   smoke S256 256 1 || rc=1
+  # Several slots. First the smokes against the stopped run's, one slot against one slot: only the code (PIN) differs. Then each
+  # smoke's pair again, in every slot at the same time. The games must be the same, move for move.
+  if (( SLOTS > 1 && rc == 0 )); then
+    repeats smoke/S100 || rc=1
+    repeats smoke/S256 || rc=1
+    (( rc )) || smoke "N100_$SLOTS" 100 0 "$SLOTS" || rc=1
+    (( rc )) || smoke "N256_$SLOTS" 256 1 "$SLOTS" || rc=1
+  fi
   # The pace, reported and deciding nothing: FB's seconds a move against F's in SB, and each cell's hours at the smoke's pace.
   "$PY" "$O/pf_tool.py" pace "$O/smoke/S100/read.json" "$O/smoke/S256/read.json" "${CELLS[@]}" > "$O/smoke/pace.json" || true
   echo "== the smoke's pace (decides nothing)"; cat "$O/smoke/pace.json"
   exit "$rc"
 elif [[ $STAGE == run ]]; then
   smoked S100 && smoked S256 || die "the smoke has not passed at both node counts: run STAGE=smoke first"
+  if (( SLOTS > 1 )); then
+    for x in S100 S256; do
+      [[ ! -e "$O/smoke/$x/repeat.json" ]] || says "$O/smoke/$x/repeat.json" verdict SAME \
+        || die "$x is not shown to repeat the stopped run's games (smoke/$x/repeat.json): find the cause before any counted game"
+    done
+    smoked "N100_$SLOTS" && smoked "N256_$SLOTS" || die "the smoke has not passed with $SLOTS slots: run STAGE=smoke first"
+  fi
   mkdir -p "$O/readings"
+  SHOWN=$(outcome)   # before this start compares anything
   for spec in "${CELLS[@]}"; do
     read -r name nodes book pairs floor limit <<< "$spec"
     if [[ -e "$O/readings/$name.json" ]]; then
+      [[ $name != P_100 ]] || compare_p100
       if says "$O/readings/$name.json" verdict UNREAD; then echo "== $name: banked as UNREAD, the run stops here"; break; fi
       echo "== $name: already read, skipped"; continue
     fi
@@ -170,16 +264,25 @@ elif [[ $STAGE == run ]]; then
       f=0; "$PY" "$O/pf_tool.py" go256 "$O/readings/P_100.json" "$PUCT" "$FB" || f=$?
       if (( f == 3 )); then echo "== P_256: skipped by the futility rule"; break; fi
       (( f == 0 )) || { echo "== P_256: P_100 has no valid reading, the run stops here"; break; }
+      if to_compare && ! says "$O/cells/P_100/repeat.json" verdict SAME; then
+        noted || RC=9 die "stopped before P_256: P_100's games are not shown to be the stopped run's (cells/P_100/repeat.json). P_100's" \
+          "reading stands. Find the cause, put a dated note into the record's amendment, and start STAGE=run again with" \
+          "P_100_NOTE=<the commit that holds the note>${P_100_NOTE:+ (P_100_NOTE=$P_100_NOTE is no commit after PIN that changes $RECORD, or this outcome had not been shown when it was named)}"
+        echo "$P_100_NOTE" > "$O/cells/P_100/repeat.note"
+        echo "== P_256: played after the note in $P_100_NOTE; the decision says what was compared"
+      fi
     fi
     guard "$name"
-    echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s"
+    echo "== $name $(date +%H:%M): $pairs pairs at $nodes nodes, floor $floor, wall limit $limit s, $(slots_of "$pairs") slot(s)"
     ok=0; cell "$O/cells/$name" "$limit" "$nodes" "$book" 0 "$pairs" "$floor" "$O/readings/$name.json" || ok=1   # read once
     echo "== $name $(date +%H:%M): $(grep -m1 '"verdict"' "$O/readings/$name.json") $(grep -A3 '"elo_a_minus_b"' "$O/readings/$name.json" | tr -d '\n ')"
+    [[ $name != P_100 ]] || compare_p100
     if (( ok )); then grep -A6 '"invalid"' "$O/readings/$name.json" || true; echo "== $name: UNREAD, the run stops here"; break; fi
   done
+  [[ -z ${P_100_NOTE:-} || -e "$O/cells/P_100/repeat.note" ]] || echo "== P_100_NOTE was not used: no difference stopped P_256"
   rc=0
   "$PY" "$O/pf_tool.py" decide "$O/readings/P_100.json" "$O/readings/P_256.json" "$O/net.json" "$PUCT" "$FB" \
-    > "$O/decision.json" || rc=1
+    "$O/cells/P_100/repeat.json" "$O/cells/P_100/repeat.note" > "$O/decision.json" || rc=1
   cat "$O/decision.json"
   exit "$rc"
 else

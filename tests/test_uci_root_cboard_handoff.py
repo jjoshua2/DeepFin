@@ -259,12 +259,15 @@ def test_every_ponder_phase_is_handed_its_own_root(monkeypatch, capture, name: s
         engine.dispatch(parse_command(_PONDER_LINES[name]))
         assert engine._position_error is None, engine._position_error
         real = board_of(engine._position).copy(stack=True)
+        # A long clock: with a short one the move's deadline can pass before a loaded host has switched phases, and
+        # the engine then answers from the ponder tree. Only the root of the second phase matters, so `stop` ends it.
         engine.dispatch(parse_command("go ponder wtime 60000 btime 60000 winc 100 binc 100"))
-        t0 = time.monotonic()
-        while not received and time.monotonic() - t0 < 20:
-            time.sleep(0.01)
-        time.sleep(0.05)
-        engine.dispatch(parse_command(mode))
+        for calls, command in enumerate(("ponderhit", "stop") if mode == "ponderhit" else ("stop",), start=1):
+            t0 = time.monotonic()
+            while len(received) < calls and time.monotonic() - t0 < 20:
+                time.sleep(0.01)
+            time.sleep(0.05)
+            engine.dispatch(parse_command(command))
         thread = engine._search_thread
         if thread is not None:
             thread.join(30)

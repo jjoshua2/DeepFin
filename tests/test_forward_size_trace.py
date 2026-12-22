@@ -806,6 +806,9 @@ _LIVE_ROWS_EXEMPT: dict[str, str] = {
     "chess_anti_engine.inference_cache.EncodedEvalCache":
         "asks for unpadded leaf rows (wants_unpadded_leaf_rows), so it is handed live rows; "
         "what it forwards is its de-duplicated misses -- the trace is forward size there",
+    "chess_anti_engine.simple_rl.shared_evaluator.SharedEvaluatorClient":
+        "the shared collect's CPU client takes the search paths of the LocalModelEvaluator it replaces (exempt "
+        "above), so it must not declare what that evaluator does not; its CUDA subclass declares it",
     "chess_anti_engine.uci.device_guard.PoolRowsEvaluator":
         "degraded searchmoves fallback after a primary failure; MultiGpuPucvPool.evaluate_rows "
         "re-splits rows onto pool workers -- its records count the rows it forwards",
