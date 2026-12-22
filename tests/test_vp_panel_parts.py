@@ -22,7 +22,7 @@ from scripts import vp_checks
 from scripts import vp_panel as op
 from scripts import vp_values as v
 from scripts.tied_prepare import sha
-from tests.test_vp_panel import REFERENCE, _end, _play, _start_record
+from tests.test_vp_panel import _end, _play, _start_record, write_reference
 from tests.test_vp_record import repo
 
 FIRST, PARENT = "a" * 40, "c" * 40
@@ -114,7 +114,7 @@ def panel(tmp_path, monkeypatch) -> SimpleNamespace:
     book = "openings/new.jsonl"
     (bank / book).parent.mkdir(parents=True, exist_ok=True)
     (bank / book).write_text("".join(json.dumps({"id": f"o{i}", "line": OPENING}) + "\n" for i in range(1800)))
-    _write(bank / op.tm.REF, {"search_candidate": REFERENCE})
+    write_reference(bank)
     monkeypatch.setattr(op.tm, "SF_SHA", sha(engine))
     monkeypatch.setattr(op.tm, "REF_SHA", sha(bank / op.tm.REF))
     monkeypatch.setattr(v, "BOOK", (book, sha(bank / book)))

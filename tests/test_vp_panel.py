@@ -327,6 +327,11 @@ REFERENCE: dict[str, Any] = {
     "vloss_weight": 1, "target_batch": 0, "tree_reuse": "cold"}
 
 
+def write_reference(bank: Path) -> None:
+    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
+    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
+
+
 def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torch: str = "t", **gpu: Any) -> None:
     """The three files the games runner leaves for the cell of ``argv``, played with the openings file ``book``: every game
     drawn but the first, which the net won as White. The search is what this code's runner makes of the arguments, and the
@@ -338,8 +343,7 @@ def _play(bank: Path, argv: list[str], book: str, revision: str = "d" * 40, torc
     said = dict(pairs)
     lo, nodes, label = int(said["--pair-offset"]), int(said["--lc0-nodes"]), said["--label"]
     openings = [json.loads(x) for x in (bank / book).read_text().splitlines()[lo:lo + 100]]
-    (bank / op.tm.REF).parent.mkdir(parents=True, exist_ok=True)
-    (bank / op.tm.REF).write_text(json.dumps({"search_candidate": REFERENCE}) + "\n")
+    write_reference(bank)
     side = apply_search_overrides(resolve_search_shape("training"), spec=said["--gumbel"])
     settings = {
         "label": label, "git_head": revision, "torch": torch, "draw_rule": "threefold", "max_plies": 600,
