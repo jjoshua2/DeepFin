@@ -1233,7 +1233,9 @@ itself can still differ by several Elo, because other nets give another number. 
 
 ⟦stopped = no arm⟧ No number here called for a change, and none was made.
 
-⟦stopped = an arm⟧ One of these numbers reached its stop and ended an arm, as registered. No other change was made.
+⟦stopped = an arm⟧ One of these numbers reached its stop and ended an arm, as registered.
+
+⟦stopped = the whole run⟧ One of these numbers reached its stop on A and ended the whole run, as registered.
 
 The largest drift was ⟨DRIFT A⟩ for A and ⟨DRIFT B⟩ for B; the stop is at 0.3. The largest lower 95% limit of the wrong resignations was
 ⟨WILSON⟩; the stop is above 2.5%.
