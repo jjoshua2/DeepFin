@@ -750,8 +750,8 @@ def test_the_run_pauses_at_its_own_disk_floor(tmp_path, monkeypatch, floor, runn
 def test_the_claim_needs_its_projection_above_the_floor_and_never_less_than_120(tmp_path, monkeypatch):
     opened, box = [], {"free": 0}
     monkeypatch.setattr(vn_control, "open_run", lambda si, argv, kind: opened.append(kind) or 0)
-    monkeypatch.setattr(vp_control.shutil, "disk_usage", lambda p: SimpleNamespace(free=box["free"]))
-    with Synthetic(tmp_path) as w, patch.object(vp_checks, "unused_draws", lambda *a: {}):
+    with Synthetic(tmp_path) as w, patch.object(vp_checks, "unused_draws", lambda *a: {}), \
+            patch.object(vp_control.shutil, "disk_usage", lambda p: SimpleNamespace(free=box["free"])):
         assert w.a["disk_floor"] == 40 * GIB
         jobs = vp_control.plan_of(w.a)
         assert vp_control.claim_need(w.a, jobs) == 120 * GIB

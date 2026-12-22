@@ -157,7 +157,11 @@ class Walk:
         write(permit, {"run": str(self.run), "bank": str(tmp / "bank"), "revision": REVISION["sha"], "native": {},
                        "gpu_python": "/py", "vsc": str(vsc), "parent": {}})
         (tmp / "bank").mkdir()
+        room = SimpleNamespace(total=2**50, used=0, free=2**50)
         self.patches: list[Any] = [
+            # the host's free disk and memory, which a CI runner has less of than the run's floors
+            patch.object(vn_control.shutil, "disk_usage", lambda path: room),
+            patch.object(vn_control, "mem_available_kib", lambda: 2**40),
             patch.object(vn_control, "VSC_NAME", "VSC"), patch.object(vn_control, "VSC_END", sha(vsc / "end.json")),
             patch.object(vn_control.tc, "source", lambda a: None),
             patch.object(vn_control.tc, "verify_actor", lambda *a: None),
