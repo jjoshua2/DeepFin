@@ -137,9 +137,11 @@ def test_audit_refuses_mislabeled_playthroughs_and_duplicate_games(tmp_path: Pat
     rs["wrong"] = True
     path.write_text((json.dumps(game) + "\n") * 2)
     _reject(lambda: audit.game_counts(path, {}), "duplicate game")
-    game["dole_index"] = 5
-    path.write_text((json.dumps(game) + "\n") * 2)
-    _reject(lambda: audit.game_counts(path, {}), "duplicate game")
+    for places in ((5, 5), (5, None), (None, 5)):
+        path.write_text("".join(json.dumps({**game, "dole_index": i}) + "\n" for i in places))
+        _reject(lambda: audit.game_counts(path, {}), "duplicate game")
+    path.write_text("".join(json.dumps({**game, "dole_index": i}) + "\n" for i in (5, 6)))
+    _reject(lambda: audit.game_counts(path, {}), "game or row count")  # two games, but not 3,840
     for gate in (0.0, None, float("nan")):
         _reject(lambda value=gate: audit.Phase.receipt(Mock(line="T", TIED_LINE="T"), value), "unlearned")
 

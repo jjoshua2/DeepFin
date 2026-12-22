@@ -179,7 +179,9 @@ def _with_a_game_played_again(src: Path, out: Path, *, place: int, own_shard: bo
 def test_a_game_played_twice_in_one_collect_trains_as_two_games(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch, own_shard: bool) -> None:
     """On the loop's own collect. The control is the same collect with another id for the second game."""
+    from chess_anti_engine.simple_rl.collect import generation_shards
     from scripts import simple_rl_loop
+    from scripts import value_game_weighting_screen as screen
     from tests.test_simple_rl_resume import _setup
     from tests.test_simple_rl_snapshots_arms import _argv
 
@@ -206,6 +208,14 @@ def test_a_game_played_twice_in_one_collect_trains_as_two_games(
     assert twice == control
     assert model.keys() == control_model.keys()
     assert all(torch.equal(model[k], control_model[k]) for k in model)
+    collect = tmp_path / "twice" / "gen_0001" / "collect"  # the offline screen reads the same five games
+    table = gw.collect_games(collect)
+    source = {"index": 0, "label": "twice", "table": table, "shards": generation_shards(collect),
+              "held": np.zeros(table.game_id.size, dtype=bool)}
+    rows = screen._load(source, held=False, keys=screen.VALUE_KEYS)
+    combined = screen._combine([source], [rows])
+    assert (combined["n"] > 0).sum() == 5
+    assert sorted(combined["game_ids"]) == sorted([*np.unique(table.game_id), game])  # saved by its id, not its key
     with pytest.raises(gw.GameTableRefused, match="doubled record"):
         train("doubled", place=first)
     assert not (tmp_path / "doubled" / "gen_0001" / "train" / "manifest.json").exists()
