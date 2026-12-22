@@ -12,9 +12,10 @@ these are; ``--parent`` is the sealed VO run and ``--decision`` its deciding pan
     first --run R
         While the run goes on: the supervisor's own audit of each line's first two sealed generations, and what this run's
         proofs read there (the value target, the visits, the calls a ply, the scale, the rates), with the resignation
-        threshold, the job's seconds and a digest of the games (A's and B's first collects are the same job, so theirs must
-        be equal), one JSON line each. A generation its child rejected is shown with its reason. About 20 s a generation.
-        Exit 0 when at least one is sealed and all pass.
+        threshold, the target batch its searches were built with, the supervisor's banked value drift (null for H, which has
+        none, and until the supervisor has read it), the job's seconds and a digest of the games (A's and B's first collects
+        are the same job, so theirs must be equal), one JSON line each. A generation its child rejected is shown with its
+        reason. About 20 s a generation. Exit 0 when at least one is sealed and all pass.
 """
 
 from __future__ import annotations
@@ -42,6 +43,12 @@ def seconds(run: Path, label: str) -> float | None:
     return round(done[-1] / NS, 1) if done else None
 
 
+def drift(run: Path, label: str) -> dict | None:
+    """The banked reading of the generation, without its name and its net's digest."""
+    path = run / vp_control.DRIFT / f"{label}.json"
+    return {k: x for k, x in read(path).items() if k not in ("generation", "net")} if os.path.lexists(path) else None
+
+
 def reading(run: Path, line: str, g: int) -> dict:
     out: dict = {"generation": job_label(line, g), "passes": False}
     gen = run / line / f"loop/gen_{g:04d}"
@@ -53,8 +60,9 @@ def reading(run: Path, line: str, g: int) -> dict:
         return {**out, "refused": f"{type(exc).__name__}: {exc}"}
     return {**out, "passes": True, "games": row["games"], "rows": row["rows"], "resigned": row["resigned"],
             "false_resignations": row["wrong"], "resign_threshold": read(gen / "collect/stats.json")["resign"]["threshold"],
-            "seconds": seconds(run, job_label(line, g)), "games_sha256": games_digest(gen / "collect" / COLLECT["games"]),
-            "value_ratio": row["value_ratio"], "lever": row["lever"]}
+            "target_batch": read(gen / "collect/manifest.json")["config"]["dataclasses"]["search"]["gumbel_target_batch"],
+            "value_drift": drift(run, job_label(line, g)), "seconds": seconds(run, job_label(line, g)),
+            "games_sha256": games_digest(gen / "collect" / COLLECT["games"]), "value_ratio": row["value_ratio"], "lever": row["lever"]}
 
 
 def first(run: Path) -> list[dict]:
