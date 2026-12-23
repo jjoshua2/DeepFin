@@ -7,7 +7,6 @@ import os
 import re
 import stat
 from collections.abc import Mapping
-from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
@@ -92,9 +91,10 @@ def normalize_state(state: Any, model_state: Mapping[str, Any]) -> dict[str, Any
 
 def load_fresh_donor(
     *, config: dict[str, Any], trainer: Any, checkpoint: Any, restore: Any,
-    torch_module: Any, schema_version: int,
+    torch_module: Any,
 ) -> dict[str, Any]:
     """Fail before publication. A failed partially mutated Trainer must be discarded."""
+    from chess_anti_engine.model import checkpoint_arch
     from chess_anti_engine.tune.startup_intent import enforce_startup
     if enforce_startup(config, checkpoint) != "fresh_bootstrap":
         raise ValueError("strict donor load requires fresh startup dispatch")
@@ -102,7 +102,7 @@ def load_fresh_donor(
         raise ValueError("strict donor loader requires explicit opt-in")
     if restore.seed_warmstart_used:
         raise ValueError("fresh RL conflicts with restored seed state")
-    recipient_arch = {"_schema_version": schema_version, **asdict(trainer._model_config)}
+    recipient_arch = checkpoint_arch(trainer._model_config)
     path = Path(config["bootstrap_checkpoint"])
     # Nonblocking open lets fstat reject a FIFO without waiting for a writer.
     flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)

@@ -66,17 +66,20 @@ Archived files
 Bank folders are moved to an external drive as tars. `<record stem>.stamp-archive.txt`
 beside the record lists the cited files that went, one line each:
 
-    <bank path, prefix form> | <archive folder>/<tar> | <member> | <sha256> | <YYYY-MM-DD HH:MM>
+    <bank path, prefix form> | <archive folder>/<tar> | <member> | <sha256> | <YYYY-MM-DD HH:MM> | <position>
 
 (full sha256 and modification time in the record's time zone, both from the archive;
-the tars were made in the folder above, so a member's name is the end of its bank path).
+the tars were made in the folder above, so a member's name is the end of its bank path;
+the position is that of the member's header in the tar, in bytes, and may be left out).
 Only what is no longer on disk is looked up there. A cited folder that is gone counts
 as archived when the list has a file below it. A plain run needs no drive, so it
-takes the list's word; `--archive-root <mount point>` compares every line with the
-manifest beside its tar (`<tar without .tar>.src.sha256`, one `<sha256>  <member>` a
-line), or with the tar itself where it has no manifest, and fails on a line that is
-not borne out. Use it when lines are added. The manifests hold no times, so nothing
-checks the time in a line: read it from the member's header in the tar.
+takes the list's word; `--archive-root <mount point>` reads every listed file in its tar
+and fails (NOT-IN-ARCHIVE) when its name, its content's sha256 or its time is not the
+line's, or when the tar does not end as a whole one does. Use it when lines are added.
+The manifest beside a tar is not asked: it was made from the files before they were
+packed. With a position the file is read directly; without one the tar is stepped
+through up to it, which takes two hours for the largest one (3.9 million members). A
+damage elsewhere in the tar is not looked for.
 
 Exit status
 -----------
@@ -98,6 +101,7 @@ import tarfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
+from typing import IO
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -141,6 +145,7 @@ class Archived:
     member: str
     sha256: str
     mtime: str  # YYYY-MM-DD HH:MM in the record's time zone
+    position: int | None = None  # of the member's header in the tar, in bytes
 
 
 @dataclass
@@ -241,10 +246,10 @@ def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archive
         if not line or line.startswith("#"):
             continue
         parts = [x.strip() for x in line.split("|")]
-        if (len(parts) != 5 or not all(parts) or not parts[1].endswith(".tar")
+        if (len(parts) not in (5, 6) or not all(parts) or (len(parts) == 6 and not parts[5].isdecimal()) or not parts[1].endswith(".tar")
                 or not _ARCHIVE_SHA_RE.fullmatch(parts[3]) or not _ARCHIVE_TIME_RE.fullmatch(parts[4])):
             raise UsageError(f"{path}:{n}: archive line needs '<bank path> | <folder>/<tar> | <member> | "
-                             "<sha256, 64 digits> | <YYYY-MM-DD HH:MM>'")
+                             "<sha256, 64 digits> | <YYYY-MM-DD HH:MM> | <position, may be left out>'")
         full = _under_prefix(parts[0], prefixes)
         if full is None:
             raise UsageError(f"{path}:{n}: {parts[0]!r} does not start with a bank prefix")
@@ -252,48 +257,61 @@ def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archive
             raise UsageError(f"{path}:{n}: {parts[2]!r} is not the end of {parts[0]!r}: another file's member?")
         if full in out:
             raise UsageError(f"{path}:{n}: {parts[0]!r} is listed twice")
-        out[full] = Archived(*parts[1:])
+        out[full] = Archived(*parts[1:5], position=int(parts[5]) if parts[5:] else None)
     return out
 
 
-def _hashes_in_archive(tar: Path, members: set[str]) -> dict[str, str]:
-    """sha256 of these members, from the manifest beside the tar, else from the tar itself."""
-    manifest = tar.with_name(tar.name.removesuffix(".tar") + ".src.sha256")
-    found: dict[str, str] = {}
-    if manifest.is_file():
-        with manifest.open(encoding="utf-8", errors="surrogateescape") as lines:
-            for line in lines:
-                sha, _, member = line.rstrip("\n").partition("  ")
-                if member in members:
-                    found[member] = sha
-        return found
-    try:
-        with tarfile.open(tar, "r:") as archive:
-            for info in archive:
-                data = archive.extractfile(info) if info.name in members else None
-                if data is not None:
-                    h = hashlib.sha256()
-                    for block in iter(lambda fh=data: fh.read(1 << 20), b""):
-                        h.update(block)
-                    found[info.name] = h.hexdigest()
-    except tarfile.TarError as exc:
-        raise UsageError(f"no manifest beside {tar}, and it cannot be read as a tar: {exc}") from exc
+def _read_members(raw: IO[bytes], names: set[str], position: int | None) -> dict[str, tuple[float, str]]:
+    """{member: (its time, sha256 of its content)}, read in the tar: the one at ``position``, else all that a walk from the start finds."""
+    found: dict[str, tuple[float, str]] = {}
+    raw.seek(position or 0)
+    with tarfile.open(fileobj=raw, mode="r:") as archive:
+        for info in archive:
+            data = archive.extractfile(info) if info.name in names else None
+            if data is not None:
+                h = hashlib.sha256()
+                for block in iter(lambda fh=data: fh.read(1 << 20), b""):
+                    h.update(block)
+                found[info.name] = (float(info.mtime), h.hexdigest())
+            if position is not None or len(found) == len(names):
+                break
     return found
 
 
-def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
-    """Every line that its archive does not bear out."""
+def _ends_as_a_tar(raw: IO[bytes]) -> bool:
+    """A whole tar ends with two empty blocks. One that was cut does not, unless the cut fell into a stretch of zeros."""
+    size = raw.seek(0, os.SEEK_END)
+    raw.seek(max(0, size - 1024))
+    return size % 512 == 0 and raw.read() == bytes(1024)
+
+
+def check_archive_list(entries: dict[str, Archived], root: Path, zone: ZoneInfo) -> list[str]:
+    """Every line that its tar does not bear out."""
     problems = []
     for tar in sorted({e.tar for e in entries.values()}):
-        wanted = {(e.member, e.sha256) for e in entries.values() if e.tar == tar}
         if not (root / tar).is_file():
             raise UsageError(f"no such archive: {root / tar}")
-        found = _hashes_in_archive(root / tar, {member for member, _ in wanted})
-        for member, sha in sorted(wanted):
-            if member not in found:
-                problems.append(f"{tar}: no member {member}")
-            elif found[member] != sha:
-                problems.append(f"{tar}: {member} has {found[member][:16]}, the list says {sha[:16]}")
+        listed = sorted({e for e in entries.values() if e.tar == tar}, key=lambda e: (e.member, e.sha256, e.mtime))
+        with (root / tar).open("rb") as raw:
+            if not _ends_as_a_tar(raw):
+                problems.append(f"{tar}: it does not end as a whole tar does")
+            for position in sorted({e.position for e in listed}, key=lambda at: at or 0):
+                here = [e for e in listed if e.position == position]
+                try:
+                    found = _read_members(raw, {e.member for e in here}, position)
+                except (tarfile.TarError, OSError) as exc:
+                    problems += [f"{tar}: {e.member} cannot be read: {exc}" for e in here]
+                    continue
+                for e in here:
+                    if e.member not in found:
+                        problems.append(f"{tar}: no member {e.member}" + ("" if position is None else f" at {position}"))
+                        continue
+                    at, sha = found[e.member]
+                    when = datetime.fromtimestamp(at, zone).strftime("%Y-%m-%d %H:%M")
+                    if sha != e.sha256:
+                        problems.append(f"{tar}: {e.member} has {sha[:16]}, the list says {e.sha256[:16]}")
+                    if when != e.mtime:
+                        problems.append(f"{tar}: {e.member} is of {when}, the list says {e.mtime}")
     return problems
 
 
@@ -534,7 +552,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-list", type=Path, default=None,
                     help="MISSING allow-list (default <record stem>.stamp-allowlist.txt beside each record)")
     ap.add_argument("--archive-root", type=Path, default=None,
-                    help="mount point of the external drive: also compare the archive list with the archives there")
+                    help="mount point of the external drive: also read every listed file in its tar there")
     ap.add_argument("--quiet", action="store_true", help="print only lines that need work, and the summary")
     args = ap.parse_args(argv)
 
@@ -554,7 +572,7 @@ def main(argv: list[str] | None = None) -> int:
             allowed = read_allow_list(allow_path)
             archive_path = record.with_name(record.stem + ".stamp-archive.txt")
             verifier.archive, verifier.archive_used = read_archive_list(archive_path, prefixes), set()
-            problems = check_archive_list(verifier.archive, args.archive_root) if args.archive_root else []
+            problems = check_archive_list(verifier.archive, args.archive_root, verifier.zone) if args.archive_root else []
             for problem in problems:
                 print(f"NOT-IN-ARCHIVE {archive_path}: {problem}")
             cites = verifier.check_file(record)

@@ -16,6 +16,7 @@ import time
 from datetime import datetime
 from pathlib import Path
 from types import ModuleType
+from typing import Any
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -478,6 +479,8 @@ def test_a_file_on_disk_is_checked_on_disk(bank: dict[str, Path]) -> None:
     f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64}\n",  # no time
     f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64} | 11-20 02:22\n",  # no year
     f"B/old/a.json | {_TAR} |  | {'a' * 64} | 2026-11-20 02:22\n",  # no member
+    f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64} | 2026-11-20 02:22 | 0x200\n",  # no position
+    f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64} | 2026-11-20 02:22 | 512 | x\n",
     f"B/old/a.json | Drive-Archive-1 | old/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # a folder, no tar
     f"old/a.json | {_TAR} | old/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # no bank prefix
     f"B/old/a.json | {_TAR} | old/b.json | {'a' * 64} | 2026-11-20 02:22\n",  # another file's member
@@ -491,35 +494,89 @@ def test_archive_line_not_in_form_is_a_usage_error(bank: dict[str, Path], line: 
     assert rc == 2
 
 
-def test_archive_root_compares_the_list_with_the_manifest(bank: dict[str, Path]) -> None:
-    drive = bank["tmp"] / "drive"
-    body = "| x | `B/old/run/a.json`, `B/old/run/b.json` |\n"
-    _archive(bank, _line("a.json", "a"), _line("b.json", "b"))
-    rc, _, log = _run(bank, body)
-    assert rc == 0
-    argv = [str(log), "--prefix-source", str(log), "--artifacts-root", str(bank["root"]), "--archive-root", str(drive)]
-    assert VES.main(argv) == 2  # drive not mounted: no silent pass
-    (drive / _TAR).parent.mkdir(parents=True)
-    (drive / _TAR).write_text("tar")
-    assert VES.main(argv) == 2  # no manifest beside the tar
-    manifest = drive / _TAR.replace(".tar", ".src.sha256")
-    good = f"{_sha('z')}  {_GONE}/z.json\n{_sha('a')}  {_GONE}/a.json\n"
-    manifest.write_text(good + f"{_sha('b')}  {_GONE}/b.json\n")
-    assert VES.main(argv) == 0
-    (drive / _TAR).unlink()
-    assert VES.main(argv) == 2  # a manifest whose tar is gone
-    (drive / _TAR).write_text("tar")
-    manifest.write_text(good + f"{_sha('c')}  {_GONE}/b.json\n")
-    assert VES.main(argv) == 1  # another hash
-    manifest.write_text(good)
-    assert VES.main(argv) == 1  # no such member
-    # Two bank paths for one member: each line is compared, not only the last one.
-    manifest.write_text(f"{_sha('a')}  run/a.json\n")
-    log.write_text(log.read_text().replace("B/old/run/b.json", "B/new/run/a.json"))
+def _on_the_drive(bank: dict[str, Path], *files: tuple[str, str, str]) -> tuple[Path, dict[str, int]]:
+    """A tar with these files (name, text, time), as the external drive has it, and the position of each."""
+    path = bank["tmp"] / "drive" / _TAR
+    path.parent.mkdir(parents=True, exist_ok=True)
+    at: dict[str, int] = {}
+    with tarfile.open(path, "w") as tar:
+        for name, text, time_ in files:
+            info = tarfile.TarInfo(f"{_GONE}/{name}")
+            info.size, info.mtime = len(text), int(datetime.fromisoformat(f"{time_}:17").replace(tzinfo=ZoneInfo("America/New_York")).timestamp())
+            at[name] = tar.offset
+            tar.addfile(info, io.BytesIO(text.encode()))
+    return path, at
+
+
+def _against_the_drive(bank: dict[str, Path], body: str) -> int:
+    rc, out, log = _run(bank, body)
+    assert rc == 0, out         # a plain run takes the list's word
+    return VES.main([str(log), "--prefix-source", str(log), "--artifacts-root", str(bank["root"]), "--archive-root", str(bank["tmp"] / "drive")])
+
+
+FILES = (("z.json", "z", "2026-11-20 02:22"), (f"{'long/' * 30}a.json", "a" * 700, "2026-11-20 02:22"), ("b.json", "b", "2026-07-01 23:59"))
+
+
+@pytest.mark.parametrize("with_position", [True, False])
+@pytest.mark.parametrize(("name", "text", "time_", "want"), [
+    *((*file, 0) for file in FILES),
+    (FILES[1][0], "a", "2026-11-20 02:22", 1),          # another content
+    ("b.json", "b", "2026-07-01 23:58", 1),             # another time
+    ("b.json", "b", "2026-07-02 03:59", 1),             # the time in another zone
+    ("c.json", "b", "2026-07-01 23:59", 1),             # no such file
+])
+def test_archive_root_reads_each_listed_file_in_its_tar(bank: dict[str, Path], capsys: pytest.CaptureFixture[str], with_position: bool,
+                                                        name: str, text: str, time_: str, want: int) -> None:
+    _, at = _on_the_drive(bank, *FILES)
+    good = _line("z.json", "z")
+    _archive(bank, good, *([] if name == "z.json" else [
+        _line(name, text, time_).rstrip("\n") + (f" | {at.get(name, at['b.json'])}\n" if with_position else "\n")]))
+    assert _against_the_drive(bank, f"| x | `B/old/run/{name}`, `B/old/run/z.json` |\n") == want
+    assert capsys.readouterr().out.count("NOT-IN-ARCHIVE") == want
+
+
+def test_archive_root_compares_both_bank_paths_of_one_member(bank: dict[str, Path]) -> None:
+    path, _ = _on_the_drive(bank, ("a.json", "a", "2026-11-20 02:22"))
+    path.rename(path.with_name("x.tar"))
     for first, second, want in (("a", "a", 0), ("a", "b", 1), ("b", "a", 1)):
-        _archive(bank, *(f"B/{top}/run/a.json | {_TAR} | run/a.json | {_sha(text)} | 2026-11-20 02:22\n"
+        _archive(bank, *(f"B/{top}/{_GONE}/a.json | Drive-Archive-1/x.tar | {_GONE}/a.json | {_sha(text)} | 2026-11-20 02:22\n"
                          for top, text in (("old", first), ("new", second))))
-        assert VES.main(argv) == want, (first, second)
+        assert _against_the_drive(bank, f"| x | `B/old/{_GONE}/a.json`, `B/new/{_GONE}/a.json` |\n") == want, (first, second)
+
+
+@pytest.mark.parametrize("with_position", [True, False])
+@pytest.mark.parametrize(("damage", "want"), [
+    (lambda whole: whole, 0),
+    (lambda _: b"", 1),
+    (lambda whole: whole[:300], 1),                     # in the header
+    (lambda whole: whole[:512], 1),                     # before the content
+    (lambda whole: whole[:3 * 512 + 100], 1),           # behind the listed file, in the next one
+    (lambda whole: whole[:3 * 512], 1),                 # the same, at the end of a block
+    (lambda _: b"no tar at all" * 100, 1),
+], ids=["whole", "empty", "header", "content", "later", "later, block", "text"])
+def test_archive_root_with_a_damaged_tar_beside_a_good_manifest(bank: dict[str, Path], with_position: bool, damage: Any, want: int) -> None:
+    """The manifest was made from the files before they were packed: it says nothing about the tar."""
+    path, at = _on_the_drive(bank, ("a.json", "a", "2026-11-20 02:22"), ("b.json", "b" * 900, "2026-11-20 02:22"))
+    path.with_name(path.name.replace(".tar", ".src.sha256")).write_text(f"{_sha('a')}  {_GONE}/a.json\n")
+    path.write_bytes(damage(path.read_bytes()))
+    _archive(bank, _line("a.json", "a").rstrip("\n") + (f" | {at['a.json']}\n" if with_position else "\n"))
+    assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == want
+
+
+def test_archive_root_without_the_drive_is_no_silent_pass(bank: dict[str, Path]) -> None:
+    _archive(bank, _line("a.json", "a"))
+    assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == 2
+
+
+def test_a_position_saves_the_way_through_the_tar(bank: dict[str, Path]) -> None:
+    """The largest tar has 3.9 million members, and to step through them takes two hours."""
+    path, at = _on_the_drive(bank, ("z.json", "z", "2026-11-20 02:22"), ("a.json", "a", "2026-11-20 02:22"))
+    whole = path.read_bytes()
+    path.write_bytes(b"\xff" * 512 + whole[512:])      # nobody can step over the first member any more
+    line = _line("a.json", "a").rstrip("\n")
+    for position, want in ((f" | {at['a.json']}", 0), ("", 1), (" | 512", 1)):
+        _archive(bank, f"{line}{position}\n")
+        assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == want, position
 
 
 def test_real_log_marks_every_archived_file(bank: dict[str, Path]) -> None:
@@ -532,6 +589,7 @@ def test_real_log_marks_every_archived_file(bank: dict[str, Path]) -> None:
     verifier = VES.Verifier(prefixes, VES.read_declared_tz(log))
     verifier.archive = VES.read_archive_list(log.with_name(log.stem + ".stamp-archive.txt"), prefixes)
     assert {e.tar for e in verifier.archive.values()} == set(tars.values())
+    assert all(e.position is not None for e in verifier.archive.values())
     every = verifier.check_file(log)
     assert not [c for c in every if c.status == "DRIFT"]  # no bank here, so only an archived file can drift
     cites = [c for c in every if c.status == "ARCHIVED"]
@@ -559,6 +617,7 @@ def test_other_records_mark_their_archived_files(bank: dict[str, Path], listed: 
     verifier = VES.Verifier(prefixes, VES.read_declared_tz(VES.DEFAULT_LOG))
     verifier.archive = VES.read_archive_list(listed, prefixes)
     assert set(re.findall(r"^\| `([^`]+\.tar)` \|", text, re.MULTILINE)) == {e.tar for e in verifier.archive.values()}
+    assert all(e.position is not None for e in verifier.archive.values())
     every = verifier.check_file(record)
     assert not [c for c in every if c.status == "DRIFT"]
     assert verifier.archive_used == set(verifier.archive)
@@ -605,19 +664,3 @@ def test_stamp_on_an_archived_folder_is_drift(bank: dict[str, Path], stamp: str)
     rc, out, _ = _run(bank, f"| x | `B/old/run/` {stamp} |\n")
     assert rc == 1, out
     assert "directory" in _status(out, "DRIFT")[0], out
-
-
-def test_archive_root_reads_a_tar_without_a_manifest(bank: dict[str, Path]) -> None:
-    drive = bank["tmp"] / "drive"
-    (drive / _TAR).parent.mkdir(parents=True)
-    with tarfile.open(drive / _TAR, "w") as tar:
-        for name, text in (("z.json", "z"), ("a.json", "a")):
-            info = tarfile.TarInfo(f"{_GONE}/{name}")
-            info.size = len(text)
-            tar.addfile(info, io.BytesIO(text.encode()))
-    for name, text, want in (("a.json", "a", 0), ("a.json", "b", 1), ("b.json", "b", 1)):
-        _archive(bank, _line(name, text))
-        rc, out, log = _run(bank, f"| x | `B/old/run/{name}` |\n")
-        assert rc == 0, out
-        assert VES.main([str(log), "--prefix-source", str(log), "--artifacts-root", str(bank["root"]),
-                         "--archive-root", str(drive)]) == want, (name, text)
