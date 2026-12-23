@@ -26,6 +26,9 @@ Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
     close   --permit P --sha256 S --start-sha256 T --close-permit C --close-sha256 D
                                                         a link that stopped for good (scripts/run_close.py), by a person only
 
+A resume works out the audits of the sealed generations in several processes, which have ended before its first GPU job
+(scripts/run_ahead.py; the environment's RUN_AUDIT_PROCESSES, 1 to 8).
+
 Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothing is deleted.
 """
 
@@ -42,7 +45,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chess_anti_engine.simple_rl.phase_stamps import PREFIX
-from scripts import run_chain, run_checks, run_close, run_panel, run_reading, run_table, vn_control, vp_checks, vp_control, vp_panel
+from scripts import run_ahead, run_chain, run_checks, run_close, run_panel, run_reading, run_table, vm_control, vn_checks, vn_control
+from scripts import vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
 from scripts.vlc_checks import EXIT_INVALID
@@ -74,6 +78,7 @@ class Run(vp_control.Run):
     """VP's walk over a table's lines, with this command and child. ``of`` binds the table."""
 
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
+    ahead: run_ahead.Ahead | None = None
     GATE_WAIT_S = None
 
     def __init__(self, si: dict, live: bool) -> None:
@@ -111,6 +116,7 @@ class Run(vp_control.Run):
         self.says(ns, refusals == 1, f"the GPU for {label}, refused {refusals} times. {why[-1][:300] if why else 'The gate gave no reason'}")
 
     def hold(self, label: str, reserve: int) -> None:
+        self.end_ahead()  # a wait may last for days, and the rows before this job are all taken
         marker, begun = self.run.parent / f"{self.CHECKS.t.name}-HOLD", time.monotonic_ns()
         first = True
         while os.path.lexists(marker):
@@ -171,9 +177,61 @@ class Run(vp_control.Run):
         chain = self.si["parent"].get("chain")
         return [] if chain is None else run_chain.carried(chain)
 
+    # The audits of a resume
+    def sealed_jobs(self) -> list[dict]:
+        """The generations that an earlier attempt sealed: their output is complete and their last record is a success."""
+        return [s for s in self.plan if s["kind"] == "generation" and os.path.lexists(self.dest(s) / vm_control.completion_file(s))
+                and (found := self.records(s["label"])) and vm_control.sealed(found[-1][1])]
+
+    def parallel(self) -> bool:
+        return self.live
+
+    def asked_to_pause(self) -> str | None:
+        """What also pauses a run before a job: a signal or a marker. The clocks, the disk and the memory are judged there only."""
+        if vn_control._signals:
+            return "signal"
+        return "marker" if any(os.path.lexists(p) for p in vn_control.markers(self.si)) else None
+
     def finish(self) -> dict:
-        out = super().finish()
+        """VP's walk. The rows that it will ask for first are worked out side by side (scripts/run_ahead.py), in the walk's order."""
+        jobs = self.sealed_jobs() if self.parallel() else []
+        count = min(run_ahead.processes(), len(jobs))
+        if count > 1 and vn_control.mem_available_kib() < vn_control.MEMORY_KIB:
+            print("too little memory for a parallel audit (a job needs as much): the walk audits by itself", flush=True)
+            count = 1
+        if count > 1:
+            work: list[tuple] = []
+            for line, g in ((s["line"], s["generation"]) for s in jobs):
+                work.append((run_ahead.audit, line, g))
+                nets = (vn_checks.fork(self.si, line), g) if line in self.drift else ()
+                work += [w for k in nets if (w := (run_ahead.values, line, k)) not in work]
+            print(f"auditing {len(jobs)} sealed generations with {count} processes", flush=True)
+            self.ahead = run_ahead.Ahead(self.run, work, count, self.asked_to_pause)
+        try:
+            out = super().finish()
+        finally:
+            if self.ahead is not None:
+                self.ahead.end()
         return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
+
+    def end_ahead(self) -> None:
+        if self.ahead is not None:
+            ahead, self.ahead = self.ahead, None
+            ahead.close()
+            print(f"the parallel audit took {ahead.took():.0f} s, and all its processes have ended", flush=True)
+
+    def launch(self, request: dict, log: Path, reserve: int, need: int) -> dict:
+        """VN's, the only place that starts a GPU job: nothing of the audit is left by then."""
+        self.end_ahead()
+        return super().launch(request, log, reserve, need)
+
+    def audit(self, spec: dict) -> dict:
+        key = (run_ahead.audit, spec["line"], spec["generation"])
+        return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().audit(spec)
+
+    def values(self, line: str, g: int) -> Any:
+        key = (run_ahead.values, line, g)
+        return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().values(line, g)
 
 
 class Command:
@@ -192,6 +250,7 @@ class Command:
         check(permit.is_absolute() and sha(permit) == pin, "external permit digest")
         a = read(permit)
         self.checks = run_checks.of_run(Path(str(a["run"])))
+        run_ahead.processes()  # a setting that no resume could use is refused here, before anything is done
         return {**self.registered_start(a), "permit": str(permit), "pin": pin}
 
     def registered_start(self, a: dict) -> dict:

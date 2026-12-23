@@ -392,9 +392,10 @@ class VpPhase(VoPhase):
 
     def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
         d = self.d / "collect"
-        visits = vp_proofs.visits_shown(self.line, d, self.collect["sims"], self.limits)  # first: the calls' refusal quotes it
+        roots = [vo_search._visits(x) for x in vp_proofs._shards(d)]  # read once for the two proofs that need them
+        visits = vp_proofs.visits_shown(self.line, d, self.collect["sims"], self.limits, roots)  # first: the calls' refusal quotes it
         return {"visits": visits, "scale": vo_search.scale_shown(self.line, d, self.collect["q_spread_floor"]),
-                "width": vo_search.width_shown(self.line, d, topk),
+                "width": vo_search.width_shown(self.line, d, topk, roots),
                 "calls": vp_proofs.calls_shown(self.line, stats, fork_stats, visits, deeper=self.deeper, band=self.band),
                 "cache": vp_proofs.cache_shown(self.line, stats, self.collect.get("gumbel_leaf_cache_entries", 0))}
 
