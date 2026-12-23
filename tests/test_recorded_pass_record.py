@@ -159,7 +159,7 @@ def pairs_reader(reader: ModuleType) -> Iterator[ModuleType]:
     *(({"rc": net, "stopped": other}, 1, "none, the cell is not complete") for nets in TRIOS[1:3] for net, other in zip(nets, nets[1:] + nets[:1], strict=True)),
     *(({"rc": net, "stopped": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),                 # it failed first, and then someone stopped the others
     ({"rc": "oursg4", "stopped": "ours1"}, 1, "DO NOT USE IT"),                                # a stop of an earlier step explains nothing
-    *(({"rc": net, "code": 9}, 1, "none, the cell is not complete") for net in GRAPH_NETS),     # HOLD or STOP in its folder
+    *(({"rc": net, "code": code}, 1, "none, the cell is not complete") for net in GRAPH_NETS for code in (9, -15)),     # a marker in its folder; TERM
     ({"rc": "oursg3", "steps": 3}, 1, "DO NOT USE IT"),
     ({"rc": "linksg1", "code": -9}, 1, "DO NOT USE IT"),
     ({"steps": 3}, 1, "none, the cell is not complete"),

@@ -163,6 +163,7 @@ whether the saving is worth the switch, and 1.5 was never derived from that. But
 - **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
 - **DO NOT USE IT:** anything else.
 - **A net with graphs that fails by itself** (not because someone stopped the cell or the net) also means DO NOT USE IT, even if the others are stopped after it.
+  A step that is ended at its limit of 15 minutes counts as stopped.
 - **No verdict:** a step is not complete for another reason, or the plain nets of one kind differ among themselves. Then the cause is written into this record first, and the cell may run once more, whole. A second
   end without a verdict closes the question: the switch stays off.
 
@@ -176,7 +177,7 @@ all twelve nets equal, on the same rows, with every replay that the rule asks fo
 itself because this step was missing.
 
 **Files.** The bank is `~/chess-artifacts/operations/STEP-GRAPH-PAIRS-20261223/` (`$BANK2` above). Its list of the cell's own files, `SHA256SUMS`, has the sha256
-`222998b5dc6f6b70fda07f3bb118c6543c812be686d0f366eaa35129de1dc0aa`.
+`aaecce672d962838214b678eb8d9c6896065743666dedd6a241dc930807fe1b1`.
 
 **Recovery.** The cell writes only into its own bank. The switch is off everywhere else.
 

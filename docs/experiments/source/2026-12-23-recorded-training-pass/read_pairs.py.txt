@@ -21,7 +21,7 @@ GRAPHS = [["linksg1", "oursg1", "oursg2"], ["linksg2", "oursg3", "oursg4"]]     
 STEPS = [PLAIN[0], *GRAPHS, PLAIN[1]]
 LEAST_GAIN = 1.5                   # the verdict: the median of the two pairs
 ADOPT_FROM = 1.1                   # the adoption: each of the two pairs
-STOPPED = 9                        # the tool ends with it when HOLD or STOP lies in the net's folder: no failure
+STOPPED = (9, -15)                 # no failure: HOLD or STOP lies in the net's folder; TERM, which reaches the nets directly when cell.sh or its time limit ends a step
 
 
 def rows(run: Path, net: str) -> list[str]:
@@ -46,7 +46,7 @@ def read(run: Path) -> int:
     for x in program:
         what = x["side_by_side"]
         stopping = what == "stopping" or (stopping and what != "done")          # a step at a time
-        if what == "ended" and any(x["net"] in nets for nets in GRAPHS) and x["rc"] not in (0, STOPPED) and not stopping:
+        if what == "ended" and any(x["net"] in nets for nets in GRAPHS) and x["rc"] not in (0, *STOPPED) and not stopping:
             print(f"{x['net']}, a net with graphs, failed by itself")
             return end("DO NOT USE IT")
     if done != [dict.fromkeys(nets, 0) for nets in STEPS]:
