@@ -29,6 +29,7 @@ PARTS = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy
 # Both forms without the policy link, so that only the links in the attention can make the games differ.
 IN_ATTENTION = replace(PARTS, policy_link=False)
 MIXED = replace(IN_ATTENTION, edge_channels=0, edge_sites=(), edge_hidden=0, mixed_only=True, raw_by_constants=True)
+BT6 = replace(MIXED, mixed_only=False, raw_by_constants=False, weight_board_only=True, head_scale=True, input_norm=True)
 
 
 def _shared_collect(run: Path, checkpoint: Path, openings: Path) -> dict[str, Any]:
@@ -47,7 +48,7 @@ def _blank_twin(checkpoint: Path, target: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("parts", [PARTS, IN_ATTENTION, MIXED], ids=["E6", "E6 without the policy link", "mixed+raw"])
+@pytest.mark.parametrize("parts", [PARTS, IN_ATTENTION, MIXED, BT6], ids=["E6", "E6 without the policy link", "mixed+raw", "BT6"])
 def test_links_work_in_the_shared_collect_and_in_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parts: TrunkParts) -> None:
     monkeypatch.setattr(collect, "_open_stockfish", quiet_stockfish)
     openings = _openings(tmp_path)
@@ -61,7 +62,7 @@ def test_links_work_in_the_shared_collect_and_in_replay(tmp_path: Path, monkeypa
     fresh = torch.load(first, map_location="cpu", weights_only=True)
     assert fresh["arch"]["_schema_version"] == 22
     tables = ("const", "query", "key", *(("policy",) if parts.policy_link else ()),
-              *(("raw",) if parts.raw_by_constants else ("sites.0.read.weight", "sites.0.down.weight")))
+              *(("raw",) if parts.raw_by_constants else ("sites.0.read.weight", "sites.0.down.weight") if parts.edge_sites else ()))
     assert not any(fresh["model"][f"pair_links.{t}"].any() for t in tables)
 
     # New net: the links are there and still say nothing, so the blank twin plays the same games.
