@@ -608,7 +608,7 @@ At the sound moves the distance from Stockfish's margin is 0.0519 for S, 0.0522 
 ## Extra readings on 2026-12-23
 
 **Neither kind of start games is shown to teach more than plain self-play. The word stays DOES NOT, and there is no arm.** These are the reports that both addenda registered. The
-rules used here are theirs; the text was written with the results known (2026-12-23, 06:03).
+rules used here are theirs; the text was written with the results known (2026-12-23, 06:03; the points of its review were added at 06:11).
 
 **Evidence.** [`extra.json`](source/2026-12-22-hard-starts-replay/extra.json) is the report as the tool wrote it.
 [`identity_extra.json`](source/2026-12-22-hard-starts-replay/identity_extra.json) names what it rests on in the bank `HS-EXTRA-20261222`: O's rows and nets, the scores, the
@@ -633,12 +633,16 @@ searches of all 17 nets, and Stockfish's judgements. It also holds the counts of
 | at the 596 mistakes | −0.0516 | −0.0482 | −0.0491 | −0.0480 | −0.0484 | +0.2157 |
 
 - **The registered reading:** S − O and P − O are both not clearly above zero. "S is not shown to teach more than plain self-play. No arm, as the word says."
-- **This answers the question that DOES NOT had left open.** S and P are alike because neither is shown to gain anything over the main line's own games, and not because both did. A
-  gain of S over O of more than +0.0024 is ruled out at this precision. All three groups moved up from F-435 by a similar amount: S by +0.0035, P by +0.0026, O by +0.0036.
+- **This answers the question that DOES NOT had left open.** S and P are alike because neither is shown to gain anything over the main line's own games, and not because both did.
+  Gains over O of more than +0.0024 for S and +0.0014 for P are ruled out at this precision, so it is also ruled out that both had learned the +0.010 that was asked for. All three
+  groups moved up from F-435 by a similar amount: S by +0.0035, P by +0.0026, O by +0.0036.
 - **No separate test of starts after sound moves.** It would have needed S − O and P − O both clearly above zero.
 - **S rates both moves higher than O does, by the same amount** (+0.0032 and +0.0033, both intervals above zero). That is a little more optimism for the side that has just moved,
   and no better judgement between the moves.
 - **At its own training starts S learned as little against O as against P:** +0.0095 [+0.0065, +0.0125], or 5% of the way from O to Stockfish.
+- **There are signs of a small price on ordinary rows.** The policy loss of S is above O's by +0.0034 [+0.0017, +0.0051] after window 8 and by +0.0018 [−0.0000, +0.0035] after
+  window 12. P − O is +0.0013 [+0.0002, +0.0025] after window 4, +0.0022 [+0.0006, +0.0039] after window 8 and +0.0008 [−0.0008, +0.0024] after window 12. All of this lies below
+  the guard's 0.0075, but the guard compared S with P, so it could not show a price that both pay.
 - The distance from Stockfish at the sound moves is 0.0519 for S, 0.0524 for O and 0.0532 for F-435.
 
 ### The searched move
@@ -672,14 +676,17 @@ cleaner one here.
 
 - The addendum allows a claim only after CARRIES OVER, and only if the margin lies above zero too. The word is DOES NOT, and the margin's interval includes zero.
 - The report holds 82 intervals, and 9 of them miss zero. Chance alone would give about 4, though they are not independent. Among the other 8 are S's values at its own training
-  starts after windows 8 and 12, where a difference was to be expected. At the 596 mistakes, three times as many, S has the right order no more often than P.
+  starts after windows 8 and 12, where a difference was to be expected. This interval lies further out than most, 3.1 standard errors from zero. Chance gives one that far out in
+  about one of six reports of this size. At the 596 mistakes, three times as many, S has the right order no more often than P.
 - Against O the difference is +1.7 [−1.5, +4.8] percentage points. The right order is found at 48.0% of the mistakes by S, 46.4% by O, 45.8% by F-435 and 43.2% by P. So part of the
   difference is a low P.
 
 ### How many of the mistakes are still made?
 
 The owner asked this first: how many of the 596 are still wrong at 256 searches? "Still wrong" means here that the move chosen by the net's search loses 0.10 or more, the limit by
-which the mistakes were confirmed. The table was made after the readings, from the same banked searches and judgements. It is a report and decides nothing.
+which the mistakes were confirmed. The table was made after the readings, from the same banked searches and judgements. It is a report and decides nothing. 10 of the 596 and 4 of
+the 192 lose slightly less than 0.10 by this measure even if they are repeated, because they were confirmed against the best of three searches. So the shares may be low by one or
+two points at most.
 
 | Positions | F-435, 100 searches | F-447, 100 searches | F-435, 256 searches | F-447, 256 searches |
 |---|---:|---:|---:|---:|
@@ -691,7 +698,7 @@ which the mistakes were confirmed. The table was made after the readings, from t
 - **At 256 searches somewhat more than a quarter of the 596 are still wrong,** and about a quarter of those that were fast moves with 16 searches. At 100 searches it is more than a
   third, and a third.
 - **Of the mistakes from matches more than half are still wrong** at the 256 searches with which they were made. At this set only 256 searches were registered and run. F-447 made
-  at least 26 of these mistakes itself.
+  28 of these mistakes itself, and it shares 7 more with F-441.
 - **The two nets agree although they are twelve generations apart.** But neither made the 596 mistakes, which come from generations 428 to 433. A net repeats fewer of another net's
   mistakes than of its own, so the shares are probably low for a net's own mistakes.
 - The searches ran without root noise and without a tree from earlier moves, one for each position.

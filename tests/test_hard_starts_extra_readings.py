@@ -393,7 +393,14 @@ def test_the_extra_readings_agree_with_the_published_evidence(extra: Any) -> Non
         assert f"{interval(r['S - O'])} | {interval(r['S - P'])}" in text.replace("**", ""), name
     second = got["match_mistakes"]
     assert second["reaches_match_mistakes"] is None
-    assert f"{interval(second['margin']['S - P'])} | {interval(second['margin']['S - O'])}" in text
+    assert f"| margin | {interval(second['margin']['S - P'])} | {interval(second['margin']['S - O'])} |" in text
+    assert f"256 searches | {interval(second['loss_at_256']['S - P'])} | {interval(second['loss_at_256']['S - O'])} |" in text
+    assert " | ".join(f"{interval(second['order_right'][pair], 100, 1)} percentage points" for pair in ("S - P", "S - O")) in text
+    assert f"margin is {interval(s_o['margin'])}, P − O {interval(p_o['margin'])}." in " ".join(text.split())
+    for name, r in rows.items():
+        assert " / ".join(f"{r['mean_loss'][x]:.4f}" for x in "SPO") + " | " + " / ".join(f"{r['move_differs_from_F435'][x]:.0%}" for x in "SPO") in text, name
+    margins = {"S": s_o["margin"]["by_run"]["S"], "P": p_o["margin"]["by_run"]["S"], "O": s_o["margin"]["by_run"]["P"]}
+    assert " | ".join(number(float(np.mean(margins[x]))) for x in "SPO") in text
     assert f"{interval(second['order_right']['S - P'], 100, 1)} percentage points, is no finding**" in " ".join(text.split())
     for label, budgets in identity["clear_mistakes_made_again"].items():
         if label != "about":
