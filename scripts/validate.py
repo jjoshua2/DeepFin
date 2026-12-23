@@ -89,6 +89,7 @@ RECORD_TESTS = (
     "tests/test_grow_replay_record.py",
     "tests/test_hard_starts_extra_readings.py",
     "tests/test_hard_starts_replay_record.py",
+    "tests/test_nets_side_by_side_record.py",
     "tests/test_no_absolute_home_paths.py",
     "tests/test_run_table_record.py",
     "tests/test_small_bt6_record.py",
