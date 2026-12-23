@@ -440,6 +440,32 @@ def test_a_copy_does_not_go_without_its_original(world, spoil, why):
     assert all(p.exists() for p in copies if "gen_0001" not in str(p))
 
 
+def test_a_copy_whose_deletion_was_broken_off_comes_back_whole(world, monkeypatch):
+    """The digests of the files that went before the break are in the journal alone."""
+    run = world.link(1)
+    world.link(2)
+    world.read_twice()
+    gen = run / "A/loop/gen_0004"  # the copy of the fork's last generation, with its large files
+    before, real, left = {str(p): sha(p) for p in files(gen)}, Path.unlink, [3]
+
+    def unlink(self: Path, *a: Any, **kw: Any) -> None:
+        if gen in self.parents:
+            if not left[0]:
+                raise KeyboardInterrupt
+            left[0] -= 1
+        real(self, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", unlink)
+        with pytest.raises(KeyboardInterrupt):
+            world.all()
+    assert len(files(gen)) == len(before) - 3
+    world.all()
+    assert files(gen) == []
+    assert world.packer.restore(run.name, 4) == f"restored {run.name} copy-4"
+    assert {str(p): sha(p) for p in files(gen)} == before
+
+
 def test_the_forks_last_generation_must_be_whole(world):
     """No drive holds it. The copy and the original with the same fault are no two copies."""
     run = world.link(1)

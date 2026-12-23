@@ -26,10 +26,12 @@ before it, which that ``verify`` reads too: about 70 GB for each.
 
 Deleting keeps a journal: ``thin-<what>.json`` with the list and its grounds, then the files go, then it is named ``thinned-<what>.json``.
 A list that still has its first name is finished at the next start. What is thinned once is not looked at again, also after ``restore``:
-to have it thinned again, take its ``thinned-<what>.json`` away.
+to have it thinned again, take its ``thinned-<what>.json`` away. Only after that ``restore`` ended without an error: of a copy of the
+lineage, this file is the only list of what belongs to it.
 
 A tar that is missing or not whole ends the program, and nothing of its generation goes. While the generation is whole here, take its book
-``<line>-<g>.json`` and ``names/<line>-<g>.json`` out of B: it is packed anew.
+``<line>-<g>.json`` and ``names/<line>-<g>.json`` out of B: it is packed anew. A link's last generation may be thinned here while the
+next link's copy still has all of it: then put the missing files back from there first.
 
 The drive must be there: its mount must be of the type ``--fstype``, and the file DRIVE-ID in the archive must hold the id that was given
 to it, before every write, read and deletion. A request that fails for want of memory or with an I/O error is made again from the same
@@ -417,7 +419,8 @@ class Packer:
             read_back(tar, book, names)
         except (ValueError, FileNotFoundError, tarfile.TarError) as exc:
             raise ValueError(f"{run.name} {path.stem}: its pack is not as it should be ({exc}). Nothing of it is deleted now. While the generation is "
-                             f"whole here, take {path} and {self.names(run, g)} away: it is packed anew") from exc
+                             f"whole here, take {path} and {self.names(run, g)} away: it is packed anew. If it was thinned here and the next link's "
+                             "copy still has all of it, put the missing files back from there first") from exc
         return names
 
     def again(self, run: Path, g: int) -> str:
