@@ -1,11 +1,13 @@
 """wf_tool.py: run WF, a wide, flat net against ours at the same cost (docs/experiments/2026-12-23-wide-flat-net.md).
 
-It is run BTS's tool with other nets, another rule for the matches, and BTS's winner as the opponent if it has one. bts_tool.py, bn_tool.py, gr_tool.py and shape_cost.py must lie beside it; everything
+It is run BTS's tool with other nets, another rule for the matches, and BTS's winner as the opponent if it has one. bts_tool.py, bn_tool.py, gr_tool.py, shape_cost.py and read_cell.py must lie beside it; everything
 that is not named here is theirs and unchanged: set up, train, score, the interval of D, the match and its reader.
 
     <python> -IBu wf_tool.py plan  --inputs I                                          # CPU: write plan.json over the inputs, once
     <python> -IBu wf_tool.py shape --pin P --inputs I --run R --device cuda --branch D  # the card's time; D is run BTS's final decision.json
     <python> -IBu wf_tool.py trial --pin P --inputs I --run R --device cuda --syzygy S --tiny T
+    <python> -IBu wf_tool.py pair  --pin P --inputs I --run R --device cuda --arm k384x6 --form plain   # or graphs: may this shape use the recorded pass?
+    <python> -IBu wf_tool.py agree --run R --inputs I                                   # CPU: compares the pairs and decides; writes R/pairs/pairs.json
     <python> -IBu wf_tool.py next  --run R --inputs I                                   # which nets are owed now, one a line; exit 10 = none
     <python> -IBu wf_tool.py setup --pin P --inputs I --run R --device cuda --arm k384x6_1
     <python> -IBu wf_tool.py train --pin P --inputs I --run R --device cuda --arm k384x6_1
@@ -15,7 +17,8 @@ that is not named here is theirs and unchanged: set up, train, score, the interv
     <python> -IBu wf_tool.py wall | rehearse ...                                         # as in BTS
 
 A net is named by design, width and blocks: `k384x6` (ours with a small smolgen), `ours384x6` (today's smolgen), `links384x5` (as BTS's b nets). `k384x6_2`
-has the second seed. Exit codes are BTS's. A file recorded_pass in the inputs makes every net of this run train with the recorded pass.
+has the second seed. Exit codes are BTS's. A net trains with the recorded pass (cuda_graphs) only if R/pairs/pairs.json says so for its shape; the pairs are
+made only if the file recorded_pass lies in the inputs.
 """
 from __future__ import annotations
 
@@ -85,23 +88,19 @@ def ran_away(run: Path, arm: str) -> bool:
     return arm.startswith("links") and bts_ran_away(run, arm)
 
 
-def recorded(inputs: Path) -> bool:
-    return (inputs / "recorded_pass").exists()
+def with_graphs(run: Path, net: str) -> bool:
+    """Whether the nets of this shape train with the recorded pass: only after a pair that agreed."""
+    f = run / "pairs" / "pairs.json"
+    return f.exists() and json.loads(f.read_text())["graphs"].get(net, False)
 
 
 def arm_context(a: argparse.Namespace) -> dict[str, Any]:
-    """BTS's, whose checks see the plain settings. After them the recorded pass is switched on, if this run uses it."""
+    """BTS's, whose checks and whose sealed setup see the plain settings. The switch is set after them and only for the training itself, so a net
+    can be set up before its pair is made; what it trained with stands in the manifest of every window."""
     c = bts_arm_context(a)
-    if recorded(Path(a.inputs)):
-        from chess_anti_engine.simple_rl.learn import recorded_settings
-
+    if a.command == "train" and with_graphs(Path(a.run), bts.split_arm(a.arm)[0]):
         for args in c["args"].values():
             args.cuda_graphs = True
-        c["settings"] = {lr: c["loop"].train_settings(args, c["run_dir"]) for lr, args in c["args"].items()}
-        if not all(s.cuda_graphs for s in c["settings"].values()):
-            raise SystemExit("this code does not know the recorded pass")
-        c["identity"] |= json.loads(json.dumps({"flags": [*c["identity"]["flags"], "--cuda-graphs"],
-                                                "settings": {str(lr): recorded_settings(s) for lr, s in c["settings"].items()}}, default=str))
     return c
 
 
@@ -191,6 +190,92 @@ def cmd_shape(a: argparse.Namespace) -> int:
     write_json(out / (f"bad_{turn}.json" if chosen["problems"] else "depth.json"), chosen)
     say(stage="shape", complete=not chosen["problems"], **chosen)
     return 1 if chosen["problems"] else 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# may a shape train with the recorded pass? One short training plain and one with graphs must end on the same bits
+# ---------------------------------------------------------------------------------------------------------------------
+
+FORMS = ("plain", "graphs")
+
+
+def pair_nets(run: Path, inputs: Path) -> list[str]:
+    """The shapes whose pairs are owed: this run's nets, and ours if this run has to train it. None without the permission, or once a net has begun."""
+    if not (inputs / "recorded_pass").exists() or (run / "pairs" / "pairs.json").exists():
+        return []
+    if any(not f.parents[3].is_symlink() for f in run.glob("*/run/gen_*/train/manifest.json")):
+        return []
+    return [*json.loads((run / "depth" / "depth.json").read_text())["nets"], *([] if (run / "ours_2").exists() else ["ours"])]
+
+
+def pair_folder(run: Path, net: str, form: str) -> Path:
+    return run / "pairs" / f"{form}_{net}"
+
+
+def cmd_pair(a: argparse.Namespace) -> int:
+    """One half of a pair: a new net of this shape trains on the first two generations. With --prepare it is only set up, on the CPU."""
+    run, folder = Path(a.run).resolve(), pair_folder(Path(a.run).resolve(), a.arm, a.form)
+    y = argparse.Namespace(**{**vars(a), "run": str(folder), "arm": f"{a.arm}_1", "first": 2})
+    bn.arm_context = bts.arm_context
+    bn.cmd_setup(y)
+    if a.prepare:
+        return 0
+    c = bts.arm_context(y)
+    bn.gate(a.device)
+    for w in bn.sealed_arm(c)["windows"]:
+        k, args = int(w["window"]), c["args"][c["plan"]["lr"]]
+        if stopped(run):
+            say(stage="pair", net=a.arm, form=a.form, stopped=f"before window {k}: HOLD or STOP present")
+            return 9
+        if (c["run_dir"] / f"gen_{k:04d}" / "train" / "manifest.json").exists():
+            continue
+        args.command, args.cuda_graphs = "train", a.form == "graphs"
+        t0 = time.perf_counter()
+        c["loop"].do_train(args, c["run_dir"], k)
+        with (folder / "seconds.jsonl").open("a") as fh:
+            fh.write(json.dumps({"window": k, "seconds": round(time.perf_counter() - t0, 1)}) + "\n")
+    say(stage="pair", net=a.arm, form=a.form, complete=True)
+    return 0
+
+
+def compare(run: Path, net: str) -> dict[str, Any]:
+    """The two halves of a pair: rows, replays, every value of weights, optimizer, average and its state, and the time of both windows."""
+    arm, halves = f"{net}_1", {form: pair_folder(run, net, form) for form in FORMS}
+    if any(not (h / arm / "run" / f"gen_{k:04d}" / "train" / "manifest.json").exists() for h in halves.values() for k in (1, 2)):
+        return {"graphs": False, "why": "the pair is not complete"}
+    said = {form: [bn.summary(h, arm, k) for k in (1, 2)] for form, h in halves.items()}
+    order = {form: [bts.gr.order_digest(h / arm / "run" / f"gen_{k:04d}" / "train")[0] for k in (1, 2)] for form, h in halves.items()}
+    plain, graphs = (_beside("read_cell").content(run / "pairs", halves[form].name) for form in FORMS)
+    apart = [k for k in {**plain, **graphs} if plain.get(k) != graphs.get(k)]
+    seconds = {form: sum(json.loads(x)["seconds"] for x in (h / "seconds.jsonl").read_text().splitlines()) for form, h in halves.items()}
+    bad = [text for text, wrong in (("other rows", order["plain"] != order["graphs"]), (f"{len(apart)} of {len(plain)} values differ", bool(apart)),
+                                    ("wrong replays", not all(replayed(s) for s in said["graphs"]) or any("cuda_graphs" in s for s in said["plain"])),
+                                    ("not faster", seconds["graphs"] >= seconds["plain"])) if wrong]
+    return {"graphs": not bad, "why": "; ".join(bad) or f"all {len(plain)} values equal", "seconds_of_two_windows": seconds, "apart": apart[:20]}
+
+
+def replayed(summary: dict[str, Any]) -> bool:
+    """All updates but two (the window's first, and its short last batch) replayed the recorded pass, and all of them that of the average."""
+    counts = summary.get("cuda_graphs") or {"replayed": 0}
+    return counts["replayed"] >= summary["updates"] - 2 and counts.get("average", {}).get("replayed") == summary["updates"]
+
+
+def cmd_agree(a: argparse.Namespace) -> int:
+    run, inputs = Path(a.run).resolve(), Path(a.inputs).resolve()
+    nets = pair_nets(run, inputs)
+    if not nets:
+        say(stage="agree", owed=False)
+        return 10
+    got = {net: compare(run, net) for net in nets}
+    write_json(run / "pairs" / "pairs.json", {"graphs": {net: x["graphs"] for net, x in got.items()}, "pairs": got})
+    say(stage="agree", **got)
+    return 0
+
+
+def cmd_pair_nets(a: argparse.Namespace) -> int:
+    nets = pair_nets(Path(a.run), Path(a.inputs))
+    print("\n".join(nets))
+    return 0 if nets else 10
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -284,23 +369,24 @@ def match_standing(run: Path, inputs: Path, plan: dict[str, Any], x: dict[str, A
     return out, waiting[0] if waiting and not any(m["word"] == "INVALID" for m in out.values()) else None
 
 
-def check_arms(run: Path, inputs: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
-    """BTS's checks; and a net that was set up with the recorded pass replayed it in every window."""
+def check_arms(run: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
+    """BTS's checks; and every net that this run trained used the recorded pass in all of its windows, or in none, as its pair decided."""
     bad = bts.check_arms(run, plan, arms)
     for arm in arms:
-        have = json.loads((run / arm / "arm.json").read_text())
-        if not (run / arm).is_symlink() and ("--cuda-graphs" in have["flags"]) != recorded(inputs):
-            bad.append(f"{arm}: trained with another pass than this run chose")
-        if "--cuda-graphs" in have["flags"]:
-            bad += [f"{arm}: window {w['window']} did not replay the recorded pass" for w in have["windows"]
-                    if not bn.summary(run, arm, w["window"]).get("cuda_graphs", {}).get("replayed")]
+        if (run / arm).is_symlink():
+            continue
+        want = with_graphs(run, bts.split_arm(arm)[0])
+        for w in json.loads((run / arm / "arm.json").read_text())["windows"]:
+            s = bn.summary(run, arm, w["window"])
+            if not (replayed(s) if want else "cuda_graphs" not in s):
+                bad.append(f"{arm}: window {w['window']} did not train {'with the recorded pass' if want else 'plainly'}")
     return bad
 
 
 def cmd_next(a: argparse.Namespace) -> int:
     run, inputs = Path(a.run), Path(a.inputs)
     plan = bn.load_plan(inputs)
-    if bad := check_arms(run, inputs, plan, bts.scored_arms(run, plan)):
+    if bad := check_arms(run, plan, bts.scored_arms(run, plan)):
         print("next: INVALID: " + "; ".join(bad), file=sys.stderr)
         return 1
     arms = standing(run, plan)["owed"]
@@ -317,7 +403,7 @@ def cmd_match(a: argparse.Namespace) -> int:
         say(stage="match", stopped="HOLD or STOP present")
         return 9
     x = standing(run, plan)
-    arm = None if check_arms(run, inputs, plan, bts.scored_arms(run, plan)) else match_standing(run, inputs, plan, x)[1]
+    arm = None if check_arms(run, plan, bts.scored_arms(run, plan)) else match_standing(run, inputs, plan, x)[1]
     if arm is None:
         say(stage="match", owed=False)
         return 10
@@ -341,9 +427,9 @@ def cmd_read(a: argparse.Namespace) -> int:
     run, inputs = Path(a.run), Path(a.inputs)
     plan = bn.load_plan(inputs)
     arms = bts.scored_arms(run, plan)
-    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "rule_of_the_losses": bts.RULE, "arms": arms, "recorded_pass": recorded(inputs),
+    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "rule_of_the_losses": bts.RULE, "arms": arms, "recorded_pass": json.loads(f.read_text()) if (f := run / "pairs" / "pairs.json").exists() else None,
                            "code": {arm: json.loads((run / arm / "arm.json").read_text()).get("git") for arm in arms}}
-    if bad := check_arms(run, inputs, plan, arms):
+    if bad := check_arms(run, plan, arms):
         write_json(Path(a.out), {**out, "problems": bad, "verdict": "INVALID"})
         print("INVALID: no reading\n" + "\n".join(f"  problem: {b}" for b in bad))
         return 0
@@ -383,6 +469,7 @@ def main() -> int:
     sub = p.add_subparsers(dest="command", required=True)
     device = ("pin", "inputs", "run", "device")
     commands = {"plan": (bts.cmd_plan, ("inputs",)), "shape": (cmd_shape, (*device, "branch")), "trial": (bn.cmd_trial, (*device, "syzygy", "tiny")),
+                "pair": (cmd_pair, (*device, "arm")), "pair-nets": (cmd_pair_nets, ("run", "inputs")), "agree": (cmd_agree, ("run", "inputs")),
                 "next": (cmd_next, ("run", "inputs")), "setup": (bts.cmd_setup, (*device, "arm")), "train": (bts.cmd_train, (*device, "arm")),
                 "score": (bts.cmd_score, device), "match": (cmd_match, (*device, "syzygy")), "read": (cmd_read, ("run", "inputs", "out")),
                 "wall": (bts.cmd_wall, (*device, "openings")), "rehearse": (bts.cmd_rehearse, ("pin", "inputs", "openings", "tiny", "out"))}
@@ -394,7 +481,9 @@ def main() -> int:
             s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
         if name == "train":
             s.add_argument("--threads", type=int, default=0)
-        if name in ("shape", "wall"):
+        if name == "pair":
+            s.add_argument("--form", required=True, choices=FORMS)
+        if name in ("shape", "wall", "pair"):
             s.add_argument("--prepare", action="store_true", help="CPU only: make the nets, then stop")
         if name == "wall":
             s.add_argument("--listen", type=float, default=20.0, help="seconds to listen for other programs before the first reading")

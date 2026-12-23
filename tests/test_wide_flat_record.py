@@ -12,6 +12,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+import torch
 
 RECORDS = Path(__file__).resolve().parents[1] / "docs/experiments"
 SOURCE = RECORDS / "source"
@@ -31,7 +32,8 @@ def _load(name: str, path: Path) -> Any:
 
 @pytest.fixture
 def wf(monkeypatch: Patch) -> Any:
-    for name, slug in (("gr_tool", "2026-12-21-grow-12-blocks-replay"), ("bn_tool", "2026-12-23-bigger-net-stage1"), ("bts_tool", "2026-12-23-small-bt6")):
+    for name, slug in (("gr_tool", "2026-12-21-grow-12-blocks-replay"), ("bn_tool", "2026-12-23-bigger-net-stage1"), ("bts_tool", "2026-12-23-small-bt6"),
+                       ("read_cell", "2026-12-23-nets-side-by-side")):
         monkeypatch.setitem(sys.modules, name, _load(name, SOURCE / slug / f"{name}.py.txt"))
     vars(sys.modules["gr_tool"])["BOOT"] = 500
     return _load("wf_tool", SOURCE / "2026-12-23-wide-flat-net/wf_tool.py.txt")
@@ -278,20 +280,82 @@ def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_li
     assert wf.ran_away(r.run, "links384x4_1")
 
 
-def test_the_recorded_pass_is_checked(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
+def _pair(r: Run, net: str, form: str, *, weight: float = 1.0, row: int = 0, replays: tuple[int, int] | None = None, seconds: float = 20.0) -> None:
+    """One half of a pair: two generations of 100 updates. ``replays``: how many updates of the pass and of the average were replayed."""
+    folder = r.wf.pair_folder(r.run, net, form)
+    (folder / f"{net}_1").mkdir(parents=True, exist_ok=True)
+    (folder / "seconds.jsonl").write_text("".join(json.dumps({"window": k, "seconds": seconds}) + "\n" for k in (1, 2)))
+    for k in (1, 2):
+        train = folder / f"{net}_1/run/gen_000{k}/train"
+        counts = {} if replays is None else {"cuda_graphs": {"replayed": replays[0], "average": {"replayed": replays[1]}}}
+        _write(train / "manifest.json", {"summary": {"updates": 100, **counts}})
+        np.savez(train / "presented.npz", gen=np.full(50, k), row=np.arange(50) + row)
+        for name in ("model.pt", "model_avg.pt", "weight_average_state.pt"):
+            torch.save({"w": torch.full((3,), weight if name != "model.pt" else 1.0), "step": k}, train / name)
+
+
+def test_a_pair_decides_whether_a_shape_uses_the_recorded_pass(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
     r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=0.0)
-    r.train("ours_1", "k384x8_1")
-    r.train("k384x6_1", flags=("--cuda-graphs",))
-    problems = r.read()["problems"]
-    assert "k384x6_1: trained with another pass than this run chose" in problems
-    assert "k384x6_1: window 1 did not replay the recorded pass" in problems
+    where = argparse.Namespace(run=str(r.run), inputs=str(r.inputs))
+    assert (wf.pair_nets(r.run, r.inputs), wf.cmd_agree(where), wf.cmd_pair_nets(where)) == ([], 10, 10)      # no permission
     (r.inputs / "recorded_pass").write_text("")
-    for f in sorted((r.run / "k384x6_1").glob("run/gen_*/train/manifest.json")):
-        m = json.loads(f.read_text())
-        _write(f, m | {"summary": m["summary"] | {"cuda_graphs": {"replayed": 98}}})
-    (r.run / "ours_1").rename(tmp_path / "earlier")            # a net of an earlier run is read where it lies, whatever trained it
+    assert wf.pair_nets(r.run, r.inputs) == ["k384x6", "k384x8", "ours"]
+    (r.run / "ours_2").mkdir()
+    assert wf.pair_nets(r.run, r.inputs) == ["k384x6", "k384x8"]
+    good: dict[str, Any] = {"replays": (98, 100), "seconds": 15.0}
+    _pair(r, "k384x6", "plain")
+    assert not wf.compare(r.run, "k384x6")["graphs"]           # one half only
+    _pair(r, "k384x6", "graphs", **good)
+    assert wf.compare(r.run, "k384x6")["graphs"]
+    cases: list[tuple[dict[str, Any], str]] = [
+        ({"weight": 1.0001}, "2 of 6 values differ"), ({"row": 1}, "other rows"), ({"replays": (97, 100)}, "wrong replays"),
+        ({"replays": (98, 99)}, "wrong replays"), ({"replays": None}, "wrong replays"), ({"seconds": 20.0}, "not faster")]
+    for wrong, why in cases:
+        _pair(r, "k384x8", "plain")
+        _pair(r, "k384x8", "graphs", **{**good, **wrong})
+        got = wf.compare(r.run, "k384x8")
+        assert (got["graphs"], got["why"]) == (False, why)
+    _pair(r, "k384x8", "plain", replays=(98, 100))
+    _pair(r, "k384x8", "graphs", **good)
+    assert wf.compare(r.run, "k384x8")["why"] == "wrong replays"   # a plain half that was not plain
+    assert not wf.with_graphs(r.run, "k384x6")                 # nothing is decided yet
+    assert wf.cmd_agree(where) == 0
+    assert [wf.with_graphs(r.run, net) for net in ("k384x6", "k384x8", "ours")] == [True, False, False]
+    assert wf.pair_nets(r.run, r.inputs) == []
+    (r.run / "pairs/pairs.json").unlink()
+    r.train("ours_1")
+    (r.run / "ours_1").rename(tmp_path / "earlier")
     (r.run / "ours_1").symlink_to(tmp_path / "earlier")
-    assert r.read()["problems"] == ["k384x8_1: trained with another pass than this run chose"]
+    assert wf.pair_nets(r.run, r.inputs) == ["k384x6", "k384x8"]
+    r.train("k384x6_1")
+    assert wf.pair_nets(r.run, r.inputs) == []                 # too late: a net of this run has begun
+    capsys.readouterr()
+
+
+def test_the_switch_is_set_for_the_training_only_and_checked_afterwards(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
+    r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=0.0)
+    _write(r.run / "pairs/pairs.json", {"graphs": {"k384x6": True, "k384x8": False}})
+    monkeypatch.setattr(wf, "bts_arm_context", lambda _a: {"args": {lr: argparse.Namespace(cuda_graphs=False) for lr in (1e-3, 2.5e-4)}})
+
+    def switched(command: str, arm: str) -> set[bool]:
+        c = wf.arm_context(argparse.Namespace(command=command, run=str(r.run), arm=arm))
+        return {args.cuda_graphs for args in c["args"].values()}
+
+    assert (switched("train", "k384x6_2"), switched("train", "k384x8_1"), switched("train", "ours_2")) == ({True}, {False}, {False})
+    assert switched("setup", "k384x6_1") == switched("wall", "k384x6_1") == {False}
+    r.train("ours_1", "k384x6_1", "k384x8_1")
+    assert r.read()["problems"] == [f"k384x6_1: window {k} did not train with the recorded pass" for k in (1, 2, 3, 4)]
+
+    def write_counts(arm: str, average: int) -> None:
+        for f in sorted((r.run / arm).glob("run/gen_*/train/manifest.json")):
+            m = json.loads(f.read_text())
+            _write(f, m | {"summary": m["summary"] | {"cuda_graphs": {"replayed": UPDATES - 2, "average": {"replayed": average}}}})
+
+    write_counts("k384x6_1", UPDATES)
+    got = r.read()
+    assert (got["problems"], got["recorded_pass"]["graphs"]) == ([], {"k384x6": True, "k384x8": False})
+    write_counts("k384x8_1", UPDATES)
+    assert r.read()["problems"] == [f"k384x8_1: window {k} did not train plainly" for k in (1, 2, 3, 4)]
 
 
 def test_the_table_of_false_passes(wf: Any) -> None:

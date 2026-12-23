@@ -38,6 +38,7 @@ BTS asks whether something cheaper can stand in place of smolgen. Its final `dec
 
 - **Only GO ON, STOP and NO WINNER are ends of BTS.** INVALID is none: then this run waits until the cause is found and BTS has an end. If BTS is given up without one, this record is amended first.
 - **If BTS has a winner, that net is the one to beat.** The matches of step 2 are then played against it instead of `ours`, by the same lines. `ours` stays the control for the loss.
+- **Added at 16:15 on the same day, before any loss was read:** BTS has dropped `swap`, and `b6` has lost there by its limit on attention scores. So only rows 3 to 5 can still occur. The table stays as it is.
 - **As long as BTS has no final decision, nothing of this run trains.**
 - **`flat` is measured first,** by the card's time, in the same slot, with the tool and the method of the [shapes' record](2026-12-23-cost-of-net-shapes.md): `c` = 0.82 × time per search + 0.18 × time per update. The nets of the row above, ours and `k` are measured together. `k` and `big` are known and
   must come out within 3%, else the reading does not count and the cause is looked for. One reading that counts decides. A shape above 1.05 drops out and gets no second try; the next one in the table takes its place. If none is left, `flat` drops out and `big` alone goes on.
@@ -106,11 +107,16 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 ## How the run goes
 
 1. **Before the slot,** on the CPU: this record and its tool are on main, BTS has its final decision, the untrained nets are made, and the chain is proven with tiny nets.
-2. **In the slot:** the shapes' cost, a short trial of the match with two tiny nets, the first seeds of both nets, losses, second seeds, losses, matches, reading. Every step goes on after a stop.
+2. **In the slot:** the shapes' cost, a short trial of the match with two tiny nets, the pairs for the recorded pass if it is allowed, the first seeds of both nets, losses, second seeds, losses, matches, reading. Every step goes on after a stop.
 
 **The nets of a round train beside each other,** through [`side_by_side.py`](2026-12-23-nets-side-by-side.md), at most three. In its cell on the card, nets trained that way ended on the same bits as alone. The rules of BTS's [amendment](2026-12-23-small-bt6.md) hold here too: a net that fails does not touch the others and then goes on alone.
 
-**The recorded training pass** ([its record](2026-12-23-recorded-training-pass.md)) may be used for all nets of this run, if its second timing on the card passes before the first net is set up. It has been shown on the card that a net trained that way ends on equal bits, so the result does not depend on it, only the time. The choice is sealed before the first setup, and the reading says which net was trained how.
+**The recorded training pass** ([its record](2026-12-23-recorded-training-pass.md)) saves time, and only time. This run may use it if the second timing of that record adopts it for test runs. The adoption covers only shapes whose equal bits have been shown, and the nets here are new shapes. So, before the first round:
+
+- **A pair for every new shape:** one short training of two generations plain and one with graphs, new nets of the same seed. All shapes train at the same time, first all plain, then all with graphs. `ours` takes part only if this run has to train it.
+- **A net trains with graphs only if its pair agrees:** the same rows in the same order; every value of weights, optimizer, average and its state equal; all updates replayed but two a window, and all of the average; and less time than plain. Otherwise it trains plainly. The decision is made once, before the first net, and holds for all seeds of the shape.
+- **Every window is checked** against that decision when the run is read, and the reading says which shape trained how.
+- **Price and gain, estimated:** about 5 minutes of the card once. It should save 15 to 20 minutes in every round on a full machine and about 5 on a quiet one. So the pairs pay from the first round on.
 
 **Tools.** BTS's and BN's tools are taken as they are. The run's own tool replaces only what the shapes and the rule above force. It comes with this record before the launch.
 
@@ -124,7 +130,7 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 | both nets win and play all four matches | two rounds of training, four matches | 3.6 to 6.8 |
 | the longest path | three rounds of training, four matches | 4.7 to 9.1 |
 
-The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours (BTS's first round is on course for about 1.2), a match as 0.35 to 0.5. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
+The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours (BTS's first round is on course for about 1.2), a match as 0.35 to 0.5. All of this is without the recorded pass; it would add 0.1 hours once and take about a quarter off a round on a full machine. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
 
 ## Confounds
 
