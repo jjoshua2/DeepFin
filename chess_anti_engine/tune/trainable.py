@@ -13,7 +13,7 @@ from pathlib import Path
 import numpy as np
 import torch
 
-from chess_anti_engine.model import ModelConfig, build_model, resume_model_config_from_arch
+from chess_anti_engine.model import ModelConfig, build_model, resume_model_config_from_arch, with_trunk_parts
 from chess_anti_engine.stockfish import StockfishPool, StockfishUCI, pid_from_config
 from chess_anti_engine.train import (
     Trainer,
@@ -847,7 +847,7 @@ def _log_pid_iter_summary(
 
 def _build_trial_model_config(tc: TrialConfig) -> ModelConfig:
     """Build the ModelConfig from a TrialConfig — pure mapping."""
-    return ModelConfig(
+    return with_trunk_parts(ModelConfig(
         kind=tc.model,
         embed_dim=tc.embed_dim,
         num_layers=tc.num_layers,
@@ -892,7 +892,7 @@ def _build_trial_model_config(tc: TrialConfig) -> ModelConfig:
         policy_embedding_mode=tc.policy_embedding_mode,
         enable_policy_sf_head=tc.enable_policy_sf_head,
         aux_policy_head_dim=tc.aux_policy_head_dim,
-    )
+    ), tc.trunk_parts)
 
 
 def _quarantine_inbox_on_resume(

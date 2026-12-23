@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -16,8 +16,10 @@ from chess_anti_engine.moves import (
     MODEL_POLICY_SIZE,
     build_policy_gather_tables,
 )
+from chess_anti_engine.model.pair_links import LayerLinks, LinkState, PairLinks
 from chess_anti_engine.utils.architecture import (
     DEFAULT_PHASE_PIECE_THRESHOLDS,
+    TrunkParts,
     normalize_aux_policy_head_dim,
     normalize_phase_piece_thresholds,
 )
@@ -577,10 +579,37 @@ class _NLAProjection(nn.Module):
         return self.net(x)
 
 
+def _xavier_(linear: nn.Linear, matrices: int = 1) -> None:
+    """Xavier weights and zero bias; ``matrices`` layers fused into one output each get their own fan-out."""
+    with torch.no_grad():
+        for part in linear.weight.chunk(matrices, 0):
+            nn.init.xavier_uniform_(part)
+        nn.init.zeros_(linear.bias)
+
+
+class SigmoidGLU(nn.Module):
+    """down(sigmoid(gate x) * up x); lc0's BT6 feed-forward. ``up`` holds both input matrices, the gate first."""
+
+    def __init__(self, embed_dim: int, hidden: int) -> None:
+        super().__init__()
+        self.up = nn.Linear(embed_dim, 2 * hidden)
+        self.down = nn.Linear(hidden, embed_dim)
+        _xavier_(self.up, 2)
+        _xavier_(self.down)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:  # skylos: ignore (nn.Module dispatch via __call__)
+        gate, up = self.up(x).chunk(2, dim=-1)
+        return self.down(torch.sigmoid(gate) * up)
+
+
 class TransformerBlock(nn.Module):
     """Post-norm transformer block with optional Smolgen and NLA.
 
     We implement attention explicitly so we can add a per-head bias.
+
+    Optional, all off by default (``utils.architecture.TrunkParts``): ``pre_norm`` (each norm before its branch; the
+    trunk then ends in one more norm), ``output_gate`` (the attention output times 2 sigmoid(g(x)), 1 at the start)
+    and ``gated_ffn``. ``links`` in ``forward`` adds the board's own links to the attention bias.
 
     Optional: QK RMSNorm ("QK-norm"): normalize queries and keys per-head before
     the attention dot product to keep attention logits in a stable range.
@@ -591,7 +620,7 @@ class TransformerBlock(nn.Module):
     v_proj: _NLAProjection | nn.Linear
     qkv_proj: nn.Linear
     out_proj: nn.Linear
-    ffn: nn.Sequential
+    ffn: nn.Sequential | SigmoidGLU
 
     def __init__(
         self,
@@ -603,6 +632,9 @@ class TransformerBlock(nn.Module):
         qkv_projection: str = "fused",
         use_qk_rmsnorm: bool = False,
         residual_branch_scale: float = 1.0,
+        pre_norm: bool = False,
+        output_gate: bool = False,
+        gated_ffn: bool = False,
     ):
         super().__init__()
         assert embed_dim % num_heads == 0
@@ -637,16 +669,47 @@ class TransformerBlock(nn.Module):
         self.ln1 = nn.LayerNorm(self.embed_dim)
 
         hidden = int(self.embed_dim * ffn_mult)
-        self.ffn = nn.Sequential(
+        self.ffn = SigmoidGLU(self.embed_dim, hidden) if gated_ffn else nn.Sequential(
             nn.Linear(self.embed_dim, hidden),
             nn.Mish(),
             nn.Linear(hidden, self.embed_dim),
         )
         self.ln2 = nn.LayerNorm(self.embed_dim)
+        self.pre_norm = bool(pre_norm)
+        if self.pre_norm:
+            self._init_pre_norm()
+        self.gate_proj: nn.Linear | None = None
+        if output_gate:
+            with torch.random.fork_rng(devices=[]):  # the other weights stay those of the net without the gate
+                self.gate_proj = nn.Linear(self.embed_dim, self.embed_dim)
+            nn.init.zeros_(self.gate_proj.weight)
+            nn.init.zeros_(self.gate_proj.bias)
 
-    def forward(self, x: torch.Tensor, smolgen_bias: torch.Tensor | None = None) -> torch.Tensor:
+    def _init_pre_norm(self) -> None:
+        """Xavier for every matrix of the block, as in BT6: DeepNorm's small weights belong to the post-norm block."""
+        if self.use_nla:
+            raise ValueError("trunk_parts.pre_norm has no initialisation for use_nla")
+        if self.qkv_projection == "split":
+            for proj in (self.q_proj, self.k_proj, self.v_proj):
+                assert isinstance(proj, nn.Linear)
+                _xavier_(proj)
+        else:
+            _xavier_(self.qkv_proj, 3)
+        _xavier_(self.out_proj)
+        if isinstance(self.ffn, nn.Sequential):  # a SigmoidGLU starts that way by itself
+            for module in self.ffn:
+                if isinstance(module, nn.Linear):
+                    _xavier_(module)
+
+    def forward(
+        self, x: torch.Tensor, smolgen_bias: torch.Tensor | None = None, links: LayerLinks | None = None,
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor | None]:
+        """The new tokens; with ``links`` also the scores that an edge site after this block reads (or ``None``)."""
   # x: (B,64,D), smolgen_bias: (B,H,64,64) or None
         b, t, d = x.shape
+        residual = x
+        if self.pre_norm:
+            x = self.ln1(x)
         if self.use_nla or self.qkv_projection == "split":
             q = self.q_proj(x)
             k = self.k_proj(x)
@@ -668,18 +731,28 @@ class TransformerBlock(nn.Module):
         if self.q_norm is not None and self.k_norm is not None:
             q = self.q_norm(q)
             k = self.k_norm(k)
+        scores: torch.Tensor | None = None
+        if links is not None:
+            smolgen_bias = links.bias(q, k, smolgen_bias)
+            scores = links.site_scores(q, k, smolgen_bias)
 
         out = F.scaled_dot_product_attention(
             q, k, v,
             attn_mask=smolgen_bias,
         )  # (B,H,T,hd)
         out = out.transpose(1, 2).contiguous().view(b, t, d)  # (B,T,D)
+        if self.gate_proj is not None:
+            out = out * (2.0 * torch.sigmoid(self.gate_proj(x)))
         out = self.out_proj(out)
 
         branch_scale = self.residual_branch_scale
-        x = self.ln1(x + out * branch_scale)
-        x = self.ln2(x + self.ffn(x) * branch_scale)
-        return x
+        if self.pre_norm:
+            x = residual + out * branch_scale
+            x = x + self.ffn(self.ln2(x)) * branch_scale
+        else:
+            x = self.ln1(x + out * branch_scale)
+            x = self.ln2(x + self.ffn(x) * branch_scale)
+        return x if links is None else (x, scores)
 
 
 POLICY_EMBEDDING_MODES = ("off", "linear", "residual_mish")
@@ -796,6 +869,12 @@ class TiedPassTransformerConfig(TransformerConfig):
     loop_start: int
     loop_length: int
     loop_passes: int
+
+
+@dataclass(kw_only=True)
+class TrunkPartsTransformerConfig(TransformerConfig):
+    """A trunk with BT6-like parts (``model/pair_links.py``)."""
+    trunk_parts: TrunkParts
 
 
 def validate_loop(start: int, length: int, passes: int, num_layers: int) -> None:
@@ -1104,6 +1183,11 @@ class ChessNet(nn.Module):
                 pooling=self.smolgen_pooling,
                 phase_conditioning=self.phase_smolgen_enabled,
             )
+        parts = cfg.trunk_parts if isinstance(cfg, TrunkPartsTransformerConfig) else None
+        if parts is not None and parts.pre_norm and cfg.use_deepnorm:
+            raise ValueError("trunk_parts.pre_norm and use_deepnorm exclude each other: DeepNorm scales a post-norm trunk")
+        if parts is not None and parts.pair_links and len(set(self.embed_dim_by_layer)) != 1:
+            raise ValueError("trunk_parts.pair_links needs one width for all blocks")
         residual_branch_scale = (2.0 * float(cfg.num_layers)) ** -0.25 if cfg.use_deepnorm else 1.0
         self.blocks = nn.ModuleList(
             [
@@ -1115,6 +1199,9 @@ class ChessNet(nn.Module):
                     qkv_projection=self.qkv_projection,
                     use_qk_rmsnorm=cfg.use_qk_rmsnorm,
                     residual_branch_scale=residual_branch_scale,
+                    pre_norm=parts is not None and parts.pre_norm,
+                    output_gate=parts is not None and parts.output_gate,
+                    gated_ffn=parts is not None and parts.gated_ffn,
                 )
                 for layer_idx in range(cfg.num_layers)
             ]
@@ -1218,12 +1305,17 @@ class ChessNet(nn.Module):
         self.volatility = VolatilityHead(output_embed_dim)
         self.sf_volatility = VolatilityHead(output_embed_dim)
         self.moves_left = ScalarHead(output_embed_dim)
+        self.final_norm = nn.LayerNorm(output_embed_dim) if parts is not None and parts.pre_norm else None
         self.phase_output_adapter: PhaseTokenAdapter | None = None
         if self.phase_output_adapter_enabled:
             self.phase_output_adapter = PhaseTokenAdapter(
                 output_embed_dim,
                 int(cfg.phase_output_adapter_dim),
             )
+        # Last, so that every other weight is that of the same net without links (their tables start at zero).
+        self.pair_links = PairLinks(
+            parts, layers=int(cfg.num_layers), heads=int(cfg.num_heads), head_dim=input_embed_dim // int(cfg.num_heads),
+        ) if parts is not None and parts.pair_links else None
 
     def _apply_deepnorm_init(self) -> None:
         """Scale newly initialized branch weights for DeepNorm-style post-norm runs."""
@@ -1245,7 +1337,7 @@ class ChessNet(nn.Module):
                     )
                 else:
                     modules.append(block.qkv_proj)
-                modules.extend(m for m in block.ffn if isinstance(m, nn.Linear))
+                modules.extend(m for m in block.ffn.modules() if isinstance(m, nn.Linear))
                 for module in modules:
                     module.weight.mul_(beta)
 
@@ -1303,9 +1395,15 @@ class ChessNet(nn.Module):
 
     def _relations_to_float(self, relations: torch.Tensor | None, *, dtype: torch.dtype, device: torch.device) -> torch.Tensor | None:
         """(B, K, 64, 64) uint8/bool/float -> float on the compute device."""
-        if relations is None:
-            return None
         if self.dynamic_relation_weight is None and self.policy_relation_weight is None:
+            return None
+        if relations is None:
+            if self.training:
+                # Rows without relation matrices train the net without the option, silently and to the last bit
+                # (both offline tests of 2026-06-15). A net at play may still meet a caller that has none. In a batch
+                # where some rows have them, the others get zeros (replay/dataset.py); that is not refused here.
+                raise ValueError("this net has use_dynamic_relations or policy_dynamic_relations on, but the training "
+                                 "batch carries no relations: the option would do nothing")
             return None
         rel = relations.to(device=device)
         if rel.dtype != dtype:
@@ -1315,7 +1413,8 @@ class ChessNet(nn.Module):
     def _run_block(
         self, idx: int, blk: nn.Module, t: torch.Tensor, phase_idx: torch.Tensor | None,
         shared_smolgen_bias: torch.Tensor | None, relations_f: torch.Tensor | None,
-    ) -> torch.Tensor:
+        links: LayerLinks | None = None,
+    ) -> Any:
         """Recompute all token-dependent bias on every visit to this block."""
         smolgen_bias = shared_smolgen_bias
         if self.layer_smolgens is not None:
@@ -1333,15 +1432,15 @@ class ChessNet(nn.Module):
                 relations_f,
             )
             smolgen_bias = dyn if smolgen_bias is None else smolgen_bias + dyn
+        extra = () if links is None else (links,)
         if self._use_grad_ckpt and self.training:
-            t = cast(torch.Tensor, grad_checkpoint(blk, t, smolgen_bias, use_reentrant=False))
-        else:
-            t = cast(torch.Tensor, blk(t, smolgen_bias))
-        return t
+            return grad_checkpoint(blk, t, smolgen_bias, *extra, use_reentrant=False)
+        return blk(t, smolgen_bias, *extra)
 
     def _encode_tokens(
         self, x: torch.Tensor, relations: torch.Tensor | None = None, *, eval_passes: int | None = None,
     ) -> tuple[torch.Tensor, torch.Tensor | None]:
+        """``(tokens, what is added to policy_own's from-to logits)`` for a batch of input planes."""
         passes = self.loop_passes
         if eval_passes is not None:
             if self.training or type(eval_passes) is not int or not 1 <= eval_passes <= passes:
@@ -1373,7 +1472,11 @@ class ChessNet(nn.Module):
                 tokens = torch.cat((tokens, global_tokens), dim=-1)
 
   # BT4 input: Dense(mish) → mult_gate(non-neg) → add_gate
-        t = F.mish(self.embed(tokens))
+        embedded = self.embed(tokens)
+        link_state: LinkState | None = None
+        if self.pair_links is not None:
+            link_state = self.pair_links.start(x, embedded.dtype)  # the dtype autocast gives the attention
+        t = F.mish(embedded)
         t = t * F.softplus(self._embed_gate_mul_raw) + self.embed_gate_add
         if self.square_embed_gate_mul_raw is not None:
             t = t * F.softplus(self.square_embed_gate_mul_raw).unsqueeze(0)
@@ -1397,7 +1500,12 @@ class ChessNet(nn.Module):
             raise ValueError("tied passes do not support residual channel dropout or balance loss")
         for idx, blk in enumerate(self.blocks):
             t_in = t
-            t = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f)
+            if self.pair_links is None or link_state is None:
+                t = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f)
+            else:
+                links = self.pair_links.layer(idx, link_state)
+                t, scores = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f, links)
+                link_state = self.pair_links.finish_layer(idx, scores, link_state)
             if self.loop_gates is not None and idx + 1 == self.loop_stop:
                 # Repeat before the exit width adapter. Internal adapters are
                 # identities by construction. Keep the graph at gate zero so
@@ -1425,11 +1533,30 @@ class ChessNet(nn.Module):
             if balance_terms
             else None
         )
+        if self.final_norm is not None:
+            t = self.final_norm(t)
         phase_output_adapter = self.phase_output_adapter
         if phase_output_adapter is not None:
             assert phase_idx is not None
             t = phase_output_adapter(t, phase_idx)
-        return cast(torch.Tensor, t), relations_f
+        return cast(torch.Tensor, t), self._policy_from_to_bias(relations_f, link_state)
+
+    def _policy_from_to_bias(
+        self, relations_f: torch.Tensor | None, link_state: LinkState | None,
+    ) -> torch.Tensor | None:
+        """Every path that computes policy_own adds this: the dense, the legal-count and the legal-row forward."""
+        bias: torch.Tensor | None = None
+        if self.policy_relation_weight is not None and relations_f is not None:
+            bias = torch.einsum(
+                "k,bkft->bft",
+                self.policy_relation_weight.to(dtype=relations_f.dtype),
+                relations_f,
+            )
+        if self.pair_links is not None and link_state is not None:
+            from_links = self.pair_links.policy_bias(link_state)
+            if from_links is not None:
+                bias = from_links if bias is None else bias + from_links
+        return bias
 
     def _policy_tokens(self, t: torch.Tensor) -> torch.Tensor:
         """Tokens the policy heads read: the trunk output, or the shared policy
@@ -1456,14 +1583,7 @@ class ChessNet(nn.Module):
         relations: torch.Tensor | None = None,
         *, eval_passes: int | None = None,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
-        pol_ft_bias: torch.Tensor | None = None
-        if self.policy_relation_weight is not None and relations_f is not None:
-            pol_ft_bias = torch.einsum(
-                "k,bkft->bft",
-                self.policy_relation_weight.to(dtype=relations_f.dtype),
-                relations_f,
-            )
+        t, pol_ft_bias = self._encode_tokens(x, relations, eval_passes=eval_passes)
         return {
             "policy_own": self.policy_own.forward_legal(
                 self._policy_tokens(t), legal_flat, legal_counts, ft_bias=pol_ft_bias
@@ -1479,14 +1599,7 @@ class ChessNet(nn.Module):
         relations: torch.Tensor | None = None,
         *, eval_passes: int | None = None,
     ) -> dict[str, torch.Tensor]:
-        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
-        pol_ft_bias: torch.Tensor | None = None
-        if self.policy_relation_weight is not None and relations_f is not None:
-            pol_ft_bias = torch.einsum(
-                "k,bkft->bft",
-                self.policy_relation_weight.to(dtype=relations_f.dtype),
-                relations_f,
-            )
+        t, pol_ft_bias = self._encode_tokens(x, relations, eval_passes=eval_passes)
         return {
             "policy_own": self.policy_own.forward_legal_rows(
                 self._policy_tokens(t), legal_flat, legal_rows, ft_bias=pol_ft_bias
@@ -1514,14 +1627,7 @@ class ChessNet(nn.Module):
             return self.forward_legal_policy(x, legal_flat, legal_counts, relations=relations,
                                              eval_passes=eval_passes)
 
-        t, relations_f = self._encode_tokens(x, relations, eval_passes=eval_passes)
-        pol_ft_bias: torch.Tensor | None = None
-        if self.policy_relation_weight is not None and relations_f is not None:
-            pol_ft_bias = torch.einsum(
-                "k,bkft->bft",
-                self.policy_relation_weight.to(dtype=relations_f.dtype),
-                relations_f,
-            )
+        t, pol_ft_bias = self._encode_tokens(x, relations, eval_passes=eval_passes)
 
         if self._inference_only:
             return {
