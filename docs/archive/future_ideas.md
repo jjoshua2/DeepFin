@@ -51,6 +51,8 @@ net before judging:
   changes the redundancy picture.
 - **dynamic board-relation attention bias** (`model.use_dynamic_relations`) — was ≡ v2_threats
   (redundant) → shelved; re-try standalone on a fresh window.
+  **Correction, 2026-12-23:** [that test was empty](../experiments/2026-12-23-june-relation-test-was-empty.md); its rows
+  held no relations. The option is untested, not redundant.
 - **soft-policy ablation mask** (`train.soft_policy_min_tv`) — mildly positive in screening; revisit.
 - **sparse SF-policy CE** (`train.sf_policy_sparse_ce` + `selfplay.record_dense_sf_policy: false`) — no-op
   on old shards; needs a window that CARRIES sparse MultiPV labels (shard schema v2) before it can be
