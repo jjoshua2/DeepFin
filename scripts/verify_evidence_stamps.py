@@ -40,8 +40,10 @@ brace path may list one prefix per option: `[`aaaa1111` / `bbbb2222`]` or
 
 Statuses
 --------
-One line per citation: OK, DRIFT (the stamp does not match the file), MISSING (the
-path does not resolve) and MALFORMED: a stamp-like bracket the strict form rejects
+One line per citation: OK, ARCHIVED (the file left the bank for a tar that the
+archive list names, see below), DRIFT (the stamp does not match the file, or the hash
+or time the archive list gives for it), MISSING (the path does not resolve and no
+archive list has it: lost, renamed or never there) and MALFORMED: a stamp-like bracket the strict form rejects
 (too short, upper-case, no backticks, letters-only hex without backticks, a bad
 mtime, or separated from its token by a colon), or a near-miss of a known prefix
 (`rc/`, `RC /`). A MALFORMED citation would otherwise be silently skipped. The
@@ -59,16 +61,30 @@ Read from the `| Prefix | Expands to |` table in the evidence log's header
 env `CHESS_ARTIFACTS_ROOT`, else `~/chess-artifacts`); any other `~/` value is the
 home directory. The table's own rows are not scanned.
 
+Archived files
+--------------
+Bank folders are moved to an external drive as tars. `<record stem>.stamp-archive.txt`
+beside the record lists the cited files that went, one line each:
+
+    <bank path, prefix form> | <archive folder>/<tar> | <member> | <sha256> | <YYYY-MM-DD HH:MM>
+
+(full sha256 and modification time in the record's time zone, both from the archive).
+Only what is no longer on disk is looked up there. A plain run needs no drive, so it
+takes the list's word; `--archive-root <mount point>` compares every line with the
+manifest beside its tar (`<tar without .tar>.src.sha256`, one `<sha256>  <member>` a
+line) and fails on a line the manifest does not have. Use it when lines are added.
+
 Exit status
 -----------
 0 only if there is no DRIFT, no MALFORMED, and every MISSING token is in the
 allow-list (`<record stem>.stamp-allowlist.txt` beside the record, or
 `--allow-list`). Each allow-list line is `<token> | <reason>`. 1 otherwise.
-2 on usage errors (including an allow-list line without a reason).
+2 on usage errors (including an allow-list or archive line that is not in form).
 """
 from __future__ import annotations
 
 import argparse
+import fnmatch
 import glob
 import hashlib
 import os
@@ -112,6 +128,14 @@ _NEAR_PREFIX_RE = re.compile(r"^([A-Za-z~.]+)\s*/")
 
 class UsageError(Exception):
     pass
+
+
+@dataclass(frozen=True)
+class Archived:
+    tar: str
+    member: str
+    sha256: str
+    mtime: str  # YYYY-MM-DD HH:MM in the record's time zone
 
 
 @dataclass
@@ -198,6 +222,72 @@ def read_allow_list(path: Path | None) -> dict[str, str]:
     return allowed
 
 
+_ARCHIVE_SHA_RE = re.compile(r"[0-9a-f]{64}")
+_ARCHIVE_TIME_RE = re.compile(r"\d{4}-\d\d-\d\d \d\d:\d\d")
+
+
+def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archived]:
+    """Absolute bank path -> where the file is now. Empty when there is no list."""
+    if not path.exists():
+        return {}
+    out: dict[str, Archived] = {}
+    for n, raw in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+        line = raw.strip()
+        if not line or line.startswith("#"):
+            continue
+        parts = [x.strip() for x in line.split("|")]
+        if (len(parts) != 5 or not all(parts) or not parts[1].endswith(".tar")
+                or not _ARCHIVE_SHA_RE.fullmatch(parts[3]) or not _ARCHIVE_TIME_RE.fullmatch(parts[4])):
+            raise UsageError(f"{path}:{n}: archive line needs '<bank path> | <folder>/<tar> | <member> | "
+                             "<sha256, 64 digits> | <YYYY-MM-DD HH:MM>'")
+        full = _under_prefix(parts[0], prefixes)
+        if full is None:
+            raise UsageError(f"{path}:{n}: {parts[0]!r} does not start with a bank prefix")
+        if full in out:
+            raise UsageError(f"{path}:{n}: {parts[0]!r} is listed twice")
+        out[full] = Archived(*parts[1:])
+    return out
+
+
+def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
+    """Every line that the manifest beside its tar does not bear out."""
+    by_tar: dict[str, dict[str, str]] = {}
+    for e in entries.values():
+        by_tar.setdefault(e.tar, {})[e.member] = e.sha256
+    problems = []
+    for tar, wanted in sorted(by_tar.items()):
+        manifest = root / (tar.removesuffix(".tar") + ".src.sha256")
+        if not (root / tar).is_file() or not manifest.is_file():
+            raise UsageError(f"no such archive, or no manifest beside it: {root / tar}")
+        found: dict[str, str] = {}
+        with manifest.open(encoding="utf-8", errors="surrogateescape") as fh:
+            for line in fh:
+                sha, _, member = line.rstrip("\n").partition("  ")
+                if member in wanted:
+                    found[member] = sha
+        for member, sha in sorted(wanted.items()):
+            if member not in found:
+                problems.append(f"{tar}: no member {member}")
+            elif found[member] != sha:
+                problems.append(f"{tar}: {member} has {found[member][:16]}, the list says {sha[:16]}")
+    return problems
+
+
+def _under_prefix(token: str, prefixes: dict[str, str]) -> str | None:
+    """Absolute path of a token that starts with a bank prefix (the longest one wins:
+    `~/chess-artifacts/` beats `~/`), else None."""
+    for prefix, root in sorted(prefixes.items(), key=lambda kv: -len(kv[0])):
+        if token.startswith(prefix):
+            return root.rstrip("/") + "/" + token[len(prefix):]
+    return None
+
+
+def _fits(path: str, pattern: str) -> bool:
+    """glob.glob's rule for a path that is not on disk: `*` stays inside one folder."""
+    a, b = path.split("/"), pattern.split("/")
+    return len(a) == len(b) and all(fnmatch.fnmatchcase(x, y) for x, y in zip(a, b))
+
+
 def _expand_braces(path: str) -> list[str]:
     m = re.search(r"\{([^{}]*)\}", path)
     if not m:
@@ -236,8 +326,9 @@ def _logical_lines(text: str) -> list[tuple[int, str]]:
 
 class Verifier:
     def __init__(self, prefixes: dict[str, str], tz: str):
-        # Longest prefix first so `~/chess-artifacts/` beats `~/`.
-        self.prefixes = sorted(prefixes.items(), key=lambda kv: -len(kv[0]))
+        self.prefixes = prefixes
+        self.archive: dict[str, Archived] = {}
+        self.archive_used: set[str] = set()
         self.mentions = set(prefixes) | {p.rstrip("/") for p in prefixes} | {".../", "~"}
         self.prefix_heads = {p.rstrip("/").lower() for p in prefixes if not p.startswith("~")}
         try:
@@ -249,11 +340,22 @@ class Verifier:
     def _fmt_mtime(self, ts: float) -> str:
         return datetime.fromtimestamp(ts, self.zone).strftime("%m-%d %H:%M")
 
-    def _prefixed(self, token: str) -> str | None:
-        for prefix, root in self.prefixes:
-            if token.startswith(prefix):
-                return root.rstrip("/") + "/" + token[len(prefix):]
-        return None
+    def _groups(self, path: str) -> list[list[str]]:
+        """One list of files per brace option: those on disk and those that only the archive list has."""
+        return [sorted({*here, *(f for f in self.archive if _fits(f, option) and self._gone(f))})
+                for here, option in zip(_resolve(path), _expand_braces(path))]
+
+    def _gone(self, path: str) -> Archived | None:
+        """Where an archived file is now; None for a file on disk."""
+        return None if os.path.exists(path) else self.archive.get(path)
+
+    def _file_sha(self, path: str) -> str:
+        gone = self._gone(path)
+        return gone.sha256 if gone else _sha256(path, self.sha_cache)
+
+    def _file_mtime(self, path: str) -> str:
+        gone = self._gone(path)
+        return gone.mtime[5:] if gone else self._fmt_mtime(os.path.getmtime(path))
 
     def _near_miss(self, token: str) -> bool:
         m = _NEAR_PREFIX_RE.match(token)
@@ -287,7 +389,7 @@ class Verifier:
                 stamped = bool(shas or mtime)
                 if token in self.mentions:
                     continue
-                path = self._prefixed(token)
+                path = _under_prefix(token, self.prefixes)
                 prefixed = path is not None
                 if path is None and self._near_miss(token):
                     cite(token, "MALFORMED", "near-miss of a bank prefix (case or a space before '/')")
@@ -307,7 +409,7 @@ class Verifier:
                 c = self._check(record, lineno, token, path, shas, mtime)
                 cites.append(c)
                 if c.status != "MISSING" and prefixed:
-                    groups = _resolve(path)
+                    groups = self._groups(path)
                     first = groups[0][0] if groups and groups[0] else None
                     if first is not None and len(groups) == 1 and len(groups[0]) == 1:
                         last_dir = first if os.path.isdir(first) else os.path.dirname(first)
@@ -334,10 +436,17 @@ class Verifier:
         def cite(status: str, detail: str) -> Citation:
             return Citation(str(record), lineno, token, status, detail)
 
-        groups = _resolve(path)
+        groups = self._groups(path)
         if any(not g for g in groups):
             return cite("MISSING", path)
         matches = [f for g in groups for f in g]
+        gone = [(f, e) for f in matches if (e := self._gone(f)) is not None]
+        self.archive_used.update(f for f, _ in gone)
+        good, where = "OK", ""
+        if gone:
+            good = "ARCHIVED"
+            where = "; in " + ", ".join(f"{tar}: {' '.join(e.member for _, e in gone if e.tar == tar)}"
+                                        for tar in sorted({e.tar for _, e in gone}))
         if shas:
             if len(shas) == 1:
                 pairs = [(shas[0], f) for f in matches]  # one stamp, every match byte-equal
@@ -348,30 +457,28 @@ class Verifier:
             else:
                 return cite("DRIFT", f"{len(shas)} sha stamp(s) for {len(groups)} option(s) / {len(matches)} match(es)")
             for stamp, f in pairs:
-                if not os.path.isfile(f):
+                if os.path.isdir(f):
                     return cite("DRIFT", f"sha stamp on a directory: {f}")
-                actual = _sha256(f, self.sha_cache)
+                actual = self._file_sha(f)
                 if not actual.startswith(stamp):
                     return cite("DRIFT", f"stamp {stamp} != {actual[:len(stamp)]} ({f})")
-            return cite("OK", "sha " + " / ".join(shas))
+            return cite(good, "sha " + " / ".join(shas) + where)
         if mtime:
-            if len(matches) == 1 and os.path.isfile(matches[0]):
-                actual = self._fmt_mtime(os.path.getmtime(matches[0]))
+            if len(matches) == 1 and not os.path.isdir(matches[0]):
+                actual = self._file_mtime(matches[0])
                 ok = actual == mtime
             else:
                 candidates = set()
                 for f in matches:
-                    candidates.add(self._fmt_mtime(os.path.getmtime(f)))
+                    candidates.add(self._file_mtime(f))
                     if os.path.isdir(f):
                         newest = _newest_file_mtime(f)
                         if newest is not None:
                             candidates.add(self._fmt_mtime(newest))
-                if len(matches) > 1:
-                    candidates.add(self._fmt_mtime(max(os.path.getmtime(f) for f in matches)))
                 ok = mtime in candidates
                 actual = "/".join(sorted(candidates))
-            return cite("OK" if ok else "DRIFT", f"mtime {mtime}" + ("" if ok else f" != {actual}"))
-        return cite("OK", "exists, unstamped")
+            return cite(good if ok else "DRIFT", f"mtime {mtime}" + ("" if ok else f" != {actual}") + where)
+        return cite(good, ("unstamped" if gone else "exists, unstamped") + where)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -385,7 +492,9 @@ def main(argv: list[str] | None = None) -> int:
                     help="IANA zone for mtime stamps (default: the prefix source's 'Stamp time zone' line)")
     ap.add_argument("--allow-list", type=Path, default=None,
                     help="MISSING allow-list (default <record stem>.stamp-allowlist.txt beside each record)")
-    ap.add_argument("--quiet", action="store_true", help="print only non-OK lines and the summary")
+    ap.add_argument("--archive-root", type=Path, default=None,
+                    help="mount point of the external drive: also compare the archive list with the manifests there")
+    ap.add_argument("--quiet", action="store_true", help="print only lines that need work, and the summary")
     args = ap.parse_args(argv)
 
     root = args.artifacts_root or Path(os.environ.get("CHESS_ARTIFACTS_ROOT") or os.path.expanduser(ARTIFACTS_TILDE))
@@ -394,15 +503,21 @@ def main(argv: list[str] | None = None) -> int:
         tz = args.tz or read_declared_tz(args.prefix_source)
         if not tz:
             raise UsageError(f"no 'Stamp time zone: `<zone>`' line in {args.prefix_source}; pass --tz")
-        verifier = Verifier(read_prefix_map(args.prefix_source, root), tz)
+        prefixes = read_prefix_map(args.prefix_source, root)
+        verifier = Verifier(prefixes, tz)
         failed = False
         for record in records:
             if not record.exists():
                 raise UsageError(f"record not found: {record}")
             allow_path = args.allow_list or record.with_name(record.stem + ".stamp-allowlist.txt")
             allowed = read_allow_list(allow_path)
+            archive_path = record.with_name(record.stem + ".stamp-archive.txt")
+            verifier.archive, verifier.archive_used = read_archive_list(archive_path, prefixes), set()
+            problems = check_archive_list(verifier.archive, args.archive_root) if args.archive_root else []
+            for problem in problems:
+                print(f"NOT-IN-ARCHIVE {archive_path}: {problem}")
             cites = verifier.check_file(record)
-            counts = {"OK": 0, "DRIFT": 0, "MISSING": 0, "MALFORMED": 0, "ALLOWED": 0}
+            counts = {"OK": 0, "ARCHIVED": 0, "DRIFT": 0, "MISSING": 0, "MALFORMED": 0, "ALLOWED": 0}
             missing_tokens = set()
             for c in cites:
                 status = c.status
@@ -411,13 +526,16 @@ def main(argv: list[str] | None = None) -> int:
                     if c.token in allowed:
                         status = "ALLOWED"
                 counts[status] += 1
-                if not (args.quiet and status in ("OK", "ALLOWED")):
+                if not (args.quiet and status in ("OK", "ARCHIVED", "ALLOWED")):
                     print(f"{status} {c.file}:{c.line} {c.token} -- {c.detail}")
             for token in sorted(set(allowed) - missing_tokens):
                 print(f"STALE-ALLOW {allow_path}: {token} no longer MISSING (remove it)")
-            print(f"SUMMARY {record}: {len(cites)} citations, OK {counts['OK']}, DRIFT {counts['DRIFT']}, "
+            for path in sorted(set(verifier.archive) - verifier.archive_used):
+                print(f"STALE-ARCHIVE {archive_path}: {path} is on disk or no longer cited (remove the line)")
+            print(f"SUMMARY {record}: {len(cites)} citations, OK {counts['OK']}, ARCHIVED {counts['ARCHIVED']}, DRIFT {counts['DRIFT']}, "
                   f"MISSING {counts['MISSING']} (+{counts['ALLOWED']} allow-listed), MALFORMED {counts['MALFORMED']}")
-            failed = failed or counts["DRIFT"] > 0 or counts["MISSING"] > 0 or counts["MALFORMED"] > 0
+            failed = (failed or bool(problems) or counts["DRIFT"] > 0 or counts["MISSING"] > 0
+                      or counts["MALFORMED"] > 0)
     except UsageError as exc:
         print(f"usage error: {exc}", file=sys.stderr)
         return 2

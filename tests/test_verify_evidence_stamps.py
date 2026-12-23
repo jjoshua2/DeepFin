@@ -8,6 +8,7 @@ from __future__ import annotations
 import hashlib
 import importlib.util
 import os
+import re
 import sys
 import time
 from datetime import datetime
@@ -339,3 +340,154 @@ def test_malformed_after_an_extensionless_token(bank: dict[str, Path], stamp: st
     rc, out, _ = _run(bank, f"| s | `B/SHA256SUMS` [`{h}`] |\n| x | `SHA256SUMS`{sep}{text} |\n")
     assert rc == 1, out
     assert _status(out, "MALFORMED"), out
+
+
+# ---- files that left the bank for the external drive -----------------------
+
+_TAR = "Drive-Archive-1/bank_one__bulk.tar"
+_GONE = "bank one/old/run"
+
+
+def _sha(text: str) -> str:
+    return hashlib.sha256(text.encode()).hexdigest()
+
+
+def _line(name: str, text: str, time_: str = "2026-11-20 02:22", tar: str = _TAR) -> str:
+    return f"B/old/run/{name} | {tar} | {_GONE}/{name} | {_sha(text)} | {time_}\n"
+
+
+def _archive(bank: dict[str, Path], *lines: str) -> None:
+    (bank["tmp"] / "log.stamp-archive.txt").write_text("# comment\n\n" + "".join(lines))
+
+
+def test_archived_file_passes_and_names_tar_and_member(bank: dict[str, Path]) -> None:
+    body = f"| x | `B/old/run/a.json` [`{_sha('a')[:8]}`], `sub/b.txt` [`{_sha('b')[:8]}`], `B/old/run/a.json` |\n"
+    rc, out, _ = _run(bank, body)
+    assert rc == 1, out
+    assert len(_status(out, "MISSING")) == 3, out
+    _archive(bank, _line("a.json", "a"), _line("sub/b.txt", "b"))
+    rc, out, _ = _run(bank, body)
+    assert rc == 0, out
+    found = _status(out, "ARCHIVED")
+    assert len(found) == 3, out  # the bare name resolves beside the archived file before it
+    assert all(_TAR in ln for ln in found), out
+    assert f"{_GONE}/sub/b.txt" in found[1], out
+    assert "ARCHIVED 3, DRIFT 0, MISSING 0" in out
+
+
+def test_lost_file_still_fails_beside_an_archived_one(bank: dict[str, Path]) -> None:
+    _archive(bank, _line("a.json", "a"))
+    rc, out, _ = _run(bank, "| x | `B/old/run/a.json`, `B/old/run/lost.json` |\n")
+    assert rc == 1, out
+    assert len(_status(out, "ARCHIVED")) == 1, out
+    missing = _status(out, "MISSING")
+    assert len(missing) == 1, out
+    assert "lost.json" in missing[0], out
+
+
+@pytest.mark.parametrize("stamp", ["[`deadbeef`]", "[mtime 11-20 02:23]"])
+def test_archived_file_with_another_stamp_is_drift(bank: dict[str, Path], stamp: str) -> None:
+    _archive(bank, _line("a.json", "a"))
+    rc, out, _ = _run(bank, f"| x | `B/old/run/a.json` {stamp} |\n")
+    assert rc == 1, out
+    assert len(_status(out, "DRIFT")) == 1, out
+
+
+def test_archived_glob_and_brace(bank: dict[str, Path]) -> None:
+    _archive(bank, _line("a.stats", "a", "2026-11-20 02:10"), _line("b.stats", "b"), _line("deep/c.stats", "c", "2026-11-20 09:00"))
+    body = "| x | `B/old/run/*.stats` [mtime 11-20 02:22] |\n"
+    rc, out, _ = _run(bank, body)
+    assert rc == 0, out
+    assert "c.stats" not in _status(out, "ARCHIVED")[0], out  # `*` stays inside one folder
+    rc, out, _ = _run(bank, "| x | `B/old/run/*.stats` [mtime 11-20 09:00] |\n")
+    assert rc == 1, out
+    # One option on disk, one archived, each with its own stamp.
+    here = bank["one"] / "guard_aaa_rep0.json"
+    both = "| x | `B/{guard_aaa_rep0.json,old/run/a.stats}` [`%s` / `%s`] |\n"
+    rc, out, _ = _run(bank, both % (_sha8(here), _sha("a")[:8]))
+    assert rc == 0, out
+    rc, out, _ = _run(bank, both % (_sha("a")[:8], _sha8(here)))
+    assert rc == 1, out
+
+
+def test_glob_with_one_file_kept_and_one_archived(bank: dict[str, Path]) -> None:
+    kept = bank["one"] / "old" / "run" / "a.stats"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("same")
+    body = f"| x | `B/old/run/*.stats` [`{_sha('same')[:8]}`] |\n"
+    _archive(bank, _line("b.stats", "same"))
+    rc, out, _ = _run(bank, body)
+    assert rc == 0, out
+    assert not _status(out, "STALE-ARCHIVE"), out
+    _archive(bank, _line("b.stats", "other"))  # one stamp for both: the archived one must hold it too
+    rc, out, _ = _run(bank, body)
+    assert rc == 1, out
+
+
+def test_a_file_on_disk_is_checked_on_disk(bank: dict[str, Path]) -> None:
+    kept = bank["one"] / "old" / "run" / "a.json"
+    kept.parent.mkdir(parents=True)
+    kept.write_text("changed")
+    _archive(bank, _line("a.json", "a"))
+    rc, out, _ = _run(bank, f"| x | `B/old/run/a.json` [`{_sha('a')[:8]}`] |\n")
+    assert rc == 1, out  # the archive's hash does not excuse a changed file
+    assert len(_status(out, "DRIFT")) == 1, out
+    assert len(_status(out, "STALE-ARCHIVE")) == 1, out
+
+
+@pytest.mark.parametrize("line", [
+    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 16} | 2026-11-20 02:22\n",  # not a full sha256
+    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 64}\n",  # no time
+    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 64} | 11-20 02:22\n",  # no year
+    f"B/old/a.json | {_TAR} |  | {'a' * 64} | 2026-11-20 02:22\n",  # no member
+    f"B/old/a.json | Drive-Archive-1 | m/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # a folder, no tar
+    f"old/a.json | {_TAR} | m/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # no bank prefix
+    _line("a.json", "a") + _line("a.json", "b"),  # one file in two states
+])
+def test_archive_line_not_in_form_is_a_usage_error(bank: dict[str, Path], line: str) -> None:
+    _archive(bank, line)
+    rc, _, _ = _run(bank, _ok_row(bank))
+    assert rc == 2
+
+
+def test_archive_root_compares_the_list_with_the_manifest(bank: dict[str, Path]) -> None:
+    drive = bank["tmp"] / "drive"
+    body = "| x | `B/old/run/a.json`, `B/old/run/b.json` |\n"
+    _archive(bank, _line("a.json", "a"), _line("b.json", "b"))
+    rc, _, log = _run(bank, body)
+    assert rc == 0
+    argv = [str(log), "--prefix-source", str(log), "--artifacts-root", str(bank["root"]), "--archive-root", str(drive)]
+    assert VES.main(argv) == 2  # drive not mounted: no silent pass
+    (drive / _TAR).parent.mkdir(parents=True)
+    (drive / _TAR).write_text("tar")
+    assert VES.main(argv) == 2  # no manifest beside the tar
+    manifest = drive / _TAR.replace(".tar", ".src.sha256")
+    good = f"{_sha('z')}  {_GONE}/z.json\n{_sha('a')}  {_GONE}/a.json\n"
+    manifest.write_text(good + f"{_sha('b')}  {_GONE}/b.json\n")
+    assert VES.main(argv) == 0
+    manifest.write_text(good + f"{_sha('c')}  {_GONE}/b.json\n")
+    assert VES.main(argv) == 1  # another hash
+    manifest.write_text(good)
+    assert VES.main(argv) == 1  # no such member
+
+
+def test_real_log_marks_every_archived_file(bank: dict[str, Path]) -> None:
+    """Without any bank (as in CI): each line of the real archive list is cited, its stamp holds, and the
+    row names the archive that the log's own table gives for that tar."""
+    log = VES.DEFAULT_LOG
+    text = log.read_text(encoding="utf-8")
+    tars = dict(re.findall(r"^\| (X\d+) \| `([^`]+\.tar)` \|", text, re.MULTILINE))
+    prefixes = VES.read_prefix_map(log, bank["root"])
+    verifier = VES.Verifier(prefixes, VES.read_declared_tz(log))
+    verifier.archive = VES.read_archive_list(log.with_name(log.stem + ".stamp-archive.txt"), prefixes)
+    assert {e.tar for e in verifier.archive.values()} == set(tars.values())
+    every = verifier.check_file(log)
+    assert not [c for c in every if c.status == "DRIFT"]  # no bank here, so only an archived file can drift
+    cites = [c for c in every if c.status == "ARCHIVED"]
+    assert verifier.archive_used == set(verifier.archive)
+    lines = text.splitlines()
+    for c in cites:
+        key = next(k for k, tar in tars.items() if f"in {tar}: " in c.detail)
+        after = lines[c.line - 1].split(f"`{c.token}`", 1)[1]
+        assert re.search(r"archive (X\d+)", after), c
+        assert re.search(r"archive (X\d+)", after).group(1) == key, c  # pyright: ignore[reportOptionalMemberAccess]
