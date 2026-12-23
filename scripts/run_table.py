@@ -157,7 +157,7 @@ class Table:
         self.record: str = r.take("record", of=_text(r"docs/experiments/[\w.-]+\.md"))
         self.smoke_waived: bool = r.take("smoke_waived", of=FLAG)
         self.parent_kind: str = r.take("parent", "kind", of=_text("[A-Z]{2}"))
-        check(self.parent_kind != self.name, "a run cannot continue itself")
+        check(self.parent_kind != self.name, "a run cannot continue itself")  # the links of a line: scripts/run_chain.py
         self.parent_line: str = r.take("parent", "line", of=_text("[A-Z]"))
         self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner"))
         self.base: dict[str, Any] = self._settings(r, "base_settings")
@@ -166,14 +166,23 @@ class Table:
         self.control: str = r.take("control", of=_text("[A-Z]"))
         names = r.group("lines")
         check(names[:1] == [self.control], "the control must be the first line")
-        check(len(names) > 1, "a run needs a line beside its control")
-        check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", self.parent_line) for x in names),
+        self.chain: SimpleNamespace | None = self._chain(r)
+        if self.chain is None:
+            check(len(names) > 1, "a run needs a line beside its control")
+        else:
+            check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
+            check(not self.run_change, "run_change: a chain changes nothing, in no link")
+        check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", *(() if self.chain else self.parent_line)) for x in names),
               "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
         self.drift: SimpleNamespace | None = self._drift(r)
         self.lines: dict[str, Line] = {}
         for x in names:
             self.lines[x] = self._line(r, x)
         self.arms = tuple(names[1:])
+        if self.chain is not None:
+            each = self.lines[self.control].n  # a reading is held at the first end of a link that is far enough
+            last = sum(-(-x["generations"] // each) for x in self.chain.readings)
+            check(last <= self.chain.links, f"chain.readings: the last one is held at the end of link {last}, and there are {self.chain.links}")
         check(all(x.n <= self.lines[self.control].n for x in self.lines.values()), "a line has more generations than the control")
         changes = [json.dumps(self.lines[x].change, sort_keys=True) for x in self.arms]
         check(len(set(changes)) == len(changes), "two arms make the same change")
@@ -204,6 +213,21 @@ class Table:
     @staticmethod
     def _differs(change: dict[str, Any], base: dict[str, Any], what: str) -> None:
         check(all(base[k] != x for k, x in change.items()), f"{what}: a value that is the base line's own is no change")
+
+    @staticmethod
+    def _chain(r: Reader) -> SimpleNamespace | None:
+        """How many links a line may have, in how many days, and what the panels on the way ask of it (scripts/run_chain.py)."""
+        if r._at(("chain",)) is None:
+            return r.take("chain", of=lambda x: x is None)
+
+        def readings(x: Any) -> bool:
+            return isinstance(x, list) and all(isinstance(y, dict) and set(y) == {"generations", "least"} and _whole(N_MIN)(y["generations"])
+                                               and _number(0)(y["least"]) for y in x)
+
+        return SimpleNamespace(
+            links=r.take("chain", "links", of=lambda x: _whole(2)(x) and x < 100), days=r.take("chain", "days", of=_whole(1)),
+            readings=r.take("chain", "readings", of=readings),
+            band=r.take("chain", "band", of=lambda x: isinstance(x, list) and len(x) == 2 and all(map(SHARE, x)) and 0.25 < x[0] < 0.5 < x[1] < 0.75))
 
     @staticmethod
     def _drift(r: Reader) -> SimpleNamespace | None:

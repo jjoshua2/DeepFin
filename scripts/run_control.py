@@ -5,45 +5,83 @@ readings, the recovery and the recount are VP's, VO's and VN's code. The name of
 start record binds the table's digest. What differs from VP follows from the table: the lines, the parent and which line of it
 is continued, the limits, and whether the value drift stop applies to the control, where it ends the run.
 
-The parent is a sealed run with its deciding panel's decision, named in the permit: VP, or an earlier run with a table.
+The parent is a sealed run with its deciding panel's decision, named in the permit: VP, or an earlier run with a table. A table with
+a ``chain`` describes one line that goes on over many runs, its links (scripts/run_chain.py).
+
+What waits and what ends, beside VP's rules:
+
+  - A job that the GPU gate refuses is tried again until the run's hours end, and the log says every ten minutes for how long and
+    because of which process.
+  - While ``<NAME>-HOLD`` lies beside the run's directory, no job starts and the run stays as it is: a job that plays goes on to
+    its end. (``PAUSE`` in the run's directory ends the job at once, and the run needs a resume.)
+  - A child that ended before its first move (no GPU, no memory) is a pause and no failure, NOT_PLAYED_TRIES times a job. The next
+    one is the job's last. So is one that ended before the gate let it in and left nothing (a kill, a failed import). A child that
+    fails after it has played is counted as in every run before.
+
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
     run     --permit P --sha256 S                       single use: claims the run and starts it
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
     verify  --permit P --sha256 S --end-sha256 E        offline; prints continue_from and elapsed time per line
+    close   --permit P --sha256 S --start-sha256 T --close-permit C --close-sha256 D
+                                                        a link that stopped for good (scripts/run_close.py), by a person only
 
 Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothing is deleted.
 """
 
 from __future__ import annotations
 
+import fcntl
+import os
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from scripts import run_checks, run_panel, run_table, vn_control, vp_checks, vp_control, vp_panel
+from chess_anti_engine.simple_rl.phase_stamps import PREFIX
+from scripts import run_chain, run_checks, run_close, run_panel, run_reading, run_table, vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
+from scripts.vlc_checks import EXIT_INVALID
+from scripts.vm_control import NS, halt
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTROL = ROOT / "scripts/run_control.py"
 PHASE = ROOT / "scripts/rl_run_phase.py"
 TOOL, TAG = "rl_run_phase", "RUN"
+NOT_PLAYED = "no move played"  # the job record's word for a child that ended before its first move
+NOT_PLAYED_TRIES = 3  # so many of them are pauses
+SAY_EVERY_NS = 600 * NS
 
 
 def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str) -> dict:
-    """The decision of the parent, a run of this kind, recounted by its own panel."""
+    """The decision of the parent, a run of this kind, recounted by its own panel; of a link, the reading that was due at its end."""
+    if run_chain.named(kind)[1] is not None:
+        return run_reading.recount(run, bank, decision, end_sha)
     panel = vp_panel if kind == vp_checks.RUN_PREFIX else run_panel.Panel(run_checks.of_parent(kind))
     return vp_checks.recount_decision(run, bank, decision, end_sha, panel)
+
+
+def played(log_text: str) -> bool:
+    """A process of the job's collect has played its first moves: each stamps it (simple_rl/collect.py)."""
+    return f"{PREFIX}collect_first_move " in log_text  # anywhere: the processes share one log
 
 
 class Run(vp_control.Run):
     """VP's walk over a table's lines, with this command and child. ``of`` binds the table."""
 
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
+    GATE_WAIT_S = None
+
+    def __init__(self, si: dict, live: bool) -> None:
+        super().__init__(run_chain.counted(si, Path(si["run"])), live)
+        self.resumable = (*self.resumable, NOT_PLAYED)
+        self.out_of_tries: str | None = None  # the job whose child ended before its first move once too often
+        self.said_ns = 0  # how long the present wait had lasted when the log last spoke of it
+        self.closing = False  # run_close.close checks what it seals, with this walk
 
     @staticmethod
     def of(checks: Checks) -> type[Run]:
@@ -52,9 +90,90 @@ class Run(vp_control.Run):
 
             @staticmethod
             def planned(si: dict) -> list[dict]:
-                return vp_control.plan_of(si, checks)
+                plan = vp_control.plan_of(si, checks)  # of a closed link the part before its last generation
+                return [j for j in plan if j["kind"] == "identity" or j["generation"] <= si["bases"][j["line"]] + si["n"][j["line"]]]
 
         return Bound
+
+    @staticmethod
+    def counted(si: dict, run: Path) -> dict:
+        return run_chain.counted(si, run)
+
+    # Waiting between two jobs
+    def says(self, waited_ns: int, first: bool, text: str) -> None:
+        """One line at the beginning of a wait, and one every ten minutes."""
+        if first or waited_ns - self.said_ns >= SAY_EVERY_NS:
+            self.said_ns = 0 if first else waited_ns
+            print(f"waiting for {waited_ns // (60 * NS)} min: {text}", flush=True)
+
+    def waits(self, label: str, refusals: int, ns: int, log: Path) -> None:
+        why = [x for x in log.read_text(errors="replace").splitlines() if x.startswith("gpu_gate: ") and "REFUSED" in x]
+        self.says(ns, refusals == 1, f"the GPU for {label}, refused {refusals} times. {why[-1][:300] if why else 'The gate gave no reason'}")
+
+    def hold(self, label: str, reserve: int) -> None:
+        marker, begun = self.run.parent / f"{self.CHECKS.t.name}-HOLD", time.monotonic_ns()
+        first = True
+        while os.path.lexists(marker):
+            reason = vn_control.stop_reason(self.si, self.att, reserve)
+            if reason:
+                halt(reason)
+            self.says(time.monotonic_ns() - begun, first, f"{marker.name} lies beside the run; {label} starts when it is gone")
+            first = False
+            time.sleep(5)
+        if not first:
+            print(f"{marker.name} is gone: {label} starts", flush=True)
+
+    def prepared(self) -> dict:
+        if self.live and not os.path.lexists(self.run / "prepared.json"):
+            self.hold("the copy of the lineage", vn_control.RESERVE_S["generation"])
+        return super().prepared()
+
+    # A child that ended before its first move
+    def unplayed(self, label: str) -> int:
+        return sum(j["interrupted"] == NOT_PLAYED and j["name"].rpartition("_a")[0] == label for j in self.trace)
+
+    def classify(self, spec: dict, rec: dict, log_text: str) -> None:
+        super().classify(spec, rec, log_text)
+        if rec["interrupted"] is None and rec["code"] not in (0, 8, EXIT_INVALID) and not self.admitted(log_text) and not os.path.lexists(self.dest(spec)):
+            rec.update(interrupted="failed", output=False, complete=False)  # it ended before the gate let it in, and left nothing
+        if rec["interrupted"] != "failed" or rec["complete"] or played(log_text):
+            return
+        n = self.unplayed(spec["label"]) + 1
+        if n > NOT_PLAYED_TRIES:
+            self.out_of_tries = spec["label"]  # stays a failure, and the job's last
+            return
+        rec["interrupted"] = NOT_PLAYED
+        print(f"{spec['label']} ended before its first move (exit {rec['code']}), {n} of at most {NOT_PLAYED_TRIES} times", flush=True)
+
+    def spent(self, label: str) -> bool:
+        return self.out_of_tries == label
+
+    def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
+        done = super().accept(spec, path, rec, reserve, refusals)
+        if rec["interrupted"] == NOT_PLAYED:
+            text = path.with_suffix(".log").read_text()
+            check((self.admitted(text) or rec["output"] is False) and not played(text) and rec["complete"] is False
+                  and self.unplayed(spec["label"]) <= NOT_PLAYED_TRIES, "a child that ended before its first move")
+            later = self.attempts[rec["attempt"] + 1:]
+            check(not later or rec["output"] is (str(self.dest(spec).relative_to(self.run)) in later[0]["aside"]), "its output was not moved aside")
+        return done
+
+    def read_drift(self, line: str, g: int) -> dict:
+        """A close also makes the reading that a lost supervisor had not written: nobody can resume the link for it any more."""
+        live, self.live = self.live, self.live or self.closing
+        try:
+            return super().read_drift(line, g)
+        finally:
+            self.live = live
+
+    # The chain
+    def carried(self) -> list[dict]:
+        chain = self.si["parent"].get("chain")
+        return [] if chain is None else run_chain.carried(chain)
+
+    def finish(self) -> dict:
+        out = super().finish()
+        return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
 
 
 class Command:
@@ -79,32 +198,67 @@ class Command:
         """VP's start fields under the table, with its digest and the free GPU memory that a job needs beside a foreign one."""
         checks = self.Run.CHECKS
         run_table.check_record(checks.t.table)
-        start = vp_control.registered_start(a, checks, recount_decision)
-        return {**start, "definition": dict(checks.definition), "shared_need_mib": checks.shared_need_mib(start["parent"], start["table"])}
+        more = {}
+        if checks.link is not None:
+            run_chain.permitted(a.get("line_permit"), a["revision"], checks.t, checks.definition, checks.link)
+            more = {"line_permit": a["line_permit"]}
+        start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
+        return {**start, **more, "definition": dict(checks.definition), "shared_need_mib": checks.shared_need_mib(start["parent"], start["table"])}
 
     def plan_of(self, si: dict) -> list[dict]:
         return self.Run.planned(si)
 
     def claim_need(self, si: dict, jobs: list[dict]) -> int:
         """For vo_operator.before_permit, which asks here what else the claim will refuse."""
-        self.Run.CHECKS.fits_the_card(si["parent"], si["table"])
-        self.Run.CHECKS.say_hours(si["parent"])
+        self.only_a_claim(si)
         return vp_control.claim_need(si, jobs, self.Run.CHECKS.LIMITS)
 
     @staticmethod
     def canonical(action: str, permit: str, pin: str, start_sha: str | None = None) -> list[str]:
         return vn_control.canonical(action, permit, pin, start_sha, CONTROL)
 
+    def only_a_claim(self, a: dict) -> None:
+        """What a claim asks and a resume or a verify does not: the GPU, and what may change from one day to the next."""
+        checks = self.Run.CHECKS
+        checks.fits_the_card(a["parent"], a["table"])
+        checks.say_hours(a["parent"])
+        if checks.link is not None:
+            run_chain.may_claim(a, checks.t, time.time_ns())
+            chain = a["parent"]["chain"]
+            if not chain["links"] and checks.t.chain is not None and checks.t.chain.readings:
+                run_reading.nets_there(chain["fork"], [chain["fork"]["base"] - 3 + j for j in range(4)])
+            for x in read(Path(a["line_permit"]["file"]))["skipped"]:
+                run_close.may_skip(Path(a["run"]).parent / x)
+
     def claim(self, a: dict, argv: list[str]) -> int:
-        self.Run.CHECKS.fits_the_card(a["parent"], a["table"])  # here and not in ``authorization``: verify needs no GPU
-        self.Run.CHECKS.say_hours(a["parent"])
-        return vp_control.claim(a, argv, self.Run)
+        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on."""
+        checks = self.Run.CHECKS
+        if checks.link is None:
+            self.only_a_claim(a)
+            return vp_control.claim(a, argv, self.Run)
+        with (Path(a["run"]).parent / f"{checks.t.name}-CLAIM.lock").open("a") as lock:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as exc:
+                raise ValueError("another claim of the line is at work") from exc
+            self.only_a_claim(a)
+            return vp_control.claim(a, argv, self.Run)
 
     def recount(self, a: dict, seal: str) -> dict:
-        return vp_control.recount(a, seal, self.Run)
+        out, checks = vp_control.recount(a, seal, self.Run), self.Run.CHECKS
+        if checks.link is None:
+            return out
+        run = Path(a["run"])
+        si = run_chain.counted(read(run / "start.json"), run)
+        chain = run_chain.grown(run, seal, checks.CONTROL, si, read(run / "end.json"))
+        due = run_chain.due(chain, checks.t)
+        return {**out, "chain": chain, "generation": run_chain.generation(chain), "reading_due": None if due is None else due + 1,
+                "decides": "nothing: a chain's readings decide whether its line goes on (scripts/run_reading.py)"}
 
 
 def main(this: Any = None) -> int:
+    if sys.argv[1:2] == ["close"]:
+        return run_close.command(Command())
     return vn_control.command(this or Command())
 
 

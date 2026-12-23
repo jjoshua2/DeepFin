@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from scripts import run_table, vn_checks, vo_checks, vp_checks, vp_proofs
+from scripts import run_chain, run_table, vn_checks, vo_checks, vp_checks, vp_proofs
 from scripts.run_table import TRAIN, VALUE_TARGET, Table
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
@@ -43,13 +43,17 @@ def last_positions(book: Path, most: int) -> list[str]:
 
 
 def of_parent(kind: str) -> Any:
-    """The checks of a sealed run that a table can continue: VP, or a run with a table."""
-    return vp_checks if kind == vp_checks.RUN_PREFIX else Checks(run_table.load(kind))
+    """The checks of a sealed run that a table can continue: VP, a run with a table, or a link of its own line (``LL-03``)."""
+    if kind == vp_checks.RUN_PREFIX:
+        return vp_checks
+    name, link = run_chain.named(kind)
+    return Checks(run_table.load(name), link)
 
 
 def of_run(run: Path) -> Checks:
     """The checks of the run in this directory, whose name begins with its table's."""
-    return Checks(run_table.load(run.name.partition("-")[0]))
+    name, link = run_chain.named(run.name)
+    return Checks(run_table.load(name), link)
 
 
 class Checks:
@@ -61,9 +65,12 @@ class Checks:
     unused_draws = staticmethod(vp_checks.unused_draws)
     rate = staticmethod(vp_checks.rate)
 
-    def __init__(self, table: dict) -> None:
+    def __init__(self, table: dict, link: int | None = None) -> None:
+        """``link``: the number of this link in a chain, None for a run that is not one of them."""
         t = self.t = Table(table)
-        self.RUN_PREFIX, self.CONTROL, self.LINES = t.name, t.control, tuple(t.lines)
+        check((link is None) is (t.chain is None), f"a run of the table {t.name} is named {t.name}-{'' if t.chain is None else '<link>-'}<date>")
+        self.link = link
+        self.RUN_PREFIX, self.CONTROL, self.LINES = t.name if link is None else f"{t.name}-{link:02d}", t.control, tuple(t.lines)
         self.PARENT_KIND, self.PARENT_LINE = t.parent_kind, t.parent_line
         self.SMOKE_WAIVED = t.smoke_waived
         self.LIMITS = SimpleNamespace(  # the run's, by the names of scripts/vp_values.py; a line's own are RunPhase's
@@ -116,6 +123,8 @@ class Checks:
         run, line = Path(str(p.get("run"))), self.PARENT_LINE
         check(os.path.lexists(run / "end.json"), f"{run.name} has no end seal: it stopped for good or is not finished. A table continues "
                                                  "sealed runs only; another boundary needs code of its own")
+        if self.link is not None and run_chain.named(run.name)[0] == self.t.name:
+            return self._after_a_link(p, bank, table, recount)
         checks = of_parent(self.PARENT_KIND)
         run, end, pst, decision = vo_checks.sealed_parent(p, self.PARENT_KIND, checks.registered)
         d = recount(run, bank, decision, p["end_sha256"], self.PARENT_KIND)
@@ -128,10 +137,42 @@ class Checks:
         self._limits_admit_the_base(bound)
         hours = self._ends_in_time(bound, end)
         self._openings(bank, d)
+        chain = {} if self.link is None else {"chain": run_chain.begun(run, p["end_sha256"], line, bound["base"], pst["revision"], p["decision"])}
         return {"kind": self.PARENT_KIND, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"],
-                "main_line": d["next_main_line"], "chosen_by": self.t.chosen_by, "unread_arms": d["unread_arms"], "origin": bound["base"],
-                "revision": pst["revision"], "train_jsonl": bound["train_jsonl"], "train_sha256": bound["train_sha256"],
-                "syzygy": bound["syzygy"], "hours": hours, "lines": {x: dict(bound) for x in table}}
+                "main_line": d["next_main_line"], "chosen_by": self.t.chosen_by, "unread_arms": d["unread_arms"],
+                **self._from(bound, pst), "hours": hours, "lines": {x: dict(bound) for x in table}, **chain}
+
+    @staticmethod
+    def _from(bound: dict, pst: dict) -> dict:
+        return {"origin": bound["base"], "revision": pst["revision"], "train_jsonl": bound["train_jsonl"], "train_sha256": bound["train_sha256"],
+                "syzygy": bound["syzygy"]}
+
+    def _after_a_link(self, p: dict, bank: Path, table: dict[str, dict], recount: Any) -> dict:
+        """The boundary of a link that continues an earlier one: the last generation of its line, authenticated as any parent's, and
+        the chain with that link added. A reading that is due there must be named, is recounted, and must not end the line."""
+        check(set(p) == vo_checks.PARENT_FIELDS, "parent fields")
+        name, line = run_chain.named(Path(p["run"]).name), self.CONTROL
+        check(name[1] is not None and self.link is not None and name[1] < self.link, "a link continues an earlier one of its line")
+        checks = Checks(self.t.table, name[1])
+        run, end, sealed = vo_checks.sealed_run(p, checks.RUN_PREFIX, checks.registered)
+        pst = run_chain.counted(sealed, run)
+        chain = run_chain.grown(run, p["end_sha256"], line, pst, end)
+        due = run_chain.due(chain, self.t)
+        check((p["decision"] is None) is (due is None), f"at generation {run_chain.generation(chain)} "
+              + ("no reading is due, and the permit names a decision" if due is None else f"reading {due + 1} is due: the permit must name its decision"))
+        if due is not None:
+            check(isinstance(p["decision"], dict) and set(p["decision"]) == {"file", "sha256"}, "decision fields")
+            file = Path(str(p["decision"]["file"]))
+            check(file.is_absolute() and sha(file) == p["decision"]["sha256"], "decision digest")
+            chain = run_chain.with_reading(chain, recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX), p["decision"])
+        bound = vp_checks.line_boundary(run, pst, end, line, checks)
+        self._base_as_claimed(bound)
+        self._limits_admit_the_base(bound)
+        hours = self._ends_in_time(bound, end)
+        self._openings(bank, None)
+        return {"kind": checks.RUN_PREFIX, "run": str(run), "end_sha256": p["end_sha256"], "decision": p["decision"], "main_line": line,
+                "chosen_by": "chain", "unread_arms": [], **self._from(bound, pst), "hours": hours, "lines": {x: dict(bound) for x in table},
+                "chain": chain}
 
     def _base_as_claimed(self, bound: dict) -> None:
         """The base line's settings, and the probe of its drift reading, are what the table says."""
@@ -194,15 +235,19 @@ class Checks:
         print(f"the generations take at least {h['least']:.0f} h and likely about {h['likely']:.0f} h; the run ends for good after "
               f"{h['ends_for_good']:.0f} h.{over}", file=sys.stderr, flush=True)
 
-    def _openings(self, bank: Path, d: dict) -> None:
-        """The panel's openings are there, enough of them, each once, and none that the parent's panel had in its book."""
+    def _openings(self, bank: Path, d: dict | None) -> None:
+        """The panel's openings are there, enough of them, each once, and none that the parent's panel had in its book. ``d``: that
+        panel's decision; None in a later link, whose book is the first one's."""
         name, digest = self.t.book
         path = bank / name
         check(path.is_file() and sha(path) == digest, f"panel.book: {name} in the bank is not the registered file")
         need = 100 * (max(self.t.pilot_chunks) + 1)
         check(len(path.read_text().splitlines()) >= need, f"panel.book holds fewer than the {need} openings that the pilot reaches")
-        ends, theirs = last_positions(path, need), bank / d["openings"][0]
+        ends = last_positions(path, need)
         check(len(set(ends)) == need, f"panel.book: {need - len(set(ends))} of its first {need} openings end where another one does")
+        if d is None:
+            return
+        theirs = bank / d["openings"][0]
         check(theirs.is_file() and sha(theirs) == d["openings"][1], f"the book of the parent's panel, {d['openings'][0]}, is not in the bank")
         shared = set(ends) & set(last_positions(theirs, len(theirs.read_text().splitlines())))
         check(not shared, f"panel.book: {len(shared)} of its openings are in the book of the parent's panel, which chose the base line")
@@ -240,8 +285,9 @@ class Checks:
     # ── The run ──
 
     def registered(self, si: dict) -> bool:
-        """The start record holds this table and its lines over the parent's boundary."""
-        return si.get("definition") == self.definition and vp_checks.registered(si, self)
+        """The start record holds this table and its lines over the parent's boundary, and a link's holds the chain before it."""
+        return (si.get("definition") == self.definition and ("chain" in si["parent"]) is (self.link is not None)
+                and Path(si["run"]).name.startswith(f"{self.RUN_PREFIX}-") and vp_checks.registered(si, self))
 
     def prepare(self, run: Path, ready=lambda: None) -> dict:
         return vn_checks.prepare(run, ready, self.registered)

@@ -2,11 +2,13 @@
 
 The author of the run's record owns the values. Write the table and the record in the same commit, before the claim.
 ``python scripts/run_table.py <NAME>`` prints the block that the record must hold. The code is scripts/run_table.py (what a table
-may say), scripts/run_checks.py, scripts/run_control.py, scripts/rl_run_phase.py and scripts/run_panel.py. No value has a default, and a
+may say), scripts/run_checks.py, scripts/run_control.py, scripts/rl_run_phase.py and scripts/run_panel.py; for a chain also
+scripts/run_chain.py, scripts/run_close.py and, in place of run_panel, scripts/run_reading.py. No value has a default, and a
 value that nothing reads is refused, at every start of the code and so at the claim. The claim also refuses what a later step
 would: a line that does not fit on the GPU, a book that the match cannot read, limits that the base line's last generation fails.
 
-    name                two capitals; the run's directory is <NAME>-<date>, and its name chooses the table
+    name                two capitals; the run's directory is <NAME>-<date>, and its name chooses the table. A chain's links are
+                        <NAME>-01-<date>, <NAME>-02-<date> and so on
     record              docs/experiments/<file>.md. The block stands in it once, between two blank lines, with no row more.
     smoke_waived        true: the record waives the smoke run before the launch; the claim refuses otherwise
     parent.kind         "VP", or the name of a table: the sealed run that this one continues. One that stopped for good has no
@@ -15,6 +17,13 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
     parent.chosen_by    "rule": the parent's decision names it as the next main line; "owner": the decision left it to the owner
     base_settings       the six settings that a table can change, as that line's last generation recorded them
     run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing
+    chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
+                        ``lines`` holds the control alone, which keeps the letter parent.line, run_change is {} and panel.order []
+      links, days       the most links, and the most days from the first link's claim to the last one's. The permit of the
+                        line may give less
+      readings          a list: "generations" since the fork or the last reading that was held, and "least", the Elo at 256
+                        searches below which the line ends
+      band              least and most of the newest net's score at which the first reading's pilot takes an opponent
     control             the first line, which changes nothing else
     lines.<X>
       generations       at most the control's; fewer are spread over its rounds. All lines together must fit in the supervisor's
