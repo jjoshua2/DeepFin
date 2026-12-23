@@ -237,7 +237,7 @@ Part A comes first, because part B would otherwise be paid twice.
 loss decides. The large net's is lower by +0.0365 [+0.0322, +0.0408] nats; the rule asks for 0.015. **With a lead under 0.015 the same match would have read STOP.**
 
 - **What is shown.** From the same rows and the same number of updates, each row seen once, the larger net plays better at equal searches. It is the first of our size tests on the
-  scratch line that shows this. Only [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) had asked the same question in play, and saw no difference. [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15)
+  scratch line that shows this. Only [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) had asked the same question in play, and did not resolve it. [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15)
   compared at equal cost, with fewer updates for the larger net, and [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23) read the loss only.
 - **What is not shown: that it pays.** By its measured speed a generation costs the large net 1.56 times as much, and the tool's need for that is +71. The whole interval lies below
   +71. With the 10 Elo that the registration allows for the luck of one training run it becomes [+9, +67], still below. On a quiet machine the need is probably higher.
@@ -272,6 +272,8 @@ repository. The sha256 of `identity.json` is `c9966fcf04c198b6486e252164c7fc6679
   nets below. The second was read on the same full machine and says nothing about the load. At the planned cost the need is +96 instead of +71.
 - **The floor made the rule stricter here.** The formula alone would have given +35 and +15, and the match alone would have read GO ON.
 - **A quiet reading could turn the word.** At the planned 1.84 it stays. From about `t` = 2.1 on (2.15 with the `u` measured here), the formula gives +60 and +40, and this match would be a STOP. So the speed is read again in a quiet hour before any stage 2, as registered.
+- **Added later on 2026-12-23: the card alone takes 2.19 times as long** for a search with an untrained net of `large`'s shape ([measurement](2026-12-23-cost-of-net-shapes.md)). That is an upper bound, because it leaves out the players' work on the processor. So the
+  true `t` probably lies between about 1.58 and 2.19, and GO ON would have been a STOP from 2.15 on. The word stands as read. The reading by the clock in a quiet hour is still to be made.
 
 ### The losses
 
