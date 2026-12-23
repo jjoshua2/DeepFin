@@ -153,15 +153,17 @@ def first(run: Path) -> list[dict]:
     return [reading(run, si, line, g) for line, g in wanted if (run / line / f"loop/gen_{g:04d}/phase.json").exists()]
 
 
-def parser(doc: str | None = __doc__) -> argparse.ArgumentParser:
+def parser(doc: str | None = __doc__, *, decision: bool = True) -> argparse.ArgumentParser:
+    """``decision``: False when the parent may be one without a panel's decision (a later run's link)."""
     p = argparse.ArgumentParser(description=doc, formatter_class=argparse.RawDescriptionHelpFormatter,
                                 allow_abbrev=False)
     actions = p.add_subparsers(dest="action", required=True)
     q = actions.add_parser("before-permit", allow_abbrev=False)
-    for name in ("run", "bank", "gpu-python", "vsc", "parent", "decision"):
+    for name in ("run", "bank", "gpu-python", "vsc", "parent"):
         q.add_argument(f"--{name}", required=True, type=Path)
-    for name in ("end-sha256", "decision-sha256"):
-        q.add_argument(f"--{name}", required=True)
+    q.add_argument("--decision", required=decision, type=Path)
+    q.add_argument("--end-sha256", required=True)
+    q.add_argument("--decision-sha256", required=decision)
     actions.add_parser("first", allow_abbrev=False).add_argument("--run", required=True, type=Path)
     return p
 

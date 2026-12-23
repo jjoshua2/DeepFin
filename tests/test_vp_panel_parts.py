@@ -118,6 +118,7 @@ def panel(tmp_path, monkeypatch) -> SimpleNamespace:
     monkeypatch.setattr(op.tm, "SF_SHA", sha(engine))
     monkeypatch.setattr(op.tm, "REF_SHA", sha(bank / op.tm.REF))
     monkeypatch.setattr(v, "BOOK", (book, sha(bank / book)))
+    monkeypatch.setattr(op, "BOOK", v.BOOK)  # the panel's own name, bound when it was imported
     monkeypatch.setattr(v, "CONTINUES", {**v.CONTINUES, "start_sha256": sha(first / "start.json")})
     assert vp_checks.registered(start)
     return SimpleNamespace(run=run, bank=bank, out=tmp_path / "fixed", end=sha(run / "end.json"), player=player, second=second)
