@@ -104,7 +104,7 @@ PLAIN_NETS = TRIOS[0] + TRIOS[3]
 
 
 def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0), slow: str = "", apart: tuple[str, ...] = (), other_rows: tuple[str, int] = ("", 0),
-           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", code: int = 1, stopped: bool = False, steps: int = 4,
+           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", code: int = 1, stopped: str = "", steps: int = 4,
            card: tuple[int | None, ...] = (30000, 26072, 26072, 30000)) -> None:
     """Four steps of three nets. ``took``: the whole windows of each net of a step, in seconds; the one that is ``slow`` needs 40 more. The other
     arguments name a net that is not as it should be."""
@@ -122,8 +122,10 @@ def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0),
                         f"{net}| " + json.dumps({"stage": "train", "generation": k, **(counts if (net in GRAPH_NETS and net != silent) or net == loud else {})}),
                         f"{net}| " + json.dumps({"stage": "window", "window": k, "wall_seconds": (seconds + 40 * (net == slow)) * (0.6 if (k == 1) == (net in GRAPH_NETS) else 0.4)})]
             log.append(f"{net}| " + json.dumps({"stage": "train", "arm": "small", "complete": True, "wall_seconds": 1.0}))
-        if stopped and rc in nets:
-            log.append(json.dumps({"side_by_side": "stopping", "signal": 15}))
+        ended = [json.dumps({"side_by_side": "ended", "net": net, "rc": code * (net == rc), "wall_seconds": 1.0}) for net in sorted(nets, key=lambda n: n != rc)]
+        if stopped in nets:                  # its step was stopped: after it had failed if it is the one that fails, else before anything ended
+            ended.insert(int(stopped == rc), json.dumps({"side_by_side": "stopping", "signal": 15}))
+        log += ended
         log.append(json.dumps({"side_by_side": "done", "nets": {net: code * (net == rc) for net in nets}, "allowed_mib": 26072, "card_used_peak_mib": used}))
     (run / "cell.log").write_text("\n".join(log) + "\n")
 
@@ -154,7 +156,9 @@ def pairs_reader(reader: ModuleType) -> Iterator[ModuleType]:
     *(({"loud": net}, 1, "DO NOT USE IT") for net in PLAIN_NETS),                               # a plain net that had graphs is no control
     *(({"rc": net}, 1, "none, the cell is not complete") for net in PLAIN_NETS),
     *(({"rc": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),                                # it failed by itself
-    *(({"rc": net, "stopped": True}, 1, "none, the cell is not complete") for net in GRAPH_NETS),
+    *(({"rc": net, "stopped": other}, 1, "none, the cell is not complete") for nets in TRIOS[1:3] for net, other in zip(nets, nets[1:] + nets[:1], strict=True)),
+    *(({"rc": net, "stopped": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),                 # it failed first, and then someone stopped the others
+    ({"rc": "oursg4", "stopped": "ours1"}, 1, "DO NOT USE IT"),                                # a stop of an earlier step explains nothing
     *(({"rc": net, "code": 9}, 1, "none, the cell is not complete") for net in GRAPH_NETS),     # HOLD or STOP in its folder
     ({"rc": "oursg3", "steps": 3}, 1, "DO NOT USE IT"),
     ({"rc": "linksg1", "code": -9}, 1, "DO NOT USE IT"),

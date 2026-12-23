@@ -38,12 +38,17 @@ def end(verdict: str, *, adopt: bool = False, right: bool = False) -> int:
 
 def read(run: Path) -> int:
     log = (run / "cell.log").read_text().splitlines()
-    ends = [json.loads(x) for x in log if x.startswith("{") and '"side_by_side": "done"' in x]
+    program = [json.loads(x) for x in log if x.startswith("{") and '"side_by_side"' in x]
+    ends = [x for x in program if x["side_by_side"] == "done"]
     done = [x["nets"] for x in ends]
     print("ends:", done)
-    if any(rc not in (0, STOPPED) for nets in done for net, rc in nets.items() if any(net in x for x in GRAPHS)) and not any('"side_by_side": "stopping"' in x for x in log):
-        print("a net with graphs failed by itself")
-        return end("DO NOT USE IT")
+    stopping = False
+    for x in program:
+        what = x["side_by_side"]
+        stopping = what == "stopping" or (stopping and what != "done")          # a step at a time
+        if what == "ended" and any(x["net"] in nets for nets in GRAPHS) and x["rc"] not in (0, STOPPED) and not stopping:
+            print(f"{x['net']}, a net with graphs, failed by itself")
+            return end("DO NOT USE IT")
     if done != [dict.fromkeys(nets, 0) for nets in STEPS]:
         return end("none, the cell is not complete")
     spent, right, repeats = {}, True, True
