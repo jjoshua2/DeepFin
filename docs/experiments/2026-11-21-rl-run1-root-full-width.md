@@ -8,13 +8,13 @@ which also makes the registered full-width arm the wide arm, `fw_wide`.**
 - **The old pin `fd8c0ce08` and every stage command written for it are superseded (addendum 2026-11-22).**
   - **Why:** at that pin the wide full-width shapes went over the card at 3 × 128.
     - `--topk 64` was refused by the collect's memory check
-      (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide_20261122/RESULT.md` [`1c0ba196`]).
+      (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide_20261122/RESULT.md` [`1c0ba196`], archived).
     - `--topk 32` and `--topk 21` both aborted at about 31.8 GB
-      (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide2_20261122/RESULT.md` [`f36a10c5`]).
+      (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide2_20261122/RESULT.md` [`f36a10c5`], archived).
   - **With forwards bounded at 512 rows**, the same 3 × 128 shape peaked at 10,012 MiB for off, 10,208 for the wide arm
     (`--topk 32`) and 9,848 for B (`--topk 16`)
     (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/chunk_meas_20261122/README.md` [`ff0f38d5`],
-    `SHA256SUMS` [`91109598`], with `ADDENDUM_1.md` [`00fc377c`] correcting an arithmetic slip in the README).
+    `SHA256SUMS` [`91109598`], with `ADDENDUM_1.md` [`00fc377c`] correcting an arithmetic slip in the README; all archived).
   - **The bank can enforce such a hold.** A top-level `HOLD_REPIN` marker makes `gpu_guard.sh` v8, which every stage
     launcher sources first, refuse every stage with exit 14, and `guard_retry` refuses on it at once. The bank
     revision carrying Addendum 2 ships WITHOUT the marker, because the re-pin is in it. The mechanism and its harness
@@ -170,7 +170,7 @@ real bank, `cmp` and `sha256sum -c` after each step), and neither changed a meas
      `stats.json`.
    - Its 1 s sampler counts the sealed file once `procs/` is gone, where v9 read 0.
    - The post-run block carries game counts forward as a running maximum, so finish-time lookups stay monotone.
-   - r01 was moved aside by `clear_step.sh` (`RFW/stage0/runs/aborted_20261125T233947.TXwK/`) and rerun whole. Its t0
+   - r01 was moved aside by `clear_step.sh` (`RFW/stage0/runs/aborted_20261125T233947.TXwK/`, archived) and rerun whole. Its t0
      and t1 were not on disk, and v10's `s0_inputs` differ, so the bank's own reuse rule could not have kept it.
    - **Why the harness missed it:** its stub collector kept `procs/`, so v9's read passed there and failed on the
      real collect. That is the "a correct run fails" class.
@@ -487,7 +487,7 @@ as an operator diagnostic outside this bank, a paired OFF-then-ON collect at Sta
 64 sims, the arena pin, all processes rc 0, `eval_max_batch_realised` 4096 everywhere):
 `~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_20261122/` — `README.md` [`3d00d75f`] (written
 before the run), `RESULT.md` [`0a062442`], `SHA256SUMS` [`d5251224`], `gpu_{off,on}.txt` (1 s samples), and
-per-process stats and logs. Idle was 1,138 MiB before each run.
+per-process stats and logs (all archived). Idle was 1,138 MiB before each run.
 - Peak `memory.used`, knob OFF: 20,566 MiB (peak − idle 19,428).
 - Knob ON: **28,320 MiB** (peak − idle 27,182; median 26,454).
 - The knob adds **7,754 MiB** at this shape. The prereg's expectation of "a similar peak" was wrong by 7.8 GB,
@@ -1511,9 +1511,9 @@ rule gives for its sims:
 **Memory follows the largest forward, not the reservation.** At pin `fd8c0ce08`, the wide arm could not run at the collect's
 3 × 128 shape:
 - `--topk 64` was refused by `check_vram`, which sized from the 16,384-row reservation
-  (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide_20261122/RESULT.md` [`1c0ba196`]).
+  (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide_20261122/RESULT.md` [`1c0ba196`], archived).
 - `--topk 32 --sims 64` and `--topk 21 --sims 41` both reached the card ceiling within 30 s, at 31,865 and 31,826 MiB
-  (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide2_20261122/RESULT.md` [`f36a10c5`]).
+  (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_wide2_20261122/RESULT.md` [`f36a10c5`], archived).
   Round 0's calls of about 5,000 rows each went through as one eager forward per process.
 
 **The fix is PR #1511, merged as `0d4d11572275095f883f22df17d5b7f25683e41b`.** It bounds every collect forward at `--eval-chunk-rows` rows, default
@@ -1535,7 +1535,7 @@ re-pin is in it. The mechanism and its harness cases stay.
 
 **Post-fix memory and rate**, at 3 × 128 games, 64 sims and N = 512
 (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/chunk_meas_20261122/`):
-- Bank files: `README.md` [`ff0f38d5`], `ADDENDUM_1.md` [`00fc377c`], `SHA256SUMS` [`91109598`].
+- Bank files: `README.md` [`ff0f38d5`], `ADDENDUM_1.md` [`00fc377c`], `SHA256SUMS` [`91109598`] (all archived).
 - These collects ran at the PR head `1e3a537f6`. Its forward path is the merged one; later heads changed tests, the
   CPU-only async entries, and the `--eval-chunk-rows` cap.
 
@@ -1870,3 +1870,14 @@ The sidecar step, after Stage 3's collect (CPU):
     fake `nvidia-smi`.
 - **Versions.** Scripts changed after the first review are kept beside their v2 as `.v1`, and `SHA256SUMS.v1` is the
   first sum file.
+
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-11-21-rl-run1-root-full-width.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-run1-root-full-width.opdiag.tar` | `4102cdac` | the path from `rl-run1-root-full-width.opdiag/` on |
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-run1-root-full-width__stage0__runs.tar` | `8b2a3a04` | the path from `runs/` on, below `RFW/stage0/` |

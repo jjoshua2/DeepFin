@@ -7,9 +7,11 @@ from __future__ import annotations
 
 import hashlib
 import importlib.util
+import io
 import os
 import re
 import sys
+import tarfile
 import time
 from datetime import datetime
 from pathlib import Path
@@ -81,7 +83,6 @@ def _run(bank: dict[str, Path], body: str, allow: str | None = None,
     if allow is not None:
         (bank["tmp"] / "log.stamp-allowlist.txt").write_text(allow)
     import contextlib
-    import io
 
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
@@ -537,7 +538,86 @@ def test_real_log_marks_every_archived_file(bank: dict[str, Path]) -> None:
     assert verifier.archive_used == set(verifier.archive)
     lines = text.splitlines()
     for c in cites:
+        if c.detail.startswith("folder"):
+            continue  # without a bank, every folder above an archived file looks archived
         key = next(k for k, tar in tars.items() if f"in {tar}: " in c.detail)
         after = lines[c.line - 1].split(f"`{c.token}`", 1)[1]
         assert re.search(r"archive (X\d+)", after), c
         assert re.search(r"archive (X\d+)", after).group(1) == key, c  # pyright: ignore[reportOptionalMemberAccess]
+
+
+_OTHER_LISTS = sorted(p for p in VES.DEFAULT_LOG.parent.glob("*.stamp-archive.txt") if not p.name.startswith(VES.DEFAULT_LOG.stem))
+
+
+@pytest.mark.parametrize("listed", _OTHER_LISTS, ids=lambda p: p.name.split(".")[0])
+def test_other_records_mark_their_archived_files(bank: dict[str, Path], listed: Path) -> None:
+    """As above for the other records with a list: every line is cited, its stamp holds, the record names
+    exactly the tars of its list, and "archived" stands behind each such citation in the same paragraph."""
+    record = listed.with_name(listed.name.removesuffix(".stamp-archive.txt") + ".md")
+    text = record.read_text(encoding="utf-8")
+    prefixes = VES.read_prefix_map(VES.DEFAULT_LOG, bank["root"])
+    verifier = VES.Verifier(prefixes, VES.read_declared_tz(VES.DEFAULT_LOG))
+    verifier.archive = VES.read_archive_list(listed, prefixes)
+    assert set(re.findall(r"^\| `([^`]+\.tar)` \|", text, re.MULTILINE)) == {e.tar for e in verifier.archive.values()}
+    every = verifier.check_file(record)
+    assert not [c for c in every if c.status == "DRIFT"]
+    assert verifier.archive_used == set(verifier.archive)
+    lines = text.splitlines()
+    for c in every:
+        if c.status == "ARCHIVED" and not c.detail.startswith("folder"):
+            rest = "\n".join([lines[c.line - 1].split(f"`{c.token}`", 1)[1], *lines[c.line:]])
+            assert "archived" in rest.split("\n\n")[0], c
+
+
+def test_archived_folder_and_the_names_beside_it(bank: dict[str, Path]) -> None:
+    here = bank["one"] / "README.md"
+    here.write_text("another file of that name")
+    ok = bank["one"] / "living.log"
+    body = (f"| x | `B/living.log` [`{_sha8(ok)}`], `B/old/run/`: `README.md` [`{_sha('a')[:8]}`] |\n")
+    # Not listed: folder and name are both missing; the name is not compared with the bank's own README.md.
+    rc, out, _ = _run(bank, body)
+    assert rc == 1, out
+    assert len(_status(out, "MISSING")) == 2, out
+    assert not _status(out, "DRIFT"), out
+    _archive(bank, _line("README.md", "a"))
+    rc, out, _ = _run(bank, body)
+    assert rc == 0, out
+    assert len(_status(out, "ARCHIVED")) == 2, out
+    assert "-- folder" in _status(out, "ARCHIVED")[0], out
+    rc, out, _ = _run(bank, body.replace("B/old/run/", "B/old/ru/"))
+    assert rc == 1, out  # a folder's name counts whole
+
+
+@pytest.mark.parametrize("gone", ["B/old/run/", "B/old/run/x.json", "B/old/run/*.json", "B/old/run/x_{a,b}.json", "B/old/run/*/x.json"])
+def test_names_after_a_missing_path_are_not_looked_up_elsewhere(bank: dict[str, Path], gone: str) -> None:
+    here = bank["one"] / "README.md"
+    here.write_text("another folder's file")
+    rc, out, _ = _run(bank, f"| x | `B/living.log`, `{gone}`, `README.md` [`{_sha8(here)}`] |\n")
+    assert rc == 1, out
+    missing = _status(out, "MISSING")
+    assert len(missing) == 2, out
+    assert missing[1].endswith("/old/run/README.md"), out
+
+
+@pytest.mark.parametrize("stamp", ["[`deadbeef`]", "[mtime 11-20 02:22]"])
+def test_stamp_on_an_archived_folder_is_drift(bank: dict[str, Path], stamp: str) -> None:
+    _archive(bank, _line("a.json", "a"))
+    rc, out, _ = _run(bank, f"| x | `B/old/run/` {stamp} |\n")
+    assert rc == 1, out
+    assert "directory" in _status(out, "DRIFT")[0], out
+
+
+def test_archive_root_reads_a_tar_without_a_manifest(bank: dict[str, Path]) -> None:
+    drive = bank["tmp"] / "drive"
+    (drive / _TAR).parent.mkdir(parents=True)
+    with tarfile.open(drive / _TAR, "w") as tar:
+        for name, text in (("z.json", "z"), ("a.json", "a")):
+            info = tarfile.TarInfo(f"{_GONE}/{name}")
+            info.size = len(text)
+            tar.addfile(info, io.BytesIO(text.encode()))
+    for name, text, want in (("a.json", "a", 0), ("a.json", "b", 1), ("b.json", "b", 1)):
+        _archive(bank, _line(name, text))
+        rc, out, log = _run(bank, f"| x | `B/old/run/{name}` |\n")
+        assert rc == 0, out
+        assert VES.main([str(log), "--prefix-source", str(log), "--artifacts-root", str(bank["root"]),
+                         "--archive-root", str(drive)]) == want, (name, text)

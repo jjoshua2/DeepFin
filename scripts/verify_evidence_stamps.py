@@ -70,12 +70,13 @@ beside the record lists the cited files that went, one line each:
 
 (full sha256 and modification time in the record's time zone, both from the archive;
 the tars were made in the folder above, so a member's name is the end of its bank path).
-Only what is no longer on disk is looked up there. A plain run needs no drive, so it
+Only what is no longer on disk is looked up there. A cited folder that is gone counts
+as archived when the list has a file below it. A plain run needs no drive, so it
 takes the list's word; `--archive-root <mount point>` compares every line with the
 manifest beside its tar (`<tar without .tar>.src.sha256`, one `<sha256>  <member>` a
-line) and fails on a line the manifest does not have. Use it when lines are added.
-The manifests hold no times, so nothing checks the time in a line: read it from the
-member's header in the tar.
+line), or with the tar itself where it has no manifest, and fails on a line that is
+not borne out. Use it when lines are added. The manifests hold no times, so nothing
+checks the time in a line: read it from the member's header in the tar.
 
 Exit status
 -----------
@@ -93,6 +94,7 @@ import hashlib
 import os
 import re
 import sys
+import tarfile
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
@@ -254,21 +256,39 @@ def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archive
     return out
 
 
-def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
-    """Every line that the manifest beside its tar does not bear out."""
-    problems = []
-    for tar in sorted({e.tar for e in entries.values()}):
-        wanted = {(e.member, e.sha256) for e in entries.values() if e.tar == tar}
-        members = {member for member, _ in wanted}
-        manifest = root / (tar.removesuffix(".tar") + ".src.sha256")
-        if not (root / tar).is_file() or not manifest.is_file():
-            raise UsageError(f"no such archive, or no manifest beside it: {root / tar}")
-        found: dict[str, str] = {}
-        with manifest.open(encoding="utf-8", errors="surrogateescape") as fh:
-            for line in fh:
+def _hashes_in_archive(tar: Path, members: set[str]) -> dict[str, str]:
+    """sha256 of these members, from the manifest beside the tar, else from the tar itself."""
+    manifest = tar.with_name(tar.name.removesuffix(".tar") + ".src.sha256")
+    found: dict[str, str] = {}
+    if manifest.is_file():
+        with manifest.open(encoding="utf-8", errors="surrogateescape") as lines:
+            for line in lines:
                 sha, _, member = line.rstrip("\n").partition("  ")
                 if member in members:
                     found[member] = sha
+        return found
+    try:
+        with tarfile.open(tar, "r:") as archive:
+            for info in archive:
+                data = archive.extractfile(info) if info.name in members else None
+                if data is not None:
+                    h = hashlib.sha256()
+                    for block in iter(lambda fh=data: fh.read(1 << 20), b""):
+                        h.update(block)
+                    found[info.name] = h.hexdigest()
+    except tarfile.TarError as exc:
+        raise UsageError(f"no manifest beside {tar}, and it cannot be read as a tar: {exc}") from exc
+    return found
+
+
+def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
+    """Every line that its archive does not bear out."""
+    problems = []
+    for tar in sorted({e.tar for e in entries.values()}):
+        wanted = {(e.member, e.sha256) for e in entries.values() if e.tar == tar}
+        if not (root / tar).is_file():
+            raise UsageError(f"no such archive: {root / tar}")
+        found = _hashes_in_archive(root / tar, {member for member, _ in wanted})
         for member, sha in sorted(wanted):
             if member not in found:
                 problems.append(f"{tar}: no member {member}")
@@ -346,8 +366,17 @@ class Verifier:
 
     def _groups(self, path: str) -> list[list[str]]:
         """One list of files per brace option: those on disk and those that only the archive list has."""
-        return [sorted({*here, *(f for f in self.archive if _fits(f, option) and self._gone(f))})
-                for here, option in zip(_resolve(path), _expand_braces(path))]
+        groups = [sorted({*here, *(f for f in self.archive if _fits(f, option) and self._gone(f))})
+                  for here, option in zip(_resolve(path), _expand_braces(path))]
+        return [g or ([option.rstrip("/")] if self._below(option) else [])
+                for g, option in zip(groups, _expand_braces(path))]
+
+    def _below(self, folder: str) -> list[str]:
+        """The archived files below a folder that is gone; none for a folder on disk."""
+        return [] if os.path.exists(folder) else [f for f in self.archive if f.startswith(folder.rstrip("/") + "/")]
+
+    def _is_folder(self, path: str) -> bool:
+        return os.path.isdir(path) or bool(self._below(path))
 
     def _gone(self, path: str) -> Archived | None:
         """Where an archived file is now; None for a file on disk."""
@@ -412,11 +441,15 @@ class Verifier:
                     path = last_dir + "/" + token
                 c = self._check(record, lineno, token, path, shas, mtime)
                 cites.append(c)
-                if c.status != "MISSING" and prefixed:
+                if c.status == "MISSING" and prefixed:
+                    # The names that follow belong beside the missing path, not beside an older one:
+                    # in its folder, or in the folder before the first wildcard or brace.
+                    last_dir = os.path.dirname(re.split(r"[*?\[{]", path, maxsplit=1)[0])
+                elif prefixed:
                     groups = self._groups(path)
                     first = groups[0][0] if groups and groups[0] else None
                     if first is not None and len(groups) == 1 and len(groups[0]) == 1:
-                        last_dir = first if os.path.isdir(first) else os.path.dirname(first)
+                        last_dir = first if self._is_folder(first) else os.path.dirname(first)
                     elif first is not None:
                         last_dir = os.path.dirname(first)
             for _start, end, token in token_spans:
@@ -444,13 +477,16 @@ class Verifier:
         if any(not g for g in groups):
             return cite("MISSING", path)
         matches = [f for g in groups for f in g]
-        gone = [(f, e) for f in matches if (e := self._gone(f)) is not None]
+        gone = [(f, e) for m in matches for f in (m, *self._below(m)) if (e := self._gone(f)) is not None]
         self.archive_used.update(f for f, _ in gone)
         good, where = "OK", ""
         if gone:
             good = "ARCHIVED"
             where = "; in " + ", ".join(f"{tar}: {' '.join(e.member for _, e in gone if e.tar == tar)}"
                                         for tar in sorted({e.tar for _, e in gone}))
+        folder = next((f for f in matches if self._is_folder(f)), None)
+        if folder and (shas or (mtime and not os.path.isdir(folder))):
+            return cite("DRIFT", f"{'sha' if shas else 'mtime'} stamp on a directory: {folder}")
         dangling = [f for f in matches if not os.path.exists(f) and f not in self.archive]
         if dangling and (shas or mtime):  # glob.glob lists a link whose target is gone
             return cite("DRIFT", f"stamp on a dangling link: {dangling[0]}")
@@ -464,8 +500,6 @@ class Verifier:
             else:
                 return cite("DRIFT", f"{len(shas)} sha stamp(s) for {len(groups)} option(s) / {len(matches)} match(es)")
             for stamp, f in pairs:
-                if os.path.isdir(f):
-                    return cite("DRIFT", f"sha stamp on a directory: {f}")
                 actual = self._file_sha(f)
                 if not actual.startswith(stamp):
                     return cite("DRIFT", f"stamp {stamp} != {actual[:len(stamp)]} ({f})")
@@ -485,7 +519,7 @@ class Verifier:
                 ok = mtime in candidates
                 actual = "/".join(sorted(candidates))
             return cite(good if ok else "DRIFT", f"mtime {mtime}" + ("" if ok else f" != {actual}") + where)
-        return cite(good, ("unstamped" if gone else "exists, unstamped") + where)
+        return cite(good, ("folder, unstamped" if folder and gone else "unstamped" if gone else "exists, unstamped") + where)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -500,7 +534,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--allow-list", type=Path, default=None,
                     help="MISSING allow-list (default <record stem>.stamp-allowlist.txt beside each record)")
     ap.add_argument("--archive-root", type=Path, default=None,
-                    help="mount point of the external drive: also compare the archive list with the manifests there")
+                    help="mount point of the external drive: also compare the archive list with the archives there")
     ap.add_argument("--quiet", action="store_true", help="print only lines that need work, and the summary")
     args = ap.parse_args(argv)
 

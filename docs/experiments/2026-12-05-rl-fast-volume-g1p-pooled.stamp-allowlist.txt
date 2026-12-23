@@ -1,1 +1,0 @@
-G1P/run/reads/best.json | written by the G1p reads launcher before its first arena

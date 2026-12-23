@@ -514,8 +514,9 @@ launcher for the owner.
 
 ### Harness
 
-**`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.sh` [`2695d3e0`]: 25 of 25 pass**
-(`~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/harness_step23.out` [`67ad9ea8`]).
+**`~/chess-artifacts/operations/rl-value-followup/step2/test/harness_step23.sh` (then sha256 `2695d3e0…`): 25 of 25 pass**
+(`~/chess-artifacts/operations/rl-value-followup/step2/test/pre_amend1/harness_step23.out` [`67ad9ea8`]; of the harness itself,
+that version is lost: Amendment 1 overwrote the file on 2026-11-28 and no copy was kept).
 
 **The review blocker reproduced, then fixed.** The fake trainer now writes `lr_schedule.eta_min` = the run's floor. With
 the old `opt_check_v.py` the harness failed 17 of 21: Step 3 `HOLD_TRAIN_CHECK`, `non_lr_fields_equal_reference`
@@ -529,7 +530,7 @@ Setup:
   worktree.
 - A stub interpreter that runs the stdlib tools for real (`contrast_v2.py`, `contrast_v.py`, `seat_state_v.py`,
   `recal_bounds.py`, `opt_check_v.py`, and every inline python of the launchers) and
-  `~/chess-artifacts/operations/rl-value-followup/step2/test/fake23.py` [`aacf683b`] in place of each torch call:
+  `~/chess-artifacts/operations/rl-value-followup/step2/test/fake23.py` (then sha256 `aacf683b…`; that version is lost: Amendment 1 overwrote the file on 2026-11-28 and no copy was kept) in place of each torch call:
   smoke, trainer, plan, fit, bake, arena.
 - The fake trainer writes phase B's real `arm_C` `metrics.json` / `manifest.json` with these fields set from the run's
   flags: settings `lr`, `lr_floor`, `value_outcome_weight` / `value_search_weight`; `realised_optimizer` `base_lrs`,

@@ -1,0 +1,5 @@
+# Files cited in 2026-11-29-rl-fast-volume-proof.md that left their bank for the external drive.
+# Read by scripts/verify_evidence_stamps.py (see "Archived files" there). One line a file:
+# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York>
+RC/collect-throughput/playout-cap/logs/bench.txt | DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar | rl-claude-20261119/collect-throughput/playout-cap/logs/bench.txt | 88dbc362c8bc0f10bebaed2240a287dfe7abb1b02e99e77155f8bb276b6bb308 | 2026-11-21 09:50
+~/chess-artifacts/operations/rl-lr-reraise/run/arm_L3p1/gen_0001/train/metrics.json | DeepFin-Archive-20261201/chess-artifacts__operations__rl-lr-reraise__run__arm_L3p1.tar | arm_L3p1/gen_0001/train/metrics.json | a5fb2be091050d500deb79e3089c4dfc220c00fd66ab4ee4cc7b88cfe0473e97 | 2026-11-29 19:46

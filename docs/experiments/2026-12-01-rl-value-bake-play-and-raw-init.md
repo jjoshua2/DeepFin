@@ -277,7 +277,7 @@ M on this path, banked `presented.npz` = `bece818d…`.
   `test/fake_bp.py`), `launch_bp.sh` `dfd1039432e89cecd7880c7891baf0cadde84b14de2abfa5e9b6e196f6c87d22`.
 - **Pinned worktree** `~/projects/chess-worktrees/rl-bake-play-d08b03adb`: the bank's own detached worktree at
   `d08b03adb` (not the deep/fast one the live proof uses), extensions built there on one core. `run_bp_match.sh` is
-  `common23/run_v3_match.sh` [`68856fbc`] with only its worktree path and interpreter-override name changed, so the
+  `~/chess-artifacts/operations/rl-value-followup/common23/run_v3_match.sh` [`68856fbc`] with only its worktree path and interpreter-override name changed, so the
   arena command is the one stated below.
 - **Seat order** is interleaved (rawG3 A, rawO A, rawG3 B, rawO B): a stop part-way leaves both pairs partly read.
 - **Verdict** `BP/bp_check.py verdict` applies the rule below (sign-conflict clause first) to banked finals only and
@@ -527,7 +527,7 @@ smaller trunk displacement, and policy CE at least as good as the control's.
 Follow `rl-sibling-compact`'s conventions:
 - a bank dir with `GO` (`BP_GO` for step 1, `BU_GO` for step 2), a `README.md` with the operator steps, and
   `SHA256SUMS` pinned by the launcher;
-- `gpu_guard` = `gpu_guard_fv.sh` [417ff6c1] with its own stage name, taking fv's launch lock EXCLUSIVELY, so it runs
+- `gpu_guard` = `FV/gpu_guard_fv.sh` [`417ff6c1`] with its own stage name, taking fv's launch lock EXCLUSIVELY, so it runs
   only after `FV_DONE` or with the proof parked;
 - `GPU_RELEASED_BY_OPERATOR`, pid / exit / `resume.log`, and `HOLD_*` files (`HOLD_MAXPLIES`, `HOLD_TRAIN_CHECK`,
   `HOLD_RECAL`), with disk and RAM floors as `launch_fv.sh`.

@@ -821,7 +821,7 @@ instead of about 21 GPU-h.
     whole-card peak** `memory.used`;
   - the operator's diagnostic today at the same shape: **20,566 MiB** peak `memory.used` (1 s
     samples) at an idle of 1,138 MiB
-    (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_20261122/RESULT.md` [`0a062442`]).
+    (`~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_20261122/RESULT.md` [`0a062442`], archived).
 
   Both are whole-card readings (idle included), below the model's 24.55 GiB and the card's 31.8.
 
@@ -1709,3 +1709,13 @@ $B/gen2/move_aside.sh <m_g2_vs_g1|m_g2_vs_base|stage0> --seat <A|B>
 
 Results go into a separate results record, in the same session as the readout, judged by the rules
 above.
+
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-11-22-rl-run1-generation2-zq-recal.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-run1-root-full-width.opdiag.tar` | `4102cdac` | the path from `rl-run1-root-full-width.opdiag/` on |
