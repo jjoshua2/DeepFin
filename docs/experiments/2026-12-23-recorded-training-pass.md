@@ -48,7 +48,7 @@ bash "$BANK/cell.sh" run       # about nine minutes on an otherwise unused card;
 
 **The rule, fixed before the start:**
 
-- **USE IT:** every net with graphs ended as the plain one; it replayed all updates but two a window; and alone, both nets made at least 1.5 times as many updates a second.
+- **USE IT:** every net with graphs was given the plain one's rows in the same order and ended as the plain one; it replayed all updates but two a window; and alone, both nets made at least 1.5 times as many updates a second.
 - **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
 - **DO NOT USE IT:** anything else.
 

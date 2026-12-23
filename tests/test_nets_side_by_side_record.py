@@ -125,6 +125,14 @@ def test_one_net_too_far_is_not_excused_by_the_next(reader: ModuleType, tmp_path
     assert _word(capsys) == "DO NOT USE IT"
 
 
+@pytest.mark.parametrize("name", ["model_avg.pt", "weight_average_state.pt"])
+def test_the_average_apart_counts_too(reader: ModuleType, tmp_path: Path, name: str) -> None:
+    _cell(tmp_path)
+    (file,) = (tmp_path / "ours2").rglob(name)
+    torch.save({"w": torch.full((2,), 1.0 + 1e-12, dtype=torch.float64)}, file)
+    assert reader.read(tmp_path) == 4
+
+
 def test_a_number_of_the_optimizer_apart_counts_too(reader: ModuleType, tmp_path: Path) -> None:
     _cell(tmp_path)
     (file,) = (tmp_path / "ours2").rglob("model.pt")

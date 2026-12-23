@@ -3,11 +3,13 @@ CPU torch. It stands beside read_cell.py, the reader of side_by_side.py's cell, 
 
 Exit 0: USE IT or too little gain; 4: weights differ, and the controls `ours2` and `links2` have to say whether the card repeats a training; 1: else.
 """
+import hashlib
 import json
 import re
 import sys
 from pathlib import Path
 
+import numpy as np
 import read_cell
 
 PLAIN = {"oursg1": "ours1", "linksg1": "links1", "oursg2": "ours1", "oursg3": "ours1", "linksg2": "links1"}      # a net with graphs, and without
@@ -39,13 +41,18 @@ def read(run: Path) -> int:
     print("every net with graphs replayed all updates but two a window:", used)
     read_cell.ALONE, read_cell.CONTROL = PLAIN, CONTROL
     same = read_cell.as_alone(run, ended)
+    fed = {net: [(run / net).glob(f"*/run/gen_000{k}/train/presented.npz") for k in (1, 2)] for net in ended}
+    rows = {net: [hashlib.sha256(b"".join(z[k].tobytes() for k in sorted(z.files))).hexdigest() for (f,) in files for z in [np.load(f)]]
+            for net, files in fed.items()}
+    fed_alike = all(rows[net] == rows[plain] for net, plain in PLAIN.items())
+    print("every net was given the same rows in the same order:", fed_alike)
     gain = min(timed[net] / timed[PLAIN[net]] for net in ("oursg1", "linksg1"))
     print(f"with graphs at least {gain:.2f} times the updates a second")
     if same is None:
         print("VERDICT: open until the controls say whether the card repeats a training")
         return 4
-    print("VERDICT:", "DO NOT USE IT" if not (same and used) else "USE IT" if gain >= LEAST_GAIN else "CORRECT, BUT TOO LITTLE GAIN")
-    return 0 if same and used else 1
+    print("VERDICT:", "DO NOT USE IT" if not (same and used and fed_alike) else "USE IT" if gain >= LEAST_GAIN else "CORRECT, BUT TOO LITTLE GAIN")
+    return 0 if same and used and fed_alike else 1
 
 
 if __name__ == "__main__":

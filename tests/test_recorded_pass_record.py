@@ -10,6 +10,7 @@ from pathlib import Path
 from types import ModuleType
 from typing import Any
 
+import numpy as np
 import pytest
 
 from tests.test_nets_side_by_side_record import READER, _train, _word
@@ -37,7 +38,8 @@ def reader() -> Iterator[ModuleType]:
         del sys.modules[name]
 
 
-def _cell(run: Path, *, seconds: float = 25.0, replayed: int | None = 132, controls: float | None = None, rc: int = 0) -> None:
+def _cell(run: Path, *, seconds: float = 25.0, replayed: int | None = 132, controls: float | None = None, rc: int = 0,
+          other_rows: str = "") -> None:
     """Two windows of 134 and 133 updates a net: 40 s each without graphs, ``seconds`` with them."""
     log: list[str] = []
     steps = [*([n] for n in ALONE), list(TOGETHER), *([["ours2"], ["links2"]] if controls is not None else [])]
@@ -45,6 +47,10 @@ def _cell(run: Path, *, seconds: float = 25.0, replayed: int | None = 132, contr
         for net in nets:
             graph = "g" in net
             _train(run, net, controls or 0.0 if net in ("ours2", "links2") else 0.0)
+            for k in (1, 2):
+                fed = run / net / "small" / "run" / f"gen_000{k}" / "train"
+                fed.mkdir(parents=True, exist_ok=True)
+                np.savez(fed / "presented.npz", gen=np.full(3, k), row=np.arange(3) if net != other_rows else np.arange(3)[::-1])
             for n in (134, 133):
                 log.append(f"{net}| [trainer] window_timing steps={n} train_time_s={seconds if graph else 40.0:.1f} fwd_loss_s=1")
                 counts = {"cuda_graphs": {"recorded": 1, "replayed": replayed - 134 + n, "plain": 2}} if graph and replayed is not None else {}
@@ -61,6 +67,7 @@ def _cell(run: Path, *, seconds: float = 25.0, replayed: int | None = 132, contr
     ({"seconds": 26.8}, 0, "CORRECT, BUT TOO LITTLE GAIN"),
     ({"replayed": 131}, 1, "DO NOT USE IT"),          # an update ran plainly that should not have
     ({"replayed": None}, 1, "DO NOT USE IT"),         # the switch did not reach the training
+    ({"other_rows": "linksg2"}, 1, "DO NOT USE IT"),
     ({"rc": 1}, 1, "none, the cell is not complete"),
 ])
 def test_the_rule(reader: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], cell: dict[str, Any], rc: int, word: str) -> None:
