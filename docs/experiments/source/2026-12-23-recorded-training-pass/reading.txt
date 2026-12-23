@@ -1,0 +1,17 @@
+ends: [{'ours1': 0}, {'oursg1': 0}, {'links1': 0}, {'linksg1': 0}, {'oursg2': 0, 'oursg3': 0, 'linksg2': 0}]
+ours1: 3.72 updates a second, 4376 MiB reserved, graphs []
+oursg1: 8.13 updates a second, 4666 MiB reserved, graphs [{'recorded': 1, 'replayed': 131, 'plain': 2, 'average': {'recorded': 1, 'replayed': 133}}, {'recorded': 1, 'replayed': 132, 'plain': 2, 'average': {'recorded': 1, 'replayed': 134}}]
+links1: 4.20 updates a second, 5764 MiB reserved, graphs []
+linksg1: 6.26 updates a second, 5988 MiB reserved, graphs [{'recorded': 1, 'replayed': 131, 'plain': 2, 'average': {'recorded': 1, 'replayed': 133}}, {'recorded': 1, 'replayed': 132, 'plain': 2, 'average': {'recorded': 1, 'replayed': 134}}]
+oursg3: 6.31 updates a second, 4666 MiB reserved, graphs [{'recorded': 1, 'replayed': 131, 'plain': 2, 'average': {'recorded': 1, 'replayed': 133}}, {'recorded': 1, 'replayed': 132, 'plain': 2, 'average': {'recorded': 1, 'replayed': 134}}]
+oursg2: 6.32 updates a second, 4666 MiB reserved, graphs [{'recorded': 1, 'replayed': 131, 'plain': 2, 'average': {'recorded': 1, 'replayed': 133}}, {'recorded': 1, 'replayed': 132, 'plain': 2, 'average': {'recorded': 1, 'replayed': 134}}]
+linksg2: 5.40 updates a second, 5988 MiB reserved, graphs [{'recorded': 1, 'replayed': 131, 'plain': 2, 'average': {'recorded': 1, 'replayed': 133}}, {'recorded': 1, 'replayed': 132, 'plain': 2, 'average': {'recorded': 1, 'replayed': 134}}]
+every net with graphs replayed all updates but two a window, and all of the average: True
+oursg1 against ours1 alone: 2434 values, 0 different []
+linksg1 against links1 alone: 1416 values, 0 different []
+oursg2 against ours1 alone: 2434 values, 0 different []
+oursg3 against ours1 alone: 2434 values, 0 different []
+linksg2 against links1 alone: 1416 values, 0 different []
+every net was given the same rows in the same order: True
+with graphs at least 1.49 times the updates a second
+VERDICT: CORRECT, BUT TOO LITTLE GAIN
