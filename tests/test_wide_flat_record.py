@@ -318,6 +318,18 @@ def test_a_pair_decides_whether_a_shape_uses_the_recorded_pass(wf: Any, tmp_path
     _pair(r, "k384x8", "plain", replays=(98, 100))
     _pair(r, "k384x8", "graphs", **good)
     assert wf.compare(r.run, "k384x8")["why"] == "wrong replays"   # a plain half that was not plain
+    _pair(r, "k384x8", "plain")
+    halves = {form: wf.pair_folder(r.run, "k384x8", form) / "k384x8_1/run/gen_0002/train" for form in ("plain", "graphs")}
+    _write(halves["graphs"] / "manifest.json", {"summary": {"updates": 100, "cuda_graphs": {"replayed": 98, "average": {"replayed": 99}}}})
+    assert wf.compare(r.run, "k384x8")["why"] == "wrong replays"   # in one of the two windows
+    for more in halves.values():                                   # a value that only one half has
+        _pair(r, "k384x8", "plain")
+        _pair(r, "k384x8", "graphs", **good)
+        torch.save({"w": torch.ones(3), "step": 2, "more": 1}, more / "model.pt")
+        assert wf.compare(r.run, "k384x8")["why"].startswith("1 of ")
+    _pair(r, "k384x8", "plain")
+    (halves["graphs"] / "manifest.json").unlink()
+    assert wf.compare(r.run, "k384x8") == {"graphs": False, "why": "the pair is not complete"}
     assert not wf.with_graphs(r.run, "k384x6")                 # nothing is decided yet
     assert wf.cmd_agree(where) == 0
     assert [wf.with_graphs(r.run, net) for net in ("k384x6", "k384x8", "ours")] == [True, False, False]
@@ -329,6 +341,36 @@ def test_a_pair_decides_whether_a_shape_uses_the_recorded_pass(wf: Any, tmp_path
     assert wf.pair_nets(r.run, r.inputs) == ["k384x6", "k384x8"]
     r.train("k384x6_1")
     assert wf.pair_nets(r.run, r.inputs) == []                 # too late: a net of this run has begun
+    capsys.readouterr()
+
+
+def test_the_pair_step_trains_two_windows_in_the_asked_form(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
+    ran: list[tuple[str, int, bool]] = []
+
+    def do_train(args: argparse.Namespace, run_dir: Path, k: int) -> None:
+        ran.append((args.command, k, args.cuda_graphs))
+        _write(run_dir / f"gen_{k:04d}/train/manifest.json", {})
+
+    def context(y: argparse.Namespace) -> dict[str, Any]:
+        args = argparse.Namespace(command="setup", cuda_graphs=False)
+        return {"first": y.first, "run_dir": Path(y.run) / y.arm / "run", "args": {1e-3: args}, "plan": {"lr": 1e-3}, "loop": argparse.Namespace(do_train=do_train)}
+
+    monkeypatch.setattr(wf.bts, "arm_context", context)
+    monkeypatch.setattr(wf.bn, "arm_context", None)
+    monkeypatch.setattr(wf.bn, "gate", lambda _device: None)
+    monkeypatch.setattr(wf.bn, "cmd_setup", lambda y: Path(y.run).mkdir(parents=True, exist_ok=True))
+    monkeypatch.setattr(wf.bn, "sealed_arm", lambda c: {"windows": [{"window": k} for k in range(1, c["first"] + 1)]})
+
+    def pair(form: str, *, prepare: bool = False) -> int:
+        return wf.cmd_pair(argparse.Namespace(run=str(tmp_path), arm="k384x6", form=form, prepare=prepare, device="cpu"))
+
+    assert (pair("plain", prepare=True), ran) == (0, [])
+    (tmp_path / "STOP").touch()
+    assert (pair("plain"), ran) == (9, [])
+    (tmp_path / "STOP").unlink()
+    assert (pair("plain"), pair("graphs"), pair("graphs")) == (0, 0, 0)       # what has been trained is not trained again
+    assert ran == [("train", 1, False), ("train", 2, False), ("train", 1, True), ("train", 2, True)]
+    assert len((wf.pair_folder(tmp_path, "k384x6", "graphs") / "seconds.jsonl").read_text().splitlines()) == 2
     capsys.readouterr()
 
 
@@ -354,6 +396,10 @@ def test_the_switch_is_set_for_the_training_only_and_checked_afterwards(wf: Any,
     write_counts("k384x6_1", UPDATES)
     got = r.read()
     assert (got["problems"], got["recorded_pass"]["graphs"]) == ([], {"k384x6": True, "k384x8": False})
+    (r.run / "ours_1").rename(tmp_path / "earlier")            # a net of an earlier run trained as that run decided
+    (r.run / "ours_1").symlink_to(tmp_path / "earlier")
+    write_counts("ours_1", UPDATES)
+    assert r.read()["problems"] == []
     write_counts("k384x8_1", UPDATES)
     assert r.read()["problems"] == [f"k384x8_1: window {k} did not train plainly" for k in (1, 2, 3, 4)]
 

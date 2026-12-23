@@ -118,7 +118,7 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 - **Every window is checked** against that decision when the run is read, and the reading says which shape trained how.
 - **Price and gain, estimated:** about 5 minutes of the card once. It should save 15 to 20 minutes in every round on a full machine and about 5 on a quiet one. So the pairs pay from the first round on.
 
-**Tools.** BTS's and BN's tools are taken as they are. The run's own tool replaces only what the shapes and the rule above force. It comes with this record before the launch.
+**Tools.** BTS's and BN's tools are taken as they are. The run's own tool, [`wf_tool.py`](source/2026-12-23-wide-flat-net/wf_tool.py.txt), replaces only what the shapes and the rule above force.
 
 ### Card time
 
@@ -132,9 +132,26 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 
 The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours (BTS's first round is on course for about 1.2), a match as 0.35 to 0.5. All of this is without the recorded pass; it would add 0.1 hours once and take about a quarter off a round on a full machine. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
 
+## Checked on the CPU, before anything runs on the card
+
+**With tiny nets** (24 wide in place of 384, every block and option as registered), on about 2,000 rows from each of four banked generations, 16 updates a net:
+
+| Step | What was seen |
+|---|---|
+| the same nets as BTS's code | tiny `ours` and `k`, trained by this run's tool and code, are equal to those of BTS's proof in all 1,477 tensors each (weights, optimizer, average) and in every other value. **Two more of these comparisons come before the launch:** the commit that is pinned for the run (without it the run cannot be prepared), and BN's commit, which trained the control of the first seed |
+| the branch | as long as BTS still owes a match, the step for the shapes refuses. With GO ON for `k` it makes and times the nets of row 3, with GO ON for `b6` those of row 2 |
+| training, losses, reading | 384 × 6 and 384 × 8 went through first, second and third seeds to the written verdict, and no check failed. The verdict was NO WINNER; nets this small and short say nothing about the real ones |
+| the pair for the recorded pass | with a stand-in for the recorder, both halves were equal in every value. The stand-in is slower than plain training, so the shape was refused as "not faster", as it should be |
+| plain, recorded and stopped | for the rest of the proof the switch was set by hand, and 384 × 6 trained with the stand-in. The same net trained plainly, stopped after two generations and continued, ended equal to it in all 1,161 tensors and every other value |
+| the drivers, with stand-ins for every program | twelve cases, each ended as described above: the usual way with and without pairs, a net that fails, a match that ends without a result once and twice, a gate that refuses, STOP and TERM during a round and during a pair, a pair that cannot be made, a missing second net of BTS's winner, a changed worktree |
+
+**The rule** is tested on made-up losses and matches: every end of BTS, every word, which seed or match is owed next, the pooled interval, the table of false passes, and the checks that make a reading INVALID.
+
+**Not checked, because no CPU can:** the cost and the memory of the two nets on the card, the real recorder with their shapes, and the match's runner with such nets. The slot begins with the first, the pairs settle the second, and the trial match the third.
+
 ## Confounds
 
-- **The control was trained in earlier runs,** on earlier commits. The order of its rows is compared with the new nets', and a tiny net trained by the old and by the new commit must end on equal bits before the launch.
+- **The control was trained in earlier runs,** on earlier commits. The order of its rows is compared with the new nets', and tiny nets trained by BN's, by BTS's and by this run's commit must end on equal bits before the launch.
 - **Two things change at once in `flat`:** width and depth. With the small or no smolgen there is a third. This run asks whether the whole net is better than ours, not which part does it. BTS's `k` shows what the small smolgen does alone.
 - **The learning rates are today's net's.** A wider net may want others. None is tried.
 - **`ours` with the first seed is the control in BN, in BTS and here.** Its luck is in the differences of all three runs. So the first match against `ours` is not independent of theirs.
