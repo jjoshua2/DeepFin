@@ -14,7 +14,7 @@ import chess
 import numpy as np
 import pytest
 
-from chess_anti_engine.moves import legal_move_mask_for_encoding
+from chess_anti_engine.moves import legal_move_mask_for_encoding, move_to_index_for_encoding
 from chess_anti_engine.replay.shard import load_shard_arrays, save_local_shard_arrays
 from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
 from chess_anti_engine.simple_rl.common import input_ref, is_holdout_game, write_manifest
@@ -194,18 +194,22 @@ def _shard(game: int, rows: int) -> tuple[dict[str, np.ndarray], dict[str, np.nd
     return arrays, sidecar
 
 
-@pytest.fixture
-def collect(tmp_path: Path) -> Path:
-    out = tmp_path / "source" / "gen_0436" / "collect"
+def _collect(root: Path, generation: int = 436) -> Path:
+    out = root / "source" / f"gen_{generation:04d}" / "collect"
     for k in range(2):
         arrays, sidecar = _shard(10 * (k + 1), 6)
         save_local_shard_arrays(out / "shards" / f"shard_{k:05d}.zarr", arrs=arrays, meta={"positions": 6})
         kept: dict[str, Any] = dict(sidecar)
         np.savez(out / "shards" / f"shard_{k:05d}.meta.npz", **kept)
     (out / "games.jsonl").write_text("".join(json.dumps({"game_id": g, "rows": n}) + "\n" for g, n in ((10, 2), (11, 4), (20, 2), (21, 4), (99, 0))))
-    write_manifest(out, stage="collect", config={}, inputs={"checkpoint": {"sha256": "x"}}, counts={}, seeds={},
-                   outputs={"shards": input_ref(out / "shards")}, extra={"generation": 436, "stats": {}})
+    write_manifest(out, stage="collect", config={}, inputs={"checkpoint": {"sha256": "x"}}, counts={"rows": 12, "games": 5}, seeds={},
+                   outputs={"shards": input_ref(out / "shards")}, extra={"generation": generation, "stats": {}})
     return out
+
+
+@pytest.fixture
+def collect(tmp_path: Path) -> Path:
+    return _collect(tmp_path)
 
 
 def _added(collect: Path, game: int) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray], list[dict[str, Any]]]:
@@ -245,6 +249,105 @@ def test_a_target_without_a_row_and_a_game_in_two_shards_are_refused(teach: Any,
     with pytest.raises(SystemExit, match=problem):
         teach.relabel(collect, final, targets, [_added(collect, game)])
     assert not (final / "manifest.json").exists()
+
+
+GENERATIONS = [436, 437, 438]
+
+
+def _jsonl(path: Path, rows: list[dict[str, Any]]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
+def test_prepare_and_mix_keep_both_judging_sets_out_and_store_the_rows_as_described(teach: Any, tool: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The two commands themselves, on three small generations. One mistake starts where the second set judges; Stockfish's reply to
+    another one reaches such a position. Neither may be taught. The taught rows are read back from the finished stores."""
+    import torch
+
+    main, extra, bank = (tmp_path / n for n in ("hs", "extra", "teach"))
+    free = [i for i in range(400) if not is_holdout_game(i, 0.05)]
+    _jsonl(main / "inputs" / "deciding.jsonl", [{"game": free[0], "line": f"{OPENING}b2b3", "better": "d7d5", "other": "g8f6"}])
+    _jsonl(extra / "inputs" / "match.jsonl", [{"game": 1, "line": f"{OPENING}g1f3 d7d5", "better": "d2d4", "other": "c2c4"}])
+    torch.save({"arch": {"input_history_encoding": "lc0_root_legacy_meta", "input_extra_features": "v2_threats", "history_rep_fix": True}}, main / "inputs" / "start.pt")
+    for f in tool.FILES:
+        if not (main / "inputs" / f).exists():
+            (main / "inputs" / f).write_text(f)
+    picks = {436: [_pick("judged position", "mistake", free[1], first="g1f3 d7d5", played="a2a3", better="b2b4"), _pick("m1", "mistake", free[2], played="f7f6"),
+                   *(_pick(f"s{i}", "sound", free[3 + i], first=first, played="f7f6") for i, first in enumerate(("a2a3", "a2a4", "h2h3")))],
+             437: [_pick("reply reaches it", "mistake", free[7], first="d2d4", played="d7d5", better="g8f6"), _pick("m2", "mistake", free[8], first="h2h4", played="f7f6")],
+             438: [_pick(f"m{3 + i}", "mistake", free[9 + i], first=first, played="f7f6") for i, first in enumerate(("c2c4", "f2f4"))]}
+    for g, of in picks.items():
+        _jsonl(main / "found" / f"list_{g}.jsonl", [{"picks": of}])
+        _jsonl(main / "lists" / f"starts_{g}.jsonl", [])
+    plan = {**tool.REGISTERED, "generations": GENERATIONS, "holdout_frac": 0.05, "files": {f: tool.sha(main / "inputs" / f) for f in tool.FILES}}
+    records = [tool.gr().source_record(_collect(tmp_path, g)) for g in GENERATIONS]
+    for b in (main, extra):
+        tool.write_json(b / "inputs" / "plan.json", plan)
+    tool.write_json(extra / "mixed" / "O" / "sources.json", records)
+    monkeypatch.setattr(sys.modules["hs_extra"], "decided", lambda *_: None)
+    a = teach.argparse.Namespace(hs=str(main), extra=str(extra), bank=str(bank), pin=str(RECORDS.parents[1]), teach_core=None)
+    assert teach.cmd_prepare(a) == 0
+    replies = {"judged position": "a7a6", "reply reaches it": "g1f3"}
+    listed = {p["id"] for g in GENERATIONS for p in tool.rows_of(bank / "lists" / f"teach_{g}.jsonl")}
+    assert "judged position" not in listed      # the match set bars it, not only the deciding one
+    assert "reply reaches it" in listed         # nothing but the reply shows that it leads there
+    _jsonl(bank / "labels" / "part_0.jsonl", [{"id": i, "pv": [replies.get(i, "b1c3")]} for i in sorted(listed)])
+    assert teach.cmd_mix(a) == 0
+    pool = {p["id"]: p for p in tool.rows_of(bank / "lists" / "pool.jsonl")}
+    assert {i for i in pool if i[0] == "m"} == {"m1", "m2", "m3", "m4"}
+    assert len(pool) == 5  # and one sound move
+    shown = dict.fromkeys(pool, 0)
+    for record in json.loads((bank / "mixed" / "T" / "sources.json").read_text()):
+        stores = generation_shards(Path(record["path"]))
+        assert len(stores) - 2 == (record["generation"] != 438)      # nothing is taught in the last generation
+        for path in stores[2:]:
+            rows, side = load_shard_arrays(path, lazy=False, validate=True)[0], shard_row_meta(path)
+            for k, name in enumerate(np.asarray(side["opening_id"]).tolist()):
+                p, place, board = pool[name], k % 4, tool.replayed(chess, pool[name]["line"])
+                assert rows["has_policy"][k] == (place == 0)
+                if place == 0:
+                    shown[name] += 1
+                    assert np.flatnonzero(rows["policy_target"][k]).tolist() == [move_to_index_for_encoding(chess.Move.from_uci(p["better"]), board, policy_encoding="lc0_1858")]
+                value = teach.score(tuple(np.asarray(rows["search_wdl"][k], np.float64).tolist()))
+                assert value == pytest.approx([p["target_better"], 1 - p["target_better"], 1 - p["target_played"], p["target_played"]][place], abs=1e-3)
+                assert p["target_better"] == pytest.approx(teach.score(teach.result_scale(0.5, 32)))
+    assert set(shown.values()) == {2}
+
+
+# --- the readings beside the rule ------------------------------------------------------------------------------------
+
+def test_the_readings_beside_the_rule_have_their_signs_right(teach: Any, tool: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """T rates the better move 0.20 above the other one at its own mistakes, O 0.05 below; each other reading has a number of its own."""
+    bank, extra, n = tmp_path / "teach", tmp_path / "extra", 12
+    deciding = [{"kind": kind, "game": i, "sf_better": 0.6, "sf_other": 0.4, "better": "b", "other": "o"} for i, kind in enumerate(["mistake"] * n + ["sound"] * n)]
+    second = [{"game": i, "opening": i, "sf_better": 0.6, "sf_other": 0.3, "better": "b", "other": "o"} for i in range(n)]
+    _jsonl(bank / "inputs" / "deciding.jsonl", deciding)
+    _jsonl(bank / "inputs" / "match.jsonl", second)
+    _jsonl(bank / "lists" / "pool.jsonl", [{"id": str(i), "kind": kind, "game_id": i, "target_better": 0.7, "target_played": 0.4 if kind == "mistake" else 0.69}
+                                           for i, kind in enumerate(["mistake"] * n + ["sound"] * n)])
+    known = {("deciding", i, m): v for i in range(2 * n) for m, v in (("b", 0.6), ("o", 0.4))} | {("match", i, m): v for i in range(n) for m, v in (("b", 0.6), ("o", 0.3))}
+    monkeypatch.setattr(sys.modules["hs_extra"], "values", lambda *_: known)
+    kinds = np.asarray(["mistake"] * n + ["sound"] * n)
+    for net in (*(f"{g}_{r}" for g in "TO" for r in SEEDS), "start", "F447"):
+        t, home = net[0] == "T", extra if net[0] in "OF" else bank
+        margin = np.where(kinds == "mistake", 0.20 if t else -0.05, 0.02 if t else 0.01)
+        (bank / "run" / "taught").mkdir(parents=True, exist_ok=True)
+        np.savez(bank / "run" / "taught" / f"{net}.npz", better=0.5 + margin, other=np.full(2 * n, 0.5), policy_taught=np.full(2 * n, 1.5 if t else 1.0),
+                 policy_deciding=np.full(2 * n, 0.7 if t else 0.4), policy_match=np.full(n, 0.2 if t else 0.4))
+        (home / "run" / "scores").mkdir(parents=True, exist_ok=True)
+        np.savez(home / "run" / "scores" / f"{net}_w12.npz", better=np.full(2 * n, 0.53 if t else 0.51), other=np.full(2 * n, 0.5), q=np.tile([-0.1, 0.1], n))
+        moves = {"deciding": ["b" if t else "o"] * n + ["o" if t else "b"] * n, "match": ["b" if t else "o"] * n}
+        for at in {home, bank, extra} if net == "start" else {home, bank} if net == "F447" else {home}:
+            tool.write_json(at / "run" / "searched" / f"{net}.json", {"sets": {k: {"moves": {"256": v}, "better": [0.6 if t else 0.4] * n, "other": [0.5] * n} for k, v in moves.items()}})
+    got = teach.beside(tool, extra, bank, {"score_windows": [12], "teach": {**teach.TEACH, "read_at": 4 * n}})
+    at_own = got["margin_at_taught_mistakes"]
+    assert (at_own["difference"], at_own["start"], at_own["target"]) == pytest.approx((0.25, -0.05, 0.30))
+    assert teach.taken_in(at_own, 0.25)["share_of_the_way"] == pytest.approx(0.25 / 0.35)
+    assert got["margin_at_taught_sounds"]["difference"] == pytest.approx(0.01)
+    assert got["margin_on_one_scale"]["difference"] == pytest.approx(0.02)
+    assert [got["policy_log_odds_of_the_better_move"][k]["difference"] for k in ("taught", "deciding", "match")] == pytest.approx([0.5, 0.3, -0.2])
+    assert {k: v["difference"] for k, v in got["loss_of_the_chosen_move_at_256"].items()} == pytest.approx({"mistakes": -0.2, "sound moves": 0.2, "mistakes from matches": -0.3})
+    assert (got["second_set_margin"]["difference"], got["second_set_order_right"]["difference"]) == pytest.approx((0.2, 1.0))
 
 
 # --- the rule --------------------------------------------------------------------------------------------------------

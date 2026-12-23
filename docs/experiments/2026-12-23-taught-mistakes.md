@@ -27,10 +27,10 @@ Group O was trained as part of [run HS's extra readings](2026-12-22-hard-starts-
 
 ### What is taught
 
-- **Which positions.** Every mistake in HS's twelve found lists that may be used: 33,154 of 34,921. A mistake is a move of F's own games that loses 0.10 or more in expected score at 20,000 nodes. HS used about a third of
+- **Which positions.** Every mistake in HS's twelve found lists that may be used: 32,976 of 34,921. A mistake is a move of F's own games that loses 0.10 or more in expected score at 20,000 nodes. HS used about a third of
   them, only those whose better move the net still underrated. This test takes all.
-- **No board is taught twice under two names.** Where two games reach the same position, only the first one is taught, a mistake before a sound move. This drops a few dozen.
-- **Sound moves too,** one for every four mistakes (about 8,290), in exactly the same form. They show the net pairs of moves that are equally good.
+- **No board is taught twice under two names.** Where two games reach the same position, only the first one is taught, a mistake before a sound move. This drops 32. Another 211 are dropped because Stockfish's reply ends the game or reaches a judging position.
+- **Sound moves too,** one for every four mistakes (8,244), in exactly the same form. They show the net pairs of moves that are equally good.
 - **Left out,** as before: the games and all positions of both sets that judge (the 596 mistakes with their 494 sound moves, and the 192 mistakes from matches). Also left out are all of F's held-out games, because two guards are
   read on them.
 - **Four rows a position,** each with its real move history:
@@ -71,13 +71,13 @@ The fit uses the results after sound moves. After mistakes F's results are less 
 - **Four presentations of every taught row, all on top of O's rows.** Each position lies in two of the twelve generations, five or six apart, and the loop presents each stored row in two windows. HS's starts were presented twice, in
   the place of ordinary rows.
 - **O's rows lose nothing.** They are the same rows, presented as often. The loop weighs a value row by one over the square root of its game's length. Five taught positions share a game number, so a taught row weighs 0.99 of what an ordinary one does. Taught
-  rows are about 29% of all rows and carry about 31% of the value loss. One policy row in ten is a taught one.
+  rows are about 30% of the rows in the first eleven generations and carry 30 to 31% of the value loss there. One policy row in ten is a taught one.
 - **The copies pass a check of the trainer unseen, on purpose.** The replay code refuses more than two presentations of a game (`MAX_PRESENTATIONS = 2`) and counts them by game number. It guards against a store that is listed twice by mistake. Here a
   second copy is the point, so the copies carry numbers of their own. The coordinator allowed this for this offline test, and the four presentations are the owner's decision. The tool counts by position instead: `mix` refuses more than four, and the reading
   counts what every run really presented. That count goes into the evidence file. As no board stands in two taught rows, four is the number for each board as well. **Never in a live line.**
 - **O's rows may hold the same position.** Where F had searched the mistaken move in full, the position before it is also an ordinary row with its game result. Those presentations come on top, as they do in O.
 - **Repeats and not weights.** The loop's value loss is a weighted mean, so a larger weight for the taught rows would take that much from the ordinary ones. Copies add training steps instead.
-- **T therefore makes more updates than O,** about 4,360 against 3,058. This cannot be separated from the lesson without a third group, but it can be bounded: O's own margin rose by 0.0036 over all its 3,058 updates, so 1,300 more at that pace give about 0.0015.
+- **T therefore makes more updates than O,** 4,345 against 3,058. This cannot be separated from the lesson without a third group, but it can be bounded: O's own margin rose by 0.0036 over all its 3,058 updates, so 1,287 more at that pace give about 0.0015.
   That is far below the 0.010 asked for. It does count for the match after a pass, see [below](#what-comes-after).
 
 ### How a row gets its own value target
@@ -181,10 +181,11 @@ At its own positions T should go 25 to 40% of the way. The reason for the cautio
 
 ## Cost and stops
 
-- **GPU:** O's five runs took 19 to 28 minutes each beside other work, and 12 minutes is the fastest that any of HS's runs took. T makes about 1.42 times as many updates. So five runs take **1.4 to 2.8 hours**, and scoring and searching about ten minutes more.
+- **GPU:** an update took 0.23 s in the fastest of the earlier runs and 0.35 to 0.55 s in group O's, which ran beside other work. T makes about 1.42 times as many updates as O. So five runs take **1.4 to 2.8 hours**, and scoring and searching about ten minutes more.
+  Heavy CPU work beside it can double that (0.85 s was the slowest). A run is stopped after 90 minutes.
 - **CPU:** the replies (about two hours) and the rows (about an hour) are made before the slot, by one process at nice 19. After the GPU is free, Stockfish judges the newly chosen moves for about 20 minutes.
 - **Stops:** `HOLD` or `STOP` in the bank ends the drive at the next window. A new launch goes on after what is sealed. A stage that the GPU gate refuses is tried again after ten minutes, six times at most.
-- **Before each GPU stage** the check refuses if a process of the long line's link is alive, anything else holds the GPU, a tool is not the merged one, or the plan is not the registered one.
+- **Before each GPU stage** the check refuses if the long line is not held, the larger net's run is still open, anything else holds the GPU, a tool is not the merged one, or the plan is not the registered one.
 - **Recovery:** nothing to undo. Only this run's own bank is written.
 
 ## Proven before launch, on the CPU
@@ -199,16 +200,27 @@ All stages ran in order on tiny nets, on the banks of the proofs of run HS and o
 - **The dose is real.** By the trainer's own lists of presented rows, each of the five runs presented all 2,408 taught rows exactly four times. The mean target of the taught rows is exactly 0.5.
 - **The reading runs to its end,** with every line that this record names. In this proof the rule itself gives INVALID, because group O's tiny nets cover 49.7% of the way of the tiny main line and HS's check asks for 50%. The same happened in the proof of
   the extra readings; the real group O covers 93% and passes. With this one check left out, all others pass and all numbers print. They mean nothing for nets of this size.
-- **The new searches agree with the banked values:** over the first 6,420 of them the value of the move played correlates at 0.99 with the finder's.
-- **Tests:** `tests/test_taught_mistakes.py`, 36 cases. 25 faults were planted in the tool one at a time, among them swapped values, the wrong move as target, judging positions let in, a fifth presentation, a skipped check and a skipped comparison with the sound moves. The tests catch every one.
+- **The new searches agree with the banked values:** over all 41,861 the value of the move played correlates at 0.99 with the finder's.
+- **Tests:** `tests/test_taught_mistakes.py`, 38 cases. 36 faults were planted in the tool one at a time, among them swapped values, the wrong move as target, judging positions let in, a fifth presentation, a skipped check and a skipped comparison with the sound moves. The tests catch every one.
 
 Not proven here: the GPU stages at full size. They are HS's own commands with the three flags changed, and the drive stops at the first check that fails.
 
 ## The frozen inputs
 
-The positions are chosen. The replies are still being searched, so the rows do not exist yet. The plan in the bank was written before the 25% line was added to it, so the tool does not take it for the registered one. It is written again before the rows are made; the lists of positions have to
-come out the same. **Before the launch** a commit adds to this section the exact numbers of mistakes and sound moves, the hash of the plan and of the list of taught
-positions, the share of rows and of the value loss, and the counts that `mix` prints. The launch refuses without complete rows. A position is dropped only if Stockfish's reply ends the game or reaches a judging position.
+| | |
+|---|---:|
+| positions taught | 41,220: 32,976 mistakes and 8,244 sound moves |
+| rows, each on a board of its own | 164,880 |
+| taught margin, better move minus the move played | 0.254 at mistakes, 0.005 at sound moves |
+| mean value target | exactly 0.5 in every generation |
+| rows in the twelve generations | 1,179,516: O's 849,756 and 329,760 taught ones (each stored twice) |
+| planned presentations of a taught row | 4 |
+| updates a run | 4,345 (O: 3,058) |
+
+- **Checked after they were made,** by a script of its own: every ordinary row equals O's in every field but the stored search value; every position is stored twice; no board stands in two taught rows; none is a judging position; no taught game number is a held-out one.
+- **Hashes (sha256):** the plan `09db91ac3bd1483f5b5349521638cb800b3481dbfaaecf83b3274cce5d906b3d`, the list of taught positions `0c4cc406d7c438b9f9f15fd3e9ee25b03ff7d85307affa065db9ee45e74741e0`, the record of T's twelve stores
+  `af7830a15e85a8f86a8deeb96a83b84fbe9a07247b6f7310e211dd420bc13b5c`. The launch checks them, and each run hashes every store again before it starts.
+- The plan was written again after the 25% line had been added to it. All twelve lists of positions came out the same, so the replies searched for the first plan are valid.
 
 ## Limits
 
