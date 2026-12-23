@@ -6,8 +6,8 @@ without it, so the results are the same.
 
 What a recording fixes, and what follows from it:
 
-* **Shapes, and everything that is a Python number in the pass** (loss weights, the scale of a short batch, the parameters' addresses).
-  They are the recording's key. A step with another key drops the recording and runs without one. The second step in a row with a new key
+* **Shapes, everything that is a Python number in the pass** (loss weights, the scale of a short batch), **and where the net's tensors lie**
+  (and which of them train). They are the recording's key. A step with another key drops the recording and runs without one. The second step in a row with a new key
   records. So the short last batch of a phase runs plainly, and a weight that changes between two steps is never ignored.
 * **Its inputs are tensors of its own.** Each batch is copied into them.
 * **Its outputs are overwritten by the next replay**: the gradients, the losses, the norm. The caller uses them up inside the step; the
@@ -109,7 +109,7 @@ class PassGraph:
             raise RuntimeError(f"the training pass is recorded, and now it cannot be: {reason}")
         t = self._trainer
         key = (scale, repr(t._loss_kwargs), t.model.training, tuple((k, v.shape, v.dtype) for k, v in sorted(batch.items())),
-               tuple(p.data_ptr() for p in t.model.parameters()))
+               tuple((x.data_ptr(), x.requires_grad) for x in (*t.model.parameters(), *t.model.buffers())))
         if key != self._key:
             self.drop()
             self._key = key

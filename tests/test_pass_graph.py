@@ -137,6 +137,34 @@ def test_a_weight_that_changes_between_two_updates_reaches_the_next_one() -> Non
     assert t._pass_graph.counts == {"recorded": 2, "replayed": 5, "plain": 3}
 
 
+def _moved_weight(t: Trainer) -> None:
+    p = next(t.model.parameters())
+    p.data = p.data.clone()
+
+
+def _moved_buffer(t: Trainer) -> None:
+    module, name = next((m, n) for m in t.model.modules() for n, b in m.named_buffers(recurse=False) if b.numel())
+    setattr(module, name, getattr(module, name).clone())
+
+
+def _frozen_weight(t: Trainer) -> None:
+    next(t.model.parameters()).requires_grad_(False)
+
+
+@pytest.mark.parametrize("change", [_moved_weight, _moved_buffer, _frozen_weight])
+def test_a_tensor_of_the_net_that_moves_or_freezes_ends_the_recording(change: Callable[[Trainer], None]) -> None:
+    """A real recording would go on reading the old memory. The stand-in cannot show that, so the count has to."""
+    def between(t: Trainer, update: int) -> None:
+        if update == 3:
+            change(t)
+
+    plain, _ = _trained(between=between)
+    recorded, t = _trained(_Recorder(), between=between)
+    assert _differ(plain, recorded) == []
+    assert t._pass_graph is not None
+    assert t._pass_graph.counts == {"recorded": 2, "replayed": 5, "plain": 3}
+
+
 def test_the_recording_ends_with_the_window() -> None:
     plain, _ = _trained(windows=(4, 4))
     recorded, t = _trained(_Recorder(), windows=(4, 4))
