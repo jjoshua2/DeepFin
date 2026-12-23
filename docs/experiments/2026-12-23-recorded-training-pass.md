@@ -144,7 +144,7 @@ takes as long as its slowest net. Step 1 against 2 and step 4 against 3 are the 
 
 - **USE IT, for test runs that train several nets through `side_by_side.py`, and for nothing else:** every net was given the same rows in the same order; every net with graphs ended equal in every value to the plain ones,
   replayed all updates but two a window, and all of the average; no plain net recorded anything; and the gain is at least 1.5.
-- **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
+- **CORRECT, BUT TOO LITTLE GAIN:** all but the last. Then the switch stays off, and there is no third timing.
 - **DO NOT USE IT:** anything else.
 - **A net with graphs that fails by itself** (not because the cell was stopped) also means DO NOT USE IT.
 - **No verdict:** a step is not complete for another reason, or the plain nets of one kind differ among themselves. Then the cause is written into this record first, and the cell may run once more, whole. A second
