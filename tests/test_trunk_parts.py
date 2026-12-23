@@ -48,6 +48,8 @@ EDGES: dict[str, Any] = {"edge_channels": 4, "edge_sites": (0,), "edge_hidden": 
 TRUNK: dict[str, Any] = {"output_gate": True, "gated_ffn": True, "pre_norm": True}
 B7 = TrunkParts(**LINKS, **TRUNK)
 E6 = TrunkParts(**LINKS, **EDGES, **TRUNK)
+MIXED = replace(B7, mixed_only=True)
+MIXED_RAW = replace(MIXED, raw_by_constants=True)
 
 
 def _base(**kw: Any) -> ModelConfig:
@@ -263,11 +265,11 @@ def test_ordinary_checkpoints_and_manifests_do_not_mention_the_parts() -> None:
 
 
 @pytest.mark.parametrize("smolgen", [False, True])
-@pytest.mark.parametrize("edges", [False, True])
-def test_links_start_as_the_same_net_without_links(planes: torch.Tensor, smolgen: bool, edges: bool) -> None:
+@pytest.mark.parametrize("parts", [B7, E6, MIXED, MIXED_RAW], ids=["B7", "E6", "mixed", "mixed+raw"])
+def test_links_start_as_the_same_net_without_links(planes: torch.Tensor, smolgen: bool, parts: TrunkParts) -> None:
     kw = {"use_smolgen": smolgen, "use_deepnorm": False, "ffn_mult": 1.0, "qkv_projection": "fused"}
     plain = _net(with_trunk_parts(_base(**kw), TrunkParts(**TRUNK)))
-    linked = _net(with_trunk_parts(_base(**kw), E6 if edges else B7))
+    linked = _net(with_trunk_parts(_base(**kw), parts))
     added = set(linked.state_dict()) - set(plain.state_dict())
     assert added
     assert all(k.startswith("pair_links.") for k in added)
@@ -311,7 +313,7 @@ def _blanked(net: ChessNet, planes: torch.Tensor) -> dict[str, torch.Tensor]:
         links.blank_board = False
 
 
-@pytest.mark.parametrize("parts", [B7, E6], ids=["B7", "E6"])
+@pytest.mark.parametrize("parts", [B7, E6, MIXED, MIXED_RAW], ids=["B7", "E6", "mixed", "mixed+raw"])
 def test_after_three_steps_every_table_is_off_zero_and_the_board_matters(parts: TrunkParts, planes: torch.Tensor) -> None:
     cfg = _parts_config(parts)
     fresh = _net(cfg)
@@ -327,13 +329,20 @@ def test_after_three_steps_every_table_is_off_zero_and_the_board_matters(parts: 
                      *(f"blocks.{i}.gate_proj.{w}" for i in range(3) for w in ("weight", "bias"))]
     if parts.edge_sites:
         zero_at_start += ["pair_links.sites.0.read.weight", "pair_links.sites.0.down.weight"]
+    if parts.raw_by_constants:
+        zero_at_start += ["pair_links.raw"]
     for key in zero_at_start:
         assert not before[key].any(), key
         assert state[key].any(), f"{key} is still zero after three steps"
     const = state["pair_links.const"]
     seen = BoardLinks()(planes).flatten(2).any(-1).any(0)
-    assert (const[..., :BOARD_CHANNELS] != 0).any(0).any(0)[seen].all()  # each channel that occurs, not only some
-    assert (const[..., BOARD_CHANNELS:] != 0).any(0).any(0).all()
+    assert ("pair_links.raw" in state) == parts.raw_by_constants
+    if parts.mixed_only:
+        assert const.shape[-1] == parts.pair_channels
+    if raw := [state["pair_links.raw"]] if parts.raw_by_constants else [] if parts.mixed_only else [const[..., :BOARD_CHANNELS]]:
+        assert (raw[0] != 0).any(0).any(0)[seen].all()  # each channel that occurs, not only some
+        assert (raw[0] != 0).any(-1).all()              # in every block and head
+    assert (const[..., -parts.pair_channels - parts.edge_channels:] != 0).any(0).any(0).all()
     # the tables that did not start at zero follow once something reads them
     fresh_twin = cast(ChessNet, _trained(cfg, planes, steps=0).model).state_dict()
     for key in ("pair_links.mix", "pair_links.offset", *(("pair_links.sites.0.up.weight",) if parts.edge_sites else ())):
@@ -341,8 +350,9 @@ def test_after_three_steps_every_table_is_off_zero_and_the_board_matters(parts: 
     with torch.no_grad():
         out = net(planes)
     blank = _blanked(net, planes)
-    for name in ("policy_own", "wdl"):
-        assert (out[name] - blank[name]).abs().max() > 1e-3, name
+    # wdl sees the links only through the attention: a few 1e-4 after three steps in every form, where rounding is 1e-6.
+    for name, least in (("policy_own", 1e-3), ("wdl", 1e-4)):
+        assert (out[name] - blank[name]).abs().max() > least, name
 
 
 def test_the_blank_control_arm_never_reads_the_board(planes: torch.Tensor) -> None:
@@ -352,6 +362,27 @@ def test_the_blank_control_arm_never_reads_the_board(planes: torch.Tensor) -> No
     assert links.const[..., BOARD_CHANNELS:].any()
     assert links.query is not None
     assert not links.query[..., :BOARD_CHANNELS].any()
+
+
+def test_raw_by_constants_reads_the_board_beside_the_stream(planes: torch.Tensor) -> None:
+    """The stream reads the board too, so blanking the board alone would not show that ``raw`` does."""
+    net = _net(_parts_config(MIXED_RAW))
+    links = cast(PairLinks, net.pair_links)
+    assert links.raw is not None
+    with torch.no_grad():
+        before = net(planes)["wdl"]
+        for layer in range(3):
+            links.raw.zero_()[layer] = 3 * torch.randn(links.raw.shape[1:], generator=torch.Generator().manual_seed(layer))
+            assert (net(planes)["wdl"] - before).abs().max() > 1e-4, layer
+        links.blank_board = True
+        assert torch.equal(net(planes)["wdl"], before)
+
+
+@pytest.mark.parametrize("optimizer", ["nadamw", "adamw", "muon", "aurora"])
+def test_the_table_of_constants_takes_no_weight_decay(optimizer: str) -> None:
+    trainer = build_trainer(_parts_config(MIXED_RAW), TrainSettings(device="cpu", optimizer=optimizer), log_dir=None)
+    decay = {id(p): float(g["weight_decay"]) for g in trainer.opt.param_groups for p in g["params"]}
+    assert decay[id(dict(trainer.model.named_parameters())["pair_links.raw"])] == 0.0
 
 
 @pytest.mark.parametrize("optimizer", ["nadamw", "adamw", "muon", "aurora"])
@@ -386,8 +417,9 @@ def _randomise(net: ChessNet) -> None:
 
 
 @pytest.mark.parametrize("own", [True, False], ids=["query-key", "head-only"])
-def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, own: bool) -> None:
-    net = _net(_parts_config(replace(E6, link_query_key=own)))
+@pytest.mark.parametrize("parts", [E6, MIXED, MIXED_RAW], ids=["E6", "mixed", "mixed+raw"])
+def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, parts: TrunkParts, own: bool) -> None:
+    net = _net(_parts_config(replace(parts, link_query_key=own)))
     _randomise(net)
     links = cast(PairLinks, net.pair_links)
     state = {k.removeprefix("pair_links."): v for k, v in net.state_dict().items() if k.startswith("pair_links.")}
@@ -395,7 +427,7 @@ def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, own: bool) 
     row, col = torch.meshgrid(torch.arange(64), torch.arange(64), indexing="ij")
     offset = 15 * (col // 8 - row // 8 + 7) + (col % 8 - row % 8 + 7)
     learned = torch.einsum("mc,bcij->bmij", state["mix"], board) + state["offset"][:, offset]
-    pair, edge = _rms(learned[:, :4], 1), _rms(learned[:, 4:], 1)
+    pair, edge = _rms(learned[:, :4], 1), _rms(learned[:, 4:], 1) if parts.edge_channels else learned[:, 4:]
     tokens: list[torch.Tensor] = []
     net.blocks[0].register_forward_pre_hook(lambda _m, args: tokens.append(args[0]))
     with torch.no_grad():
@@ -405,8 +437,10 @@ def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, own: bool) 
             blk = cast(TransformerBlock, module)
             y = blk.ln1(t)
             q, k, v = blk.qkv_proj(y).view(len(y), 64, 3, 4, 8).unbind(2)
-            channels = torch.cat((board, pair, edge), 1)
+            channels = pair if parts.mixed_only else torch.cat((board, pair, edge), 1)
             bias = torch.einsum("hc,bcij->bhij", state["const"][i], channels)
+            if parts.raw_by_constants:
+                bias = bias + torch.einsum("hc,bcij->bhij", state["raw"][i], board)
             if own:
                 bias = bias + torch.einsum("bihd,hdc,bcij->bhij", q, state["query"][i], channels)
                 bias = bias + torch.einsum("bjhd,hdc,bcji->bhij", k, state["key"][i], channels)
@@ -416,7 +450,7 @@ def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, own: bool) 
             t = t + blk.out_proj(a * 2 * torch.sigmoid(blk.gate_proj(y)))
             gate, up = cast(Any, blk.ffn).up(blk.ln2(t)).split(32, -1)
             t = t + cast(Any, blk.ffn).down(torch.sigmoid(gate) * up)
-            if i == 0:
+            if i == 0 and parts.edge_channels:
                 e = edge + torch.einsum("ch,bhij->bcij", state["sites.0.read.weight"], scores)
                 n = _rms(e, 1)
                 hidden = torch.einsum("mc,bcij->bmij", state["sites.0.up.weight"], torch.cat((n, n.transpose(2, 3)), 1))
@@ -475,7 +509,7 @@ class _Recorder(TorchDispatchMode):
         return out
 
 
-@pytest.mark.parametrize("parts", [B7, E6, replace(B7, blank_board=True)], ids=["B7", "E6", "blank"])
+@pytest.mark.parametrize("parts", [B7, E6, replace(B7, blank_board=True), MIXED_RAW], ids=["B7", "E6", "blank", "mixed+raw"])
 def test_forward_can_be_captured_the_same_kernels_for_every_position(parts: TrunkParts) -> None:
     """A captured CUDA graph replays the kernels of its first batch. So the operations may not depend on the
     positions, no value may be read back to the CPU, and nothing may be allocated by content."""
@@ -495,7 +529,7 @@ def test_forward_can_be_captured_the_same_kernels_for_every_position(parts: Trun
     assert len(fused) == 3  # one fused attention a block: an open softmax would cost speed
 
 
-@pytest.mark.parametrize("parts", [B7, E6], ids=["B7", "E6"])
+@pytest.mark.parametrize("parts", [B7, E6, MIXED_RAW], ids=["B7", "E6", "mixed+raw"])
 def test_a_compiled_forward_has_no_graph_break_and_the_same_outputs(parts: TrunkParts, planes: torch.Tensor) -> None:
     net = _net(_parts_config(parts))
     _randomise(net)
@@ -574,6 +608,10 @@ def test_gradient_checkpointing_gives_the_same_gradients(planes: torch.Tensor) -
     ({"pair_links": 1}, "true or false"),
     ({"pair_links": True, "pair_channels": 4.0}, "integer"),
     ({"pair_links": True, "pair_channels": True}, "integer"),
+    ({"output_gate": True, "mixed_only": True}, "without pair_links"),
+    ({"pair_links": True, "mixed_only": True}, "needs pair_channels"),
+    ({**LINKS, **EDGES, "mixed_only": True}, "no form with an edge state"),
+    ({**LINKS, "raw_by_constants": True}, "belongs to mixed_only"),
 ])
 def test_options_that_would_do_nothing_or_are_mistyped_are_refused(bad: dict[str, Any], match: str) -> None:
     with pytest.raises(ValueError, match=match):
@@ -617,6 +655,33 @@ def test_every_reader_and_writer_carries_the_parts(tmp_path: Path) -> None:
     keys = {model_config_identity_key(c) for c in (cfg, _parts_config(B7), replace(cfg, trunk_parts=replace(E6, blank_board=True)))}
     assert len(keys) == 3
     assert model_config_identity_key(_net(cfg).cfg) != model_config_identity_key(_net(_parts_config(B7, num_layers=3)).cfg)
+
+
+def test_a_younger_option_is_named_only_when_it_is_on(tmp_path: Path, planes: torch.Tensor) -> None:
+    """Nets from before the option: their files stay as they were, and are read as what they are."""
+    first = {"pair_links", "pair_channels", "link_query_key", "policy_link", "blank_board", "edge_channels", "edge_sites",
+             "edge_hidden", "output_gate", "gated_ffn", "pre_norm"}
+    cfg, mixed = _parts_config(B7), _parts_config(MIXED_RAW)
+    for payload in (checkpoint_arch(cfg), model_config_to_manifest_dict(cfg)):
+        assert set(payload["trunk_parts"]) == first
+    for payload in (checkpoint_arch(mixed), model_config_to_manifest_dict(mixed)):
+        assert set(payload["trunk_parts"]) == first | {"mixed_only", "raw_by_constants"}
+    assert model_config_from_arch(checkpoint_arch(mixed)) == mixed
+    assert model_config_from_manifest_dict(json.loads(json.dumps(model_config_to_manifest_dict(mixed)))) == mixed
+    with pytest.raises(ValueError, match="missing"):
+        TrunkParts.from_payload({k: v for k, v in B7.payload().items() if k != "pre_norm"})
+    trainer = _trained(mixed, planes, steps=1)
+    path = tmp_path / "mixed.pt"
+    trainer.save(path)
+    loaded = cast(ChessNet, load_model_from_checkpoint(path, device="cpu"))
+    assert trunk_parts_of(loaded.cfg) == MIXED_RAW
+    with torch.no_grad():
+        assert torch.equal(loaded.eval()(planes)["wdl"], cast(ChessNet, trainer.model).eval()(planes)["wdl"])
+    # Without ``raw`` the tables of both forms have the same names, and a tolerant load would leave out those of another shape.
+    plain_mixed = _net(_parts_config(MIXED))
+    assert plain_mixed.state_dict().keys() == _net(cfg).state_dict().keys()
+    with pytest.raises(ValueError, match="trunk_parts mismatch"):
+        load_state_dict_tolerant(_net(cfg), plain_mixed.state_dict())
 
 
 def test_the_run_yaml_reaches_the_built_net() -> None:
