@@ -356,3 +356,53 @@ def test_the_search_gives_every_part_one_tree_of_its_own(extra: Any) -> None:
     assert None not in {c["tree"] for c in calls}
     assert len({id(c["tree"]) for c in calls}) == 9
     assert all(c["per_game_add_noise"] == [False] * n and c["cfg"] == "c" for c, n in zip(calls, sizes, strict=True))
+
+
+def test_the_extra_readings_agree_with_the_published_evidence(extra: Any) -> None:
+    text = (RECORDS / f"{SLUG}.md").read_text()
+    raw = (SOURCE / "extra.json").read_bytes()
+    got, identity = json.loads(raw), json.loads((SOURCE / "identity_extra.json").read_text())
+    registered = json.loads((SOURCE / "identity.json").read_text())
+    files = identity["files_sha256"]
+    assert files["run/extra.json"] == hashlib.sha256(raw).hexdigest()
+    assert files["scripts/hs_extra.py"] == hashlib.sha256((SOURCE / "hs_extra.py.txt").read_bytes()).hexdigest()
+    assert files["inputs/match.jsonl"] == extra.MATCH_SHA256
+    assert identity["mix"]["rows"] == registered["mixes"]["S"]["rows"]
+    assert {run["updates"] for run in identity["arms"].values()} == {run["updates"] for run in registered["arms"].values()}
+
+    def number(x: float, digits: int = 4) -> str:
+        return f"{x:+.{digits}f}".replace("-", "\N{MINUS SIGN}")
+
+    def interval(r: dict[str, Any], scale: int = 1, digits: int = 4) -> str:
+        return f"{number(scale * r['difference'], digits)} [{number(scale * r['low'], digits)}, {number(scale * r['high'], digits)}]"
+
+    group = got["group_O"]
+    s_o, p_o = (group["by_window"][pair]["12"] for pair in ("S - O", "P - O"))
+    word = json.loads((SOURCE / "decision.json").read_text())["verdict"]
+    assert got["registered_word"] == word
+    assert group["problems"] == []
+    assert group["meaning"] == extra.meaning(word, False, s_o, p_o, POINT)
+    assert len(s_o) == len(p_o) == 10
+    for name in set(s_o) - {"value_at_P_starts"}:
+        shown = [interval(r[name], 100, 1) + " percentage points" if name == "order_right" else interval(r[name]) for r in (s_o, p_o)]
+        assert " | ".join(shown) in text.replace("**", ""), name
+    rows = {name: r for name, r in got["searched_move"].items() if name != "S_chooses_better_moves"}
+    assert len(rows) == 8
+    assert got["searched_move"]["S_chooses_better_moves"] is False
+    for name, r in rows.items():
+        assert f"{interval(r['S - O'])} | {interval(r['S - P'])}" in text.replace("**", ""), name
+    second = got["match_mistakes"]
+    assert second["reaches_match_mistakes"] is None
+    assert f"| margin | {interval(second['margin']['S - P'])} | {interval(second['margin']['S - O'])} |" in text
+    assert f"256 searches | {interval(second['loss_at_256']['S - P'])} | {interval(second['loss_at_256']['S - O'])} |" in text
+    assert " | ".join(f"{interval(second['order_right'][pair], 100, 1)} percentage points" for pair in ("S - P", "S - O")) in text
+    assert f"margin is {interval(s_o['margin'])}, P − O {interval(p_o['margin'])}." in " ".join(text.split())
+    for name, r in rows.items():
+        assert " / ".join(f"{r['mean_loss'][x]:.4f}" for x in "SPO") + " | " + " / ".join(f"{r['move_differs_from_F435'][x]:.0%}" for x in "SPO") in text, name
+    margins = {"S": s_o["margin"]["by_run"]["S"], "P": p_o["margin"]["by_run"]["S"], "O": s_o["margin"]["by_run"]["P"]}
+    assert " | ".join(number(float(np.mean(margins[x]))) for x in "SPO") in text
+    assert f"{interval(second['order_right']['S - P'], 100, 1)} percentage points, is no finding**" in " ".join(text.split())
+    for label, budgets in identity["clear_mistakes_made_again"].items():
+        if label != "about":
+            cells = [f"{c['count']} ({c['share']:.0%} ± {100 * c['plus_minus']:.0f})" for nets in budgets.values() for c in nets.values()]
+            assert " | ".join(cells) + " |" in next(line for line in text.splitlines() if line.startswith(f"| {label} |"))
