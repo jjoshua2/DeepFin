@@ -282,20 +282,22 @@ D was +0.0055 after window 4 and +0.0061 after window 8. So it did not grow with
 | after the move played | 0.4537 | 0.4623 | +0.0086 [+0.0051, +0.0121] | 0.2727 |
 | margin | −0.0433 | −0.0313 | +0.0119 [+0.0081, +0.0157] | +0.2529 |
 
-The two upper rows were computed after the result, from the banked scores.
+The two upper rows and everything in the list below were computed after the result, from the banked scores and games. The ± there hold the draw of the positions, not the scatter between seeds.
 
 - **Plainly:** T had labels that are nearly exact, each four times, for both moves. It still rates the wrong move above the better one, on average even at these very boards.
-- **What it did learn is mostly common to both moves.** After the better move the value went 18% of the way. After the move played it should have fallen and rose as well. The net learned that the side that has just moved stands better at such positions, and only a little about
-  which move was right.
-- **So noisy labels were not all that held the lesson back in run HS.** With them gone, and with twice the presentations, the two moves are still not told apart.
-- **A comparison above has to be corrected.** The record puts HS's 4% beside the 25% line, but that 4% was read on the value after the better move and not on the margin. On HS's own measure, at its 480 starts (443 of them were taught to T too), S went 5% of the way from O to
-  Stockfish and T 14%. The stronger lesson did move that value about three times as far. T differs from S in labels, dose and number of positions at once, so this does not say which of them did it.
+- **What it did learn lies on the better move.** Part of both rises is the shift of the mean value that broke its guard: on ordinary rows with the same value and about the same ply, the side that has just moved rose by 0.008 and 0.007 as well. Beyond that the value rose by
+  0.012 ± 0.004 after the better move and by 0.002 ± 0.003 after the move played. That second value should have fallen by 0.18, so it did not take in its label at all. At the 596 mistakes it looks alike: 0.007 ± 0.003 and 0.002 ± 0.003.
+- **The lesson fades.** The margin rose by 0.021 at mistakes last shown in window 12, by 0.012 at those of window 10 and by 0.002 at those of window 7. Windows 11 and 12 against 7 and 8: +0.012 ± 0.008, and above zero in all five runs. But even the freshest boards went only 7% of the
+  way, so fading does not explain the miss of the 25% line.
+- **So noisy labels were not all that held the lesson back in run HS.** With them gone, and with twice the presentations, the two moves are still hardly told apart: at these boards the order is right in 39.2% of the cases, against 35.5% for O.
+- **A comparison above has to be corrected.** The record puts HS's 4% beside the 25% line, but that 4% was read on the value after the better move and not on the margin. On HS's own measure, at its 480 starts (443 of them were taught to T too), T went 14% of the way from O to
+  Stockfish and S 5%. (Counted from P, as HS did, S has the 4% and T 13%.) The stronger lesson did move that value about three times as far. T differs from S in labels, dose and number of positions at once, so this does not say which of them did it.
 
 **What is left as an explanation.** This run cannot tell these apart, and all may hold:
 
 1. **The pull on the value head is weak.** Its learning rate is half of the body's, and the value loss weighs a quarter of the policy loss.
 2. **One look may not be enough.** The two boards differ by one move, and many mistakes only show after some moves of calculation.
-3. **The ordinary rows pull the other way.** They are about 70% of the rows and carry results of F's own games, in which such a mistake often goes unpunished.
+3. **Other rows overwrite the lesson.** About 70% of the rows are ordinary ones, about other boards, and the lesson does fade. They do not teach the opposite: after the taught mistakes the side that erred scored only 0.322 ± 0.005 in F's own games. The taught value is 0.273, and O says 0.45 at the 480.
 
 **What does not follow.** Nothing about a larger net, a larger dose or many more mistakes. Nor that a value head cannot learn this. Labels on ordinary positions are another question too.
 
