@@ -509,12 +509,13 @@ class Driver:
         if load(path).get("finished"):
             say(name, "kept")
             return
+        if self.dry or self.left() - reserve >= 45:
+            self.may_start()                 # this can wait for the card for a minute: the time left is read after it
         room = self.left() - reserve
         if not self.dry and room < 45:
             say(name, "not started: no time left")
             write(path, {"cell": name, "finished": False, "skipped": "no time left"})
             return
-        self.may_start()
         path.unlink(missing_ok=True)
         t0 = time.monotonic()
         cmd = [*self.python, str(HERE), "cell", "--kind", kind, "--name", name, "--out", str(path), "--device", self.device,

@@ -235,6 +235,31 @@ def test_an_unfinished_deciding_cell_is_never_read(made: Run) -> None:
         assert made.verdict()[0] == "UNREAD"
 
 
+@pytest.mark.parametrize("wait", [0.0, 60.0])
+def test_waiting_for_the_card_uses_up_the_time_of_a_cell(made: Run, monkeypatch: pytest.MonkeyPatch, wait: float) -> None:
+    f, started = made.fwd, []
+
+    class Child:
+        def __init__(self, *_: Any, **__: Any) -> None:
+            started.append(1)
+
+        def wait(self, limit: float | None = None) -> int:
+            assert limit is not None
+            assert limit <= 100 - wait
+            return 0
+
+        def poll(self) -> int:
+            return 0
+    d = f.Driver.__new__(f.Driver)
+    vars(d).update(out=made.out, dry=False, budget=100.0, started=f.time.monotonic(), python=["python"], env={}, device="cuda",
+                   may_start=lambda: vars(d).update(budget=100.0 - wait))
+    (made.out / "logs").mkdir()
+    monkeypatch.setattr(f.subprocess, "Popen", Child)
+    d.child("refs", "refs", (4,), reserve=0)
+    assert len(started) == (wait == 0)
+    assert f.load(made.out / "refs.json").get("skipped") == ("no time left" if wait else None)
+
+
 def test_the_estimate_of_a_generation(made: Run) -> None:
     f = made.fwd
     for play_s, generation_s in f.PLAY.values():
