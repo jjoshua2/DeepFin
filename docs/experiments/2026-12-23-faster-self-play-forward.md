@@ -58,12 +58,12 @@ Every arm is the collect's own evaluator (captured graphs, pinned copies, one wa
 |---|---|---:|
 | `one_today`, `one_lean`, `one_lean16` | one process: whole calls and the card's time of a replay at seven batch sizes; the answers on 4,096 stored positions | 2 |
 | `refs` | the answers of the exact network (fp32), and of today's code with fp16 instead of bf16 | 0.5 |
-| `search` | a search of 100 from 2,048 real positions, one a game, with the line's search settings; every arm gets the same random numbers | 2 |
+| `search` | a search of 100 from 2,048 real positions, one a game, with the line's search settings; every arm gets the same random numbers | 2 to 4 |
 | **`mix1`, decides** | six processes at once play the line's own order of batch sizes (63% of the forwards have 128 rows or fewer); nine crews, three for each arm, two windows of 8 s each | 7 |
 | second part, only with its switch | see below | 3 to 14 |
 | `flat`, `fused`, `parts` | for information: `lean16` on a net 384 wide with 6 blocks; compiled graphs at two sizes; where today's time goes | up to 9 |
 
-**About 12 minutes to the verdict and 20 in all, 30 at most. With the second part about 34 in all, 45 at most.** On a full machine the start of the processes takes longer.
+**About 14 minutes to the verdict and 20 in all, 30 at most. With the second part about 34 in all, 45 at most.** On a full machine the start of the processes takes longer.
 
 ## The rule, fixed before the start
 

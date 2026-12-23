@@ -636,7 +636,7 @@ def run(a: argparse.Namespace) -> None:
         for arm in ARMS:
             d.child(f"one_{arm}", "one", sizes, "--arm", arm, *n)
         d.child("refs", "refs", sizes, *n)
-        d.child("search", "search", sizes, "--roots", str(a.roots))
+        d.child("search", "search", sizes, "--roots", str(a.roots), limit=600)   # on a full machine a player's own work takes most of its time
         d.mix("mix1", ORDER[:3] if d.dry else ORDER, sizes, plan, seconds)
         if a.shapes:
             shapes_part(d, sizes, plan, seconds)
