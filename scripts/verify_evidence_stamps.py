@@ -441,9 +441,10 @@ class Verifier:
                     path = last_dir + "/" + token
                 c = self._check(record, lineno, token, path, shas, mtime)
                 cites.append(c)
-                if c.status == "MISSING" and prefixed and not glob.has_magic(path) and "{" not in path:
-                    # The names that follow belong beside the missing path, not beside an older one.
-                    last_dir = path.rstrip("/") if path.endswith("/") else os.path.dirname(path)
+                if c.status == "MISSING" and prefixed:
+                    # The names that follow belong beside the missing path, not beside an older one:
+                    # in its folder, or in the folder before the first wildcard or brace.
+                    last_dir = os.path.dirname(re.split(r"[*?\[{]", path, maxsplit=1)[0])
                 elif prefixed:
                     groups = self._groups(path)
                     first = groups[0][0] if groups and groups[0] else None

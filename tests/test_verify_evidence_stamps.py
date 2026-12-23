@@ -588,6 +588,17 @@ def test_archived_folder_and_the_names_beside_it(bank: dict[str, Path]) -> None:
     assert rc == 1, out  # a folder's name counts whole
 
 
+@pytest.mark.parametrize("gone", ["B/old/run/", "B/old/run/x.json", "B/old/run/*.json", "B/old/run/x_{a,b}.json", "B/old/run/*/x.json"])
+def test_names_after_a_missing_path_are_not_looked_up_elsewhere(bank: dict[str, Path], gone: str) -> None:
+    here = bank["one"] / "README.md"
+    here.write_text("another folder's file")
+    rc, out, _ = _run(bank, f"| x | `B/living.log`, `{gone}`, `README.md` [`{_sha8(here)}`] |\n")
+    assert rc == 1, out
+    missing = _status(out, "MISSING")
+    assert len(missing) == 2, out
+    assert missing[1].endswith("/old/run/README.md"), out
+
+
 @pytest.mark.parametrize("stamp", ["[`deadbeef`]", "[mtime 11-20 02:22]"])
 def test_stamp_on_an_archived_folder_is_drift(bank: dict[str, Path], stamp: str) -> None:
     _archive(bank, _line("a.json", "a"))
