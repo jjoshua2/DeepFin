@@ -122,7 +122,7 @@ DEFAULT_SOFT_POLICY_TEMP = 2.0  # selfplay GameConfig.soft_policy_temp: the temp
 LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0,
                                       "soft_policy_temp": DEFAULT_SOFT_POLICY_TEMP,
                                       "policy_surprise_mix": 0.0, "policy_surprise_cap": 0.0,
-                                      "trunk_grad_probe": False,
+                                      "trunk_grad_probe": False, "cuda_graphs": False,
                                       "w_short_value": 0.0, "short_value_horizon": DEFAULT_SHORT_VALUE_HORIZON}
 # The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
@@ -385,6 +385,10 @@ class TrainSettings:
     # eval mode through torch.autograd.grad, so it draws no random number and writes no .grad: the training is
     # bit-identical with it on (tests/test_simple_rl_aux_surprise.py). See trunk_gradient_shares.
     trunk_grad_probe: bool = False
+    # Launch each training pass, and each update of the weight average, as one recorded CUDA graph
+    # (train/pass_graph.py) instead of kernel by kernel. The same kernels in the same order; the summary's
+    # ``cuda_graphs`` says how many updates were replayed.
+    cuda_graphs: bool = False
     # Short-term value target (0 = off: nothing is loaded and the term is not in the loss; the default path is
     # unchanged). With w > 0: soft CE of the value_sf_eval head's 3 logits to the stored ``short_value_target`` of
     # ONE horizon (short_value_horizon, mean plies: the exponentially weighted average of the game's search root
@@ -597,6 +601,16 @@ class TrainSettings:
         if self.trunk_grad_probe and self.sample_with_replacement:
             raise ValueError("trunk_grad_probe reads the exact-once schedule's first planned batch; it is refused "
                              "with sample_with_replacement")
+        if self.cuda_graphs:
+            # The Trainer refuses these as well, but only after a collect has been spent.
+            against = [what for what, on in (
+                (f"device {self.device}", not str(self.device).startswith("cuda")),
+                (f"accum_steps {self.accum_steps}", int(self.accum_steps) != 1),
+                ("a KL anchor", float(self.kl_policy) > 0 or float(self.kl_wdl) > 0),
+                ("w_sibling > 0", float(self.w_sibling) > 0),
+                (f"optimizer {self.optimizer}", self.optimizer in ("aurora", "muon"))) if on]
+            if against:
+                raise ValueError(f"cuda_graphs records the plain training pass on a CUDA device; it is refused with {', '.join(against)}")
         h = self.short_value_horizon
         try:
             horizon_slot_and_value(h)
@@ -3581,6 +3595,13 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     # weights that hook finally left (tests/test_simple_rl_weight_average.py checks the order).
     averager, carried_average, carry_record = build_weight_average(trainer, settings, run_dir=run_dir,
                                                                       generation=generation, updates=updates)
+    graphs: Any = None
+    if settings.cuda_graphs:
+        from chess_anti_engine.train.pass_graph import record_on_card
+
+        graphs = trainer.record_training_pass()
+        if averager is not None:
+            averager.replay_updates(record_on_card)
     prev_model: Any = None
 
     def previous_model() -> Any:
@@ -3852,6 +3873,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if aux_record is None else {"aux_targets": aux_record}),
         **({} if surprise_info is None else {"policy_surprise": surprise_info}),
         **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
+        **({} if graphs is None else {"cuda_graphs": dict(graphs.counts)}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     stamp("post_train_readings", generation=generation)

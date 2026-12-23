@@ -10,6 +10,7 @@ import threading
 import time
 from collections.abc import Callable, Generator, Iterable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -96,6 +97,7 @@ from chess_anti_engine.replay.shard import (
 
 from .aurora import AuroraWithAuxAdam, OptimizerStepFailed
 from .compile_probe import CompileProbe, apply_compile
+from .pass_graph import PassGraph, PassResult, Record
 from .constants import DEFAULT_GUMBEL_TOPK, normalize_gumbel_topk
 from .losses import (
     EXACT_OBJECTIVE_NAMES,
@@ -3615,6 +3617,7 @@ class Trainer:
         self._prefetch_batches = bool(prefetch_batches)
         # Explicit finite-family opt-in only; no YAML/default/reload surface.
         self._frozen_policy_anchor: FrozenPolicyAnchor | None = None
+        self._pass_graph: PassGraph | None = None
         self._frozen_policy_anchor_identity: dict[str, Any] | None = None
         self._prefetch_split_timing = bool(prefetch_split_timing)
 
@@ -3767,7 +3770,8 @@ class Trainer:
         )
         self._compile_probe = CompileProbe()
         self._compile_probe.snapshot_baseline()
-        self._compile_probe_steps_remaining = 10  # report after first 10 steps
+        # Report after the first 10 steps, and only for a compiled model: there "no graphs captured" is a finding.
+        self._compile_probe_steps_remaining = 10 if hasattr(self.model, "_orig_mod") else 0
 
   # Gradient accumulation
         self.accum_steps = max(1, int(accum_steps))
@@ -4177,6 +4181,24 @@ class Trainer:
             100.0 * metrics.grad_adaptive_clip_rate,
             100.0 * metrics.grad_clip_rate,
         )
+
+    def record_training_pass(self, record: Record | None = None) -> PassGraph:
+        """Run every training pass from now on as a replayed CUDA graph (``pass_graph.py``), but the first with a new batch shape.
+        Refused where the pass is not the plain one. ``record`` replaces the recorder in tests."""
+        self._pass_graph = PassGraph(self, record)
+        return self._pass_graph
+
+    @contextmanager
+    def _grad_norm_from(self, recorded: PassResult | None) -> Generator[None]:
+        """Have ZClip read the norm that a recorded pass has measured, in place of measuring it tensor by tensor."""
+        if recorded is None:
+            yield
+            return
+        self.zclip._compute_grad_norm = lambda _model: recorded.grad_norm.item()  # pyright: ignore[reportAttributeAccessIssue]
+        try:
+            yield
+        finally:
+            del self.zclip._compute_grad_norm
 
     @property
     def _grad_clip_target(self) -> Any:
@@ -6119,6 +6141,7 @@ class Trainer:
                 mirror_prob=self.mirror_prob,
                 count=self.accum_steps,
             )
+        recorded: PassResult | None = None
         for _ in range(self.accum_steps):
   # ⚑ THE STARVATION PHASE. Everything the loop waits for to get a batch: the
   # prefetch thread's sample (`future.result()`) and then `pin_memory` + the
@@ -6135,6 +6158,25 @@ class Trainer:
                 getattr(buf, "exact_without_replacement", False)
             )
             stored_row_quota = bool(getattr(buf, "stored_row_quota", False))
+            if self._pass_graph is not None:
+                if exact_epoch:
+                    raise ValueError("a recorded training pass refuses exact-epoch replay")
+                # The whole pass, backward included: `bwd_s` stays 0 for a step that is replayed.
+                with phases.phase("fwd_loss_s"):
+                    recorded = self._pass_graph.run(
+                        batch, float(realized_batch_rows) / float(batch_size) if stored_row_quota else 1.0,
+                    )
+            if recorded is not None:
+                step_sums.add_losses(
+                    recorded.losses,
+                    total_override=recorded.losses["total"] / self.accum_steps,
+                    total_scale=float(self.accum_steps),
+                    mean_weight=float(realized_batch_rows) if stored_row_quota else 1.0,
+                )
+                step_acc_sums.update(recorded.accuracy)
+                step_n_micro += 1
+                del batch
+                continue
             with phases.phase("fwd_loss_s"):
                 self._apply_feature_group_dropout(batch["x"])
                 with self._amp_context():
@@ -6229,7 +6271,8 @@ class Trainer:
         with phases.phase("gradnorm_zclip_s"):
             zclip_stats_before = self._zclip_stats_snapshot()
             matrix_grad_norm = self._matrix_grad_norm()
-            grad_norm, zclip_stats = self._zclip_step(collect_stats=True)
+            with self._grad_norm_from(recorded):
+                grad_norm, zclip_stats = self._zclip_step(collect_stats=True)
         if zclip_stats is not None:
             step_opt_stats.update(zclip_stats)
         step_opt_stats["grad_norm"] = float(grad_norm)
@@ -6550,6 +6593,9 @@ class Trainer:
             raise
         finally:
             batch_iter.close()
+            if self._pass_graph is not None:
+                # Its memory is wanted by whatever comes after the window.
+                self._pass_graph.drop()
 
   # ⚑⚑ THE WINDOW'S ONE HOST TRANSFER, and the only one the loss scalars now
   # cost. Every per-microbatch `.tolist()` this replaced was a full CUDA sync
