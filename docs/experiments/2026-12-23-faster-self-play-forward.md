@@ -107,6 +107,7 @@ The two caps on the largest difference are there for errors that are rare and gr
 - The deciding cell lacks a crew or a window, or another job was on the card after a crew.
 - Today's graph is more than 10% away from its known time on the card (3.975 ms for 256 rows, 8.601 ms for 512).
 - Today's values are more than 0.003 from those that the collect itself stored at these positions.
+- The answers were compared on fewer than 4,096 positions or 2,048 searches.
 - A process did not run what its arm says: other code, other number format, or batches outside the captured graphs. Every process reports it.
 - With today's path the card gives less than 95% of the 38,900 real rows a second that play itself takes from it on a quiet machine. A card that waits for the processor can hide a gain, and it can also make one: then the launches count, and the rewritten form has fewer.
 - Six processes gain more than 1.10 times what the card's time alone allows (`one_today` over the arm's cell, over the line's batch sizes). Copies and launches do not shrink with the net, so something else made the difference.

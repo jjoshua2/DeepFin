@@ -47,6 +47,7 @@ MIXES = 3                              # the deciding cell is played at most thi
 KNOWN_MS = {"256": 3.975, "512": 8.601}   # one replay of today's graph on this card, SHAPE-COST-20261223, net `ours`
 KNOWN_BAND = 0.10
 STORED = 0.003                         # mean difference of today's values from those the collect itself stored at these positions
+POSITIONS, ROOTS = 4096, 2048           # an arm whose answers were compared on fewer is not read
 MARGIN = 1.25                          # an arm may be this many times as far from the fp32 network as today's path is
 CAPS = {"prior": 0.010, "value": 0.006, "prior_max": 0.10, "value_max": 0.10}   # and never further than this; _max: at any single position
 TOP_SLACK, MOVE_SLACK = 8, 0.015       # best prior moves of 4,096; share of moves chosen by a search of 100
@@ -802,6 +803,9 @@ def quality(arm: str, table: dict[str, dict[str, float]], search: dict[str, Any]
     s = search.get("arms", {}) if search.get("finished") else {}
     if any(k not in table for k in (arm, "today", "fp32")) or any(k not in s for k in (arm, "today", "fp32")) or not s[arm].get("answers", {}).get("rows"):
         return None, "its answers or its searches were never compared"
+    n, roots = min(table[k]["positions"] for k in (arm, "today")), min(s[k]["roots"] for k in (arm, "today"))
+    if n < POSITIONS or roots < ROOTS:
+        return None, f"compared on {n} positions and {roots} searches only; registered are {POSITIONS} and {ROOTS}"
     a, t, sa, st = table[arm], table["today"], s[arm]["against fp32"], s["today"]["against fp32"]
     bad = []
     if not a["finite"]:
@@ -1097,8 +1101,8 @@ def main() -> None:
         x.add_argument("--device", default="cuda")
         x.add_argument("--dry", action="store_true", help="tiny sizes, two processes, HOLD not asked: for the CPU")
     for x in (r, c):
-        x.add_argument("--positions", type=int, default=4096)
-        x.add_argument("--roots", type=int, default=2048)
+        x.add_argument("--positions", type=int, default=POSITIONS)
+        x.add_argument("--roots", type=int, default=ROOTS)
     for x in (c, w):
         x.add_argument("--sizes", required=True)
         x.add_argument("--arm", default="")

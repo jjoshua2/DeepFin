@@ -16,7 +16,7 @@ from chess_anti_engine.model import ModelConfig, build_model
 from chess_anti_engine.uci.model_loader import enable_search_heads_only
 
 SOURCE = Path(__file__).resolve().parents[1] / "docs/experiments/source/2026-12-23-faster-self-play-forward"
-POSITIONS, MOVES = 400, 10
+POSITIONS, MOVES = 4096, 10
 STATS = {"replays": 9, "captures": 7, "eager_over_max_rows": 0, "eager_over_max_graphs": 0}
 CARD_MS = {"64": 1.6, "96": 1.9, "128": 2.3, "256": 3.975, "512": 8.601}      # today's graphs on the card, by rows
 WEIGHTS = {"today": "float32", "lean": "bfloat16", "lean16": "float16"}
@@ -152,6 +152,7 @@ class Run:
         self.base, self.known, self.stored = 60000.0, 1.0, 0.0005
         self.alone: dict[str, float] = {}       # an arm's speed by the card's time alone, where it is not that of six processes
         self.not_finite: dict[str, int] = {}
+        self.roots = 2048
         self.odd = 0                            # positions at which lean16's prior is upside down
         self.facts = {a: {"form": a, "weights": w, "graphs": True, "stats": dict(STATS)} for a, w in WEIGHTS.items()}
 
@@ -171,7 +172,7 @@ class Run:
             self.put(f"one_{arm}", {"finished": True, "device": "cuda", "stored": {"mean": self.stored},
                                     **_replay(self.alone.get(arm, self.rate[arm]) / (self.known if arm == "today" else 1.0))})
         self.put("search", {"finished": True, "arms": {a: {"against fp32": {"same_move": m, "target_tv_mean": self.target[a]},
-                                                           "answers": {"rows": 9000, "not_finite": self.not_finite.get(a, 0)}} for a, m in self.move.items()}})
+                                                           "answers": {"rows": 9000, "not_finite": self.not_finite.get(a, 0)}, "roots": self.roots} for a, m in self.move.items()}})
         for k in range(cells):
             runs = [{"arm": a, "ready_s": 9.0, "workers": [{"facts": self.facts[a]}],
                      "windows": [{"rows_per_s": self.base * self.rate[a], "workers": [{"facts": self.facts[a]}]}] * 2} for a in self.fwd.ORDER]
@@ -214,7 +215,7 @@ def test_the_words(made: Run, lean16: float, lean: float, cells: int, want: tupl
     lambda r: r.off.update(lean16=float("nan")),
     lambda r: r.move.update(lean16=0.94),
     lambda r: r.target.update(lean16=0.03),
-    lambda r: vars(r).update(odd=4),                           # exact, but for 1 % of the positions
+    lambda r: vars(r).update(odd=40),                           # exact, but for 1 % of the positions
     lambda r: r.not_finite.update(lean16=1),                   # seen only inside the searches
 ])
 def test_a_fast_arm_with_worse_answers_cannot_win(made: Run, break_it: Any) -> None:
@@ -240,6 +241,8 @@ def test_answers_that_were_never_compared_are_unread(made: Run) -> None:
     lambda r: vars(r).update(base=30000.0),                                 # ... which can also make a gain, not only hide one
     lambda r: r.alone.update(lean16=1.2, lean=1.2),                         # six processes gained more than the forward did
     lambda r: r.alone.update(lean16=float("nan"), lean=float("nan")),
+    lambda r: vars(r).update(roots=2047),
+    lambda r: vars(r.fwd).update(POSITIONS=POSITIONS + 1),
 ])
 def test_what_makes_a_run_unread(made: Run, break_it: Any) -> None:
     break_it(made)
@@ -247,7 +250,7 @@ def test_what_makes_a_run_unread(made: Run, break_it: Any) -> None:
 
 
 def test_gross_errors_at_a_few_positions_hide_in_the_mean(made: Run) -> None:
-    made.odd = 4
+    made.odd = 40
     r = made.write().fwd.distances(made.out)["lean16"]
     assert r["prior"] < made.fwd.CAPS["prior"] < made.fwd.CAPS["prior_max"] < r["prior_max"]
 
