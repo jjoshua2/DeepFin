@@ -563,6 +563,22 @@ def test_archive_root_with_a_damaged_tar_beside_a_good_manifest(bank: dict[str, 
     assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == want
 
 
+def test_a_file_stored_as_a_hard_link_is_read_without_a_position_only(bank: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    path, _ = _on_the_drive(bank, ("z.json", "a", "2026-11-20 02:22"))
+    with tarfile.open(path, "a") as tar:
+        link = tarfile.TarInfo(f"{_GONE}/a.json")
+        link.type, link.linkname, link.mtime = tarfile.LNKTYPE, f"{_GONE}/z.json", tar.getmembers()[0].mtime
+        at = tar.offset
+        tar.addfile(link)
+    line = _line("a.json", "a").rstrip("\n")
+    for position, want in (("", 0), (f" | {at}", 1)):
+        _archive(bank, f"{line}{position}\n")
+        assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == want, position
+    out = capsys.readouterr().out
+    assert out.count("NOT-IN-ARCHIVE") == 1
+    assert f"{_GONE}/a.json cannot be read: " in out
+
+
 def test_archive_root_without_the_drive_is_no_silent_pass(bank: dict[str, Path]) -> None:
     _archive(bank, _line("a.json", "a"))
     assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == 2

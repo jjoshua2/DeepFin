@@ -79,7 +79,8 @@ line's, or when the tar does not end as a whole one does. Use it when lines are 
 The manifest beside a tar is not asked: it was made from the files before they were
 packed. With a position the file is read directly; without one the tar is stepped
 through up to it, which takes two hours for the largest one (3.9 million members). A
-damage elsewhere in the tar is not looked for.
+file that the tar stores as a hard link can only be read without a position. A damage
+elsewhere in the tar is not looked for.
 
 Exit status
 -----------
@@ -299,7 +300,7 @@ def check_archive_list(entries: dict[str, Archived], root: Path, zone: ZoneInfo)
                 here = [e for e in listed if e.position == position]
                 try:
                     found = _read_members(raw, {e.member for e in here}, position)
-                except (tarfile.TarError, OSError) as exc:
+                except (tarfile.TarError, OSError, KeyError) as exc:  # KeyError: a hard link whose file was not passed
                     problems += [f"{tar}: {e.member} cannot be read: {exc}" for e in here]
                     continue
                 for e in here:
