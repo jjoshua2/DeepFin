@@ -51,7 +51,7 @@ GIB = 2**30
 def sealed(tmp_path_factory) -> SimpleNamespace:
     """The whole tiny run: A and B two generations each, H one; the supervisor is lost at B's second and resumes."""
     root = tmp_path_factory.mktemp("vp")
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
+    with vp_tiny.opened() as mp:
         loop, train_jsonl = vp_tiny.parent(root, mp)
         with vp_tiny.Walk(root / "walk", vp_tiny.boundary(loop, train_jsonl), lost=("B-4",)) as w:
             with pytest.raises(vp_tiny.SupervisorLost):

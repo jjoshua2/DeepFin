@@ -121,6 +121,18 @@ def replaced(n: dict[str, int] | None = None):
         yield
 
 
+@contextlib.contextmanager
+def opened(n: dict[str, int] | None = None) -> Generator[pytest.MonkeyPatch]:
+    """``replaced``, and inside it the MonkeyPatch for ``parent``, which sets two of the same names. With the MonkeyPatch outside, it
+    is undone last and puts ``replaced``'s functions back for every later test of the process."""
+    from chess_anti_engine.simple_rl import collect, common
+
+    real = common.git_identity, collect._open_stockfish
+    with replaced(n), pytest.MonkeyPatch.context() as mp:
+        yield mp
+    assert (common.git_identity, collect._open_stockfish) == real, "the tiny run leaves its stand-ins behind"
+
+
 # ── The walk ───────────────────────────────────────────────────────────────
 
 
