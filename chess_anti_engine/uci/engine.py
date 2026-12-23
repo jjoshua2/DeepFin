@@ -1966,12 +1966,16 @@ class Engine:
         def gate_debug(gate: str) -> str | None:
             if join_stats is None:
                 return None
+            # The clock rule's own price of a minimal chunk; `price_ms` is the
+            # queued gate's (#1765).
+            clock_chunk_ms = self._measured_min_chunk_ms(cmd.args)
             return (f"info string debug: go gate={gate} threshold_ms={gate_ms:.1f} "
                     f"price_ms={'none' if price_ms is None else f'{price_ms:.1f}'} "
                     f"deadline_ms={limits.deadline_ms} entry_ms={entry_ms:.3f} waited_ms={waited_ms} "
                     f"queued_ms={queued_ms} "
                     f"join_ms={join_stats.join_s * 1000.0:.3f} "
-                    f"os_exit_ms={join_stats.poll_s * 1000.0:.3f} polls={join_stats.polls}")
+                    f"os_exit_ms={join_stats.poll_s * 1000.0:.3f} polls={join_stats.polls} "
+                    f"clock_chunk_ms={'none' if clock_chunk_ms is None else f'{clock_chunk_ms:.1f}'}")
 
         if (not limits.clock_exhausted and not limits.ponder and not limits.infinite
                 and not limits.implicit_cap
