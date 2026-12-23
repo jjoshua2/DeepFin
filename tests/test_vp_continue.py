@@ -52,7 +52,7 @@ def test_the_registered_seam_is_the_plans():
 def parts(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """Two generations a line; the first part stops in the learn step of A-4, the second goes on from there."""
     root = tmp_path_factory.mktemp("vpc")
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced(vp_tiny.EVEN), vp_tiny.two_parts(root, mp) as made:
+    with vp_tiny.opened(vp_tiny.EVEN) as mp, vp_tiny.two_parts(root, mp) as made:
         yield made
 
 
