@@ -113,7 +113,9 @@ anything. The data cannot separate "fewer ordinary rows" from "start games of an
   over 512 games. This is the stronger result of the two, but the other half was BT4, a stronger net than ours, and not our own value. It is one seed.
 - **Supervised training without any Stockfish value** is not settled. [Selected-E against D](2026-09-28-selected-e-vs-d-direct-strict-readout.md) is −19.0 Elo [−33.4, −4.7], inconclusive by its own rule,
   and it also changed other parts of the recipe. [E against D](2026-09-27-factorial58-d-e-phase-arena.md) asked about phases of the game, not about strength.
-- **Taken together:** the first two comparisons point for averaging, each with one seed. I found none that points against it.
+- **Taken together:** the first two comparisons point for averaging with Stockfish's value, each with one seed. Half of our own value with half of the game's result, another mixture, has shown no
+  gain: [run VP's line B](2026-12-21-rl-scratch-vp-value-blend-and-deeper-search.md#verdict-on-2026-12-22) −6.0 Elo [−27.1, +15.1] at 256 simulations, and in [the follow-up of 2026-11-28](2026-11-27-rl-value-followup-after-deep-fast.md)
+  the result alone was +5.7 [−0.6, +11.9] ahead of the blend at 64. Neither is resolved.
 - **"The value head memorises its games"** was a reason for the blend in the first plan. It is withdrawn: [arm VR's record](2026-12-11-rl-scratch-gumbel-arm-vr-fast-value-rows.md) had already
   withdrawn it for the scratch line.
 
