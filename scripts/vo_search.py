@@ -209,15 +209,15 @@ def _visits(shard: Path):
         return np.asarray(arrays["root_child_visits"])[own]
 
 
-def width_shown(line: str, collect: Path, topk: int) -> dict:
+def width_shown(line: str, collect: Path, topk: int, roots: list | None = None) -> dict:
     """Prove from the stored roots of every full row of the sealed shards that ``line`` searched at ``topk`` root moves:
     never more visited root children than that, exactly that many on nearly every row with more legal moves, and for M's
-    16 more than 8 wherever 9 or more moves were legal. (A generation's rows read in about a second.)"""
+    16 more than 8 wherever 9 or more moves were legal. (A generation's rows read in about a second.) ``roots``: ``_visits``
+    of every shard, when the caller has read them."""
     import numpy as np
 
     visited, legal = [], []
-    for shard in sorted((collect / "shards").glob("shard_*.zarr")):
-        visits = _visits(shard)
+    for visits in (_visits(x) for x in sorted((collect / "shards").glob("shard_*.zarr"))) if roots is None else roots:
         visited.append((visits > 0).sum(axis=1))
         legal.append((visits >= 0).sum(axis=1))
     require(len(visited) > 0, f"{line}: no full row to read the width from")

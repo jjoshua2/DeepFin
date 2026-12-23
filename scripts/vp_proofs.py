@@ -130,11 +130,13 @@ def differs_from_control(line: str, gen: Path, control: Path, limits: Any = v) -
 # ── The searches ───────────────────────────────────────────────────────────
 
 
-def visits_shown(line: str, collect: Path, sims: int, limits: Any = v) -> dict:
-    """Prove from every stored root that ``line``'s full searches had ``sims`` visits."""
+def visits_shown(line: str, collect: Path, sims: int, limits: Any = v, roots: list | None = None) -> dict:
+    """Prove from every stored root that ``line``'s full searches had ``sims`` visits. ``roots``: ``vo_search._visits`` of
+    every shard, when the caller has read them."""
     import numpy as np
 
-    totals = np.concatenate([np.where((x := vo_search._visits(shard)) > 0, x, 0).sum(axis=1) for shard in _shards(collect)])
+    roots = [vo_search._visits(shard) for shard in _shards(collect)] if roots is None else roots
+    totals = np.concatenate([np.where(x > 0, x, 0).sum(axis=1) for x in roots])
     require(len(totals) > 0, f"{line}: no full row to read the visits from")
     out = {"searches": sims, "rows_read": len(totals), "exactly": float(np.mean(totals == sims)), "most": int(totals.max())}
     require(out["most"] <= sims and out["exactly"] >= limits.FULL_VISITS_MIN,

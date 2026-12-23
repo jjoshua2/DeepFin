@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import chess
 
-from scripts import rl_run_phase, rl_vn_phase, run_checks, run_control, run_table, vm_control, vn_control, vp_values
+from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_checks, run_control, run_table, vm_control, vn_control, vp_values
 from scripts.tied_prepare import sha, write
 from tests import vp_tiny
 
@@ -204,8 +204,10 @@ class Walk(vp_tiny.Walk):
             patch.object(vn_control, "VSC_NAME", "VSC"), patch.object(vn_control, "VSC_END", sha(vsc / "end.json")),
             patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control.tc, "verify_actor", lambda *a: None),
             patch.object(vn_control, "identity_compare", lambda si: {"same": True, "differences": []}),
-            patch.object(run_control.Run, "launch", lambda run, *a: self.launch(run.si, *a)),
+            patch.object(vn_control.Run, "launch", lambda run, *a: self.launch(run.si, *a)),  # below the table's own, which ends the audit first
             patch.object(rl_vn_phase, "_controls", lambda run, label: None)]
+        if run_ahead.SETTING not in os.environ:  # a test of the parallel audit says how many, and gives its processes the tiny run's replacements
+            self.patches.append(patch.dict(os.environ, {run_ahead.SETTING: "1"}))
 
     def __enter__(self):  # pyright: ignore[reportMissingSuperCall]
         for p in self.patches:
