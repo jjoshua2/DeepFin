@@ -120,6 +120,10 @@ def _one_check_missing(both: Both) -> None:
     _edit(both.own.scores / "checks.json", lambda m: m.pop("O_4_w12"))
 
 
+def _loop_reads_otherwise(both: Both) -> None:
+    _edit(both.own.scores / "checks.json", lambda m: m["O_4_w12"].update(loop_policy_ce=1.21))
+
+
 def _no_check_at_all(both: Both) -> None:
     for scores in (both.main.scores, both.own.scores):
         (scores / "checks.json").write_text("{}")
@@ -141,6 +145,7 @@ def _other_net(both: Both) -> None:
     (_other_order, "same places in the same order"), (_other_updates, "equal updates"), (_held_out, "a held-out row was presented"),
     (_other_scorer, "F447: this scoring and run HS's differ"), (_other_plan, "plan is not run HS's"),
     (_did_not_learn, "did not learn as the main line did"), (_one_check_missing, "not checked at the same windows"),
+    (_loop_reads_otherwise, "P_4_w12: this scorer and the loop's own held-out reading differ"),
     (_no_check_at_all, "not checked at the same windows"), (_another_run, "O_2: arm.json names another run"),
     (_other_rows, "O_5: arm.json names another run or other rows"), (_other_net, "P_5: the scores after window 4 come from another net")])
 def test_a_failed_check_withholds_both_differences(
