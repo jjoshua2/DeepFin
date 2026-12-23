@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import dataclasses
 from dataclasses import dataclass
+from typing import Any
 
 import torch
 
@@ -13,18 +14,30 @@ from chess_anti_engine.encoding.features import (
     RELATION_COUNT,
     normalize_extra_features_encoding,
 )
-from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY, normalize_lc0_history_encoding
+from chess_anti_engine.encoding.lc0 import (
+    LC0_HISTORY_LEGACY,
+    normalize_lc0_history_encoding,
+    uses_lc0_root_history,
+)
 from chess_anti_engine.moves import MODEL_POLICY_ENCODING
 from chess_anti_engine.utils.architecture import (
     DEFAULT_PHASE_PIECE_THRESHOLDS,
+    TrunkParts,
     normalize_aux_policy_head_dim,
     normalize_embed_dim_by_layer,
     normalize_ffn_mult_by_layer,
     normalize_phase_piece_thresholds,
 )
 
+from .pair_links import is_trunk_part_key
 from .tiny import TinyNet
-from .transformer import ChessNet, TiedPassTransformerConfig, TransformerConfig, validate_loop
+from .transformer import (
+    ChessNet,
+    TiedPassTransformerConfig,
+    TransformerConfig,
+    TrunkPartsTransformerConfig,
+    validate_loop,
+)
 
 # Bump this when ModelConfig gains a field that a defaulted value would
 # misrepresent. Trainer embeds this version when saving; the UCI loader
@@ -65,6 +78,7 @@ from .transformer import ChessNet, TiedPassTransformerConfig, TransformerConfig,
 # a fresh checkpoint -- loudly, which is the point, but plan the merge for it.
 ARCH_SCHEMA_VERSION = 20  # ordinary checkpoints, readable by deployed v20 workers
 TIED_PASS_SCHEMA_VERSION = 21  # explicit extension, requires all three loop fields
+TRUNK_PARTS_SCHEMA_VERSION = 22  # explicit extension: a trunk with BT6-like parts (model/pair_links.py)
 
 
 @dataclass
@@ -148,9 +162,50 @@ class TiedPassModelConfig(ModelConfig):
 _LOOP_KEYS = ("loop_start", "loop_length", "loop_passes")
 
 
+@dataclass(kw_only=True)
+class TrunkPartsModelConfig(ModelConfig):
+    """A trunk with BT6-like parts: attention links from the board, output gate, gated feed-forward, pre-norm.
+
+    An explicit extension like ``TiedPassModelConfig``: ordinary checkpoints and manifests keep their v20 payload,
+    byte for byte, and these write v22, which older strict loaders refuse before they load a weight.
+    """
+
+    trunk_parts: TrunkParts
+
+    def __post_init__(self) -> None:
+        parts = TrunkParts.from_payload(self.trunk_parts)
+        if parts is None:
+            raise ValueError("trunk_parts is empty: use an ordinary ModelConfig")
+        self.trunk_parts = parts
+        if self.kind != "transformer":
+            raise ValueError("trunk_parts require a transformer")
+        if parts.pair_links and not uses_lc0_root_history(self.input_history_encoding):
+            # Input planes 13-24 hold the previous position only there; BoardLinks would read other planes.
+            raise ValueError("trunk_parts.pair_links needs a root-history input encoding, "
+                             f"not {self.input_history_encoding!r}")
+
+
+def with_trunk_parts(cfg: ModelConfig, parts: TrunkParts | None) -> ModelConfig:
+    """``cfg`` with ``parts``; ``None`` leaves the ordinary config as it is."""
+    if parts is None:
+        return cfg
+    if type(cfg) is not ModelConfig:
+        raise ValueError(f"trunk_parts cannot be combined with a {type(cfg).__name__}")
+    return TrunkPartsModelConfig(**{f.name: getattr(cfg, f.name) for f in dataclasses.fields(cfg)}, trunk_parts=parts)
+
+
+def trunk_parts_of(cfg: object) -> TrunkParts | None:
+    """The parts of a ModelConfig or TransformerConfig; ``None`` for an ordinary one."""
+    return cfg.trunk_parts if isinstance(cfg, (TrunkPartsModelConfig, TrunkPartsTransformerConfig)) else None
+
+
 def model_config_type(payload: dict) -> type[ModelConfig]:
-    """Recognize only complete loop specs, including on resume."""
+    """Recognize only complete loop specs, including on resume. ``trunk_parts`` names the other extension."""
     present = set(payload).intersection(_LOOP_KEYS)
+    if payload.get("trunk_parts") is not None:
+        if present:
+            raise ValueError("a loop segment and trunk_parts cannot be combined")
+        return TrunkPartsModelConfig
     if not present:
         return ModelConfig
     if len(present) != len(_LOOP_KEYS):
@@ -159,6 +214,8 @@ def model_config_type(payload: dict) -> type[ModelConfig]:
 
 
 def arch_version(config_type: type[ModelConfig]) -> int:
+    if issubclass(config_type, TrunkPartsModelConfig):
+        return TRUNK_PARTS_SCHEMA_VERSION
     return TIED_PASS_SCHEMA_VERSION if issubclass(config_type, TiedPassModelConfig) else ARCH_SCHEMA_VERSION
 
 
@@ -167,10 +224,26 @@ def checkpoint_arch(cfg: ModelConfig) -> dict:
     return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg)}
 
 
+def check_arch_version(version: object, config_type: type[ModelConfig]) -> None:
+    """An extension's checkpoint carries exactly the extension's version: a lower one was not written by us."""
+    supported = arch_version(config_type)
+    if config_type is not ModelConfig and (type(version) is not int or version < supported):
+        kind = "tied passes" if config_type is TiedPassModelConfig else "trunk_parts"
+        raise ValueError(f"{kind} require checkpoint arch schema v{supported}")
+
+
 def _loop_fields(cfg: ModelConfig) -> dict[str, int]:
     if isinstance(cfg, TiedPassModelConfig):
         return {k: getattr(cfg, k) for k in _LOOP_KEYS}
     return {}
+
+
+def _extension_fields(payload: dict) -> dict[str, Any]:
+    """The constructor arguments of ``model_config_type(payload)`` beyond the ordinary ones."""
+    fields: dict[str, Any] = {k: payload[k] for k in _LOOP_KEYS if k in payload}
+    if payload.get("trunk_parts") is not None:
+        fields["trunk_parts"] = payload["trunk_parts"]
+    return fields
 
 
 def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
@@ -185,7 +258,7 @@ def model_config_from_manifest_dict(mc: dict) -> ModelConfig:
     """
     num_layers = int(mc.get("num_layers", 6))
     return model_config_type(mc)(
-        **{k: mc[k] for k in _LOOP_KEYS if k in mc},
+        **_extension_fields(mc),
         kind=str(mc.get("kind", "transformer")),
         embed_dim=int(mc.get("embed_dim", 256)),
         num_layers=num_layers,
@@ -346,6 +419,11 @@ def resume_model_config_from_arch(arch: dict, config_cfg: ModelConfig) -> ModelC
     """
     _reject_incompatible_arch_schema(arch)
     topo = model_config_from_manifest_dict(arch)
+    wanted = trunk_parts_of(config_cfg)
+    if wanted is not None and wanted != trunk_parts_of(topo):
+        # The checkpoint owns the topology, so the run would go on without the parts its config asks for.
+        raise ValueError(f"the run config asks for {wanted}, but the checkpoint was trained with "
+                         f"{trunk_parts_of(topo)}: a net with other trunk_parts starts from new weights")
     overrides = {k: getattr(config_cfg, k) for k in _RESUME_CONFIG_OWNED_ENCODING_KEYS}
     return dataclasses.replace(topo, **overrides)
 
@@ -363,8 +441,7 @@ def _reject_incompatible_arch_schema(arch: dict) -> None:
     version = arch.get("_schema_version")
     config_type = model_config_type(arch)
     supported = arch_version(config_type)
-    if config_type is TiedPassModelConfig and (type(version) is not int or version < supported):
-        raise ValueError(f"tied passes require checkpoint arch schema v{supported}")
+    check_arch_version(version, config_type)
     if isinstance(version, int) and version > supported:
         raise ValueError(
             f"checkpoint arch schema v{version} is newer than this build "
@@ -400,7 +477,7 @@ def model_config_from_flat_config(
     """
     num_layers = int(cfg.get("num_layers", num_layers_default))
     return model_config_type(cfg)(
-        **{k: cfg[k] for k in _LOOP_KEYS if k in cfg},
+        **_extension_fields(cfg),
         kind=str(cfg.get("model", "transformer")),
         embed_dim=int(cfg.get("embed_dim", embed_dim_default)),
         num_layers=num_layers,
@@ -474,8 +551,10 @@ def model_config_to_manifest_dict(cfg: ModelConfig) -> dict:
         cfg.embed_dim_by_layer,
         num_layers=int(cfg.num_layers),
     )
+    parts = trunk_parts_of(cfg)
     return {
         **_loop_fields(cfg),
+        **({} if parts is None else {"trunk_parts": parts.payload()}),
         "kind": str(cfg.kind),
         "embed_dim": int(cfg.embed_dim),
         "num_layers": int(cfg.num_layers),
@@ -590,9 +669,14 @@ def build_model(cfg: ModelConfig) -> torch.nn.Module:
     if cfg.kind == "tiny":
         return _attach_runtime_model_metadata(TinyNet(in_planes=in_planes), cfg)
     if cfg.kind == "transformer":
-        config_type = TiedPassTransformerConfig if isinstance(cfg, TiedPassModelConfig) else TransformerConfig
+        config_type: Any = TransformerConfig
+        extension: dict[str, Any] = _loop_fields(cfg)
+        if isinstance(cfg, TiedPassModelConfig):
+            config_type = TiedPassTransformerConfig
+        elif isinstance(cfg, TrunkPartsModelConfig):
+            config_type, extension = TrunkPartsTransformerConfig, {"trunk_parts": cfg.trunk_parts}
         tcfg = config_type(
-            **_loop_fields(cfg),
+            **extension,
             in_planes=in_planes,
             embed_dim=int(cfg.embed_dim),
             num_layers=int(cfg.num_layers),
@@ -949,10 +1033,17 @@ def declares_tied_arch(arch: object) -> bool:
 
 
 def check_loop_arch(arch: object, target: ModelConfig | torch.nn.Module) -> None:
-    """Gate shapes identify the number of visits, but not which blocks are revisited."""
+    """Refuse a checkpoint of another extension than the model's.
+
+    Gate shapes identify the number of visits, but not which blocks are revisited; and a control arm's blanked board
+    changes no key at all.
+    """
     if not isinstance(arch, dict):
         return  # no embedded architecture, e.g. a bare state dict
     cfg = getattr(target, "cfg", None) if isinstance(target, torch.nn.Module) else target
+    saved, built = TrunkParts.from_payload(arch.get("trunk_parts")), trunk_parts_of(cfg)
+    if saved != built:
+        raise ValueError(f"trunk_parts mismatch: the checkpoint was trained with {saved}, the model has {built}")
     tied = isinstance(cfg, (TiedPassModelConfig, TiedPassTransformerConfig))
     if not tied and not declares_tied_arch(arch):
         return
@@ -963,12 +1054,20 @@ def check_loop_arch(arch: object, target: ModelConfig | torch.nn.Module) -> None
 
 
 def check_loop_gates(source: dict, target: dict) -> None:
-    """Refuse silent changes in effective depth before copying any weights."""
+    """Refuse silent changes in effective depth, or in the trunk's parts, before copying any weights."""
     def gates(state: dict) -> dict:
         return {k: v.shape for k, v in state.items() if k.rsplit(".", 1)[-1] == "loop_gates"}
 
     if gates(source) != gates(target):
         raise ValueError("loop_gates mismatch: a tied segment requires matching model and checkpoint topology")
+
+    def part_keys(state: dict) -> set[str]:
+        return {k.removeprefix("_orig_mod.") for k in state if is_trunk_part_key(k)}
+
+    only_one = sorted(part_keys(source) ^ part_keys(target))
+    if only_one:
+        raise ValueError(f"trunk_parts mismatch: only one of checkpoint and model has {only_one[:4]} "
+                         f"({len(only_one)} keys)")
 
 
 def load_state_dict_tolerant(

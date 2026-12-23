@@ -43,7 +43,9 @@ from chess_anti_engine.model import (
     declares_tied_arch,
     load_state_dict_tolerant,
     model_config_from_manifest_dict,
+    trunk_parts_of,
 )
+from chess_anti_engine.model.pair_links import is_trunk_part_key
 from chess_anti_engine.model.transformer import TransformerConfig
 from chess_anti_engine.neural_work import WorkCounters
 from chess_anti_engine.moves import COMPACT_POLICY_SIZE, POLICY_SIZE
@@ -2258,7 +2260,15 @@ def should_use_aot_forward(
 def reject_tied_aot(
     keys: Iterable[str] = (), *, config: ModelConfig | None = None, arch: object = None,
 ) -> None:
-    """An existing AOT graph has a fixed visit schedule, independent of its weights."""
+    """An existing AOT graph has a fixed visit schedule, independent of its weights.
+
+    A trunk with BT6-like parts is refused too: no package of one was ever built or compared with its eager net.
+    """
+    keys = list(keys)
+    if trunk_parts_of(config) is not None or (isinstance(arch, dict) and arch.get("trunk_parts") is not None) or any(
+        is_trunk_part_key(k) for k in keys
+    ):
+        raise ValueError("AOT packages do not support trunk_parts")
     if declares_tied_arch(arch) or isinstance(config, TiedPassModelConfig) or any(
         k.rsplit(".", 1)[-1] == "loop_gates" for k in keys
     ):

@@ -68,6 +68,7 @@ from chess_anti_engine.encoding.lc0 import (
 )
 from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS
 from chess_anti_engine.model import ModelConfig, checkpoint_arch
+from chess_anti_engine.model.pair_links import is_link_table
 from chess_anti_engine.train.eval_ruler import call_closure, eval_ruler_id
 from chess_anti_engine.train.target_builder import (
     DEFAULT_CATEGORICAL_BINS,
@@ -1347,9 +1348,11 @@ def decay_bucket_index(
 
     Only ``name``, ``param.ndim`` and the filter are consulted, which is exactly
     what makes the replay possible: every input is recoverable from a saved
-    ``state_dict`` entry.
+    ``state_dict`` entry. The tables of the attention links are named out
+    (``is_link_table``): no net without them has such a name, so the replay of
+    an older checkpoint is unchanged.
     """
-    is_no_decay = param.ndim <= 1 or name.endswith(".bias")
+    is_no_decay = param.ndim <= 1 or name.endswith(".bias") or is_link_table(name)
     is_hidden = bool(hidden_filter(name, param)) if hidden_filter else False
     if is_hidden and not is_no_decay:
         return 0
