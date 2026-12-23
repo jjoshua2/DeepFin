@@ -5,8 +5,9 @@ and #2519, its backend) and of the PyTorch description of it in github.com/lepne
 code was taken from either; this file is written from the formulas. Differences from BT6, for a net of 256 wide:
 
 * the 34 board channels are found by counting the pieces between two squares, in one product, not square by square;
-* a piece's query and key also weight the pair stream and the edge state, not only the board channels. This made the
-  attention of a trained net very sharp; ``weight_board_only`` is BT6's form;
+* a piece's query and key also weight the pair stream and the edge state, not only the board channels. In run BTS's net
+  ``b6`` those terms were most of the links' size, and its attention became very sharp. ``weight_board_only`` is BT6's
+  form; whether a net trained with it stays less sharp is not known;
 * BT6's factor per head on the whole score is an option, ``head_scale``;
 * the edge update has no triplet attention, and nothing multiplies the attention scores or weights ("door" and
   post-softmax gate in BT6), so the attention stays PyTorch's fused kernel with one additive bias.
