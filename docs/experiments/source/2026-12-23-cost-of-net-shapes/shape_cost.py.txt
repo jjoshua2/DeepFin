@@ -1,0 +1,212 @@
+"""shape_cost.py: the card's time of nets of several shapes, against today's net. It trains nothing, plays nothing and decides nothing.
+
+    <CPU python> -IBu shape_cost.py prepare                     # CPU: untrained nets, rows, launches of an update; opens no device
+    <GPU python> -IBu shape_cost.py measure [--device cuda]     # about 7 minutes on an otherwise unused card; ends with the table
+    <CPU python> -IBu shape_cost.py read                        # the table again, from the banked readings
+
+The method is that of run BTS's step 0, by its own functions (bts_tool.py, copied unchanged from its bank with the two tools it loads): captured graphs of a forward with
+the search's heads, at five batch sizes, 30 replays queued back to back and timed by the card's own events, all shapes in turn inside a round, six rounds,
+every other one backwards. A net with links is timed only after its captured graphs gave the plain forward's outputs. So the load of the processor does not matter. What it leaves out: the players' own work on the processor, taken as the same for every net. So a net's time per search comes out too far from 1: for a
+net that is slower than ours an upper bound, for a faster one a lower bound. A deeper net has more kernels to launch; if that costs a player time, it is not
+seen here. Run BN read 1.58 for `large` by the clock on a full machine: a reading clearly below that would contradict the method.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import importlib.util
+import json
+import math
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+BANK = Path(__file__).resolve().parents[1]
+PIN = Path("<a clean worktree at 9e799dc1f>")      # the only line that differs from the bank's file
+SEED = 2026122321
+#: name -> (BTS's design, width, blocks, what changes in trunk_parts). A head keeps 32 numbers, as in run BN. `ours` is today's design, `k` ours with a
+#: small smolgen, b6 to b8 have links in its place, and `b7-shared` leaves out the weighting of the links by the piece's query and key. `large` is run
+#: BN's. The m nets have the cheaper links of #2150, whose blocks read only the mixed channels.
+MIXED = {"mixed_only": True}
+SHAPES: dict[str, tuple[str, int, int, dict[str, Any]]] = {
+    "ours": ("ours", 256, 8, {}), "k": ("k", 256, 8, {}), "b7": ("b7", 256, 7, {}), "b7-shared": ("b7-shared", 256, 7, {}),
+    "m7": ("b7", 256, 7, MIXED), "m8": ("b8", 256, 8, MIXED), "m7_24": ("b7", 256, 7, {**MIXED, "pair_channels": 24}),
+    "m8_24": ("b8", 256, 8, {**MIXED, "pair_channels": 24}), "m8_raw": ("b8", 256, 8, {**MIXED, "raw_by_constants": True}),
+    "384x6-links": ("b6", 384, 6, {}), "256x12-k": ("k", 256, 12, {}), "256x16-k": ("k", 256, 16, {}), "384x8": ("ours", 384, 8, {}),
+    "384x8-k": ("k", 384, 8, {}), "384x12-k": ("k", 384, 12, {}), "large": ("ours", 384, 12, {})}
+#: Time per search against ours as BTS read it on 2026-12-23: these must come out again.
+KNOWN = {"k": 0.914, "b7": 1.226}
+AGREE = 0.03
+WANT = {"sizes": [64, 128, 185, 256, 512], "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "pass_rows": 512, "waiting": 0.25}
+QUICK = {"sizes": [1], "rounds": 2, "replays": 1, "ahead": 1, "passes": 1, "pass_rows": 1, "waiting": 0.25}       # the proof on the CPU
+
+
+def bts_tool() -> Any:
+    spec = importlib.util.spec_from_file_location("bts_tool", BANK / "scripts" / "bts_tool.py")
+    assert spec is not None
+    assert spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def net_spec(bts: Any, name: str) -> dict[str, Any]:
+    design, width, blocks, parts = SHAPES[name]
+    out = bts.net_spec(json.loads((BANK / "inputs" / "ours.json").read_text()), design)
+    if parts:
+        out["trunk_parts"] = {**out["trunk_parts"], **parts}
+    return out | {"embed_dim": width, "num_heads": width // 32, "num_layers": blocks}
+
+
+def model_file(name: str) -> Path:
+    return BANK / "run" / "nets" / name / "run" / "gen_0000" / "model.pt"
+
+
+def prepare() -> None:
+    bts = bts_tool()
+    loop = bts.gr.loop_module(PIN)
+    made = {}
+    for name in SHAPES:
+        folder = model_file(name).parents[1]
+        spec = BANK / "run" / "nets" / f"{name}.json"
+        spec.parent.mkdir(parents=True, exist_ok=True)
+        if not model_file(name).exists():
+            bts.write_json(spec, net_spec(bts, name))
+            loop.init_run(folder, init_checkpoint=None, random_init=True, model_config=str(spec), arch_from=None, seed=SEED)
+        made[name] = {"parameters": bts.bn.split_of(model_file(name))}
+        print(name, made[name]["parameters"], flush=True)
+    for name in ("ours", "k", "b7", "b7-shared"):     # these are BTS's own nets
+        if made[name]["parameters"]["all"] != bts.PARAMETERS[name]:
+            raise SystemExit(f"{name} is not BTS's {name}")
+    rows = np.load(BANK / "inputs" / "rows.npy")
+    x = np.concatenate([rows] * (600 // len(rows) + 1))[:600]
+    np.save(BANK / "run" / "rows.npy", x)
+    for name, m in made.items():
+        m["launches"] = bts.launches(model_file(name), x)
+        print(name, m["launches"], flush=True)
+    bts.write_json(BANK / "run" / "nets.json", made)
+
+
+def measure(device: str, want: dict[str, Any], out: Path) -> None:
+    if out.exists():
+        raise SystemExit(f"{out} exists: move it away for another reading")
+    bts, cuda = bts_tool(), device.startswith("cuda")
+    bts.gr.loop_module(PIN)
+    names, sizes, most = list(SHAPES), want["sizes"], max(want["sizes"])
+    x = np.load(BANK / "run" / "rows.npy")
+    bts.bn.gate(device)
+    import torch
+
+    def clear() -> None:
+        gc.collect()
+        if cuda:
+            torch.cuda.empty_cache()
+
+    load, graphs = [os.getloadavg()[0]], {}
+    for n in [n for n in names if "trunk_parts" in json.loads((BANK / "run" / "nets" / f"{n}.json").read_text())]:
+        try:
+            graphs[n] = bts.check_graphs(model_file(n), x[:max(want["sizes"]) + 1], BANK / "inputs", device)   # one row more: the second look sees other rows
+            print(f"{n}: captured and plain outputs differ by at most {graphs[n]['largest_difference']:.1e}", flush=True)
+        except (SystemExit, RuntimeError) as e:      # this net gets no time; the others go on
+            graphs[n] = {"failed": str(e)}
+            names.remove(n)
+            print(f"{n}: NOT TIMED: {e}", flush=True)
+        clear()
+    replays = {n: bts.forward_replays(model_file(n), x, device, sizes, True) for n in names}
+    ahead = replays["ours"][most][0]
+    forward: dict[str, list[dict[int, Any]]] = {n: [] for n in names}
+    for turn in range(want["rounds"]):
+        order = names if turn % 2 == 0 else names[::-1]
+        for n in order:
+            forward[n].append({})
+        for size in sizes:
+            for n in order:
+                forward[n][-1][size] = bts.replay_ms(replays[n][size][0], want["replays"], ahead, want["ahead"], cuda)
+        print(time.strftime("%T"), "round", turn + 1, {n: round(r[-1][most][0], 2) for n, r in forward.items()}, flush=True)
+    bts.write_json(out.with_name(out.stem + "_forward.json"), {"at": time.strftime("%F %T"), "want": want, "forward_ms_and_share_waiting": forward})   # in case a training pass ends it
+    del replays, ahead
+    clear()
+    passes: dict[str, list[Any]] = {n: [] for n in names}
+    for order in (names, names[::-1]):
+        for n in order:
+            try:
+                passes[n].append(bts.pass_ms(model_file(n), x[:want["pass_rows"]], device, want["passes"]))
+            except torch.OutOfMemoryError as e:      # reported only: the forwards above do not depend on it
+                print(f"{n}: no room for the captured training pass: {str(e)[:200]}", flush=True)
+            clear()
+    load.append(os.getloadavg()[0])
+    bts.write_json(out, {"at": time.strftime("%F %T"), "device": torch.cuda.get_device_name() if cuda else device, "torch": torch.__version__, "load": load,
+                         "pin": PIN.name, "want": want, "graphs": graphs, "forward_ms_and_share_waiting": forward, "pass_ms_and_share_waiting": passes})
+
+
+def table(raw: dict[str, Any], nets: dict[str, Any], bts: Any) -> dict[str, Any]:
+    """Time per search, update and generation against ours. A round counts for a net only when launch gaps are in none of its times and none of ours."""
+    least = raw["want"]["waiting"]
+    forward = {n: [{int(k): v for k, v in r.items()} for r in rounds] for n, rounds in raw["forward_ms_and_share_waiting"].items()}
+
+    def play(by_size: dict[int, Any]) -> float:
+        known = sorted(by_size)
+        return sum(k * float(np.interp(n, known, [by_size[m][0] for m in known])) for n, k in bts.MIX.items())
+
+    def queued(*readings: Any) -> bool:
+        return all(share >= least for _, share in readings)
+
+    rows, notes = {}, [f"{n}: NOT TIMED, its captured graphs are not the net: {g['failed'][:200]}" for n, g in raw.get("graphs", {}).items() if "failed" in g]
+    passes = {n: [ms for ms, share in p if share >= least] for n, p in raw["pass_ms_and_share_waiting"].items()}
+    update = {n: bts.update_ms(nets[n]["launches"], nets["ours"]["launches"], float(np.median(p)) if p else 0.0) for n, p in passes.items()}
+    for n, rounds in forward.items():
+        ratio = [play(a) / play(b) for a, b in zip(rounds, forward["ours"], strict=True) if queued(*a.values(), *b.values())]
+        if not ratio:
+            notes.append(f"{n}: no round without launch gaps")
+            continue
+        if max(ratio) / min(ratio) - 1 > AGREE:
+            notes.append(f"{n}: the rounds differ by {max(ratio) / min(ratio) - 1:.1%}")
+        if len(ratio) < len(rounds):
+            notes.append(f"{n}: {len(rounds) - len(ratio)} rounds with launch gaps are left out" + ("; fewer than four are left: DO NOT USE" if len(ratio) < 4 else ""))
+        if passes[n] and max(passes[n]) / min(passes[n]) - 1 > 2 * AGREE:
+            notes.append(f"{n}: two readings of its training pass differ by {max(passes[n]) / min(passes[n]) - 1:.1%}")
+        if len(passes[n]) == 1:
+            notes.append(f"{n}: only one training pass without launch gaps")
+        if not passes[n]:
+            notes.append(f"{n}: no training pass without launch gaps: its update is by the number of launches alone")
+        t, u = float(np.median(ratio)), update[n] / update["ours"]
+        c = bts.cost(t, u)
+        rows[n] = {"parameters": nets[n]["parameters"]["all"], "time_per_search": t, "rounds": ratio, "time_per_update": u, "generation_cost": c,
+                   "need_elo": bts.RULE["law"] * math.log(c), "pass_ms": float(np.median(passes[n])) if passes[n] else None}
+    for n, known in KNOWN.items():
+        if n not in rows or abs(rows[n]["time_per_search"] / known - 1) > AGREE:
+            notes.append(f"CHECK FAILED: {n} reads {rows[n]['time_per_search'] if n in rows else math.nan:.3f}, and BTS read {known}: do not use this table")
+    return {"nets": rows, "notes": notes}
+
+
+def read(out: Path) -> None:
+    bts, raw, nets = bts_tool(), json.loads(out.read_text()), json.loads((BANK / "run" / "nets.json").read_text())
+    res = table(raw, nets, bts)
+    bts.write_json(out.with_name(out.stem + "_table.json"), res)
+    print(f"{raw['at']}, {raw['device']}, load {raw['load'][0]:.0f} to {raw['load'][1]:.0f}")
+    print(f"{'net':12s} {'numbers':>8s} {'search':>7s} {'update':>7s} {'generation':>11s} {'need':>6s}")
+    for n, r in sorted(res["nets"].items(), key=lambda x: list(SHAPES).index(x[0])):
+        print(f"{n:12s} {r['parameters'] / 1e6:7.1f}M {r['time_per_search']:7.3f} {r['time_per_update']:7.2f} {r['generation_cost']:11.3f} {r['need_elo']:+6.0f}")
+    print("notes:", "; ".join(res["notes"]) or "none", flush=True)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser()
+    p.add_argument("step", choices=("prepare", "measure", "read"))
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--quick", action="store_true", help="the proof on the CPU: tiny batches, two rounds")
+    a = p.parse_args()
+    out = BANK / "run" / ("quick.json" if a.quick else "cost.json")
+    if a.step == "prepare":
+        prepare()
+        return
+    if a.step == "measure":
+        measure(a.device, QUICK if a.quick else WANT, out)
+    read(out)
+
+
+if __name__ == "__main__":
+    main()
