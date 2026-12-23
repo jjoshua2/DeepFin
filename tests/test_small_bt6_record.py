@@ -145,12 +145,43 @@ def test_first_seeds_then_second_seeds_then_the_match(bts: Any, tmp_path: Path, 
 
 
 def test_when_the_links_nets_lose_ours_with_links_gets_one_try(bts: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The rule as registered; ``swap`` was left out later."""
+    vars(bts)["LEFT_OUT"] = {}
     r = Run(bts, tmp_path, b7=0.05, e6=0.05, k=0.05, swap=0.012)
     r.train("ours_1", "b7_1", "e6_1", "k_1")
     assert r.next(capsys) == ["swap_1"]
     r.train("swap_1")
     assert r.next(capsys) == []
     assert r.read()["verdict"] == "NO WINNER"
+
+
+@pytest.mark.parametrize("folder", [False, True], ids=["", "swap_1 was set up"])
+def test_without_swap_the_run_comes_to_its_end(bts: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch, folder: bool) -> None:
+    """Every net with links has lost. The run ends with k: also its match is played, and a folder that the driver made before it was held is no net."""
+    assert set(bts.LEFT_OUT) == {"swap"}
+    r = Run(bts, tmp_path, b7=0.05, e6=0.05, k=-0.02)
+    if folder:
+        _write(r.run / "swap_1/arm.json", {"windows": []})
+    r.train("ours_1", "b7_1", "e6_1", "k_1")
+    assert r.next(capsys) == ["ours_2", "k_2"]
+    assert r.read()["verdict"] == "NOT FINISHED"
+    r.train("ours_2", "k_2")
+    assert r.next(capsys) == []
+    d = r.read()
+    assert (d["verdict"], d["standing"]["words"]) == ("MATCH OWED: k", {"b7": "LOSES", "e6": "LOSES", "k": "WINS"})
+    assert d["left_out"] == bts.LEFT_OUT
+    r.play(monkeypatch, 45.0)
+    assert r.read()["verdict"] == "GO ON: k"
+    r.play(monkeypatch, 5.0)
+    assert r.read()["verdict"] == "STOP: k"
+
+
+def test_without_swap_a_run_whose_nets_all_lost_is_finished(bts: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    r = Run(bts, tmp_path, b7=0.05, e6=0.05, k=0.05)
+    r.train("ours_1", "b7_1", "e6_1", "k_1")
+    assert r.next(capsys) == []
+    assert r.read()["verdict"] == "NO WINNER"
+    assert "swap: not trained" in capsys.readouterr().out
 
 
 def test_a_net_in_between_gets_a_third_seed_and_then_no_more(bts: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -371,6 +402,8 @@ def test_reading_right_after_step_0_works(bts: Any, tmp_path: Path) -> None:
 
 
 def test_swap_is_tried_when_all_links_nets_lost_also_when_k_has_won(bts: Any) -> None:
+    """The rule as registered; ``swap`` was left out later."""
+    vars(bts)["LEFT_OUT"] = {}
     nets = ["b7", "e6", "k"]
     assert bts.owed(nets, {"b7": "LOSES", "e6": "LOSES", "k": "WINS"}) == ["swap_1"]
     assert bts.owed(nets, {"b7": "LOSES", "e6": "LOSES", "k": "WINS", "swap": "owed 2"}) == ["ours_2", "swap_2"]
