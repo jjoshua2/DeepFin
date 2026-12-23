@@ -2,7 +2,7 @@
 
 **CORRECT, BUT TOO LITTLE GAIN (2026-12-23), by the registered rule.** On the card all five nets with recorded passes end on the same bits as the plain ones. The main line's net trains 2.19 times
 as many updates a second, the small net with links 1.49 times; the rule asked for 1.5 from both. The switch stays off by default (`--cuda-graphs` of the scratch loop, `cuda_graphs` in its settings).
-[Verdict](#verdict).
+[Verdict](#verdict). **REGISTERED, not launched:** [a second timing](#second-timing-three-nets-at-once) for the one use that would take the switch, three nets at once.
 
 ## Why
 
@@ -90,9 +90,67 @@ repeat itself on this card either, a distance of at most twice the plain net's o
 - **A mistake in `cell.sh`: the cell did not read itself.** It started the reader with a Python flag (`-I`) that hides the file beside it, so `cell.log` ends with an import error and
   "reading rc 1". The same reader, unchanged, was then run by hand on the untouched folder, and a second time by another reader of this record, with the same verdict.
 - **Limits of the gain.** Each net was timed once in each form, and 1.49 is close to the line. The machine was busy (load 14 to 18 with one net, 18 to 26 with three).
-- **Seen afterwards, and not part of the rule: the first update of a process.** It is a plain one, before anything is recorded, and weighs much in windows of 134 updates. For `links` it took 4.0 seconds
-  in the plain run and 8.8 in the one with graphs; in the other cell, without graphs, 5.2 and 13.0. Without it the gains are 2.33 (`ours`) and 1.76 (`links`).
+- **Seen afterwards, and not part of the rule: the first update of a process.** The pass runs plainly there; only the average is recorded. It weighs much in windows of 134 updates. For `links` it took 4.0 seconds
+  in the plain run and 8.8 in the one with graphs; in the other cell, without graphs, 5.2 and 13.0. Without it the gains are 2.34 (`ours`) and 1.76 (`links`).
 - **What a whole window gains is less,** because loading, copying and the readings after it stay as they are: 1.51 times less time for `ours`, 1.22 for `links`. That is about 20 and 10 seconds a window.
 - **With the program for several nets,** not part of the rule: the windows of the three nets with graphs together took 3.6 times less time than the plain ones one after another.
   The other cell read 2.18 for three plain nets, in another hour.
 - **Not shown:** a phase with a snapshot in the middle, longer trainings, other shapes, and a quiet machine.
+
+## Second timing: three nets at once
+
+**Registered on 2026-12-23, after the cell above had been read, and before any new number.**
+
+**Why again, and why only this.** Test runs spend most of their card time on training, with up to three nets at once in the [program for several nets](2026-12-23-nets-side-by-side.md). Whether they take the
+switch is the one open decision. The cell above asked another question: each net alone. The long line keeps its pinned code whatever comes out, and tests with a single net are rare, so neither is asked again.
+
+**What was known when the line was drawn:**
+
+| Gain with graphs | Whole windows | Updates a second |
+|---|---:|---:|
+| `ours` alone (cell above) | 1.51 | 2.19 |
+| `links` alone (cell above) | 1.22 | 1.49 |
+| three nets at once: graphs here, plain in the [other cell](2026-12-23-nets-side-by-side.md#verdict) two hours earlier | 96.0 s against 217.0 s: 2.26 | 5.4 to 6.3 against 3.0 to 3.2 |
+
+The last line compares two hours. The same plain nets alone took 1.35 (`ours`) and 1.38 (`links`) times longer in the earlier hour. So about 1.6 to 1.7 is expected for whole windows. No cell has read it.
+
+**Hypothesis.** Two nets of the main line's shape and one with links, trained at once with recorded passes, need at least 1.5 times less time than without, and end on the same bits.
+
+| Step | Trains at once |
+|---|---|
+| 1 | `ours1`, `ours2`, `links1`, plain |
+| 2 | `oursg1`, `oursg2`, `linksg1`, with graphs |
+| 3 | `oursg3`, `oursg4`, `linksg2`, with graphs |
+| 4 | `ours3`, `ours4`, `links2`, plain |
+
+The nets, their rows and their settings are those of the cell above. New runs only.
+
+**The deciding command** (about ten minutes on an otherwise unused card; it ends with the [reading](source/2026-12-23-recorded-training-pass/read_pairs.py.txt)):
+
+```sh
+bash "$BANK2/cell.sh" prepare   # CPU, before the gap
+bash "$BANK2/cell.sh" run
+```
+
+**What is measured.** The whole window: loading its rows, its updates, and the readings after it (`wall_seconds` of the tool's `window` lines). That is what a test run spends. A net's two windows are added, and a step
+takes as long as its slowest net. Step 1 against 2 and step 4 against 3 are the two pairs; the gain is their median. The updates a second are reported beside it and decide nothing.
+
+**The rule, fixed before the start:**
+
+- **USE IT, for test runs that train several nets through `side_by_side.py`, and for nothing else:** every net was given the same rows in the same order; every net with graphs ended equal in every value to the plain ones,
+  replayed all updates but two a window, and all of the average; no plain net recorded anything; and the gain is at least 1.5.
+- **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
+- **DO NOT USE IT:** anything else.
+- **No verdict:** a step is not complete, or the plain nets of one kind differ among themselves.
+
+**Confounds.** The machine's load is not controlled. The order plain, graphs, graphs, plain takes a steady drift out. Two pairs give no error bar: a gain close to the line is decided by the rule, not shown.
+
+**Rehearsal.** The script that runs on the card has run on the CPU from its preparation to the verdict (`cell.sh rehearse`), with two tiny shapes in place of the two nets and the tests' stand-in for the recorder:
+all twelve nets equal, on the same rows, with every replay that the rule asks for, and a verdict at the end. The times of the rehearsal mean nothing, because the stand-in is slow. The first cell could not read
+itself because this step was missing.
+
+**Recovery.** The cell writes only into its own bank. The switch is off everywhere else.
+
+### Verdict of the second timing
+
+Open.
