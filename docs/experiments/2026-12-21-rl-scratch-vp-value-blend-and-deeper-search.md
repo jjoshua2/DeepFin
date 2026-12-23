@@ -1131,8 +1131,8 @@ bound would call a true +16 a CLEAR GAIN only about one time in three.
 
 ⟦A 256 = CLEAR GAIN⟧ **256 simulations: CLEAR GAIN**, ⟨A 256⟩ Elo. A's last four nets are clearly stronger than the nets it started from. That compares the end with the start and says nothing about the way between.
 
-⟦A 256 = CLEAR GAIN⟧ **Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is ⟨A 256⟩, so the forecast lies just
-below its interval. This does not show that growth has sped up: it is one reading over one stretch, and single stretches scatter widely. Line M, with the old search,
+⟦A 256 = CLEAR GAIN⟧ **Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is ⟨A 256⟩. So the
+forecast lies just below the interval, and its own range reaches into it. This does not show that growth has sped up: it is one reading over one stretch, and single stretches scatter widely. Line M, with the old search,
 read −0.4 [−21.2, +20.3] over the 48 generations before ([VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)). A also differs from F in the resignation at −0.93, the missing Stockfish labels and newer code.
 
 ⟦A 256 = NO CLEAR GAIN, point above 0⟧ **256 simulations: NO CLEAR GAIN**, ⟨A 256⟩ Elo. The point is above 0, but the progress of these 48 generations is not resolved.
@@ -1189,9 +1189,9 @@ attempts are in no total. A second on A gives both arms more time and leans towa
 | 12-21 to 12-22, overnight | Single slow generations: B-457 (407 s), B-467 (416 s), H-456 (655 s), H-459 (656 s). Cause unknown | 36, 45, 49 and 50 s above the line's later median | against the arms | **yes** |
 | 12-22, 04:20 | **A-472 failed after its collect** ([a false alarm](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222)). The run paused | 317 s of a lost attempt, on A | charged, it would lean towards the arms | no; the panel prints what charging it would change |
 | 12-22, 04:20–06:41 | **The seam.** The correction, its review, the claim of the second part and its audit. A training job of this project used the GPU meanwhile. It ended at 06:33, 18 min after the second part's claim, while only the audit ran | none | – | no |
-| 12-22, 06:41–07:20 | The first generations after the seam ran slow. An archive check of this project (until 07:29) and its tests ran beside them. The files do not prove that they were the cause | A 472 and 473 +90 s, B 472 and 473 +42 s, H-462 +36 s, against the median of the later ones | towards the arms, a little | **yes** |
-| 12-22, about 07:20–07:28 | **A-474 was slowed by our own disk work** (audits timed on files that were not in memory) | 452 s, against 384–392 s before and 329–349 s after it: 60 to 108 s too long | towards the arms | **yes** |
-| 12-22, about 07:28–07:37 | **B-474 was slowed by our own disk work** (the same, and tens of GB of small test files written and deleted) | 544 s, against 367–379 s before and 343–361 s after it: 165 to 192 s too long, nearly all of it in the collect (459 s instead of about 285) | against B | **yes** |
+| 12-22, 06:41–07:20 | The first generations after the seam ran slow. An archive check of this project (until 07:29) and its tests ran beside them. The files do not prove that they were the cause | A 472 and 473 +88 s, B 472 and 473 +28 s, H-462 +33 s, against the median of the later ones | towards the arms, a little | **yes** |
+| 12-22, about 07:20–07:28 | **A-474 was slowed by our own disk work** (audits timed on files that were not in memory) | 452 s, against 384–392 s before it and a median of 344 s after it: 59 to 107 s too long | towards the arms | **yes** |
+| 12-22, about 07:28–07:37 | **B-474 was slowed by our own disk work** (the same, and tens of GB of small test files written and deleted) | 544 s, against 367–379 s before it and a median of 359 s after it: 165 to 185 s too long, nearly all of it in the collect (459 s instead of about 287) | against B | **yes** |
 | 12-22, from about 07:08 | **A CPU job of the owner's on about seven cores.** With our own work that is more than the registered six | none that can be seen: from 475 on A took ⟨A late⟩ s (median), and 346 s in its last eight before the seam | not known. The registration expects other work to hit the lines unequally: collecting is about 85% of H's generation and 74% of A's | **yes**, whatever it cost |
 | 12-22, about 09:57–10:45 | **Refusals before H-468**, by the owner's job: ⟨R H-468⟩. Pause at 10:28. The automatic resume at 10:29 was refused as well, because a monitoring command of the coordinator's named the run's folder. The cause was removed with the owner's consent. Resumed at 10:31, then 14 min of audit | none | – | no |
 ⟨LATER ROWS⟩
@@ -1221,7 +1221,8 @@ The new revision differs from the old one only in the corrected check and the co
 
 ⟦slow = same nets⟧ So the slow generations did not change which nets were read.
 
-⟦slow = other nets⟧ So they did change which nets were read. The expected effect is small: by the logarithm of the generation count, one generation of any line is worth about a third of an Elo point here. The number
+⟦slow = other nets⟧ **Only B's four nets depend on this.** With A-474 and B-474 at their medians, B 491–494 would have been read. With the earlier slow generations at their medians too, the rule names the real nets again. A's and
+H's nets are the same in every row. The slow generations from A-489 on are not in this table; [the undisturbed pace](#the-time-match) takes every generation at its median. The expected effect is small: by the logarithm of the generation count, one generation of any line is worth about a third of an Elo point here. The number
 itself can still differ by several Elo, because other nets give another number. The 50 in the bound is there for that.
 
 ⟪both⟫
@@ -1338,7 +1339,8 @@ Every sealed generation passed all of its [live proofs](#live-proofs), in its ow
   of its panel exist already: `panel_2400.jsonl`, 2,400 lines that no earlier panel used (sha256 `6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4`).
 
 Evidence: `operations/VP-20261221/` and `operations/VP-20261222/` (`start.json`, `end.json`, `jobs/`, each generation's manifests, statistics and games), `operations/VP-20261222-panel/fixed/`
-(`decision.json`, `cells/`, `pilot/`, the cell logs), `operations/VP-job/` and `operations/VP-CONT-20261222/` (the drivers' logs, `first.json`, `verified.json`, `panel_block.sh`).
+(`decision.json`, `cells/`, `pilot/`, the cell logs), `operations/VP-job/` and `operations/VP-CONT-20261222/` (the drivers' logs, `first.json`, `verified.json`, `panel_block.sh`),
+`operations/VP-VERDICT-20261222/` (the script that filled in this verdict, and `own_recount.py`).
 ⟪no panel⟫
 ### What it means for the next run
 
