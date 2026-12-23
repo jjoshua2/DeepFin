@@ -175,6 +175,21 @@ def test_a_clear_lead_goes_on_and_the_record_s_plan_is_told_apart(bn: Any, tmp_p
     assert d["losses"]["policy_lead"][-1]["lead"] == pytest.approx(0.03)
 
 
+def test_the_reading_names_a_full_machine(bn: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    r = Run(bn, tmp_path)
+    r.play()
+    r.read()
+    assert "full machine" not in capsys.readouterr().out
+    small, large = _measured(26000.0, 3.0), _measured(18000.0, 2.5)
+    for x in (*small["readings"], *large["readings"]):
+        x["load"] = [29.0, 31.0]
+    busy = Run(bn, tmp_path / "busy")
+    busy.measure(small, large)
+    busy.play()
+    assert busy.read()["speed"]["go_elo"] == 50
+    assert "measured on a full machine (load 29 to 31): the ratio 1.44 is probably too low" in capsys.readouterr().out
+
+
 def test_an_even_match_stops(bn: Any, tmp_path: Path) -> None:
     r = Run(bn, tmp_path, wins=1)
     r.play()

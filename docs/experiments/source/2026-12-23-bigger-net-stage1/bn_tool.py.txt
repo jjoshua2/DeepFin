@@ -8,6 +8,7 @@ loss does not already say no, a match between their averaged nets.
     <python> -IBu bn_tool.py plan    --pin P --inputs I --ops O      # CPU: write plan.json, sources.json, sources.txt (once)
     <python> -IBu bn_tool.py sources --pin P --inputs I              # CPU: every source and input still equals plan.json
     <python> -IBu bn_tool.py settings --pin P --inputs I --syzygy S        # CPU: the match's settings are the panel's, for both nets
+    <python> -IBu bn_tool.py rehearse --pin P --inputs I --tiny T --openings T --out D    # CPU: the self-play of speed and shapes starts
     <python> -IBu bn_tool.py trial   --pin P --inputs I --run R --device cuda --syzygy S --tiny T    # a short match of two tiny nets
     <python> -IBu bn_tool.py setup   --pin P --inputs I --run R --arm small --device cuda       # CPU: opens no device
     <python> -IBu bn_tool.py train   --pin P --inputs I --run R --arm small --device cuda
@@ -378,6 +379,25 @@ def play_speed(net: Path, out: Path, inputs: Path, device: str, openings: str, *
     budget = settings.full_prob * settings.sims + (1 - settings.full_prob) * settings.fast_sims
     return {"games": s["games"], "plies": plies, "collect_procs": s["collect_procs"], "active_seconds": s["active_seconds"],
             "searches_per_second": plies * budget / s["active_seconds"]}
+
+
+def cmd_rehearse(a: argparse.Namespace) -> int:
+    """CPU, before a launch: the self-play of ``speed`` and of ``shapes`` starts and plays with the recorded settings. A tiny net plays a few
+    short games on the CPU, so the engine, the tablebases, the openings and every setting are opened as they will be on the GPU."""
+    inputs, tiny = Path(a.inputs).resolve(), Path(a.tiny).resolve()
+    sys.path.insert(0, a.pin)
+    plan = load_plan(inputs)
+    net = final_net(tiny / "run", load_plan(tiny / "inputs"), "small")[0]
+    short = {"games": 6, "concurrency": 6, "collect_procs": 1, "sims": 8, "fast_sims": 4, "max_plies": 24}
+    for name, change in (("speed", plan["speed"]), ("shapes", shape_change(plan))):
+        try:
+            got: Any = play_speed(net, Path(a.out) / name, inputs, "cpu", a.openings, **{**change, **short})["plies"]
+        except ValueError as exc:
+            if "no shards in" not in str(exc):   # it played, and no game ended before the cut
+                raise
+            got = "played, no game ended"
+        say(stage="rehearse", self_play_of=name, plies=got)
+    return 0
 
 
 def cost(small: dict[str, Any], large: dict[str, Any]) -> dict[str, Any]:
@@ -840,7 +860,9 @@ def cmd_read(a: argparse.Namespace) -> int:
     print(f"  the large net's policy loss is {lead:+.4f} lower; a search takes it {speed['time_per_search']:.2f} times as long, "
           f"a generation costs {speed['generation_cost']:.2f} times as much, need {speed['need_elo']:.0f} Elo")
     if speed["not_quiet"]:
-        print("  the machine was not quiet, so the lines are at least the planned ones: " + "; ".join(speed["not_quiet"]))
+        load = [x for arm in ARMS for r in speed[arm]["readings"] for x in r.get("load", [])]
+        print(f"  measured on a full machine (load {min(load, default=0):.0f} to {max(load, default=0):.0f}): the ratio {speed['time_per_search']:.2f} is probably too "
+              "low, so the lines are at least the planned ones; before stage 2 it is measured again in a quiet hour. " + "; ".join(speed["not_quiet"]))
     if not out["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0
@@ -853,7 +875,7 @@ def main() -> int:
     commands = {"plan": (cmd_plan, ("pin", "inputs", "ops")), "sources": (cmd_sources, ("pin", "inputs")),
                 "setup": (cmd_setup, (*device, "arm")), "train": (cmd_train, (*device, "arm")), "speed": (cmd_speed, (*device, "openings")),
                 "score": (cmd_score, device), "owed": (cmd_owed, ("run", "inputs")), "match": (cmd_match, (*device, "syzygy")), "settings": (cmd_settings, ("pin", "inputs", "syzygy")),
-                "trial": (cmd_trial, (*device, "syzygy", "tiny")),
+                "rehearse": (cmd_rehearse, ("pin", "inputs", "tiny", "openings", "out")), "trial": (cmd_trial, (*device, "syzygy", "tiny")),
                 "read": (cmd_read, ("run", "inputs", "out")), "shapes": (cmd_shapes, (*device, "openings"))}
     for name, (_, needs) in commands.items():
         s = sub.add_parser(name)

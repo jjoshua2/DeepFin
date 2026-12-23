@@ -65,7 +65,8 @@ other setting of the architecture is equal; a head keeps 32 numbers.
 4. **Reported only:** the speed of untrained nets of five shapes (below).
 
 Before the first net trains, two tiny nets play a two-minute trial of the match on the GPU, and the reader checks the result. If that fails, nothing is trained. The runner and all search settings are the real ones, but
-it plays 6 pairs with 4 searches, cut at 40 plies. It does not try the memory or the speed of the real match.
+it plays 6 pairs with 4 searches, cut at 40 plies. It does not try the memory or the speed of the real match. Before every launch a tiny net also plays a few short games on the CPU with the settings of the speed step, so that a
+missing engine or a refused setting shows before the GPU is taken.
 
 **The deciding command:**
 
@@ -91,7 +92,8 @@ lines or the speed changed after the first game.
 
 **The speed counts only from a quiet machine.** Other work on the processors adds the same seconds to both nets, so the large one looks cheap and the lines fall. Line A made 37,500 to 39,600 searches and
 6.4 to 7.8 updates a second in its last quiet generations; the long line, beside other jobs, makes 24,700 to 28,300 and 2.7 to 3.4. So if `small` makes under 33,000 searches or under 6 updates a second, or if the two readings of a net differ by more than
-7%, **the lines are at least the planned +50 and +30.** They may still be higher.
+7%, **the lines are at least the planned +50 and +30.** They may still be higher. The reading then says "measured on a full machine", with the load and the direction of the error: the true `t` is probably higher. Other test jobs are asked to pause for
+the speed step, but the owner's own programs go on. **Stage 2 does not start on such a number:** the speed is measured again in a quiet hour first.
 
 What the formula gives:
 
@@ -147,6 +149,20 @@ Equal updates; the same rows in the same order; the planned rate at the end of e
 the scorer reproduces the loop's own held-out reading to 0.001; the speed was measured with the nets that play, and the large one was not faster. The match: both
 nets' digests on the right seats, the openings' digest, 400 pairs of different openings, no cut or resumed game log, every search setting, at most 1% of games at the ply cap, and a recount that agrees with the result row and the PGN.
 A match that ends without a result is played again whole, once, and never resumed.
+
+## Proof on the CPU, before the launch
+
+Two tiny nets (16 wide with 1 block, 48 wide with 2) went through the whole chain with the run's own tool, on one shard of each of eight banked generations of both lines, on 2026-12-23:
+
+- **A stop costs nothing.** A net that was stopped after its first generation and killed inside its seventh, then finished, equals an uninterrupted one in every weight, both the raw net and the average.
+- **The rate falls as planned**, from the seventh of eight generations on; optimizer, update count and average carry on.
+- **The setup refuses** a game that two sources hold, and a source whose bytes changed.
+- Speed, losses, the lines of the rule and the five shapes run to their end. The reading gives no verdict without the match. HOLD and STOP end a step before its next generation.
+- The first try of the speed step failed: all four tiny games of one reading were cut before their end, and a collection without a finished game is an error. The real step lets games run to 450 plies. A shape that fails is now
+  recorded, and the others go on.
+
+**Not part of this proof: the match and its trial**, because their runner may start only while the GPU is this run's. The review played 12 games with the tool's match command and two tiny nets on the CPU, and the reader read them. On the GPU the
+trial at the start of the run is the first use.
 
 ## Price
 
