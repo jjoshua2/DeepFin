@@ -44,6 +44,7 @@ TOOLS: dict[str, tuple[list[str], bool]] = {
     "profile_worker_inference.py": (["--checkpoint", "x.pt"], True),
     "profile_distributed.py": ([], False),
     "bench_pipeline.py": ([], True),
+    "side_by_side.py": (["--net", "a=1000", "--", "scripts/side_by_side.py", "{net}"], False),
     "factorial_prepare_and_train.py": (["--config", "c.json", "--sha256", "0" * 64], False),
     "build_aot_packages.py": (["--checkpoint", "x.pt"], True),
     "validate_time_mgmt.py": (["--checkpoint", "x.pt", "--candidate", "abort_factor=1.0"], False),
@@ -53,7 +54,7 @@ TOOLS: dict[str, tuple[list[str], bool]] = {
 }
 # Tools whose module imports torch before main() runs (the gate cannot precede that import):
 TORCH_BEFORE_GATE = sorted(t for t, (_, imported) in TOOLS.items() if imported)
-NO_FLAG = {"bench_pipeline.py"}  # no argparse: the env twin carries the override
+NO_FLAG = {"bench_pipeline.py", "side_by_side.py"}  # the env twin carries the override; side_by_side.py then refuses it itself
 
 
 def _env(tmp_path: Path) -> dict[str, str]:
