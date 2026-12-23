@@ -242,6 +242,13 @@ def test_a_recording_holds_for_one_shape_and_one_scale_and_its_counts_are_copies
     assert graphs.run(two, 0.5) is None
     assert graphs.run(two, 0.5) is not None
     assert graphs.run(short, 0.5) is None
+    assert graphs.run(short, 0.5) is not None
+    t.model.eval()
+    assert graphs.run(short, 0.5) is None
+    assert graphs.run(short, 0.5) is not None
+    assert any(x.grad is not None for x in t.model.parameters())
+    graphs.drop()           # the gradients are the recording's memory
+    assert all(x.grad is None for x in t.model.parameters())
 
 
 @pytest.mark.parametrize("graphs", [False, True])
