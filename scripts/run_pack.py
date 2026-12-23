@@ -5,40 +5,53 @@ generation, in full, while its files are still in memory, and deletes the rest o
 
   packed        one tar a generation, written straight to the drive when the next generation is sealed. Every file is checked against the
                 *sealed* digests of the generation's manifests as it is read here, and again as it is read back from the drive.
-  read again    three hours later at the least, with the file's pages dropped from memory first. Only then may anything be deleted.
+  read again    three hours later at the least, with the file's pages dropped from memory first: an early word on a tar that is not whole,
+                while the generation still is.
   first thinning   of a link that is verified, once the next link has its copy of the lineage: the large files of all generations
                 but the last two. Every resume and verify of the next link reads those two again.
-  second thinning  once the next link is sealed AND verified: the last two, and the link's own copy of the lineage, which is
-                byte for byte the earlier links' files. The averaged nets of the last eight generations stay: a reading plays four.
+  second thinning  once the next link is sealed AND verified: the last two, and the link's own copy of the lineage. The averaged nets of
+                the last sixteen generations stay, about 1 GB a link: a reading plays four, and a later one may take eight, every second one.
 
-Every net that a reading of the line plays or has played therefore stays: a link's last four in its own folder, and the fork's four in the
-fork's, which is no link and never looked at. So do the readings' cells, which lie in no link.
+Nothing is deleted before the file ``--allow`` lies there with a line in it, which a person writes. It is asked for before every single file.
+Right before a generation's files go, its tar is read in full from the drive once more, also when a deletion that was broken off goes on.
+A copy of the lineage goes only when each of its files is the same as the original: in the folder of the link that made it, or in
+that one's tar, which is then read in full; or in the fork's folder, whose last generation must be whole as it was sealed.
+
+Every net that a reading of the line plays or has played stays: a link's last four in its own folder, and the fork's four in the fork's,
+which is no link and never deleted from. So do the readings' cells, which lie in no link.
 
 What stays: every manifest, receipt, statistics file, game record, start list, presentation ledger and row header. After the second
-thinning ``verify`` of that link needs ``restore`` first.
+thinning a ``verify`` of that link needs ``restore --run-name`` first. It puts back everything that was thinned in the link and in the one
+before it, which that ``verify`` reads too: about 70 GB for each.
 
 Deleting keeps a journal: ``thin-<what>.json`` with the list and its grounds, then the files go, then it is named ``thinned-<what>.json``.
 A list that still has its first name is finished at the next start. What is thinned once is not looked at again, also after ``restore``:
 to have it thinned again, take its ``thinned-<what>.json`` away.
 
+A tar that is missing or not whole ends the program, and nothing of its generation goes. While the generation is whole here, take its book
+``<line>-<g>.json`` and ``names/<line>-<g>.json`` out of B: it is packed anew.
+
 The drive must be there: its mount must be of the type ``--fstype``, and the file DRIVE-ID in the archive must hold the id that was given
 to it, before every write, read and deletion. A request that fails for want of memory or with an I/O error is made again from the same
 place, for a minute; then this program waits and says so, and begins that tar again. A tar gets its name only when all of it was synced
-and read back. A write to a drive that went away may hang. So this is a process of its own, holds no
-lock of the line, and nothing waits for it.
+and read back. A write to a drive that went away may hang. So this is a process of its own, holds no lock of the line, and nothing waits
+for it.
 
-It works only while the line does not suffer: when the last five jobs took 3 % longer than the link's median, it pauses for five jobs, and
-then works for at least five before it judges again. So a line that grows slower by itself delays the packing and never ends it. It also
-pauses while ``<NAME>-HOLD`` lies beside the links.
+Packing, deletions and second readings take turns, one generation each, so a drive that is full stops the packing alone. All of it works
+only while the line does not suffer: when the last five jobs took 3 % longer than the link's median, it pauses for five jobs, and then
+works for at least five before it judges again. So a line that grows slower by itself delays the packing and never ends it. It also pauses
+while ``<NAME>-HOLD`` lies beside the links.
 
-    python scripts/run_pack.py ACTION --links DIR --name LL --archive A --books B --verified V [--fstype 9p]
+    python scripts/run_pack.py ACTION --links DIR --name LL --archive A --books B --verified V [--allow FILE] [--fstype 9p]
         id          once: writes DRIVE-ID on the drive and in B
         once        does the next piece of work, prints it; exit 0 when there was one, 3 when there is none now
         keep        the same for ever, and says what it does
         status      what is packed, read again, thinned
-        restore --run-name R --generation G     puts a generation's files back in their places
+        restore --run-name R                    puts back what was thinned in the link R and in the link before it
+        restore --run-name R --generation G     one generation of R, its own or one of its copy of the lineage
 
-``B`` holds this disk's own list of every pack; ``V`` the results of ``verify``, <link>.json. CPU only; run it at low priority.
+``B`` holds this disk's own list of every pack; ``V`` the results of ``verify``, <link>.json. CPU only; run it with ``nice``. (An I/O
+priority does nothing where the disks use the scheduler ``none``.)
 """
 
 from __future__ import annotations
@@ -47,6 +60,7 @@ import argparse
 import contextlib
 import ctypes
 import errno
+import fcntl
 import hashlib
 import io
 import json
@@ -72,7 +86,7 @@ from scripts.tied_prepare import check, files, read, sha, tree
 T = TypeVar("T")
 HOURS_BETWEEN_READS = 3
 SLOWER, LAST_JOBS = 1.03, 5
-NETS_KEPT = 8  # the averaged nets of a link's last generations: a reading's four, and what a mean of the last eight needs
+NETS_KEPT = 16  # the averaged nets of a link's last generations: a reading's four, or eight of every second generation
 BLOCK = 1 << 20
 PIECE = 128 << 10  # one request to the drive. Each needs contiguous memory of the kernel, and after days of work the large pieces are rare
 PAUSES_S = (0.5, 1, 2, 4, 8, 16, 30)  # before a request that failed is made again
@@ -130,13 +144,15 @@ class Drive:
         """(mount point, type) under which the archive lies."""
         rows = [x.split()[1:3] for x in self.mounts.read_text().splitlines()]
         inside = [(p, t) for p, t in ((p.replace("\\040", " "), t) for p, t in rows) if self.archive == Path(p) or self.archive.is_relative_to(p)]
-        return max(inside, key=lambda x: len(x[0]), default=("/", "none"))
+        return max(reversed(inside), key=lambda x: len(x[0]), default=("/", "none"))  # of two on one point the later one is seen
 
     def there(self) -> None:
         """A mount that is gone leaves a plain folder on this disk, which takes files and gives them back."""
         point, kind = self.mount()
         if kind != self.fstype or point == "/":
             raise DriveGone(f"{self.archive} lies on {point} ({kind}), not on a mount of type {self.fstype}")
+        if self.archive.resolve() != self.archive:
+            raise DriveGone(f"{self.archive} leads through a link to {self.archive.resolve()}")
         try:
             same = (self.archive / "DRIVE-ID").read_text() == (self.books / "DRIVE-ID").read_text()
         except OSError as exc:
@@ -274,8 +290,10 @@ def put(path: Path, data: dict) -> None:
 
 
 class Packer:
-    def __init__(self, links: Path, name: str, books: Path, verified: Path, drive: Drive, now: Callable[[], float] = time.time) -> None:
-        self.links, self.name, self.books, self.verified, self.drive, self.now = links, name, books, verified, drive, now
+    def __init__(self, links: Path, name: str, books: Path, verified: Path, drive: Drive, now: Callable[[], float] = time.time,
+                 allow: Path | None = None) -> None:
+        self.links, self.name, self.books, self.verified, self.drive, self.now, self.allow = links, name, books, verified, drive, now, allow
+        self.turns: list[Callable[[], str | None]] = [self.pack_next, self.delete_next, self.again_next]
 
     # What the files say
     def runs(self) -> list[Path]:
@@ -315,6 +333,24 @@ class Packer:
         result = self.verified / f"{run.name}.json"
         return os.path.lexists(run / "end.json") and os.path.lexists(result) and settled(result)["seal"] == sha(run / "end.json")
 
+    def allowed(self) -> str:
+        """The line that a person wrote into the file that allows deletions, or nothing."""
+        try:
+            return self.allow.read_text().strip() if self.allow is not None else ""
+        except OSError:
+            return ""
+
+    def original(self, run: Path, g: int) -> tuple[Path, Path | None]:
+        """(the folder with the original of the copy that ``run`` holds of generation g, the link that made it). None: it is the fork's."""
+        while True:
+            line, base = self.line(run)
+            if g > base:
+                return run / line / f"loop/gen_{g:04d}", run
+            parent = settled(run / "start.json")["parent"]
+            if Path(parent["run"]) not in self.runs():
+                return Path(parent["lines"][line]["loop"]) / f"gen_{g:04d}", None
+            run = Path(parent["run"])
+
     def slowed(self) -> str | None:
         """Why the packer pauses now: the newest link's last jobs were slower than its median."""
         runs = self.runs()
@@ -341,7 +377,7 @@ class Packer:
         line, _ = self.line(run)
         gen = run / line / f"loop/gen_{g:04d}"
         sealed, rels = sealed_digests(gen), sorted(str(p.relative_to(gen)) for p in files(gen))
-        tar = self.drive.archive / run.name / f"{line}-{g}.tar"
+        tar = self.tar(run, g)
         self.drive.there()
         patiently(run.name, lambda: tar.parent.mkdir(exist_ok=True))
         part, held = tar.with_name(tar.name + ".part"), {}
@@ -365,14 +401,30 @@ class Packer:
         put(self.book(run, g), {**book, "names": sha(self.names(run, g))})
         return f"packed {run.name} {line}-{g}, {through.n / 1e6:.0f} MB"
 
-    def again(self, path: Path) -> str:
-        book, tar = read(path), Path(read(path)["tar"])
-        self.drive.there()
-        left = patiently(tar.name, lambda: dropped(tar))
-        check(left < 0.01, f"{tar.name}: {left:.0%} of it is still in memory, so it would not be read from the drive")
-        read_back(tar, book, self.held(Path(book["run"]), book))
-        put(path, {**book, "read_again": self.now()})
-        return f"read again {Path(book['run']).name} {book['line']}-{book['generation']}"
+    def tar(self, run: Path, g: int) -> Path:
+        return self.drive.archive / run.name / f"{self.line(run)[0]}-{g}.tar"
+
+    def whole(self, run: Path, g: int) -> dict[str, list]:
+        """The generation's tar was read in full from the drive just now and is as it was packed. Returns its file list."""
+        path, tar = self.book(run, g), self.tar(run, g)
+        try:
+            book = read(path)
+            names = self.held(run, book)
+            check(book["receipt"] == sha(run / self.line(run)[0] / f"loop/gen_{g:04d}/phase.json"), "the generation here has another receipt")
+            self.drive.there()
+            left = patiently(tar.name, lambda: dropped(tar))
+            check(left < 0.01, f"{left:.0%} of it is still in memory, so it would not be read from the drive")
+            read_back(tar, book, names)
+        except (ValueError, FileNotFoundError, tarfile.TarError) as exc:
+            raise ValueError(f"{run.name} {path.stem}: its pack is not as it should be ({exc}). Nothing of it is deleted now. While the generation is "
+                             f"whole here, take {path} and {self.names(run, g)} away: it is packed anew") from exc
+        return names
+
+    def again(self, run: Path, g: int) -> str:
+        self.whole(run, g)
+        path = self.book(run, g)
+        put(path, {**read(path), "read_again": self.now()})
+        return f"read again {run.name} {path.stem}"
 
     # Thinning
     def thinned(self, run: Path, what: str) -> bool:
@@ -402,31 +454,49 @@ class Packer:
         if sealed:
             for g in range(base + 1):
                 if not self.thinned(run, f"copy-{g}") and (gen := loop / f"gen_{g:04d}").is_dir() and (copy := files(gen)):
-                    yield f"copy-{g}", copy, f"the copy of an earlier link's generation; {sealed[-1].name} is sealed and verified"
+                    yield f"copy-{g}", copy, f"the copy of an earlier generation; {sealed[-1].name} is sealed and verified"
 
-    def thin(self, run: Path, what: str, large: list[Path], grounds: str) -> str:
-        if not what.startswith("copy-"):
-            g = int(what.partition("-")[2])
-            path = self.book(run, g)
-            check(os.path.lexists(path), f"{run.name} {what} is not packed")
-            book, gen = read(path), run / self.line(run)[0] / f"loop/gen_{g:04d}"
-            check(book["read_again"] is not None and book["receipt"] == sha(gen / "phase.json"), f"{run.name} {what} was not read back twice")
-            self.drive.there()
-            size = patiently(f"{what}.tar", lambda: Path(book["tar"]).stat().st_size)
-            check(size == book["bytes"], f"{book['tar']} is not whole")
-            check({str(p.relative_to(gen)) for p in large} <= set(self.held(run, book)), f"{run.name} {what}: a file that is in no pack")
+    def compared(self, run: Path, g: int, listed: list[str]) -> dict[str, str]:
+        """The digests of a copy's files, each of which was just found unchanged in the original."""
+        (source, maker), gen = self.original(run, g), run / self.line(run)[0] / f"loop/gen_{g:04d}"
+        out, packed = {}, None
+        if maker is None and g == self.line(run)[1]:  # the fork's last generation, which no drive holds
+            agrees(f"the fork's {source}", sealed_digests(source), {str(p.relative_to(source)): sha(p) for p in files(source)})
+        for rel in listed:
+            if not os.path.lexists(run / rel):
+                continue  # a list that was broken off
+            name, out[rel] = str((run / rel).relative_to(gen)), sha(run / rel)
+            if os.path.lexists(source / name):
+                original = sha(source / name)
+            else:
+                check(maker is not None, f"{run.name}: the original of the copy {rel} is not in {source}")
+                assert maker is not None
+                packed = packed or self.whole(maker, g)
+                original = packed.get(name, [0, None])[1]
+            check(original == out[rel], f"{run.name}: the copy {rel} is not the same as the original in {source}")
+        return out
+
+    def delete(self, run: Path, what: str, large: list[Path] | None = None, grounds: str = "") -> str:
+        """The one place that deletes. ``large``: the files, or None for a list that was broken off. Before anything goes, also before the
+        rest of such a list, the generation's tar is read in full, or the copy is compared with the original."""
         journal = self.books / run.name / f"thin-{what}.json"
-        put(journal, {"files": [str(p.relative_to(run)) for p in large], "grounds": grounds, "begun": self.now()})
-        return self.finish(run, journal)
-
-    def finish(self, run: Path, journal: Path) -> str:
-        """Delete what the journal lists. The drive is asked here, so also for a list that was broken off, and for the copies."""
-        self.drive.there()
-        j = read(journal)
-        n = 0
+        kind, _, number = what.partition("-")
+        g, gen = int(number), run / self.line(run)[0] / f"loop/gen_{int(number):04d}"
+        j: dict[str, Any] = read(journal) if large is None else {"files": [str(p.relative_to(run)) for p in large], "grounds": grounds, "begun": self.now()}
         for rel in j["files"]:
             p = run / rel
-            check(p.resolve().is_relative_to(run.resolve()) and in_a_generation(rel), f"{rel} is no file of a generation")
+            check(in_a_generation(rel) and p.is_relative_to(gen) and p.resolve().is_relative_to(run.resolve()), f"{rel} is no file of the generation {what}")
+        if kind == "copy":
+            self.drive.there()
+            j["sha256"] = {**self.compared(run, g, j["files"]), **j.get("sha256", {})}
+        else:
+            check({str((run / rel).relative_to(gen)) for rel in j["files"]} <= set(self.whole(run, g)), f"{run.name} {what}: a file that is in no pack")
+        put(journal, {**j, "allowed": self.allowed(), "proved": self.now()})
+        n = 0
+        for rel in j["files"]:
+            if not self.allowed():
+                return f"broke off the thinning of {run.name} {what}: {self.allow} is gone"
+            p = run / rel
             if os.path.lexists(p):
                 n += p.stat().st_size
                 p.unlink()
@@ -434,61 +504,114 @@ class Packer:
             while not q.name.startswith("gen_") and q.is_dir() and not any(q.iterdir()):
                 q.rmdir()  # an empty folder inside the generation; the generation's own stays
                 q = q.parent
-        put(journal, {**j, "done": self.now()})
+        put(journal, {**read(journal), "done": self.now()})
         os.replace(journal, journal.with_name(journal.name.replace("thin-", "thinned-", 1)))
-        return f"thinned {run.name} {journal.stem[5:]}, {n / 1e6:.0f} MB: {j['grounds']}"
+        return f"thinned {run.name} {what}, {n / 1e6:.0f} MB: {j['grounds']}"
 
     # The next piece of work
-    def work(self) -> str | None:
-        runs = self.runs()
-        for run in runs:  # what a stop broke off comes first
-            for journal in sorted((self.books / run.name).glob("thin-*.json")):
-                return self.finish(run, journal)
-        if os.path.lexists(self.links / f"{self.name}-HOLD"):
-            return "waits: the computer is lent to a game"
-        if why := self.slowed():
-            return f"waits: {why}"
-        for run in reversed(runs):  # the newest first: it is still in memory
+    def pack_next(self) -> str | None:
+        for run in reversed(self.runs()):  # the newest first: it is still in memory
             own = self.own(run)
             for g in reversed(own if os.path.lexists(run / "end.json") else own[:-1]):
                 if not os.path.lexists(self.book(run, g)):
                     return self.pack(run, g)
-        for run in runs:
-            for path in sorted((self.books / run.name).glob("[A-Z]-*.json")):
-                if (b := read(path))["read_again"] is None and self.now() - b["packed"] >= HOURS_BETWEEN_READS * 3600:
-                    return self.again(path)
-        for run in runs:
-            for what, large, grounds in self.thinning(run):
-                if what.startswith("copy-") or (os.path.lexists(p := self.book(run, int(what.partition("-")[2]))) and read(p)["read_again"] is not None):
-                    return self.thin(run, what, large, grounds)
         return None
 
-    def restore(self, name: str, g: int) -> str:
-        """Put a thinned generation back, from the drive, against its book. Files that are here stay and must be the same."""
-        run = self.links / name
-        line, _ = self.line(run)
-        book, gen = read(self.book(run, g)), run / line / f"loop/gen_{g:04d}"
-        names = self.held(run, book)
+    def again_next(self) -> str | None:
+        for run in self.runs():
+            for path in sorted((self.books / run.name).glob("[A-Z]-*.json")):
+                if (b := read(path))["read_again"] is None and self.now() - b["packed"] >= HOURS_BETWEEN_READS * 3600:
+                    return self.again(run, b["generation"])
+        return None
+
+    def may_go(self) -> Iterator[tuple[Path, str, list[Path], str]]:
+        for run in self.runs():
+            for what, large, grounds in self.thinning(run):
+                if what.startswith("copy-") or (os.path.lexists(p := self.book(run, int(what.partition("-")[2]))) and read(p)["read_again"] is not None):
+                    yield run, what, large, grounds
+
+    def delete_next(self) -> str | None:
+        if not self.allowed():
+            return None
+        for run in self.runs():
+            for journal in sorted((self.books / run.name).glob("thin-*.json")):  # what a stop broke off comes first
+                return self.delete(run, journal.stem[5:])
+        return next((self.delete(*x) for x in self.may_go()), None)
+
+    def work(self) -> str | None:
+        if os.path.lexists(self.links / f"{self.name}-HOLD"):
+            return "waits: the computer is lent to a game"
+        if why := self.slowed():
+            return f"waits: {why}"
+        for turn in tuple(self.turns):
+            self.turns = [*self.turns[1:], self.turns[0]]  # also when it fails: a full drive stops the packing, and not the deletions
+            if done := turn():
+                return done
+        if not self.allowed() and (x := next(self.may_go(), None)):
+            return f"waits: {x[0].name} {x[1]} could go, and nothing is deleted before {self.allow} is there"
+        return None
+
+    # The way back
+    def place(self, p: Path, data: bytes, digest: str, mtime: float) -> None:
+        """A file that is here stays and must be the same. One that is not is written beside its place and named when it is whole."""
+        check(hashlib.sha256(data).hexdigest() == digest, f"{p} differs from its book")
+        if os.path.lexists(p):
+            check(sha(p) == digest, f"{p} is here and differs")
+            return
+        p.parent.mkdir(parents=True, exist_ok=True)
+        part = p.with_name(p.name + ".restoring")
+        part.write_bytes(data)
+        os.utime(part, (mtime, mtime))
+        os.replace(part, p)
+
+    def unpack(self, maker: Path, g: int, gen: Path, wanted: set[str] | None = None) -> None:
+        """The generation's files, or the ``wanted`` ones, from the tar into the folder ``gen``."""
+        names = self.held(maker, read(self.book(maker, g)))
+        check(wanted is None or wanted <= set(names), f"{maker.name} {g}: a file that is in no pack")
         self.drive.there()
-        with OnDrive(Path(book["tar"])) as raw, tarfile.open(fileobj=cast(Any, raw), mode="r|", bufsize=PIECE) as t:
+        with OnDrive(self.tar(maker, g)) as raw, tarfile.open(fileobj=cast(Any, raw), mode="r|", bufsize=PIECE) as t:
             for m in t:
                 body = t.extractfile(m)
                 assert body is not None
-                data, p = body.read(), gen / m.name
-                check([len(data), hashlib.sha256(data).hexdigest()] == names.get(m.name), f"{m.name} differs from its book")
-                if os.path.lexists(p):
-                    check(sha(p) == names[m.name][1], f"{p} is here and differs")
-                    continue
-                p.parent.mkdir(parents=True, exist_ok=True)
-                part = p.with_name(p.name + ".restoring")  # a restore that is broken off leaves no half file under the name
-                part.write_bytes(data)
-                os.utime(part, (m.mtime, m.mtime))
-                os.replace(part, p)
-        check({str(p.relative_to(gen)) for p in files(gen)} == set(names), f"{gen.name} is not whole")
-        return f"restored {name} {line}-{g}"
+                if wanted is None or m.name in wanted:
+                    self.place(gen / m.name, body.read(), names[m.name][1], m.mtime)
+        check(all(os.path.lexists(gen / x) for x in wanted or names), f"{gen} is not whole")
+
+    def restore(self, name: str, g: int) -> str:
+        """Put a thinned generation of the link back: its own from its tar; one of its copy of the lineage from the original, or from that one's."""
+        run = self.links / name
+        line, base = self.line(run)
+        gen = run / line / f"loop/gen_{g:04d}"
+        if g > base:
+            self.unpack(run, g, gen)
+            check({str(p.relative_to(gen)) for p in files(gen)} == set(self.held(run, read(self.book(run, g)))), f"{gen.name} is not whole")
+            return f"restored {name} {line}-{g}"
+        (source, maker), lost = self.original(run, g), set()
+        digests = read(self.books / name / f"thinned-copy-{g}.json")["sha256"]
+        for rel, digest in digests.items():
+            inner = str((run / rel).relative_to(gen))
+            if os.path.lexists(q := source / inner):
+                self.place(run / rel, q.read_bytes(), digest, q.stat().st_mtime)
+            else:
+                lost.add(inner)
+        if lost:
+            check(maker is not None, f"the originals of {sorted(lost)[:3]} are not in {source}")
+            assert maker is not None
+            self.unpack(maker, g, gen, lost)
+            check(all(sha(run / rel) == digest for rel, digest in digests.items()), f"{gen} is not as it was")
+        return f"restored {name} copy-{g}"
+
+    def restore_all(self, name: str) -> Iterator[str]:
+        """Everything that was thinned in the link and in the one before it: what a ``verify`` of the link reads."""
+        run = self.links / name
+        before = Path(settled(run / "start.json")["parent"]["run"])
+        for x in ([before] if before in self.runs() else []) + [run]:
+            check(not list((self.books / x.name).glob("thin-*.json")), f"a deletion in {x.name} was broken off: let the packer finish it first")
+            for g in sorted(int(p.stem.rpartition("-")[2]) for p in (self.books / x.name).glob("thinned-*.json")):
+                yield self.restore(x.name, g)
 
     def status(self) -> dict:
-        out = {}
+        out: dict[str, Any] = {"deletions": self.allowed() or f"not allowed: {self.allow}"}
         for run in self.runs():
             books = [read(p) for p in (self.books / run.name).glob("[A-Z]-*.json")]
             thinned = list((self.books / run.name).glob("thinned-*.json"))
@@ -503,30 +626,9 @@ def in_a_generation(rel: str) -> bool:
     return len(parts) >= 4 and len(parts[0]) == 1 and parts[1] == "loop" and parts[2].startswith("gen_") and ".." not in parts
 
 
-def main() -> int:
-    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
-    p.add_argument("action", choices=("id", "once", "keep", "status", "restore"))
-    for name in ("links", "archive", "books", "verified"):
-        p.add_argument(f"--{name}", type=Path, required=True)
-    p.add_argument("--name", required=True)
-    p.add_argument("--fstype", default="9p")
-    p.add_argument("--run-name")
-    p.add_argument("--generation", type=int)
-    a = p.parse_args()
-    drive = Drive(a.archive, a.books, a.fstype)
-    packer = Packer(a.links, a.name, a.books, a.verified, drive)
-    if a.action == "id":
-        a.books.mkdir(parents=True, exist_ok=True)
-        drive.mark()
-        return 0
-    if a.action == "status":
-        print(json.dumps(packer.status(), indent=1))
-        return 0
-    if a.action == "restore":
-        if a.run_name is None or a.generation is None:
-            raise ValueError("restore needs --run-name and --generation")
-        print(packer.restore(a.run_name, a.generation))
-        return 0
+def keep(packer: Packer, *, once: bool) -> int:
+    if not packer.allowed():
+        print(time.strftime("%F %T"), f"packs, and deletes nothing before a person writes a line into {packer.allow}", flush=True)
     said = None
     while True:
         try:
@@ -536,10 +638,44 @@ def main() -> int:
         if done is not None and done != said and not (done.startswith(WAITS) and str(said).startswith(WAITS)):
             print(time.strftime("%F %T"), done, flush=True)  # of a wait for the drive the first word only: its age is the wait's
         said = done
-        if a.action == "once":
+        if once:
             return 3 if done is None or done.startswith("waits: ") else 0
         if done is None or done.startswith("waits: "):
             time.sleep(60)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    p.add_argument("action", choices=("id", "once", "keep", "status", "restore"))
+    for name in ("links", "archive", "books", "verified"):
+        p.add_argument(f"--{name}", type=Path, required=True)
+    p.add_argument("--name", required=True)
+    p.add_argument("--allow", type=Path)
+    p.add_argument("--fstype", default="9p")
+    p.add_argument("--run-name")
+    p.add_argument("--generation", type=int)
+    a = p.parse_args()
+    drive = Drive(a.archive, a.books, a.fstype)
+    packer = Packer(a.links, a.name, a.books, a.verified, drive, allow=a.allow)
+    if a.action == "id":
+        a.books.mkdir(parents=True, exist_ok=True)
+        drive.mark()
+        return 0
+    if a.action == "status":
+        print(json.dumps(packer.status(), indent=1))
+        return 0
+    if a.action == "restore":
+        if a.run_name is None:
+            raise ValueError("restore needs --run-name")
+        for said in packer.restore_all(a.run_name) if a.generation is None else [packer.restore(a.run_name, a.generation)]:
+            print(said, flush=True)
+        return 0
+    with (a.books / "packer.lock").open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise ValueError(f"another packer works with {a.books}") from exc
+        return keep(packer, once=a.action == "once")
 
 
 if __name__ == "__main__":

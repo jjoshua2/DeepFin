@@ -4,9 +4,11 @@ drive, and a clock that the test moves; and on three real tiny links, which must
 from __future__ import annotations
 
 import errno
+import fcntl
 import os
 import shutil
 import sys
+from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
@@ -46,29 +48,39 @@ def _generation(gen: Path, g: int) -> None:
 
 
 class World:
-    """Links of six generations after a fork at 4. ``clock``: hours."""
+    """A sealed fork of four generations and links of six after it, each with real copies of the lineage. ``clock``: hours. The fork lies among
+    the links, sealed and verified, as tempting as can be."""
 
     def __init__(self, tmp: Path) -> None:
         self.links, self.books, self.verified, self.mount = (tmp / x for x in ("links", "books", "verified", "drive"))
         for d in (self.links, self.books, self.verified, self.mount):
             d.mkdir()
-        self.mounts, self.clock = tmp / "mounts", 0.0
+        self.mounts, self.clock, self.allow = tmp / "mounts", 0.0, tmp / "DELETE-ALLOWED"
         self.mounts.write_text(f"/dev/sdc / ext4 rw 0 0\nE:\\134 {self.mount} 9p rw 0 0\n")
         self.drive = run_pack.Drive(self.mount / "LL", self.books, "9p", self.mounts)
         self.drive.mark()
-        self.packer = Packer(self.links, "LL", self.books, self.verified, self.drive, lambda: self.clock * HOUR)
+        self.allow.write_text("2026-12-24, a person\n")
+        self.packer = Packer(self.links, "LL", self.books, self.verified, self.drive, lambda: self.clock * HOUR, self.allow)
+        self.fork = self.links / "VP-20261222"
+        for g in range(1, 5):
+            _generation(self.fork / f"A/loop/gen_{g:04d}", g)
+        write(self.fork / "start.json", {"lines": ["A"], "bases": {"A": 0}, "parent": {"run": "/x"}})
+        write(self.fork / "end.json", {})
+        write(self.fork / "prepared.json", {})
+        self.verify(self.fork)
 
-    def link(self, k: int, made: int = 6, sealed: bool = True, verified: bool = True, parent: Path | None = None) -> Path:
-        run = self.links / f"LL-{k:02d}-20261231"
+    def link(self, k: int, made: int = 6, sealed: bool = True, verified: bool = True) -> Path:
+        run, before = self.links / f"LL-{k:02d}-20261231", self.fork if k == 1 else self.links / f"LL-{k - 1:02d}-20261231"
         base = 4 + 6 * (k - 1)
         run.mkdir()
-        write(run / "start.json", {"lines": ["A"], "bases": {"A": base}, "parent": {"run": str(parent or self.links / f"LL-{k - 1:02d}-20261231")}})
+        write(run / "start.json", {"lines": ["A"], "bases": {"A": base}, "parent": {"run": str(before), "lines": {"A": {"loop": str(before / "A/loop")}}}})
         (run / "jobs").mkdir()
         for g in range(1, base + 1):  # the copy: small files, and the whole last one
-            _generation(run / f"A/loop/gen_{g:04d}", g)
-            for p in files(run / f"A/loop/gen_{g:04d}"):
-                if g < base and not stays(str(p.relative_to(run / f"A/loop/gen_{g:04d}"))):
-                    p.unlink()
+            source, gen = (x / f"A/loop/gen_{g:04d}" for x in (before, run))
+            for p in files(source):
+                if g == base or stays(str(p.relative_to(source))):
+                    (gen / p.relative_to(source)).parent.mkdir(parents=True, exist_ok=True)
+                    shutil.copy2(p, gen / p.relative_to(source))
         for g in range(base + 1, base + made + 1):
             _generation(run / f"A/loop/gen_{g:04d}", g)
         write(run / "prepared.json", {})
@@ -77,6 +89,15 @@ class World:
         if verified:
             self.verify(run)
         return run
+
+    def read_twice(self) -> None:
+        """Everything is packed and was read again, and nothing was deleted yet."""
+        said = self.allow.read_text()
+        self.allow.unlink()
+        self.all()
+        self.clock += 4
+        self.all()
+        self.allow.write_text(said)
 
     def verify(self, run: Path) -> None:
         run_pack.put(self.verified / f"{run.name}.json", {"seal": sha(run / "end.json")})
@@ -118,7 +139,7 @@ def test_a_generation_is_packed_when_the_next_one_is_sealed_the_newest_first(wor
 
 
 def test_the_two_stages_of_thinning(world):
-    assert KEPT == 8  # what the module says; the world of this file sets 4
+    assert KEPT == 16  # what the module says; the world of this file sets 4
     one = world.link(1, verified=False)
     two = world.link(2, made=2, sealed=False, verified=False)
     world.all()
@@ -165,10 +186,10 @@ def test_a_pack_is_read_again_after_three_hours_and_only_from_the_drive(world, m
     assert not world.all()
     world.clock = 3.0
     monkeypatch.setattr(run_pack, "dropped", lambda path: 0.5)
-    with pytest.raises(ValueError, match="50% of it is still in memory"):
+    with pytest.raises(ValueError, match=r"50% of it is still in memory.*it is packed anew"):
         world.packer.work()
     monkeypatch.setattr(run_pack, "dropped", lambda path: 0.0)
-    assert [x[:10] for x in world.all()] == ["read again"] * 6 + ["thinned LL"] * 4
+    assert Counter(x[:10] for x in world.all()) == {"read again": 6, "thinned LL": 4}
 
 
 @pytest.mark.parametrize("how", ["flip", "short", "gone"])
@@ -230,11 +251,25 @@ def test_the_drive_must_be_there_before_every_write_read_and_deletion(world, mou
     world.all()
     world.clock = 4
     back(away())  # before a second reading
-    while "read again" in (world.packer.work() or ""):
-        pass
-    left = world.left(run, 6)
+    world.clock = 0
+    world.read_twice()
+    left = world.left(run, 5)
     back(away())  # before a deletion
-    assert world.left(run, 6) == left
+    assert world.left(run, 5) == left
+    assert _said([world.packer.work() or ""]) == [f"thinned {run.name} A-5"]
+
+
+def test_of_two_mounts_on_one_point_the_later_one_counts(world):
+    world.mounts.write_text(world.mounts.read_text() + f"/dev/sdd {world.mount} ext4 rw 0 0\n")
+    with pytest.raises(DriveGone, match="ext4"):
+        world.drive.there()
+
+
+def test_an_archive_that_leads_elsewhere_is_no_archive(world, tmp_path):
+    (world.mount / "LL").rename(tmp_path / "here")
+    (world.mount / "LL").symlink_to(tmp_path / "here")
+    with pytest.raises(DriveGone, match="leads through a link"):
+        world.drive.there()
 
 
 def test_a_drive_is_marked_once(world):
@@ -245,11 +280,7 @@ def test_a_drive_is_marked_once(world):
 def test_a_deletion_that_was_broken_off_is_finished_first(world, monkeypatch):
     run = world.link(1)
     world.link(2, made=0, sealed=False, verified=False)
-    world.all()
-    world.clock = 4
-    while (world.packer.work() or "").startswith("read again"):
-        if all(read(p)["read_again"] is not None for p in (world.books / run.name).glob("A-*.json")):
-            break
+    world.read_twice()
     real, left = Path.unlink, [3]
 
     def unlink(self: Path, *a: Any, **kw: Any) -> None:
@@ -271,26 +302,204 @@ def test_a_deletion_that_was_broken_off_is_finished_first(world, monkeypatch):
 
 def test_the_fork_and_the_readings_are_never_touched(world):
     """A reading plays the fork's last nets, and those of the links' last generations, until the line ends."""
-    fork = world.links / "VP-20261222"
-    for g in range(1, 5):
-        _generation(fork / f"A/loop/gen_{g:04d}", g)
-    write(fork / "start.json", {"lines": ["A"], "bases": {"A": 0}, "parent": {"run": "/x"}})
-    write(fork / "end.json", {})
-    write(fork / "prepared.json", {})
-    world.verify(fork)
     cells = world.links / "readings/link-01/cells/A-4/games"
     cells.parent.mkdir(parents=True)
     cells.write_text("games")
-    before = {p: sha(p) for p in (*files(fork), cells)}
-    links = [world.link(1, parent=fork), world.link(2), world.link(3, made=0, sealed=False, verified=False)]
-    said = world.all()
-    world.clock = 4
-    said += world.all()
-    assert {f"thinned {links[0].name} copy-{g}" for g in range(1, 5)} <= set(_said(said))  # both thinnings of link 1
-    assert {p: sha(p) for p in (*files(fork), cells)} == before
-    assert not (world.books / fork.name).exists()
+    before = {p: sha(p) for p in (*files(world.fork), cells)}
+    links = [world.link(1), world.link(2), world.link(3, made=0, sealed=False, verified=False)]
+    world.read_twice()
+    assert {f"thinned {links[0].name} copy-{g}" for g in range(1, 5)} <= set(_said(world.all()))  # both thinnings of link 1
+    assert {p: sha(p) for p in (*files(world.fork), cells)} == before
+    assert not (world.books / world.fork.name).exists()
     for run, base in zip(links[:2], (4, 10), strict=True):
         assert all((run / f"A/loop/gen_{g:04d}" / AVERAGE).exists() for g in range(base + 3, base + 7))
+
+
+# ── Right before a deletion ────────────────────────────────────────────────
+
+
+def test_nothing_is_deleted_before_a_person_allows_it(world, monkeypatch):
+    run = world.link(1)
+    world.link(2, made=0, sealed=False, verified=False)
+    whole = {p: sha(p) for p in files(run)}
+    world.allow.write_text(" \n")  # nobody's word
+    world.all()
+    world.clock = 4
+    assert len(world.all()) == 6  # the second readings go on
+    assert world.packer.work() == f"waits: {run.name} A-5 could go, and nothing is deleted before {world.allow} is there"
+    world.allow.unlink()
+    assert world.packer.work().startswith("waits: ")
+    assert world.packer.status()["deletions"] == f"not allowed: {world.allow}"
+    assert {p: sha(p) for p in files(run)} == whole
+    world.allow.write_text("2026-12-24, a person\n")
+    left, real = [2], Path.unlink
+
+    def unlink(self: Path, *a: Any, **kw: Any) -> None:
+        real(self, *a, **kw)
+        left[0] -= 1
+        if not left[0]:
+            real(world.allow)  # taken back in the middle
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "unlink", unlink)
+        assert world.packer.work() == f"broke off the thinning of {run.name} A-5: {world.allow} is gone"
+        assert world.packer.work().startswith("waits: ")
+    assert len(whole) - len(files(run)) == 2
+    world.allow.write_text("2026-12-25, a person\n")
+    assert world.packer.work().startswith(f"thinned {run.name} A-5, ")
+    assert read(world.books / run.name / "thinned-A-5.json")["allowed"] == "2026-12-25, a person"
+
+
+@pytest.mark.parametrize("begun", [False, True])
+@pytest.mark.parametrize("how", ["gone", "short", "zeros", "flip"])
+def test_a_tar_that_was_damaged_after_its_second_reading_lets_nothing_go(world, monkeypatch, how, begun):
+    """Hours after that reading, or while a deletion was broken off before its first file."""
+    run = world.link(1)
+    world.link(2, made=0, sealed=False, verified=False)
+    world.read_twice()
+    if begun:
+        with monkeypatch.context() as m:
+            m.setattr(Path, "unlink", lambda *a, **kw: (_ for _ in ()).throw(KeyboardInterrupt()))
+            with pytest.raises(KeyboardInterrupt):
+                world.packer.work()
+        assert (world.books / run.name / "thin-A-5.json").exists()
+    tar, whole = world.mount / f"LL/{run.name}/A-5.tar", {p: sha(p) for p in files(run)}
+    data = tar.read_bytes()
+    if how == "gone":
+        tar.unlink()
+    else:
+        tar.write_bytes({"short": data[:1000], "zeros": bytes(len(data)), "flip": data[:5000] + bytes([data[5000] ^ 1]) + data[5001:]}[how])
+    for _ in range(3):
+        with pytest.raises(ValueError, match=r"LL-01-20261231 A-5: its pack is not as it should be .* it is packed anew"):
+            world.packer.delete_next()
+    assert {p: sha(p) for p in files(run)} == whole
+    for p in (world.packer.book(run, 5), world.packer.names(run, 5)):  # what the message says
+        p.unlink()
+    assert f"packed {run.name} A-5" in _said([world.packer.pack_next() or ""])
+    assert world.packer.delete_next().startswith("thinned ") is True
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (lambda gen, out: (gen / "phase.json").write_text((gen / "phase.json").read_text() + " "), "the generation here has another receipt"),
+    (lambda gen, out: (gen / "train/later.pt").write_text("x"), "a file that is in no pack"),
+    (lambda gen, out: ((gen / "train/snapshots").rename(out / "snapshots"), (gen / "train/snapshots").symlink_to(out / "snapshots")), "linked|is no file of the generation")])
+def test_what_is_not_the_packed_generation_does_not_go(world, tmp_path, spoil, why):
+    run, out = world.link(1), tmp_path / "out"
+    world.link(2, made=0, sealed=False, verified=False)
+    world.read_twice()
+    out.mkdir()
+    spoil(run / "A/loop/gen_0005", out)
+    whole = sorted(str(p) for x in (run, out) for p in x.rglob("*"))
+    with pytest.raises(ValueError, match=why):
+        world.packer.work()
+    assert sorted(str(p) for x in (run, out) for p in x.rglob("*")) == whole
+
+
+def test_a_list_cannot_lead_out_through_a_link(world, tmp_path):
+    run, out = world.link(1), tmp_path / "out"
+    world.read_twice()
+    snapshots = run / "A/loop/gen_0005/train/snapshots"
+    snapshots.rename(out)
+    snapshots.symlink_to(out)
+    run_pack.put(world.books / run.name / "thin-A-5.json", {"files": ["A/loop/gen_0005/train/snapshots/step_125/model.pt"], "grounds": "", "begun": 0})
+    with pytest.raises(ValueError, match="is no file of the generation A-5"):
+        world.packer.delete_next()
+    assert (out / "step_125/model.pt").exists()
+
+
+@pytest.mark.parametrize(("spoil", "why"), [
+    (lambda x: x.rename(x.with_name("away")), "is not in"),  # the fork's folder was moved
+    (lambda x: (x / "gen_0002/train/metrics.json").unlink(), "is not in"), (lambda x: (x / "gen_0002/train/metrics.json").write_text("other"), "is not the same as the original")])
+def test_a_copy_does_not_go_without_its_original(world, spoil, why):
+    run = world.link(1)
+    world.link(2)
+    world.read_twice()
+    copies = {p: sha(p) for g in range(1, 5) for p in files(run / f"A/loop/gen_{g:04d}")}
+    spoil(world.fork / "A/loop")
+    with pytest.raises((ValueError, FileNotFoundError), match=why):
+        world.all()
+    assert all(p.exists() for p in copies if "gen_0001" not in str(p))
+
+
+def test_the_forks_last_generation_must_be_whole(world):
+    """No drive holds it. The copy and the original with the same fault are no two copies."""
+    run = world.link(1)
+    world.link(2)
+    world.read_twice()
+    for x in (run, world.fork):
+        (x / "A/loop/gen_0004/train/model.pt").write_text("other")
+    with pytest.raises(ValueError, match=r"the fork's .*gen_0004: train/model\.pt is not as it was sealed"):
+        world.all()
+    assert (run / "A/loop/gen_0004/train/model.pt").exists()
+
+
+def test_packing_deleting_and_second_readings_take_turns(world):
+    one = world.link(1)
+    world.read_twice()
+    world.link(2)
+    world.link(3, made=0, sealed=False, verified=False)
+    kinds = [x.split()[0] for x in world.all()]
+    assert kinds[:12] in (["packed", "thinned"] * 6, ["thinned", "packed"] * 6)
+    assert set(kinds[12:]) == {"thinned"}
+    world.clock += 4
+    assert [x.split()[0] for x in world.all()][:8] in (["read", "thinned"] * 4, ["thinned", "read"] * 4)
+    assert world.left(one, 5) == SMALL
+
+
+def test_a_full_drive_stops_the_packing_alone(world, monkeypatch):
+    run = world.link(1)
+    world.read_twice()
+    world.link(2, made=3, sealed=False, verified=False)
+    Faults(monkeypatch, "pwrite", [errno.ENOSPC] * 99)
+    said = []
+    for _ in range(10):
+        try:
+            said.append((world.packer.work() or "").split(",")[0])
+        except DriveGone as exc:
+            said.append(str(exc))
+    assert [x for x in said if x.startswith("thinned")] == [f"thinned {run.name} A-{g}" for g in range(5, 9)]
+    assert "A-12.tar.part: No space left on device" in said
+
+
+# ── The way back ───────────────────────────────────────────────────────────
+
+
+def test_two_links_come_back_with_everything_that_a_verify_reads(world):
+    one, two = world.link(1), world.link(2)
+    world.link(3)
+    whole = {p: sha(p) for x in (one, two) for p in files(x)}
+    world.read_twice()
+    world.all()
+    assert world.left(two, 10) == set()  # a copy whose large originals are in link 1's tar alone
+    assert world.left(one, 10) == SMALL | {AVERAGE}
+    tar = world.mount / f"LL/{one.name}/A-10.tar"
+    said = list(world.packer.restore_all(two.name))
+    assert {p: sha(p) for x in (one, two) for p in files(x)} == whole
+    assert len(said) == (4 + 6) + (10 + 6)
+    assert not world.all()  # and stays
+    for x in (one, two):
+        (x / "A/loop/gen_0010/train/model.pt").unlink()
+    data = tar.read_bytes()
+    at = data.index(b"10 train/model.pt 10")
+    tar.write_bytes(data[:at] + b"9" + data[at + 1:])
+    with pytest.raises(ValueError, match="differs from its book"):
+        world.packer.restore(two.name, 10)
+    run_pack.put(world.books / one.name / "thin-A-5.json", {})
+    with pytest.raises(ValueError, match="was broken off: let the packer finish it first"):
+        list(world.packer.restore_all(two.name))
+
+
+def test_a_copy_goes_only_when_the_tar_with_its_original_is_whole(world):
+    one, two = world.link(1), world.link(2)
+    world.link(3)
+    world.read_twice()
+    while not (world.books / one.name / "thinned-A-10.json").exists():
+        world.packer.delete_next()
+    tar = world.mount / f"LL/{one.name}/A-10.tar"
+    tar.write_bytes(bytes(tar.stat().st_size))
+    with pytest.raises(ValueError, match="LL-01-20261231 A-10: its pack is not as it should be"):
+        world.all()
+    assert (two / "A/loop/gen_0010/train/model.pt").exists()
 
 
 # ── A drive that fails for a moment, or goes on failing ────────────────────
@@ -328,7 +537,7 @@ def test_a_request_that_failed_for_a_moment_is_made_again_from_the_same_place(wo
     assert (world.mount / f"LL/{run.name}/A-10.tar").read_bytes() == whole
     world.clock = 4
     x.errors += [error] * 7
-    assert world.packer.again(world.packer.book(run, 10)).startswith("read again ")
+    assert world.packer.again(run, 10).startswith("read again ")
 
 
 @pytest.mark.parametrize(("kind", "errors", "tries"), [
@@ -384,11 +593,21 @@ def test_a_wait_for_the_drive_is_said_once(world, monkeypatch, capsys):
     slept: list[float] = []
     monkeypatch.setattr(Packer, "work", work)
     monkeypatch.setattr(run_pack.time, "sleep", slept.append)
-    monkeypatch.setattr(sys, "argv", ["x", "keep", "--name", "LL", *(y for k in ("links", "books", "verified") for y in (f"--{k}", str(getattr(world, k)))), "--archive", "/x"])
+    argv = ["x", "keep", "--name", "LL", *(y for k in ("links", "books", "verified", "allow") for y in (f"--{k}", str(getattr(world, k)))), "--archive", "/x"]
+    monkeypatch.setattr(sys, "argv", argv)
     with pytest.raises(KeyboardInterrupt):
         run_pack.main()
     assert [x.split(" ", 2)[2] for x in capsys.readouterr().out.splitlines()] == ["waits: the drive: no memory", "packed 1", "waits: the drive: no memory", "waits: a game"]
     assert slept == [60] * 5
+    did = iter([KeyboardInterrupt()])
+    monkeypatch.setattr(sys, "argv", argv[:-4] + argv[-2:])  # no file that could allow it
+    with pytest.raises(KeyboardInterrupt):
+        run_pack.main()
+    assert "packs, and deletes nothing before a person writes a line into None" in capsys.readouterr().out
+    with (world.books / "packer.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(ValueError, match="another packer works with"):
+            run_pack.main()
 
 
 def test_a_missing_tar_is_no_matter_of_waiting(world):
@@ -396,8 +615,8 @@ def test_a_missing_tar_is_no_matter_of_waiting(world):
     world.all()
     world.clock = 4
     Path(read(world.packer.book(run, 5))["tar"]).unlink()
-    with pytest.raises(FileNotFoundError):
-        world.packer.again(world.packer.book(run, 5))
+    with pytest.raises(ValueError, match="No such file"):
+        world.packer.again(run, 5)
 
 
 def test_no_request_is_larger_than_the_kernel_can_serve(world, monkeypatch):
@@ -414,13 +633,10 @@ def test_no_request_is_larger_than_the_kernel_can_serve(world, monkeypatch):
 def test_the_drive_must_be_there_also_for_a_deletion_that_was_broken_off_and_for_a_copy(world, monkeypatch, what):
     run = world.link(1)
     world.link(2, made=0 if what == "A-5" else 6, sealed=what != "A-5", verified=what != "A-5")
-    while (world.packer.work() or "").startswith("packed"):
-        if all(world.packer.book(x, g).exists() for x in world.packer.runs() for g in world.packer.own(x)):
-            break
-    if what == "A-5":  # a copy needs no second reading: it is the first thing to go
-        world.clock = 4
-        for g in range(5, 11):
-            world.packer.again(world.packer.book(run, g))
+    world.read_twice()
+    if what != "A-5":
+        while not (world.books / run.name / "thinned-A-10.json").exists():
+            world.packer.delete_next()
     with monkeypatch.context() as m:
         real, left = Path.unlink, [2 if what == "A-5" else 0]
 
@@ -482,11 +698,11 @@ def test_a_record_that_is_still_being_written_is_waited_for(world, monkeypatch):
 
 def test_a_journal_cannot_reach_outside_a_generation(world):
     run = world.link(1)
-    for rel in ("start.json", "A/loop/gen_0005/../../../../../x", "A/loop/probe.npz"):
+    for rel in ("start.json", "A/loop/gen_0005/../../../../../x", "A/loop/probe.npz", "A/loop/gen_0006/train/model.pt"):
         journal = world.books / run.name / "thin-A-5.json"
         run_pack.put(journal, {"files": [rel], "grounds": "", "begun": 0})
-        with pytest.raises(ValueError, match="is no file of a generation"):
-            world.packer.work()
+        with pytest.raises(ValueError, match="is no file of the generation A-5"):
+            world.packer.delete_next()
 
 
 def test_it_pauses_while_the_line_is_slower_than_usual(world):
@@ -610,8 +826,9 @@ def test_what_stays_is_what_every_copy_of_a_lineage_holds(tiny):
     assert old <= ours
 
 
-def test_a_thinned_link_carries_its_next_one_through_a_resume_and_a_verify(tiny, tmp_path):
-    """And with one generation more thinned the resume refuses."""
+def test_a_thinned_link_carries_its_next_one_through_a_resume_and_a_verify(tiny, tmp_path, monkeypatch):
+    """And with one generation more thinned the resume refuses. After the second thinning neither link verifies, and after a restore both do."""
+    monkeypatch.setattr(run_pack, "NETS_KEPT", 1)
     world = World(tmp_path)
     world.packer.links = tiny.tmp
     write(world.verified / f"{tiny.one.run.name}.json", {"seal": tiny.seal})
@@ -629,5 +846,19 @@ def test_a_thinned_link_carries_its_next_one_through_a_resume_and_a_verify(tiny,
     shutil.copy(held / "train/weight_average_state.pt", loop / "gen_0006/train/weight_average_state.pt")
     tiny.two.a = tiny.two.command.authorization(tiny.two.permit, sha(tiny.two.permit))
     assert tiny.two.resume() == 0
-    assert tiny.two.recount()["generation"] == 10
-    assert set(tiny.two.recount()["chain"]["links"][0]) >= {"run", "end_sha256"}
+    said = tiny.one.recount, tiny.two.recount
+    whole = said[1]()
+    assert whole["generation"] == 10
+    assert set(whole["chain"]["links"][0]) >= {"run", "end_sha256"}
+    write(world.verified / f"{tiny.two.run.name}.json", {"seal": whole["seal"]})
+    with patch.object(run_pack, "dropped", lambda path: 0.0):
+        done = world.all()
+        world.clock = 8
+        done = [x for x in done + world.all() if x.startswith("thinned")]
+        assert {x.partition(",")[0].rpartition(" ")[2] for x in done} == {"A-6", "A-7", *(f"copy-{g}" for g in range(5))}
+        for recount in said:
+            with pytest.raises((ValueError, OSError, KeyError)):
+                recount()
+        assert len(list(world.packer.restore_all(tiny.two.run.name))) == 3 + 5
+    assert said[0]()["seal"] == tiny.seal
+    assert said[1]() == whole
