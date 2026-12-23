@@ -1,7 +1,8 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
+from dataclasses import asdict, dataclass, fields
 from typing import Any
 
 
@@ -178,3 +179,82 @@ def normalize_phase_piece_thresholds(value: Any = None) -> tuple[int, int]:
             f"got {(low, high)!r}"
         )
     return (low, high)
+
+
+@dataclass(frozen=True, kw_only=True)
+class TrunkParts:
+    """The BT6-like parts of the trunk (model/pair_links.py). Every part is off by default.
+
+    A net without any part is an ordinary net and has no ``TrunkParts`` at all, so an all-off object is refused. So is
+    an option that would do nothing because the part it belongs to is off.
+    """
+
+    # Attention bias from the board: 34 channels "square i acts on square j", computed inside the net from its own input.
+    pair_links: bool = False
+    # Pair stream: this many learned mixtures of the 34 channels plus one number per square offset. 0 = none.
+    pair_channels: int = 0
+    # The weight of a channel also depends on the piece's own query and key, not only on the head.
+    link_query_key: bool = False
+    # The pair stream also moves the from-to logits of policy_own.
+    policy_link: bool = False
+    # CONTROL ARM: the 34 board channels read zero. Parameters, shapes and cost stay the same.
+    blank_board: bool = False
+    # Edge state: channels per pair of squares, updated after the (zero-based) blocks in edge_sites.
+    edge_channels: int = 0
+    edge_sites: tuple[int, ...] = ()
+    edge_hidden: int = 0
+    # out = (A v) * 2 sigmoid(g(x)) before the output matrix.
+    output_gate: bool = False
+    # Feed-forward: down(sigmoid(gate x) * up x), ffn_mult * width wide, instead of down(mish(up x)).
+    gated_ffn: bool = False
+    # Norm before attention and feed-forward and one after the last block, instead of after each sum.
+    pre_norm: bool = False
+
+    def __post_init__(self) -> None:
+        for f in fields(self):
+            value = getattr(self, f.name)
+            if f.name == "edge_sites":
+                if not isinstance(value, (tuple, list)) or any(type(v) is not int or v < 0 for v in value):
+                    raise ValueError(f"trunk_parts.edge_sites must be a list of block numbers from 0, got {value!r}")
+                if list(value) != sorted(set(value)):
+                    raise ValueError(f"trunk_parts.edge_sites must rise and not repeat, got {value!r}")
+                object.__setattr__(self, f.name, tuple(value))
+            elif isinstance(f.default, bool):
+                if type(value) is not bool:
+                    raise ValueError(f"trunk_parts.{f.name} must be true or false, got {value!r}")
+            elif type(value) is not int or value < 0:
+                raise ValueError(f"trunk_parts.{f.name} must be an integer from 0, got {value!r}")
+        if not any(getattr(self, f.name) for f in fields(self)):
+            raise ValueError("trunk_parts turns every part off: that is an ordinary net, leave trunk_parts out")
+        if not self.pair_links:
+            idle = [k for k in ("pair_channels", "link_query_key", "policy_link", "blank_board", "edge_channels",
+                                "edge_sites", "edge_hidden") if getattr(self, k)]
+            if idle:
+                raise ValueError(f"trunk_parts {idle} do nothing without pair_links")
+        if self.policy_link and not self.pair_channels:
+            raise ValueError("trunk_parts.policy_link reads the pair stream: it needs pair_channels")
+        if self.blank_board and not self.pair_channels:
+            raise ValueError("trunk_parts.blank_board without pair_channels leaves the links nothing to read")
+        if len({bool(self.edge_channels), bool(self.edge_sites), bool(self.edge_hidden)}) != 1:
+            raise ValueError("trunk_parts.edge_channels, edge_sites and edge_hidden go together")
+
+    @classmethod
+    def from_payload(cls, value: Any) -> TrunkParts | None:
+        """The parts of a checkpoint, manifest, model file or run config. ``None``: an ordinary net.
+
+        Every option must be named, so no reader fills in a part that the writer did not state.
+        """
+        if value is None or isinstance(value, cls):
+            return value
+        if not isinstance(value, Mapping):
+            raise ValueError(f"trunk_parts must be a mapping of options, got {value!r}")
+        options: dict[str, Any] = {str(k): v for k, v in value.items()}
+        names = {f.name for f in fields(cls)}
+        if set(options) != names:
+            raise ValueError(f"trunk_parts must name every option: missing {sorted(names - set(options))}, "
+                             f"unknown {sorted(set(options) - names)}")
+        return cls(**options)
+
+    def payload(self) -> dict[str, Any]:
+        """JSON-ready inverse of ``from_payload``."""
+        return {**asdict(self), "edge_sites": list(self.edge_sites)}

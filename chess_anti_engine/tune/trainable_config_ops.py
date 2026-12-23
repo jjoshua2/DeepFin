@@ -18,7 +18,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from chess_anti_engine.config_keys import TRAINER_WEIGHT_KEYS, drop_retired_config_keys
-from chess_anti_engine.model import ModelConfig
+from chess_anti_engine.model import TrunkPartsModelConfig
 from chess_anti_engine.selfplay.budget import progressive_mcts_simulations
 from chess_anti_engine.selfplay.config import (
     DiffFocusConfig,
@@ -390,9 +390,10 @@ _TOPOLOGY_KEYS = frozenset({
     "num_layers",
     "embed_dim_by_layer",
     "ffn_mult_by_layer",
+    "trunk_parts",
 })
 
-# Every key that feeds the model build = ModelConfig's own fields. On resume
+# Every key that feeds the model build = ModelConfig's own fields and trunk_parts. On resume
 # these come from the checkpoint arch (resume_model_config_from_arch) or, on a
 # no-arch / salvage warm-start, directly from config (trainable.py builds the
 # model from config_model_cfg when there is no arch). NOTE these are a distinct
@@ -400,7 +401,7 @@ _TOPOLOGY_KEYS = frozenset({
 # use_smolgen, ...) are ModelConfig fields but are NOT in _TOPOLOGY_KEYS, so the
 # gate below keys off _MODEL_BUILD_KEYS too — otherwise they would fall through
 # to the unconditional overlay.
-_MODEL_BUILD_KEYS = frozenset(f.name for f in dataclasses.fields(ModelConfig))
+_MODEL_BUILD_KEYS = frozenset(f.name for f in dataclasses.fields(TrunkPartsModelConfig))
 # Model keys that must NOT be startup-auto-filled from YAML: injecting one that
 # is absent from an older restored config would rebuild the model at a layout
 # the checkpoint tensors don't match — shape schedule (num_layers, embed_dim,

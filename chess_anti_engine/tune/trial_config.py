@@ -22,6 +22,7 @@ from chess_anti_engine.train.targets import DEFAULT_CATEGORICAL_BINS
 from chess_anti_engine.tune.promotion_gate import GateDecision
 from chess_anti_engine.utils.architecture import (
     DEFAULT_PHASE_PIECE_THRESHOLDS,
+    TrunkParts,
     normalize_aux_policy_head_dim,
     normalize_embed_dim_by_layer,
     normalize_ffn_mult_by_layer,
@@ -273,6 +274,8 @@ class TrialConfig:
   # prior) and policy_future are never narrowed -- see
   # model/transformer.AUX_POLICY_HEAD_DIM_HEADS.
     aux_policy_head_dim: int | None = None
+  # BT6-like parts of the trunk (model/pair_links.py). None = an ordinary trunk.
+    trunk_parts: TrunkParts | None = None
 
   # --- Training ---
     lr: float = 0.0003
@@ -752,6 +755,7 @@ class TrialConfig:
             aux_policy_head_dim=normalize_aux_policy_head_dim(
                 config.get("aux_policy_head_dim")
             ),
+            trunk_parts=TrunkParts.from_payload(config.get("trunk_parts")),
 
   # --- Training ---
             lr=float(config["lr"]) if "lr" in config else 0.0003,
