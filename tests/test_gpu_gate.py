@@ -585,6 +585,7 @@ def test_only_a_pass_to_the_card_holds_the_device(world, monkeypatch, tmp_path, 
     world.smi.util = (0 if status == "OK" else 50,)
     assert g.require_gpu_idle("simple_rl_loop", device=device).status == status
     assert [os.readlink(f"/proc/self/fd/{fd}") for fd in held] == ["/dev/full"] * holds
+    assert [os.get_inheritable(fd) for fd in held] == [False] * holds
     g.require_gpu_idle("simple_rl_loop", device=device)
     assert len(held) == holds                       # once is enough
 

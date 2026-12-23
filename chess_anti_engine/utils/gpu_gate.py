@@ -538,7 +538,7 @@ def hold_gpu_device(path: str) -> None:
     outlives the launch must not hold up the next one."""
     if _HELD:
         return
-    _HELD.append(os.open(path, os.O_RDWR | os.O_CLOEXEC))
+    _HELD.append(os.open(path, os.O_RDONLY | os.O_CLOEXEC))  # as CUDA opens /dev/dxg
     os.register_at_fork(after_in_child=_let_go)
 
 
