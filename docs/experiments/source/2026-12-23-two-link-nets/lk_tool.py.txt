@@ -1,0 +1,657 @@
+"""lk_tool.py: run LK, two small nets with attention links (docs/experiments/2026-12-23-two-link-nets.md).
+
+`free` moves its attention by links that no piece weights; `bt6w` weights only the 34 attack channels by the piece, as BT6 does, with a learned factor per
+head. Each trains from new weights on run BTS's rows with BTS's rates, against BTS's own control nets, and stands or falls by itself.
+
+    <python> -IBu lk_tool.py plan    --inputs I --control ours_1=D --control ours_2=D --scores D      # CPU: write plan.json over the inputs, once
+    <python> -IBu lk_tool.py cost    --pin P --inputs I --run R --device cuda [--prepare]     # the cell: GPU time, which fixes the number of blocks
+    <python> -IBu lk_tool.py trial   --pin P --inputs I --run R --device cuda --syzygy S --tiny T       # BN's short match, with tiny nets
+    <python> -IBu lk_tool.py setup   --pin P --inputs I --run R --device cuda --arm ours_1 [--check]    # CPU: opens no device
+    <python> -IBu lk_tool.py train   --pin P --inputs I --run R --device cuda --arm ours_1 [--check]    # --check: a control's first generation again
+    <python> -IBu lk_tool.py compare --pin P --inputs I --run R --device cuda                    # are BTS's controls also this code's?
+    <python> -IBu lk_tool.py score   --pin P --inputs I --run R --device cuda                    # every finished net, once
+    <python> -IBu lk_tool.py match   --pin P --inputs I --run R --device cuda --syzygy S         # only when a net has won in loss
+    <python> -IBu lk_tool.py next    --run R --inputs I                            # numpy: the one step that is owed now, or `end` and the outcome
+    <python> -IBu lk_tool.py read    --run R --inputs I --out R/decision.json      # numpy: THE deciding command
+
+A net is named by its form and its number of blocks: `free8`, `free9`, `bt6w6`, `bt6w7`; `bt6w6_2` is one with the second seed. `next` and `read` take
+their answer from the same function, `state`: a run is either owed a step or has an outcome, and the driver does nothing but that step. The tool loads
+run BTS's bts_tool.py (and that one BN's and GR's), which must lie beside it as the bytes on main. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or
+STOP present, 1 else.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import hashlib
+import importlib.util
+import json
+import math
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+BTS_SHA256 = "b313fb4a2c49821916c704ab7079dbc5db7ffe5a9c975c795a7fa52a7e4743bd"
+
+
+def _bts() -> Any:
+    if "bts_tool" not in sys.modules:
+        path = Path(__file__).resolve().with_name("bts_tool.py")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != BTS_SHA256:
+            raise SystemExit("bts_tool.py beside this file is not run BTS's")
+        spec = importlib.util.spec_from_file_location("bts_tool", path)
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules["bts_tool"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["bts_tool"])
+    return sys.modules["bts_tool"]
+
+
+bts = _bts()
+bn, gr, sha, write_json, say, stopped = bts.bn, bts.gr, bts.sha, bts.write_json, bts.say, bts.stopped
+
+#: The controls, as their own runs sealed them: BN's `small` (trained on 3e3e72b56) and BTS's `ours_2` (on 6bb77e809). `first` and `last` are the averaged
+#: net after the first and after the last generation. `model.pt` cannot be compared: its file holds the number of the process that wrote it.
+CONTROLS = {
+    "ours_1": {"arm.json": "0386ecf01bec2913f6f6c3d2a1bd692d81237a75911462083efbb9d69f565684",
+               "first": "a2885a69f7b965a5edb563dd9a9623dc31ef8fcf01521b90c40a1d882f122c4c",
+               "last": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181"},
+    "ours_2": {"arm.json": "eaee3108e8db7988e05ce12a07bf722592fc1d55259b1fbbccfb90d54d823948",
+               "first": "8c88786eb0d3a814c23f584aac595896ea29534e42395a5bfb59b8690cef05c9",
+               "last": "not trained to its end yet"},
+}
+#: Rows, rates, flags, seeds and match are BTS's. New here: the match's own seed, the cost cell, and the controls that are not trained again.
+REGISTERED: dict[str, Any] = {
+    **{k: bts.REGISTERED[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags",
+                                      "seeds", "trained_rows")},
+    "match": {**bts.REGISTERED["match"], "seed": 2026122331},
+    "cost": {"sizes": [64, 128, 185, 256, 512], "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "pass_rows": 512, "waiting": 0.25, "least_rounds": 4,
+             "agree": 0.03, "known": {"k": 0.914, "b7": 1.226}},      # time per search against ours, as BTS's step 0 read it
+    "controls": CONTROLS,
+}
+RULE = {**{k: bts.RULE[k] for k in ("share_play", "share_train", "most", "drop", "win", "value", "match_go", "law", "graph_apart")},
+        "squares": 10.0, "saturated": 0.03,                # a warning: a block that looks at fewer squares, or a larger share of views on one square
+        "burst": 100.0, "rise": 3.0, "burst_from": 6}      # a stop: a largest score above this, and this many times above one of the three generations before
+#: The forms, and their numbers of blocks: the first one that is not too dear is trained.
+FORMS = {"free": ("free9", "free8"), "bt6w": ("bt6w7", "bt6w6")}
+COST_NETS = ("ours", "k", "b7", "free8", "free9", "bt6w6", "bt6w7")
+PARTS = {"free": {"input_norm": True}, "bt6w": {"input_norm": True, "weight_board_only": True, "head_scale": True}}
+PARAMETERS = {**{net: bts.PARAMETERS[net] for net in ("ours", "k", "b7")}, "free8": 6968661, "free9": 7496421, "bt6w6": 6017637, "bt6w7": 6562813}
+
+
+def form_of(net: str) -> str | None:
+    return next((form for form, nets in FORMS.items() if net in nets), None)
+
+
+def net_spec(ours: dict[str, Any], net: str) -> dict[str, Any]:
+    """The model file of a net, from ours: BTS's net with links, and what is new in this form."""
+    form = form_of(net)
+    if form is None:
+        return BTS_NET_SPEC(ours, net)
+    out = BTS_NET_SPEC(ours, f"b{net[-1]}" + ("-shared" if form == "free" else ""))
+    return {**out, "trunk_parts": {**out["trunk_parts"], **PARTS[form]}}
+
+
+# BTS's functions for setup, order of the rows and the settings' comparison with the main line, with this run's plan and nets in place of BTS's.
+BTS_NET_SPEC = bts.net_spec
+bts.net_spec, bts.REGISTERED, bts.PARAMETERS = net_spec, REGISTERED, PARAMETERS
+
+
+def named(text: str) -> tuple[str, str]:
+    name, _, value = text.partition("=")
+    return name, value
+
+
+def cmd_plan(a: argparse.Namespace) -> int:
+    """Write plan.json: the registered plan, the generations of the sources, every input's sha256 and where the controls lie. Once, before launch."""
+    inputs, at = Path(a.inputs), dict(a.control)
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
+    if sorted(at) != sorted(plan["controls"]):
+        raise SystemExit(f"--control is needed for {sorted(plan['controls'])}")
+    for arm, folder in at.items():
+        if bad := unlike_sealed(Path(folder), plan, arm):
+            raise SystemExit(f"{folder}: {bad}")
+    records = json.loads((inputs / "sources.json").read_text())
+    write_json(inputs / "plan.json", {**plan, "generations": [r["generation"] for r in records], "files": {f: sha(inputs / f) for f in bts.FILES},
+                                      "sources_sha256": sha(inputs / "sources.json"), "controls_at": at, "scores_at": a.scores})
+    say(stage="plan", sources=len(records), rows=sum(r["rows"] for r in records), registered=bts.core(plan) == REGISTERED)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the cost cell: GPU time of the untrained nets, and how many blocks each form gets
+# ---------------------------------------------------------------------------------------------------------------------
+
+def costs(ms: dict[str, list[dict[int, Any]]], passes: dict[str, list[Any]], launch: dict[str, dict[str, int]], want: dict[str, Any]) -> dict[str, Any]:
+    """A generation's cost against ours for every net, and the nets that will be trained. ``ms`` has a net's replay times by batch size, one set a round; a
+    net is compared with ours inside each round. A reading with launch gaps is not used. With any problem no net is chosen."""
+    def queued(*readings: Any) -> bool:
+        return all(share >= want["waiting"] for _, share in readings)
+
+    def play(by_size: dict[int, Any]) -> float:
+        known = sorted(by_size)
+        return sum(k * float(np.interp(n, known, [by_size[m][0] for m in known])) for n, k in bts.MIX.items())
+
+    rounds = {net: [play(x) / play(y) for x, y in zip(r, ms["ours"], strict=True) if queued(*x.values(), *y.values())] for net, r in ms.items()}
+    kept = {net: [x[0] for x in p if queued(x)] for net, p in passes.items()}
+    bad = [f"{net}: only {len(r)} rounds without launch gaps" for net, r in rounds.items() if len(r) < want["least_rounds"]]
+    bad += [f"{net}: {len(p)} training passes without launch gaps, two are needed" for net, p in kept.items() if len(p) < 2]
+    if bad:
+        return {"nets": [], "problems": bad}
+    bad += [f"{net}: the rounds differ by {max(r) / min(r) - 1:.1%}" for net, r in rounds.items() if not max(r) / min(r) - 1 <= want["agree"]]
+    bad += [f"{net}: two training passes differ by {max(p) / min(p) - 1:.1%}" for net, p in kept.items() if not max(p) / min(p) - 1 <= 2 * want["agree"]]
+    searches = {net: float(np.median(r)) for net, r in rounds.items()}
+    bad += [f"{net} takes {searches[net]:.3f} of our time for a search, and BTS read {known}" for net, known in want["known"].items()
+            if not abs(searches[net] / known - 1) <= want["agree"]]
+    updates = {net: bts.update_ms(launch[net], launch["ours"], float(np.median(kept[net]))) for net in ms}
+    cost = {net: bts.cost(searches[net], updates[net] / updates["ours"]) for net in ms}
+    nets = [next((net for net in form if cost[net] <= RULE["most"]), None) for form in FORMS.values()]
+    return {"generation_cost": cost, "time_per_search": searches, "time_per_update": {net: u / updates["ours"] for net, u in updates.items()},
+            "rounds": rounds, "nets": [] if bad else [net for net in nets if net], "problems": bad}
+
+
+def cost_reading(run: Path) -> dict[str, Any] | None:
+    """The reading that counts; after two that did not count, the second one with its problems; None while a reading is owed."""
+    good, bad = run / "cost" / "cost.json", sorted((run / "cost").glob("bad_*.json"))
+    if good.exists():
+        return json.loads(good.read_text())
+    return json.loads(bad[1].read_text()) if len(bad) > 1 else None
+
+
+def cmd_cost(a: argparse.Namespace) -> int:
+    """BTS's step 0 with this run's nets: captured graphs against plain outputs, then the GPU time of a forward in self-play's batch sizes and of a training
+    pass. The load of the processor does not matter. A reading that does not count is kept as bad_1.json; after a second one the run is INVALID."""
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    plan = bn.load_plan(inputs)
+    out, want, cuda = run / "cost", plan["cost"], a.device.startswith("cuda")
+    if (have := cost_reading(run)) is not None:
+        say(stage="cost", already=True, nets=have["nets"], problems=have["problems"])
+        return 0
+    if stopped(run) and not a.prepare:
+        say(stage="cost", stopped="HOLD or STOP present")
+        return 9
+    gr.loop_module(Path(a.pin).resolve())
+    files = {net: Path(y.run) / y.arm / "run" / "gen_0000" / "model.pt" for net, y in bts.untrained(a, out / "nets", COST_NETS).items()}
+    if bts.core(plan) == REGISTERED:
+        have = {net: json.loads((f.parents[2] / "arm.json").read_text())["parameters"]["all"] for net, f in files.items()}
+        if have != PARAMETERS:
+            raise SystemExit(f"the nets have {have} learned numbers, registered are {PARAMETERS}")
+    if not (out / "rows.npy").exists():   # real rows of the newest generation
+        newest = max(json.loads((inputs / "sources.json").read_text()), key=lambda s: s["generation"])
+        np.save(out / "rows.npy", gr.heldout_rows(Path(newest["path"]), bn_flag(plan, "--holdout-frac"))[0]["x"][:600])
+    x = np.load(out / "rows.npy")
+    x = np.concatenate([x] * (600 // len(x) + 1))[:600]
+    if not (out / "launches.json").exists():
+        write_json(out / "launches.json", {net: bts.launches(f, x) for net, f in files.items()})
+    if a.prepare:
+        say(stage="cost", prepared=list(files))
+        return 0
+    bn.gate(a.device)
+    import torch
+
+    def clear() -> None:
+        gc.collect()
+        if cuda:
+            torch.cuda.empty_cache()
+
+    graphs: dict[str, Any] = {}
+    problems: list[str] = []
+    for net in COST_NETS:
+        if net not in ("ours", "k"):
+            try:
+                graphs[net] = bts.check_graphs(files[net], x[:max(want["sizes"]) + 1], inputs, a.device)   # one row more: the second look sees other rows
+                say(stage="graphs", net=net, largest_difference=graphs[net]["largest_difference"])
+            except (SystemExit, RuntimeError) as exc:
+                problems.append(f"{net}: {exc}"[:400])
+            clear()
+    ms: dict[str, list[dict[int, Any]]] = {net: [] for net in COST_NETS}
+    passes: dict[str, list[Any]] = {net: [] for net in COST_NETS}
+    if not problems:
+        sizes, most = want["sizes"], max(want["sizes"])
+        replays = {net: bts.forward_replays(f, x, a.device, sizes, True) for net, f in files.items()}
+        ahead = replays["ours"][most][0]
+        for turn in range(want["rounds"]):
+            order = COST_NETS if turn % 2 == 0 else COST_NETS[::-1]
+            for net in order:
+                ms[net].append({})
+            for n in sizes:
+                for net in order:
+                    ms[net][-1][n] = bts.replay_ms(replays[net][n][0], want["replays"], ahead, want["ahead"], cuda)
+            say(stage="cost", round=turn + 1, ms_at_most_rows={net: round(m[-1][most][0], 3) for net, m in ms.items()})
+        del replays, ahead
+        clear()
+        for order in (COST_NETS, COST_NETS[::-1]):   # one at a time: the captured training passes do not fit on the card together
+            for net in order:
+                passes[net].append(bts.pass_ms(files[net], x[:want["pass_rows"]], a.device, want["passes"]))
+                clear()
+    launch = json.loads((out / "launches.json").read_text())
+    got = {"nets": [], "problems": problems} if problems else costs(ms, passes, launch, want)
+    name = f"bad_{len(list(out.glob('bad_*.json'))) + 1}" if got["problems"] else "cost"
+    write_json(out / f"{name}.json", {"at": time.strftime("%F %T"), "load": os.getloadavg()[0], "forward_ms_and_share_waiting": ms,
+                                      "pass_ms_and_share_waiting": passes, "launches": launch, "graphs": graphs, **got})
+    say(stage="cost", complete=not got["problems"], **{k: v for k, v in got.items() if k != "rounds"})
+    return 1 if got["problems"] else 0
+
+
+def bn_flag(plan: dict[str, Any], flag: str) -> float:
+    return float(plan["train_flags"][plan["train_flags"].index(flag) + 1])
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# train a net, and look at its attention after every generation
+# ---------------------------------------------------------------------------------------------------------------------
+
+def look(model_file: Path, rows: np.ndarray, device: str) -> dict[str, list[float]]:
+    """For each block, over all heads, squares and rows: the largest absolute attention score before the softmax, with everything that is added to it; e to
+    the mean entropy of the attention weights (how many squares a head looks at); the share of views with more than 0.99 on one square."""
+    import torch
+    from torch.nn import functional
+
+    from chess_anti_engine.simple_rl.learn import _forward
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    seen: list[tuple[int, float, float, float]] = []
+    fused = functional.scaled_dot_product_attention
+
+    def noted(q: Any, k: Any, v: Any, attn_mask: Any = None, **kw: Any) -> Any:
+        scores = q.float() @ k.float().transpose(-1, -2) / math.sqrt(q.shape[-1])
+        if attn_mask is not None:
+            scores = scores + attn_mask.float()
+        w = scores.softmax(-1)
+        seen.append((len(q), float(scores.abs().max()), float(-(w * w.clamp_min(1e-30).log()).sum(-1).mean()), float((w.amax(-1) > 0.99).float().mean())))
+        return fused(q, k, v, attn_mask=attn_mask, **kw)
+
+    model: Any = load_model_from_checkpoint(model_file, device=device)
+    functional.scaled_dot_product_attention = noted
+    try:
+        with torch.no_grad():
+            _forward(model, rows, device)
+    finally:
+        functional.scaled_dot_product_attention = fused
+    blocks = len(model.blocks)
+    by_piece = np.array(seen).reshape(-1, blocks, 4)       # the forward takes the rows in pieces
+    share = by_piece[:, :, 0] / by_piece[:, :, 0].sum(axis=0)
+    return {"largest_scores": by_piece[:, :, 1].max(axis=0).tolist(),        # numpy's max keeps a NaN
+            "squares": np.exp((share * by_piece[:, :, 2]).sum(axis=0)).tolist(), "saturated": (share * by_piece[:, :, 3]).sum(axis=0).tolist()}
+
+
+def folder_of(a: argparse.Namespace) -> argparse.Namespace:
+    """With --check: a control's first generation, in a folder of its own beside the run's nets."""
+    return argparse.Namespace(**{**vars(a), "run": str(Path(a.run) / "check")}) if a.check else a
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    """BTS's setup, with this run's nets. Refuses a net whose learned numbers are not the registered count."""
+    return bts.cmd_setup(folder_of(a))
+
+
+def lines(run: Path, arm: str) -> list[dict[str, Any]]:
+    log = run / arm / "windows.jsonl"
+    return [json.loads(x) for x in log.read_text().splitlines()] if log.exists() else []
+
+
+def cmd_train(a: argparse.Namespace) -> int:
+    t_start, run = time.perf_counter(), Path(a.run).resolve()
+    if (run / a.arm).is_symlink() and not a.check:
+        say(stage="train", arm=a.arm, already="BN or BTS trained it")
+        return 0
+    c = bts.arm_context(folder_of(a))
+    run_dir, plan, arm, here = c["run_dir"], c["plan"], bn.sealed_arm(c), c["run"]
+    if arm is None:
+        raise SystemExit(f"{a.arm} is not set up: run `setup` first")
+    if stopped(run):
+        say(stage="train", arm=a.arm, stopped="HOLD or STOP present")
+        return 9
+    todo = [p for p in arm["windows"][:1 if a.check else None] if p["window"] not in bts.looked(here, a.arm)]
+    if not todo or broke(here, a.arm):
+        say(stage="train", arm=a.arm, complete=True, already=True)
+        return 0
+    import torch
+
+    from chess_anti_engine.simple_rl.learn import planned_phase_updates
+
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    bn.gate(a.device)
+    probe = gr.heldout_rows(Path(json.loads((c["inputs"] / "sources.json").read_text())[-1]["path"]), bn_flag(plan, "--holdout-frac"))[0]["x"][:512]
+    say(stage="train", arm=a.arm, parameters=arm["parameters"]["all"], windows=len(todo), updates=sum(p["updates"] for p in todo),
+        ready_seconds=round(time.perf_counter() - t_start, 1))
+
+    def note(**record: Any) -> None:
+        with (c["arm_dir"] / "windows.jsonl").open("a") as fh:
+            fh.write(json.dumps(record) + "\n")
+
+    for p in todo:
+        k, args = int(p["window"]), c["args"][p["lr"]]
+        args.command = "train"   # only so that do_train does not also gather the replay command's trained-row samples
+        if stopped(run):
+            say(stage="train", arm=a.arm, stopped=f"before window {k}: HOLD or STOP present")
+            return 9
+        t0, train = time.perf_counter(), run_dir / f"gen_{k:04d}" / "train"
+        if not (train / "manifest.json").exists():   # else it was sealed just before a stop, and only the look is missing
+            if planned_phase_updates(run_dir, k, c["settings"][p["lr"]]) != p["updates"]:
+                raise SystemExit(f"window {k}: the loop's plan over the references is not the plan of {p['updates']} updates")
+            try:
+                c["loop"].do_train(args, run_dir, k)
+            except RuntimeError as exc:
+                if "non-finite-gradient" not in str(exc):
+                    raise
+                note(arm=a.arm, window=k, not_a_number=str(exc)[:200])      # the same training fails in the same place again; a fault of the card does not
+                if not broke(here, a.arm):
+                    raise
+                say(stage="train", arm=a.arm, broke=broke(here, a.arm))
+                return 0
+        bn.prune(run_dir, k - 1, plan["score_windows"])
+        wall, live, average = time.perf_counter() - t0, look(train / "model.pt", probe, a.device), look(train / "model_avg.pt", probe[:256], a.device)
+        rec = {"arm": a.arm, "window": k, "lr": p["lr"], "updates": p["updates"], "wall_seconds": round(wall, 1), "largest_scores": live["largest_scores"],
+               "average": average, "peak_mib": torch.cuda.max_memory_reserved() >> 20 if a.device.startswith("cuda") else 0}
+        note(**rec)
+        say(stage="window", **{**rec, "largest_scores": [round(x, 1) for x in live["largest_scores"]],
+                               "average": {what: [round(x, 4) for x in v] for what, v in average.items()}})
+        if why := broke(here, a.arm):
+            say(stage="train", arm=a.arm, broke=why)
+            return 0
+    say(stage="train", arm=a.arm, complete=True, wall_seconds=round(time.perf_counter() - t_start, 1))
+    return 0
+
+
+def broke(run: Path, arm: str) -> str | None:
+    """Why a net with links is not trained further. A block's largest score may grow as it likes, also above BTS's limit of 60; only a burst ends the net: above
+    100 and above three times its value in any of the three generations before, from the sixth on. A number that is none ends it in any generation; when it
+    was met inside a training, the training must have met it twice. Our own kind of net is never ended here: it has done this training before."""
+    if form_of(bts.split_arm(arm)[0]) is None:
+        return None
+    log = lines(run, arm)
+    failed = [x["window"] for x in log if "not_a_number" in x]
+    if twice := [k for k in failed if failed.count(k) > 1]:
+        return f"window {twice[0]}: a gradient was not a number, twice"
+    by = {x["window"]: np.array(x["largest_scores"]) for x in log if "largest_scores" in x}
+    for k, now in sorted(by.items()):
+        if not np.isfinite(now).all():
+            return f"window {k}: a score was not a number"
+        if k >= RULE["burst_from"]:
+            least = np.min([by[j] for j in (k - 3, k - 2, k - 1)], axis=0)
+            if (hit := (now > RULE["burst"]) & (now > RULE["rise"] * least)).any():
+                block = int(np.argmax(hit))
+                return f"window {k}: the largest score of block {block + 1} went from {least[block]:.0f} to {now[block]:.0f}"
+    return None
+
+
+def warning(run: Path, plan: dict[str, Any], arm: str) -> str | None:
+    """Whether a finished net's attention is as sharp as b6's was, in the averaged net after its last generation; the readings before it only stand in the log."""
+    (last,) = [x["average"] for x in lines(run, arm) if x["window"] == len(plan["generations"]) and "average" in x][-1:] or [None]
+    if last is None:
+        return None
+    squares, saturated = min(last["squares"]), max(last["saturated"])
+    if squares >= RULE["squares"] and saturated <= RULE["saturated"]:
+        return None
+    return f"{arm}: {squares:.1f} squares in the sharpest block, {saturated:.1%} saturated in the most saturated one"
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the controls: are the nets that BN and BTS trained also this code's?
+# ---------------------------------------------------------------------------------------------------------------------
+
+def unlike_sealed(folder: Path, plan: dict[str, Any], arm: str) -> str | None:
+    """Whether a control's folder still holds what its own run sealed."""
+    want = plan["controls"][arm]
+    have = {"arm.json": sha(folder / "arm.json"), **{name: sealed_average(folder, k) for name, k in (("first", 1), ("last", bn_windows(folder)))}}
+    differ = [k for k in want if have[k] != want[k]]
+    return f"{arm}: {', '.join(differ)} not as sealed" if differ else None
+
+
+def bn_windows(folder: Path) -> int:
+    return len(json.loads((folder / "arm.json").read_text())["windows"])
+
+
+def sealed_average(folder: Path, window: int) -> str | None:
+    manifest = folder / "run" / f"gen_{window:04d}" / "train" / "manifest.json"
+    return json.loads(manifest.read_text())["outputs"]["model_avg"]["sha256"] if manifest.exists() else None
+
+
+def same_scores(ours: Path, theirs: Path) -> bool:
+    """Two files of per-row losses, equal in every number."""
+    if not theirs.exists():
+        return False
+    with np.load(ours) as x, np.load(theirs) as y:
+        return sorted(x.files) == sorted(y.files) and all(np.array_equal(x[k], y[k]) for k in x.files)
+
+
+def cmd_compare(a: argparse.Namespace) -> int:
+    """The controls were trained on older code. Their first generation, trained again on this one, must end on the net that their own run sealed, and the first
+    control, scored again, must get BTS's scores, all to the last bit. Then their folders are linked into this run. Else every control trains again here."""
+    run = Path(a.run).resolve()
+    plan, check = bn.load_plan(Path(a.inputs)), run / "check"
+    if (check / "check.json").exists():
+        say(stage="compare", already=True, **json.loads((check / "check.json").read_text()))
+        return 0
+    if stopped(run):
+        say(stage="compare", stopped="HOLD or STOP present")
+        return 9
+    first = {arm: sealed_average(check / arm, 1) == want["first"] for arm, want in plan["controls"].items()}
+    sealed = check / "sealed"
+    sealed.mkdir(parents=True, exist_ok=True)
+    if not (sealed / "ours_1").is_symlink():
+        (sealed / "ours_1").symlink_to(plan["controls_at"]["ours_1"])
+    if rc := bts.cmd_score(argparse.Namespace(**{**vars(a), "run": str(sealed)})):
+        return rc
+    scores = {f"window {k}": same_scores(sealed / "scores" / f"ours_1_w{k:02d}.npz", Path(plan["scores_at"]) / f"ours_1_w{k:02d}.npz")
+              for k in plan["score_windows"]}
+    kept = all(first.values()) and all(scores.values())
+    if kept:
+        for arm, folder in plan["controls_at"].items():
+            if not (run / arm).is_symlink():
+                (run / arm).symlink_to(folder)
+    res = {"first_generation_as_sealed": first, "scores_as_bts": scores, "kept": kept}
+    write_json(check / "check.json", res)
+    say(stage="compare", complete=True, **res)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# where the run stands (numpy only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def check_arms(run: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
+    """BTS's checks of every scored net; and a control that was not trained here must still be the net that its own run sealed."""
+    bad = bts.check_arms(run, {**plan, "cost": None}, arms)      # a plan that is not the registered one: BTS's own look at `ours_1` is the next line's here
+    return bad + [why for arm in arms if (run / arm).is_symlink() and (why := unlike_sealed(run / arm, plan, arm))]
+
+
+def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """Either ``step``, the one thing that the run is owed now, or ``verdict``, its outcome. Every branch gives one of the two."""
+    out: dict[str, Any] = {"problems": [], "words": {}, "compared": {}}
+
+    def owes(*step: str) -> dict[str, Any]:
+        return {**out, "step": list(step), "verdict": f"NOT FINISHED: {' '.join(step)}"}
+
+    def ends(verdict: str, *problems: str) -> dict[str, Any]:
+        return {**out, "step": None, "verdict": verdict, "problems": list(problems)}
+
+    if (cost := cost_reading(run)) is None:
+        return owes("cost")
+    if cost["problems"]:
+        return ends("INVALID", *(f"the second reading of the cost does not count either: {p}" for p in cost["problems"]))
+    out["generation_cost"] = cost["generation_cost"]
+    out["words"] = {form: "TOO DEAR" for form, nets in FORMS.items() if not {*nets} & {*cost["nets"]}}
+    if not cost["nets"]:
+        return ends("TOO DEAR")
+    if not (run / "trial" / "trial.json").exists():
+        return owes("trial")
+    if not (run / "check" / "check.json").exists():
+        left = [arm for arm in plan["controls"] if not bts.looked(run / "check", arm)]
+        return owes("check", *left) if left else owes("compare")
+    scored = bts.scored_arms(run, plan)
+    if set(bts.trained_arms(run, plan)) - set(scored):
+        return owes("score")
+    if bad := check_arms(run, plan, scored):
+        return ends("INVALID", *bad)
+    for net in cost["nets"]:
+        seeds: list[str] = []
+        for s in plan["seeds"]:
+            if not {f"{net}_{s}", f"ours_{s}"} <= {*scored}:
+                break
+            seeds.append(s)
+        out["compared"][net] = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], len(plan["generations"])) if seeds else None
+        out["words"][net] = bts.word(out["compared"][net], any(broke(run, f"{net}_{s}") for s in plan["seeds"]))
+    owed = {net: out["words"][net][-1] for net in cost["nets"] if out["words"][net].startswith("owed")}
+    if owed:      # the earliest seed first: its control and every net that wants it
+        s = min(owed.values())
+        return owes("train", *(arm for arm in (f"ours_{s}", *(f"{net}_{s}" for net in owed if owed[net] == s)) if arm not in scored))
+    winners = sorted((net for net in cost["nets"] if out["words"][net] == "WINS"), key=lambda net: out["compared"][net]["policy"])
+    if not winners:
+        return ends("NO WINNER")
+    winner, tries = winners[0], bn.tries(run)
+    out |= {"winner": winner, "match_go": bts.match_go(cost["generation_cost"][winner])}
+    if not (played := [d for d in tries if (d / "match.jsonl").exists()]):
+        return owes("match", winner) if len(tries) < 2 else ends("INVALID", "two matches ended without a result; it is not played a third time")
+    seats = (bn.final_net(run, plan, f"{winner}_1")[1], bn.final_net(run, plan, "ours_1")[1])
+    try:
+        match = bn.read_match(played[0], plan, seats, json.loads((inputs / "panel_settings.json").read_text())["ours"])
+    except (LookupError, ValueError, OSError) as exc:
+        return ends("INVALID", f"the match cannot be read: {exc!r}")
+    out["match"] = match
+    if match["problems"]:
+        return ends("INVALID", *match["problems"])
+    return ends(("GO ON" if match["elo"] >= out["match_go"] else "STOP") + f": {winner}")
+
+
+def progress(run: Path) -> int:
+    """Grows with everything that a step leaves behind. The driver ends when the same step is owed a third time without any."""
+    return (sum(len(lines(d, arm.name)) for d in (run, run / "check") if d.exists() for arm in d.iterdir()) + len(list(run.glob("scores/*_w*.npz")))
+            + len(bn.tries(run)) + len(list(run.glob("*/*.json"))))
+
+
+def cmd_next(a: argparse.Namespace) -> int:
+    """One line: the step that is owed, or `end` and the outcome; then `at` and a number that grows with every progress."""
+    run, inputs = Path(a.run), Path(a.inputs)
+    x = state(run, inputs, bn.load_plan(inputs))
+    print(*(x["step"] or ["end", x["verdict"]]), "at", progress(run))
+    return 0
+
+
+def about_the_links(run: Path, plan: dict[str, Any], words: dict[str, str]) -> dict[str, Any]:
+    """What the words say about each form, and about links at our size and time. Links are dropped only when both forms trained and lost healthy."""
+    forms: dict[str, str] = {}
+    warned, burst = [], []
+    for net, word in words.items():
+        arms = [f"{net}_{s}" for s in plan["seeds"]]
+        why = [x for arm in arms if (x := broke(run, arm))]
+        sharp = [x for arm in arms if (x := warning(run, plan, arm))]
+        burst += [f"{net}: {x}" for x in why]
+        warned += sharp
+        forms[form_of(net) or net] = (
+            "too dear to train: nothing is said about this form" if word == "TOO DEAR" else
+            "won in loss; the match decides" if word == "WINS" else
+            "open: not shown" if word == "NOT SHOWN" else
+            "not finished" if word != "LOSES" else
+            "open: its training broke" if why else
+            "open: no better with links as large as they grew here" if sharp else
+            "dropped at our size and time")
+    dropped = len(forms) == len(FORMS) and all(x.startswith("dropped") for x in forms.values())
+    return {"forms": forms, "links": "dropped at our size and time" if dropped else "not dropped", "warnings": warned, "broke": burst}
+
+
+def reported(run: Path, plan: dict[str, Any], arms: list[str]) -> dict[str, Any]:
+    """Decides nothing: each net's losses on new and on trained rows, and what the weighting of the links is worth at equal time, seed by seed."""
+    out = {"levels": bts.reported(run, plan, arms, None).get("levels", {}), "bt6w_minus_free": {}}
+    for s in plan["seeds"]:
+        pair = [next((f"{net}_{s}" for net in FORMS[form] if f"{net}_{s}" in arms), None) for form in ("bt6w", "free")]
+        if all(pair):
+            x = bts.contrast(run, [pair[0]], [pair[1]], len(plan["generations"]))
+            out["bt6w_minus_free"][s] = {k: x[k] for k in ("policy", "value", "games_standard_error")}
+    return out
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    run, inputs = Path(a.run), Path(a.inputs)
+    plan = bn.load_plan(inputs)
+    x = state(run, inputs, plan)
+    check = run / "check" / "check.json"
+    links = about_the_links(run, plan, x["words"])
+    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "arms": bts.scored_arms(run, plan), **x, "about_the_links": links,
+                           "controls": json.loads(check.read_text()) if check.exists() else None}
+    if x["verdict"] != "INVALID":
+        out["reported"] = reported(run, plan, out["arms"])
+    write_json(Path(a.out), out)
+    print(x["verdict"])
+    for p in x["problems"]:
+        print(f"  problem: {p}")
+    for net, word in x["words"].items():
+        c = x["compared"].get(net)
+        span = f" [{c['low']:+.4f}, {c['high']:+.4f}]" if c and "low" in c else ""
+        loss = f" minus ours, {c['seeds']} seed(s): policy loss {c['policy']:+.4f}{span}, value {c['value']:+.4f}" if c else ""
+        print(f"  {net}{loss}: {word}; {links['forms'][form_of(net) or net]}")
+    for why in (*links["broke"], *links["warnings"]):
+        print(f"  {why}")
+    if x["words"] and x["step"] is None:
+        print(f"  attention links: {links['links']}")
+    if "match" in x:
+        print(f"  match {x['match'].get('elo', math.nan):+.1f} Elo at {plan['match']['sims']} searches, go on from {x['match_go']:+.0f}")
+    if not out["registered_plan"]:
+        print("  not the registered plan: a proof run, no decision")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the match: the winner in loss against ours
+# ---------------------------------------------------------------------------------------------------------------------
+
+def cmd_match(a: argparse.Namespace) -> int:
+    """Played whole, by BN's runner and settings; in its files `large` is the new net and `small` is ours. A match that ended without its result is played again
+    from nothing, once."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = bn.load_plan(inputs)
+    if stopped(run):
+        say(stage="match", stopped="HOLD or STOP present")
+        return 9
+    x = state(run, inputs, plan)
+    if not x["step"] or x["step"][0] != "match":
+        say(stage="match", owed=False, stands=x["verdict"])
+        return 0
+    winner, n = x["winner"], len(bn.tries(run)) + 1
+    nets, d = {"large": bn.final_net(run, plan, f"{winner}_1")[0], "small": bn.final_net(run, plan, "ours_1")[0]}, run / "match" / f"try_{n}"
+    d.mkdir(parents=True)
+    cmd = bn.match_command(plan, inputs, pin, d, nets, a.device, a.syzygy)
+    cmd[cmd.index("--label") + 1] = "two-link-nets"
+    write_json(d / "command.json", {"command": cmd, "winner": winner})
+    rc = bn.play_match(cmd, d, pin, "match")
+    if rc == 8 and not (d / "games.jsonl").exists():   # the gate refused before any game: no try is used up
+        shutil.move(d, run / f"match_refused_{int(time.time())}")
+        return 8
+    return 0 if rc == 0 else 1
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    device = ("pin", "inputs", "run", "device")
+    commands = {"plan": (cmd_plan, ("inputs", "scores")), "cost": (cmd_cost, device), "trial": (bn.cmd_trial, (*device, "syzygy", "tiny")),
+                "setup": (cmd_setup, (*device, "arm")), "train": (cmd_train, (*device, "arm")), "compare": (cmd_compare, device), "score": (bts.cmd_score, device),
+                "match": (cmd_match, (*device, "syzygy")), "next": (cmd_next, ("run", "inputs")), "read": (cmd_read, ("run", "inputs", "out"))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name == "plan":
+            s.add_argument("--control", action="append", type=named, default=[], metavar="ARM=FOLDER", help="where a control's own run left it")
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name == "cost":
+            s.add_argument("--prepare", action="store_true", help="CPU only: make the nets, then stop")
+        if name in ("setup", "train"):
+            s.add_argument("--check", action="store_true", help="a control's first generation, in the folder check")
+        if name == "train":
+            s.add_argument("--threads", type=int, default=0)
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
