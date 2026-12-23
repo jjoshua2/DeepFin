@@ -3,7 +3,7 @@
 **Registration, before any training. Not launched.** A coordinator who did not write this record reviews it, merges it and
 starts it. It changes no setting of any run. It plays short games with nets that already exist and trains copies of one of
 them. Nothing it makes enters the main line. An [addendum](#addendum-two-extra-readings-registered-before-the-launch-2026-12-22) registers two extra
-readings, which do not touch the rule.
+readings. They leave the rule and the outcome word alone, and add one condition before a live arm is recommended.
 
 ## Why
 
@@ -325,8 +325,11 @@ Python 3.10 has only compiled the tool. The scatter of real runs is unknown.
 
 ## Addendum: two extra readings, registered before the launch (2026-12-22)
 
-The owner asked for them. **Both are reports. The rule, the guards and the outcome word above stay as they are, and nothing below can change
-them.** When this was written no start game had been played and nothing had been trained.
+The owner asked for them. **Both are reports: the rule, the guards and the outcome word above stay as they are.** When this was written no start game had been played and nothing
+had been trained.
+
+**One consequence is added.** After CARRIES OVER the rule leads to a live arm if the lists cost a running collector at most 10%. From now on that arm is recommended only if
+S − O is clearly above zero too (below). Otherwise it goes to the owner with this result.
 
 Both begin after the ten registered runs, once `run/decision.json` is written. They get a tool and a folder of their own. The registered tool,
 plan and lists are not touched. After INVALID neither is read until the run has been repaired.
@@ -339,39 +342,43 @@ these two apart.
 **What.** Five more runs, O_1 to O_5, with the same starting net, seeds, 12 windows and settings. Their sixth shard is F's own, the one that the
 start games replaced in S and P.
 
-**The same places.** O fills the same places as S and P at each seed if the start games filled the whole shard in every generation (`new_rows` equals
-`places`). That is expected, since S's lists reach 108% to 122% of the places. If they fall short in a generation, S and P have fewer rows there. O's
-sixth shard is then cut to the same number: its training rows in stored order, up to that number. So rows, updates and order are equal in all three
-groups either way. The reading checks this with the digest that the registered checks use, and gives no S − O and no P − O if it fails.
+**The same places.** O's sixth shard holds that shard's training rows in stored order, as many as the start games gave S and P (`new_rows`), and none of its held-out rows. S and P have none there
+either. So rows, updates and order are equal in all three groups at each seed. If the start games fill the whole shard (`new_rows` equals `places`), O trains on every training row of F's
+shard. That is expected in each generation, since S's lists reach 108% to 122% of the places. If they fall short, O loses the same number of rows as S and P. The reading applies the registered checks to S
+and O and to P and O, among them the order of the places, and gives no S − O and no P − O if one fails.
 
 **Reported:** S − O and P − O of the margin after window 12 at the 596 mistakes, each with the interval of D. Beside them the two values
 apart, "order right", the distance at the sound moves, and the policy and value loss of O.
 
-**O differs from S in more than the mistakes.** S's sixth shard begins in the middle of a game, after a move by Stockfish. Its games are shorter, and they weigh
-more in the value loss (about 21% against 17%). F's shard, like the lists, is one draw that serves all five seeds. The interval leaves that luck out.
+**O differs from S in more than the mistakes.** S's sixth shard begins in the middle of a game, after a move by Stockfish. Its games are shorter, so it has more rows from the middle and the end of
+games, and they weigh more in the value loss (about 21% against 17%). F's shard, like the lists, is one draw that serves all five seeds. The interval leaves that luck out.
 
 #### What S − O can mean
 
-"Clearly above zero" means what it means for D: the interval lies above zero and the difference is at least +0.010. The first row that fits counts.
+**"Clearly above zero"** asks for three things: the interval of the margin lies above zero, the difference is at least +0.010, and the interval of "order right" lies above zero too. If only the
+last is missing, the gain is named a change of calibration and does not count as clearly above zero. The first row that fits counts.
 
 | Word | S − O | P − O | Reading |
 |---|---|---|---|
 | any but INVALID | interval below zero | any | At these positions the start games teach less than plain self-play. This is said first, right beside the word. |
 | HARM | any other | any | The broken guard decides. P − O and O's losses only show whether P has the same fault. |
-| CARRIES OVER | clearly above zero | any | S beats the placebo and plain self-play. This supports the live arm to which the rule leads. |
-| CARRIES OVER | not clearly above zero | any | S beats P, but is not shown to beat what the main line does anyway. The rule's next step stays, the cost measurement. The live arm goes to the owner with this result and is not recommended. |
+| CARRIES OVER | clearly above zero | any | S beats the placebo and plain self-play. The live arm to which the rule leads is recommended. |
+| CARRIES OVER | not clearly above zero | any | S beats P, but is not shown to beat what the main line does anyway. The rule's next step stays, the cost measurement. The live arm goes to the owner and is not recommended. |
 | **DOES NOT** | **clearly above zero** | **clearly above zero** | **Both kinds of start games teach something that plain self-play does not, and choosing mistakes adds less than 0.010 to it.** See below. |
 | DOES NOT | clearly above zero | not clearly above zero | The two stand on different sides of a line, but D says that they are close. No claim. |
 | DOES NOT | not clearly above zero | any | S is not shown to teach more than plain self-play. No arm, as the word says. |
-| UNRESOLVED | clearly above zero | any | The numbers go to the owner, as registered. This one speaks for a live arm. |
-| UNRESOLVED | not clearly above zero | any | The numbers go to the owner, as registered. Nothing here speaks for a live arm. |
+| UNRESOLVED | clearly above zero | clearly above zero | To the owner, as registered. This speaks for start games. Whether they have to follow mistakes stays open. |
+| UNRESOLVED | clearly above zero | not clearly above zero | To the owner, as registered. This speaks for a live arm. |
+| UNRESOLVED | not clearly above zero | any | To the owner, as registered. Nothing here speaks for a live arm. |
 
-**The case in bold.** The word stays DOES NOT, and there is no arm of S's kind on the strength of this run. What it would justify is a new test with its own
-registration: starts after sound moves, which need no search for mistakes. Two things would stay open, and the report has to name them:
+If the interval of P − O lies below zero, D is partly P's loss and not S's gain. That is said beside every word, and S − O is then the number to quote for S.
 
-- P is not free of S's correction, since 34% of its starts are underrated too. So it could be these starts that teach, and not the start in mid-game.
-- Both groups see more positions right after a Stockfish move than O does, and the deciding positions are of that kind. The gain could be a change of calibration there. As
-  for D, "order right" has to rise as well (interval above zero). Otherwise the gain is named a change of calibration.
+**The case in bold.** The word stays DOES NOT, and there is no arm of S's kind on the strength of this run. What it would justify is a new test of starts after sound moves, with its own
+registration. Such starts need no mistake, but they still need Stockfish, to find its move and to show that the move played was sound. Three things would stay open, and the report has to name them:
+
+- P is not free of S's correction, since 34% of its starts are underrated too. So it could be these starts that teach.
+- Both groups see more positions right after a Stockfish move than O does, and the deciding positions are of that kind.
+- Both have more rows from the middle and the end of games, and a larger weight in the value loss. That alone could raise the margin, without any move by Stockfish.
 
 D is S − O minus P − O, so the three numbers are not independent evidence.
 
@@ -384,12 +391,18 @@ D is S − O minus P − O, so the three numbers are not independent evidence.
   moves.
 - **Loss of the chosen move:** Stockfish's value of the better move minus its value of the chosen one, in expected score for the side that moves. Each move is searched
   alone, by a Stockfish in a process of its own, with an empty hash and a million nodes, as for the deciding positions.
-- **The first number** is S − O of the mean loss at 256 searches over the 596 mistakes. Below zero means that S chooses better moves.
+- **The first number** is S − O of the mean loss at 256 searches over the 596 mistakes. Below zero means that S's moves lose less.
 - **Beside it:** S − P, the same at 100 searches, the sound moves, and the mistakes split by how the banked game had chosen the move: 508 were fast
   moves (16 searches), 88 were moves with 100 searches. All with the interval of D, over the same five seeds.
 
-**Only S − O and S − P count.** The losses of F-435 and F-447 are printed for scale. They are no evidence, whichever way they point: the mistakes are F's own, and the review of the first
-study showed that any other net repeats fewer of them, also a worse one.
+**Only S − O and S − P count.** The losses of F-435 and F-447 are printed for scale and are no evidence. The mistakes are F's own, and any net that has moved away from F repeats fewer of them. In the
+first study's searches at such mistakes the mean loss was 0.146 for the net that had made them, 0.150 for the same net with another seed, 0.119 for F-447, and 0.118 for a net
+15 generations *older*.
+
+**S − O is not free of this effect either.** If S has moved further from F-435 than O has, its loss falls for that reason alone. Two things are therefore reported beside the first number:
+
+- how often the move of S, P and O differs from F-435's at the same number of searches;
+- the loss at the sound moves. "S chooses better moves" is said only if the interval of the first number lies below zero and S's mean loss at the sound moves is not higher than O's.
 
 This reading has no limit and gets no word. How small a difference it resolves is not known beforehand. With many numbers side by side, one interval that misses zero proves
 little, so the first number is named here.
