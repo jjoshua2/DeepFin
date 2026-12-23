@@ -247,7 +247,7 @@ it rests on. No check failed, and in all five runs every taught row was presente
 | **mean value** | **−0.0056 [−0.0068, −0.0044]** | ±0.005 | **broken** |
 | distance from Stockfish at sound moves, T − F-435 | −0.0015 | +0.005 | held |
 
-- **The policy loss decides.** It was over the limit after window 4 (+0.0078) and after window 8 (+0.0152) too. On these rows F-435 has 1.2889, O 1.2598 and T 1.2773. So T kept 40% of what twelve generations of self-play brought O.
+- **The policy loss decides.** It was over the limit after window 4 (+0.0078) and after window 8 (+0.0152) too. On these rows F-435 has 1.2889, O 1.2598 and T 1.2773. So T kept 40% of what twelve generations of self-play brought O. An [extra reading](#read-on-2026-12-23-1605) finds no harmless reason for it.
 - **The mean value alone would not show damage.** Computed after the result: the side to move scored 0.511 ± 0.005 in these games. O says 0.518 and T 0.512, so T moved towards the results. The taught rows have a mean target of exactly 0.5, which probably explains the shift.
 
 ### The deciding reading
@@ -346,3 +346,32 @@ The guess took it for granted that a net learns what it is shown four times. For
 Each difference is T − O with the interval of the deciding reading.
 
 **The guess.** T's policy is sharper, because a taught row names a single move. Factor and bonus together explain less than half of the rise.
+
+### Read on 2026-12-23, 16:05
+
+**Neither a flatter policy nor a shift towards Stockfish's moves explains the rise.** T's policy fits F's search less well on ordinary positions, and that is a real loss of fit. The verdict stays as it is.
+
+[`policy_reading.json`](source/2026-12-23-taught-mistakes/policy_reading.json) holds every number. The losses of all ten nets agree with the run's own scorer to 0.00002 a row.
+
+| T − O on 4,534 rows of 246 games | difference |
+|---|---:|
+| policy loss | +0.0164 [+0.0108, +0.0220] |
+| policy loss, each net with its own best factor | +0.0168 [+0.0113, +0.0223] |
+| entropy | +0.0496 [+0.0457, +0.0536] |
+| first move is the target's | −0.5 [−1.2, +0.3] percentage points, from 59.4% |
+| first move is Stockfish's | +0.3 [−0.2, +0.8] percentage points, from 44.4% |
+| policy loss where the target's first move is Stockfish's (2,361 rows) | +0.0101 [+0.0034, +0.0168] |
+| policy loss on the other 2,173 rows | +0.0233 [+0.0148, +0.0318] |
+
+| O's net, changed to imitate T's | what that does to its policy loss |
+|---|---:|
+| flatter, by one factor of 0.92 | +0.0010 [−0.0008, +0.0029] |
+| a bonus on Stockfish's move, of −0.02 | +0.0030 [+0.0022, +0.0038] |
+| both, a factor of 0.91 and a bonus of +0.06 | −0.0066 [−0.0088, −0.0044] |
+
+- **T is flatter and not sharper.** That costs almost nothing, because O's policy is a little too sharp for these targets. With its own best factor for each net the rise is as large as before.
+- **Once T's flatter policy is allowed for, it does lean towards Stockfish's move, but only slightly.** Both changes together would have lowered the loss, since that move is also the target's first move on 52% of the rows. So they explain none of the rise.
+- **The loss rose on both kinds of rows,** also where the target and Stockfish name the same move. A mere shift towards Stockfish would have lowered it there.
+- **The guess was wrong about the direction** (sharper) and right that the two changes explain less than half.
+
+**Limits.** The loss measures how well a net predicts F's own search, not how well it plays. No clear change is shown in how often the first move is the target's or Stockfish's. The split knows one factor and one move of Stockfish's a row, so a lean towards other good moves would count as "left over".

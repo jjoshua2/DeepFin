@@ -556,3 +556,20 @@ def test_the_split_of_the_policy_loss_finds_a_planted_change(factor: float, bonu
     if factor == 1:
         assert got["rise_bonus"] == pytest.approx(got["rise"], abs=1e-9)
         assert got["rise"].mean() > 10 * abs(got["rise_factor"].mean())
+
+
+def test_the_record_states_the_exploratory_reading() -> None:
+    text = (RECORDS / f"{NAME}.md").read_text().split("## Exploratory:")[1].replace("**", "")
+    raw = (SOURCE / "policy_reading.json").read_bytes()
+    got, files = json.loads(raw), json.loads((SOURCE / "identity.json").read_text())["files_sha256"]
+    assert files["policy_reading/policy_reading.json"] == hashlib.sha256(raw).hexdigest()
+    assert f"{got['rows']:,} of the 22,904 held-out rows" in text
+    assert max(got["largest_loss_difference_to_the_gpu_scorer"].values()) < 1e-3
+    for key in ("policy_loss", "policy_loss_own_factor", "entropy"):
+        assert _shown(got["t_minus_o"][key]) in text, key
+    for key in ("top_move_is_the_targets", "top_move_is_stockfishs"):
+        assert f"{_shown(got['t_minus_o'][key], 1, 100)} percentage points" in text, key
+    for key in ("rise_factor", "rise_bonus", "rise_both"):
+        assert _shown(got["o_made_to_imitate_t"][key]) in text, key
+    for r in got["policy_loss_where_the_target_and_stockfish"].values():
+        assert _shown(r) in text
