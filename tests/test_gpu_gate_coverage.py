@@ -50,6 +50,7 @@ GATED_PY = {
     "scripts/rl_vp_phase.py": False,
     "scripts/rl_run_phase.py": False,
     "scripts/head_timing.py": False,
+    "scripts/side_by_side.py": False,  # one run with several trainers; the trainers inherit its pass
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
     "scripts/build_aot_packages.py": True,
@@ -156,7 +157,7 @@ def test_only_vps_child_and_the_tables_take_a_shared_card_of_those_that_ask_for_
     assert asks.pop("rl_run_phase") == [("in", "run_checks.Checks.GATE_PASSES")]
     children = {name for name in asks if re.fullmatch(r"rl_\w+_phase", name)}
     assert len(children) == 6
-    assert {name for name, said in asks.items() if said} == children | {"head_timing", "bench_optional_width", "value_game_weighting_screen"}
+    assert {name for name, said in asks.items() if said} == children | {"head_timing", "side_by_side", "bench_optional_width", "value_game_weighting_screen"}
     assert {word for said in asks.values() for _, word in said} == {'"OK"'}
 
 
