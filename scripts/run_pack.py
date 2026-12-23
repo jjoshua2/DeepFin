@@ -446,8 +446,8 @@ class Packer:
         for g in ready:
             gen = loop / f"gen_{g:04d}"
             kept = {"train/model_avg.pt"} if g in own[-NETS_KEPT:] else set()
-            if self.thinned(run, f"{line}-{g}"):
-                continue
+            if self.thinned(run, f"{line}-{g}") or not (os.path.lexists(book := self.book(run, g)) and read(book)["read_again"]):
+                continue  # asked before 13,000 files are listed
             large = [p for p in files(gen) if not stays(str(p.relative_to(gen))) and str(p.relative_to(gen)) not in kept]
             if large:
                 yield f"{line}-{g}", large, why
@@ -527,8 +527,7 @@ class Packer:
     def may_go(self) -> Iterator[tuple[Path, str, list[Path], str]]:
         for run in self.runs():
             for what, large, grounds in self.thinning(run):
-                if what.startswith("copy-") or (os.path.lexists(p := self.book(run, int(what.partition("-")[2]))) and read(p)["read_again"] is not None):
-                    yield run, what, large, grounds
+                yield run, what, large, grounds
 
     def delete_next(self) -> str | None:
         if not self.allowed():

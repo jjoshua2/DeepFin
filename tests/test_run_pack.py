@@ -5,9 +5,11 @@ from __future__ import annotations
 
 import errno
 import fcntl
+import hashlib
 import os
 import shutil
 import sys
+import tarfile
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -106,6 +108,7 @@ class World:
         out = []
         while (x := self.packer.work()) is not None and not x.startswith("waits: "):
             out.append(x)
+            assert len(out) < 500, out[-3:]
         return out
 
     def left(self, run: Path, g: int) -> set[str]:
@@ -348,6 +351,22 @@ def test_nothing_is_deleted_before_a_person_allows_it(world, monkeypatch):
     world.allow.write_text("2026-12-25, a person\n")
     assert world.packer.work().startswith(f"thinned {run.name} A-5, ")
     assert read(world.books / run.name / "thinned-A-5.json")["allowed"] == "2026-12-25, a person"
+
+
+def test_a_tar_that_was_written_wrong_is_seen_by_the_list(tmp_path):
+    """Its own digest is that of what was written, right or wrong. Only the list knows what should be in it."""
+    (tmp_path / "a").write_bytes(b"one")
+    (tmp_path / "b").write_bytes(b"two")
+    tar = tmp_path / "A-5.tar"
+    with tarfile.open(tar, "w") as out:
+        for name in "ab":
+            out.add(tmp_path / name, name)
+    book = {"sha256": sha(tar), "bytes": tar.stat().st_size}
+    names = {n: [3, hashlib.sha256(d).hexdigest()] for n, d in (("a", b"one"), ("b", b"two"))}
+    run_pack.read_back(tar, book, names)
+    for wrong in ({**names, "b": names["a"]}, {"a": names["a"]}, {**names, "c": names["a"]}):
+        with pytest.raises(ValueError, match="gives back other files"):
+            run_pack.read_back(tar, book, wrong)
 
 
 @pytest.mark.parametrize("begun", [False, True])
