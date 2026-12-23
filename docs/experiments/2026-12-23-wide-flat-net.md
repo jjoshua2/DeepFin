@@ -1,17 +1,17 @@
 # 2026-12-23 · WF · Does a wide, flat net learn more than ours at the same cost?
 
 **Registration, before any training. Not launched.** Someone who did not write this record reviews it, and a coordinator starts it. It changes no run and plays no training games. It trains new nets on rows that are already
-banked. **The design of the nets depends on run BTS. The branch for each outcome was written down on 2026-12-23 at 14:56, before any loss of BTS's nets was read;** the first commit of this file holds it.
+banked. **The design of the nets and the opponent of the matches depend on run BTS.** The branch was first written down on 2026-12-23 at 14:56. After a review it was made unambiguous at about 15:10. **Both came before any loss of BTS's nets was read;** the commits of this file show it.
 
 ## Why
 
 - [BN](2026-12-23-bigger-net-stage1.md#verdict-on-2026-12-23) showed that a larger net learns more from the same rows. It did not show that this pays: a generation cost 1.56 times as much.
-- [Width is cheaper than depth](2026-12-23-cost-of-net-shapes.md) on the card. With a small smolgen, a net that is 384 wide with 6 blocks should cost what ours costs, and has 1.7 times the numbers in its blocks. **There any real lead is a gain.**
-- We have never tried fewer blocks. Four more blocks on a trained net brought nothing ([VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15), [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23)).
+- [Width was cheaper than depth](2026-12-23-cost-of-net-shapes.md) on the card, for one shape of each at about 14M learned numbers. With a small smolgen, a net that is 384 wide with 6 blocks should cost what ours costs, and has 1.7 times the numbers in its blocks. **There any real lead is a gain.**
+- No net with fewer than 8 blocks has been read on this line; BTS's `b6` is the first. Four more blocks on a trained net brought nothing ([VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15), [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23)).
 
 **Hypothesis.** Trained from new weights on the same rows, each seen once, a net that is wider and flatter than ours, at about the same cost of a generation, has a held-out policy loss lower by at least 0.010 nats, and then plays stronger at equal searches (line: +24 Elo from 800 pairs).
 
-**What speaks against it.** Two blocks fewer are two steps fewer in which squares can pass information on. In lc0's BT6 most of the growth went into depth.
+**What speaks against it.** Two blocks fewer are two steps fewer in which squares can pass information on.
 
 ## The nets
 
@@ -22,19 +22,22 @@ banked. **The design of the nets depends on run BTS. The branch for each outcome
 | Expected cost of a generation `c`, at most | 1 | 1.02 | 1.31 (measured) |
 | Question | | does width pay at equal cost? | does it pay to make the net larger as well? |
 
-A head keeps 32 numbers. Everything else is ours.
+A head keeps 32 numbers. Everything else is ours. The table shows the small smolgen; the branch below may choose another design.
 
 ### The branch: which design
 
-BTS asks whether something cheaper can stand in place of smolgen. Its final `decision.json` decides here:
+BTS asks whether something cheaper can stand in place of smolgen. Its final `decision.json` decides here. **Read the table from the top; the first row that fits counts:**
 
-| BTS ends with | Design | `flat`: the most blocks with `c` at most 1.05, of | `big` |
-|---|---|---|---|
-| **GO ON for a net with links (`b6`)** | links and gates, as `b6` | 384 × 5, 384 × 4 (expected 1.18, 1.01) | 384 × 6 (1.36) |
-| **`k` LOSES** in loss, and no GO ON for a net with links | today's smolgen | 384 × 6, 384 × 5 (expected 1.10, 0.94) | 384 × 8 (1.41) |
-| **anything else**: `k` wins, is not shown, or BTS is INVALID | small smolgen | 384 × 6, 384 × 5 (expected 1.02, 0.88) | 384 × 8 (1.31) |
-| GO ON for `swap` | this run is amended first | | |
+| BTS ends with | Design | `flat`: the most blocks with `c` at most 1.05, of | `big` | The matches are against |
+|---|---|---|---|---|
+| 1. GO ON for `swap` | **this run waits** and is amended first | | | |
+| 2. **GO ON for `b6`** | links and gates, as `b6` | 384 × 5, 384 × 4 (expected 1.18, 1.01) | 384 × 6 (1.36) | **`b6`** |
+| 3. **GO ON for `k`** | small smolgen | 384 × 6, 384 × 5 (expected 1.02, 0.88) | 384 × 8 (1.31) | **`k`** |
+| 4. **`k` LOSES** in loss; or `k` has played its match, and the interval of the match lies wholly below zero | today's smolgen | 384 × 6, 384 × 5 (expected 1.10, 0.94) | 384 × 8 (1.41) | `ours` |
+| 5. **every other STOP or NO WINNER** | small smolgen, because it is cheaper | 384 × 6, 384 × 5 (expected 1.02, 0.88) | 384 × 8 (1.31) | `ours` |
 
+- **Only GO ON, STOP and NO WINNER are ends of BTS.** INVALID is none: then this run waits until the cause is found and BTS has an end. If BTS is given up without one, this record is amended first.
+- **If BTS has a winner, that net is the one to beat.** The matches of step 2 are then played against it instead of `ours`, by the same lines. `ours` stays the control for the loss.
 - **As long as BTS has no final decision, nothing of this run trains.**
 - **`flat` is measured first,** by the card's time, in the same slot, with the tool and the method of the [shapes' record](2026-12-23-cost-of-net-shapes.md): `c` = 0.82 × time per search + 0.18 × time per update. The nets of the row above, ours and `k` are measured together. `k` and `big` are known and
   must come out within 3%, else the reading does not count and the cause is looked for. One reading that counts decides. A shape above 1.05 drops out and gets no second try; the next one in the table takes its place. If none is left, `flat` drops out and `big` alone goes on.
@@ -44,11 +47,11 @@ BTS asks whether something cheaper can stand in place of smolgen. Its final `dec
 Rows, order, updates, rates, flags, scorer, deciding games, openings and match settings are those of [run BN](2026-12-23-bigger-net-stage1.md): the main line's 71 banked generations between 421 and 495, one pass, 9,606 updates of 512, rate 1e-3 and then 2.5e-4 for the last 18
 generations. Seeds are BTS's: 2026122301, 2026122311, 2026122312. A seed fixes the new weights and the order of the rows.
 
-**The control:** `ours` with the first seed is BN's `small`, with the later seeds BTS's `ours`, if BTS trained it. It is read where it lies and not trained again.
+**The control for the loss** is always `ours`: with the first seed BN's `small`, with the later seeds BTS's `ours`, if BTS trained it. Nets of earlier runs are read where they lie and not trained again. That also holds for a winner of BTS.
 
 ## Step 1: which net learns more
 
-**D** = the net's held-out policy loss minus ours, as in BTS: the same rows, the same interval, averaged over the seeds. **`big` starts 0.020 behind:** its D is counted 0.020 higher, because it costs more. After that both nets go by the same rule:
+**D** = the net's held-out policy loss minus ours, as in BTS: the same rows, the same interval, averaged over the seeds. **`big` starts 0.020 behind:** its D of the policy is counted 0.020 higher, because it costs more. The value loss is not shifted. After that each net goes by the same rule, **and each by itself:** what one net does never ends or prolongs the other's training.
 
 1. **One seed each.** A net with a counted D of +0.010 or more has lost and gets no second seed.
 2. **A second seed** of ours and of every net that is left.
@@ -57,47 +60,48 @@ generations. Seeds are BTS's: 2026122301, 2026122311, 2026122312. A seed fixes t
 |---|---|
 | **WINS** | at most −0.010, its interval below zero, and the value loss not worse by more than 0.003 |
 | **LOSES** | the interval above zero |
-| in between | everything else. If no net has won: a third seed of it and of ours. Then WINS by the same rule, or LOSES, or **NOT SHOWN** |
+| in between | everything else. The net gets a third seed, and so does ours. Then WINS by the same rule, or LOSES, or **NOT SHOWN** |
 
-So `flat` needs a lead of 0.010, and `big` one of 0.030.
+So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 nats went with +38 Elo) 0.030 is worth about +31 Elo. That is a filter before the match, not the price of `big`.
 
 ## Step 2: the matches, which decide
 
-**Every net that has won in loss plays ours,** 256 searches each, 400 opening pairs with both colours, with BN's runner, settings, openings and checks.
+**Every net that has won in loss plays the opponent named in the branch** (`ours`, or BTS's winner), 256 searches each, 400 opening pairs with both colours, with BN's runner, settings, openings and checks.
 
-**Every match that is owed a second time is played by the nets of the second seed,** so one lucky seed cannot pass. The two nets are judged by different rules, because different mistakes are dear:
+**Every match that is owed a second time is played by the nets of the second seed on both sides,** so one lucky seed cannot pass. The two nets are judged by different rules, because different mistakes are dear:
 
 | | `flat` | `big` |
 |---|---|---|
-| The dear mistake | to miss a real lead, because it costs nothing extra | to adopt a net that does not pay |
+| The dear mistake | to miss a real lead, because it costs at most 5% more | to adopt a net that does not pay |
 | First match, seed 1: go on to the second from | +10 | +50 |
 | Second match, seed 2: **GO ON** when | both matches pooled (800 pairs) give **at least +24**, and their interval lies above zero | both pooled give **at least +50**, and their interval lies above zero |
 
-- The pooled result counts all 800 pairs of both matches. Its interval is that of the games alone, about ±15 Elo.
-- Both matches use the same 400 openings, with other seeds.
-- **`flat` gets no surcharge for its cost.** At the highest `c` that is allowed, 1.05, it needs a direct lead of about 7 to 10 Elo after one pass. The line is above that.
+- The pooled result counts all 800 pairs. Both matches use the same 400 openings with other seeds, so the interval is taken over the openings: about ±15 Elo. It covers the games alone. At a pooled +24 or more it lies above zero almost by itself.
+- **`flat` gets no surcharge for its cost.** At the highest `c` that is allowed, 1.05, it needs a direct lead of about 7 to 10 Elo over `ours` after one pass. Against `k`, which is cheaper than ours, it needs 13 to 19 at the expected cost and 17 to 25 at 1.05. The line of +24 is a measured lead, not a true one.
+- **Why +50 for `big`.** By BN's conversion (160 ln `c`, twice that in direct matches, divided by 1.5 to 2.2 after one pass) it needs 40 to 58 Elo over `ours` at `c` = 1.31, 45 to 65 at 1.36 and 50 to 74 at 1.41, and about as much over a winner of BTS (41 to 73). +50 lies at the lower end of some of these. It is kept because `c` by the card is an upper bound.
 
-| Outcome | Rule | What follows |
+| Outcome of a net | Rule | What follows |
 |---|---|---|
-| **GO ON** | the rule above | a record of its own for catching up with the main line. If both nets go on, `flat` is taken, because it costs nothing extra; `big` may later play against `flat` |
-| **STOP** | the first match or both together fall short | the lead in loss did not carry over into play |
-| **NO WINNER** | no net has won in loss | no match. Our shape stays |
-| **INVALID** | a check fails | no reading; find the cause first |
+| **GO ON** | the rule above | a record of its own for catching up with the main line. If both nets go on, `flat` is taken, because it is cheaper; `big` may later play against `flat` |
+| **NOT SHOWN** | short of a line, but the interval of all its games lies above zero (pooled: from about +15) | it plays better, but the lead that was asked is not shown. The numbers are reported. The net is not used without a new record |
+| **STOP** | short of a line, and the interval holds zero or lies below | the lead in loss did not carry over into play |
+| **NO WINNER** (the run) | no net has won in loss | no match. Our shape stays |
+| **INVALID** (the run) | a check fails | no reading; find the cause first |
 
 ### The chance of a false pass
 
-400 pairs have a standard error of 10.9 Elo. The luck of one training is taken as 10 Elo, as in BN; together 14.8, and 10.5 for the mean of two seeds. A net reaches GO ON, counting the matches alone:
+400 pairs have a standard error of 10.9 Elo. The luck of one training is taken as 10 Elo, as in BN. A match holds two trained nets, so the luck of the difference is 14; together 17.9 for one match, and 12.6 for the mean of two. A net reaches GO ON, counting the matches alone:
 
 | True lead | 0 | +15 | +30 | +45 | +60 |
 |---|---:|---:|---:|---:|---:|
-| **`flat`: +10, then pooled +24** | **1.0%** | 19% | **70%** | 97% | 99.9% |
-| **`big`: +50, then pooled +50** | 0.00% | 0.02% | 2% | 23% | 70% |
+| **`flat`: +10, then pooled +24** | **2.6%** | 22% | **66%** | 94% | 99.6% |
+| **`big`: +50, then pooled +50** | 0.00% | 0.2% | 4% | 25% | 65% |
 
-- **Two nets without any true lead: one of them passes in 1.0% of cases.** All of it comes from `flat`.
-- **Why +24 and not +20.** Two aims were set for `flat` before the lines: a net without a lead passes in at most about 1%, and a true +30 in at least 70%. Pooled +20 gives 2.5% and 80%, so it misses the first aim. +24 is the lowest whole line that keeps it. +25 gives 0.8% and 67%, and misses the second.
-- The line of the first match hardly matters to these numbers. With +10 a net without a true lead plays the second match in 25% of cases, with 0 in 50%.
-- **The luck of a training, 10 Elo, is an assumption and not a measurement.** With 5 Elo the two numbers for `flat` are 0.2% and 75%, with 15 Elo 3.1% and 65%. If BTS's second seeds give a better number before this run starts, it goes into this table. **The lines do not move.**
-- The rule in loss comes on top and makes a false pass rarer still. It is not counted, because a lucky training is lucky in both.
+- **Two nets that play no better than their opponent: one of them passes in 2.6% of cases.** All of it comes from `flat`.
+- **The rule in loss stands before that.** A net without any lead in loss comes to a match in about 2.5% of cases, because its interval must lie below zero (a little more with a third seed). The whole rule passes such a net less often than that. The 2.6% is for a net that does lead in loss but plays no better.
+- **The lines came before these numbers.** They were set at 14:59 for two aims, at most about 1% without a lead and at least 70% at +30, and with 10 Elo for the difference of two nets. A review showed that 10 Elo is the luck of one net. With 14 no line meets both aims: +20 gives 4.9% and 74%, +29 gives 1.0% and 52%. The lines stay as the middle between them, by decision of the coordinator, before any loss was read.
+- The line of the first match hardly matters to these numbers. It saves a second match for a net that shows nothing.
+- **The luck of a training is an assumption and not a measurement.** With 5 Elo a net, the two numbers for `flat` are 0.4% and 73%, with 15 Elo 6.8% and 60%. If BTS's second seeds give a better number before this run starts, it goes into this table. **The lines do not move.**
 
 ## How the run goes
 
@@ -115,22 +119,26 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030.
 | Path | Steps | Hours |
 |---|---|---:|
 | **both nets lose at once** | shapes and trial, first seeds, losses | **1.2 to 2.5** |
-| no winner after three seeds, no match | the same with three rounds of training | 3.3 to 7.2 |
+| no winner after three seeds, no match | the same with three rounds of training | 3.2 to 7.1 |
 | **`flat` wins and plays both matches** | two rounds of training, two matches | **2.9 to 5.8** |
 | both nets win and play all four matches | two rounds of training, four matches | 3.6 to 6.8 |
+| the longest path | three rounds of training, four matches | 4.7 to 9.1 |
 
-The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours, a match as 0.35 to 0.5. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
+The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours (BTS's first round is on course for about 1.2), a match as 0.35 to 0.5. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
 
 ## Confounds
 
 - **The control was trained in earlier runs,** on earlier commits. The order of its rows is compared with the new nets', and a tiny net trained by the old and by the new commit must end on equal bits before the launch.
 - **Two things change at once in `flat`:** width and depth. With the small or no smolgen there is a third. This run asks whether the whole net is better than ours, not which part does it. BTS's `k` shows what the small smolgen does alone.
+- **The learning rates are today's net's.** A wider net may want others. None is tried.
+- **`ours` with the first seed is the control in BN, in BTS and here.** Its luck is in the differences of all three runs. So the first match against `ours` is not independent of theirs.
+- **Side by side** has been shown for nets of up to 16M learned numbers. `big` with today's smolgen has 23.3M. The memory limit of each net then guards the others.
 - **One pass over banked rows is not the loop.** The nets do not choose their own games here.
 - **The speed is the card's alone.** By the clock it is read in a quiet hour before any net is adopted, also after GO ON.
 
 **Recovery.** The run writes only into its own bank. The long line is held for the slot and goes on from its last generation.
 
-**Guess, before the run:** `flat` wins in loss with a chance of 35% and goes on with 15%. `big` wins in loss with 15% and goes on with 7%.
+**Guess, before the run,** for matches against `ours`: `flat` wins in loss with a chance of 35% and goes on with 15%. `big` wins in loss with 15% and goes on with 7%.
 
 ## Verdict
 
