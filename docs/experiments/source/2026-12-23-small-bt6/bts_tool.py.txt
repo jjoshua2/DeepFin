@@ -85,6 +85,8 @@ RULE = {"share_play": 0.82, "share_train": 0.18,          # of a generation toda
         "largest_score": 60.0, "match_go": 30.0, "law": 160.0,
         "graph_apart": 1e-3}                              # captured against plain outputs: more is no longer the same net
 DEPTHS = (8, 7, 6)
+#: Nets that the rule could still ask for and that are not trained any more: what was decided, when and where.
+LEFT_OUT = {"swap": "not trained: decided 2026-12-23 16:06, before any loss was read (comment on pull request #2159)"}
 SPEED_NETS = ("ours", "b6", "b7", "b8", "e6", "k")
 LINKS = {"pair_links": True, "pair_channels": 16, "link_query_key": True, "policy_link": True, "blank_board": False,
          "edge_channels": 0, "edge_sites": [], "edge_hidden": 0, "output_gate": False, "gated_ffn": False, "pre_norm": False}
@@ -897,7 +899,7 @@ def owed(nets: list[str], words: dict[str, str]) -> list[str]:
     if "WINS" not in words.values() and (third := [f"{n}_3" for n in words if words[n] == "owed 3"]):
         return ["ours_3", *third]
     links = [n for n in nets if n != "k"]
-    if "swap" not in words and all(words[n] == "LOSES" for n in links):   # were the links at fault, or the gates and the norm?
+    if "swap" not in LEFT_OUT and "swap" not in words and all(words[n] == "LOSES" for n in links):   # were the links at fault, or the gates and the norm?
         return ["swap_1"]
     return []
 
@@ -908,7 +910,7 @@ def standing(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
     last = len(plan["generations"])
     compared: dict[str, Any] = {}
     words: dict[str, str] = {}
-    for net in [*nets, *(["swap"] if (run / "swap_1").exists() else [])]:
+    for net in [*nets, *(["swap"] if "swap" not in LEFT_OUT and (run / "swap_1").exists() else [])]:
         seeds = [s for s in plan["seeds"] if {f"{net}_{s}", f"ours_{s}"} <= scored]
         compared[net] = contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], last) if seeds else None
         words[net] = word(compared[net], any(ran_away(run, f"{net}_{s}") for s in plan["seeds"]))
@@ -987,7 +989,7 @@ def cmd_read(a: argparse.Namespace) -> int:
     run, inputs = Path(a.run), Path(a.inputs)
     plan = bn.load_plan(inputs)
     arms = scored_arms(run, plan)
-    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "rule": RULE, "arms": arms}
+    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "rule": RULE, "arms": arms, "left_out": LEFT_OUT}
     if bad := check_arms(run, plan, arms):
         write_json(Path(a.out), {**out, "problems": bad, "verdict": "INVALID"})
         print("INVALID: no reading\n" + "\n".join(f"  problem: {b}" for b in bad))
@@ -1017,6 +1019,8 @@ def cmd_read(a: argparse.Namespace) -> int:
         if c is not None:
             span = f" [{c['low']:+.4f}, {c['high']:+.4f}]" if "low" in c else ""
             print(f"  {net} minus ours, {c['seeds']} seed(s): policy loss {c['policy']:+.4f}{span}, value {c['value']:+.4f}: {x['words'][net]}")
+    for net, why in LEFT_OUT.items():
+        print(f"  {net}: {why}")
     if "match" in out:
         print(f"  match {out['match'].get('elo', math.nan):+.1f} Elo at {plan['match']['sims']} searches, go on from {out['match_go']:+.0f}; " + "; ".join(out["problems"]))
     if not out["registered_plan"]:

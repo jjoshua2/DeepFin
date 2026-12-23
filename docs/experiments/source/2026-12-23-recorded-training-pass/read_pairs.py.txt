@@ -1,0 +1,94 @@
+"""read_pairs.py <run folder>: the reading of the second timing of the recorded training pass (docs/experiments/2026-12-23-recorded-training-pass.md).
+CPU torch. It stands beside read_cell.py, the reader of side_by_side.py's cell, and compares nets with its `content`.
+
+It prints two lines at the end: whether test runs with several nets adopt the switch (each pair at least 1.1 times), and the verdict at the line of 1.5.
+Exit 0: the nets are right, and the verdict is USE IT or too little gain; 1: else.
+"""
+import hashlib
+import json
+import re
+import statistics
+import sys
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))      # python -I leaves it out
+import read_cell
+
+PLAIN = [["links1", "ours1", "ours2"], ["links2", "ours3", "ours4"]]              # the first and the last step
+GRAPHS = [["linksg1", "oursg1", "oursg2"], ["linksg2", "oursg3", "oursg4"]]       # the two between them
+STEPS = [PLAIN[0], *GRAPHS, PLAIN[1]]
+LEAST_GAIN = 1.5                   # the verdict: the median of the two pairs
+ADOPT_FROM = 1.1                   # the adoption: each of the two pairs
+STOPPED = (9, -15)                 # no failure: HOLD or STOP lies in the net's folder; TERM, which reaches the nets directly when cell.sh or its time limit ends a step
+
+
+def rows(run: Path, net: str) -> list[str]:
+    """What the net was trained on, in order: one digest a generation."""
+    return [hashlib.sha256(b"".join(z[k].tobytes() for k in sorted(z.files))).hexdigest()
+            for g in (1, 2) for (f,) in [(run / net).glob(f"*/run/gen_000{g}/train/presented.npz")] for z in [np.load(f)]]
+
+
+def end(verdict: str, *, adopt: bool = False, right: bool = False) -> int:
+    print("ADOPTION, for test runs with several nets through side_by_side.py:", "yes" if adopt else "no")
+    print("VERDICT:", verdict)
+    return 0 if right else 1
+
+
+def read(run: Path) -> int:
+    log = (run / "cell.log").read_text().splitlines()
+    program = [json.loads(x) for x in log if x.startswith("{") and '"side_by_side"' in x]
+    ends = [x for x in program if x["side_by_side"] == "done"]
+    done = [x["nets"] for x in ends]
+    print("ends:", done)
+    stopping = False
+    for x in program:
+        what = x["side_by_side"]
+        stopping = what == "stopping" or (stopping and what != "done")          # a step at a time
+        if what == "ended" and any(x["net"] in nets for nets in GRAPHS) and x["rc"] not in (0, *STOPPED) and not stopping:
+            print(f"{x['net']}, a net with graphs, failed by itself")
+            return end("DO NOT USE IT")
+    if done != [dict.fromkeys(nets, 0) for nets in STEPS]:
+        return end("none, the cell is not complete")
+    spent, right, repeats = {}, True, True
+    first = {kind: (read_cell.content(run, net), rows(run, net)) for kind, net in (("ours", "ours1"), ("link", "links1"))}
+    for net in (net for nets in STEPS for net in nets):
+        mine = [x.split("| ", 1)[1] for x in log if x.startswith(f"{net}| ")]
+        said = [json.loads(x) for x in mine if x.startswith("{")]
+        windows = [x["wall_seconds"] for x in said if x.get("stage") == "window"]
+        counts = [x.get("cuda_graphs") for x in said if x.get("stage") == "train" and "generation" in x]
+        updates = [(int(m[1]), float(m[2])) for x in mine if (m := re.match(r"\[trainer\] window_timing steps=(\d+) train_time_s=([\d.]+)", x))]
+        if not len(windows) == len(counts) == len(updates) == 2:
+            return end(f"none, the log of {net} is not complete")
+        plain = any(net in nets for nets in PLAIN)
+        # In each window one update is plain because its shape is new, and one because the last batch is short. The average has no batch.
+        switched = counts == [None, None] if plain else all(c and c["replayed"] >= n - 2 and c["average"]["replayed"] == n
+                                                             for c, (n, _) in zip(counts, updates, strict=True))
+        weights, fed = first[net[:4]]
+        got = read_cell.content(run, net)
+        apart = [k for k in {**weights, **got} if weights.get(k) != got.get(k)]
+        same_rows = rows(run, net) == fed
+        repeats &= not (plain and apart)
+        right &= switched and same_rows and (plain or not apart)
+        spent[net] = sum(windows)
+        peak = next((x for x in said if x.get("side_by_side") == "peak"), {})             # none in the rehearsal on the CPU
+        print(f"{net}: windows {windows} s, {sum(n for n, _ in updates) / sum(s for _, s in updates):.2f} updates a second; {len(apart)} of {len(weights)} values "
+              f"apart; rows {'the same' if same_rows else 'OTHERS'}; replayed {[c and c['replayed'] for c in counts]}, {'as it should be' if switched else 'WRONG'}; "
+              f"torch reserved {peak.get('reserved_mib')} of {peak.get('limit_mib')} MiB")
+    plain_took, graphs_took = ([max(spent[net] for net in nets) for nets in side] for side in (PLAIN, GRAPHS))
+    gains = [a / b for a, b in zip(plain_took, graphs_took, strict=True)]
+    gain = statistics.median(gains)
+    print(f"whole windows of three nets: plain {[round(x, 1) for x in plain_took]} s, with graphs {[round(x, 1) for x in graphs_took]} s; "
+          f"{' and '.join(f'{x:.3f}' for x in gains)} times less, median {gain:.3f}")
+    card = [(x.get("card_used_peak_mib"), x.get("allowed_mib")) for x in ends]
+    print(f"most memory in use on the card (the desktop's included) and what the nets were allowed, MiB, a step: {card}")
+    fits = all(used is not None and used <= allowed for used, allowed in card[1:3])        # the steps with graphs; no reading on the CPU
+    if not repeats:
+        return end("none, the card does not repeat the plain training")
+    return end("DO NOT USE IT" if not right else "USE IT" if gain >= LEAST_GAIN else "CORRECT, BUT TOO LITTLE GAIN",
+               adopt=right and fits and min(gains) >= ADOPT_FROM, right=right)
+
+
+if __name__ == "__main__":
+    raise SystemExit(read(Path(sys.argv[1])))
