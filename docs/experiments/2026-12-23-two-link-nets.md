@@ -58,7 +58,7 @@ Compared term by term with BT6's public code (lepned/CeresTrain, `bt6_net.py`) b
 
 ## Before the training: cost on the card
 
-One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes.md), about two minutes: `ours`, `k`, `b7`, and `free` and `bt6w` with both numbers of blocks. The costs above are counts, and such counts were up to 6% too low or too high before. `c = 0.82 × search + 0.18 × update`, as in BTS.
+One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes.md), about two minutes: `ours`, `k`, `b7`, and `free` and `bt6w` with both numbers of blocks. The costs above are counts, and such counts were up to 6% off for a generation before, and up to 9% for a search. `c = 0.82 × search + 0.18 × update`, as in BTS.
 
 - **Each net gets the larger number of blocks if its `c` is at most 1.05, else the smaller one.** A net whose smaller form is above 1.05 does not train, and the other goes on alone. There is no second reading because the first came out just above.
 - **The reading counts only if** `k` and `b7` come out within 3% of BTS's 0.914 and 1.226 for a search, the rounds of each net agree within 3%, its two training passes within 6%, and the captured graphs of the nets with links give the plain outputs. If it does not count, the cause is looked for and the cell runs once more. If that fails too, the run is INVALID and nothing trains.
@@ -68,8 +68,8 @@ One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes
 Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 
 - **The controls are BTS's nets, not trained again:** `ours_1`, and `ours_2` and `ours_3` where BTS has trained them. A missing one is trained here. The seeds are the same (2026122301, 2026122311, 2026122312), so nets of one seed see the same rows in the same order.
-- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of `ours_1`, trained again on this run's
-  code, must end on the hash that BTS sealed, and `ours_1` scored again must give BTS's scores, both to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
+- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of `ours_1` and of `ours_2`, trained again on this run's
+  code, must end on the hash that their own run sealed (BN's for `ours_1`, BTS's for `ours_2`; they ran on different commits), and `ours_1` scored again must give BTS's scores, all to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
 - **`free` and `bt6w` of one seed train beside each other,** by the rules of [`side_by_side.py`](2026-12-23-nets-side-by-side.md).
 
 **The rule in loss** is BTS's, except that each net goes by itself. D = the net's held-out policy loss minus ours, on the held-out rows of generations 488 to 495, averaged over the seeds.
@@ -91,6 +91,7 @@ Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 **What NO WINNER means for the links**
 
 - **Both nets trained, and both LOSE without a warning** (below): links are dropped at our size and time. The next try would need BT6's memory and a faster kernel for it.
+- **Only one net LOSES without a warning,** and the other stays open or was too dear: that one form is dropped at our size and time, the other is not.
 - **A net LOSES with a warning, or its training broke:** this form, with links as large as they grew here, is no better. The form stays open. A way to keep the links small needs a record of its own.
 - **NOT SHOWN:** open. The interval is quoted, and there are no more seeds in this run.
 - **`bt6w` was too dear to train:** nothing is said about BT6's weighting.
