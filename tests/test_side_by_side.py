@@ -284,6 +284,7 @@ def test_an_owner_on_the_cpu_is_no_gpu_work_to_the_gate(monkeypatch: pytest.Monk
     monkeypatch.setattr(sbs.os, "execve", replace)
     line = ["python3", "-IBu", "/x/scripts/side_by_side.py", "--device", device, "--net", "a=7000", "--", __file__, "{net}"]
     monkeypatch.setattr(sys, "orig_argv", line)
+    monkeypatch.delenv("PYTORCH_NVML_BASED_CUDA_CHECK", raising=False)      # the suite sets it too
     if before is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
@@ -327,6 +328,7 @@ def test_without_gate_and_limit_a_trainer_sees_no_card(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(sbs.subprocess, "Popen", start)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.delenv("PYTORCH_NVML_BASED_CUDA_CHECK", raising=False)      # the suite sets it too
     sbs.Trainer("a", 7000, device, ["tool"])
     (env,) = given
     assert argv[argv.index("--child"):] == ["--child", str(os.getpid()), "--net", "a=7000", "--device", device, "--", "tool"]
