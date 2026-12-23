@@ -359,9 +359,10 @@ def test_link_tables_take_no_weight_decay(optimizer: str) -> None:
     trainer = build_trainer(_parts_config(E6), TrainSettings(device="cpu", optimizer=optimizer), log_dir=None)
     decay = {id(p): float(g["weight_decay"]) for g in trainer.opt.param_groups for p in g["params"]}
     named = dict(trainer.model.named_parameters())
-    tables = [n for n in named if n.startswith("pair_links.")]
-    assert len(tables) >= 10
+    tables = [n for n in named if n.startswith("pair_links.") and ".sites." not in n]
+    assert sorted(tables) == [f"pair_links.{n}" for n in ("const", "key", "mix", "offset", "policy", "query")]
     assert all(decay[id(named[n])] == 0.0 for n in tables)
+    assert all(decay[id(named[f"pair_links.sites.0.{n}.weight"])] > 0 for n in ("read", "up", "down"))
     assert decay[id(named["blocks.0.ffn.up.weight"])] > 0
     assert decay[id(named["blocks.0.gate_proj.weight"])] > 0
     assert set(decay) == {id(p) for p in named.values()}
@@ -504,6 +505,20 @@ def test_a_compiled_forward_has_no_graph_break_and_the_same_outputs(parts: Trunk
         want, got = net(planes), compiled(planes)
     for name, value in want.items():
         assert torch.equal(got[name], value), name
+
+
+def test_a_compiled_and_checkpointed_block_with_an_edge_site_has_no_side_effect(planes: torch.Tensor) -> None:
+    grads = []
+    for compiled in (False, True):
+        net = _net(_parts_config(E6, use_gradient_checkpointing=True)).train()
+        _randomise(net)
+        run = torch.compile(net, backend="aot_eager", fullgraph=True) if compiled else net
+        run(planes[:2])["wdl"].square().sum().backward()
+        # a compiled graph gives a parameter that the loss does not reach a zero, not None
+        grads.append({n: torch.zeros_like(p) if p.grad is None else p.grad for n, p in net.named_parameters()})
+    assert grads[0]["pair_links.sites.0.read.weight"].any()
+    for name, grad in grads[0].items():
+        torch.testing.assert_close(grad, grads[1][name], msg=name)
 
 
 def test_autocast_runs_the_links_in_the_attentions_dtype(planes: torch.Tensor, monkeypatch: pytest.MonkeyPatch) -> None:

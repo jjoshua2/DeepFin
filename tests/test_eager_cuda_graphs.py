@@ -8,12 +8,16 @@ model) the flag is refused rather than silently dropped.
 """
 from __future__ import annotations
 
+from collections.abc import Callable
+
 import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.encoding.lc0 import LC0_HISTORY_ROOT_LEGACY_META
 from chess_anti_engine.inference import DirectGPUEvaluator
-from chess_anti_engine.model import ModelConfig, build_model
+from chess_anti_engine.model import ModelConfig, build_model, with_trunk_parts
+from chess_anti_engine.utils.architecture import TrunkParts
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need CUDA")
 
@@ -21,6 +25,20 @@ needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA grap
 def _model(device: str) -> torch.nn.Module:
     torch.manual_seed(0)
     return build_model(ModelConfig(embed_dim=32, num_layers=2, num_heads=2, use_smolgen=True)).to(device).eval()
+
+
+def _model_with_links(device: str) -> torch.nn.Module:
+    """Attention links, edge state and gates; the tables off zero, so that a wrong replay of the links shows."""
+    torch.manual_seed(0)
+    parts = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, edge_channels=4, edge_sites=(0,),
+                       edge_hidden=8, output_gate=True, gated_ffn=True, pre_norm=True)
+    model = build_model(with_trunk_parts(ModelConfig(
+        embed_dim=32, num_layers=2, num_heads=2, use_smolgen=False, input_history_encoding=LC0_HISTORY_ROOT_LEGACY_META), parts))
+    with torch.no_grad():
+        for name, p in model.named_parameters():
+            if name.startswith("pair_links."):
+                p.copy_(torch.randn_like(p) * 0.2)
+    return model.to(device).eval()
 
 
 def _rows(rng: np.random.Generator, n: int, planes: int) -> np.ndarray:
@@ -42,8 +60,9 @@ def test_refused_for_compiled_model() -> None:
 
 
 @needs_cuda
-def test_graph_outputs_are_bitwise_eager_on_every_path() -> None:
-    model = _model("cuda")
+@pytest.mark.parametrize("make", [_model, _model_with_links])
+def test_graph_outputs_are_bitwise_eager_on_every_path(make: Callable[[str], torch.nn.Module]) -> None:
+    model = make("cuda")
     eager = DirectGPUEvaluator(model, device="cuda", max_batch=64, n_slots=2, legal_bf16=False)
     graph = DirectGPUEvaluator(model, device="cuda", max_batch=64, n_slots=2, legal_bf16=False,
                                cuda_graphs=True)

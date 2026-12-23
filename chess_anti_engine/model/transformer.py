@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass
-from typing import cast
+from typing import Any, cast
 
 import torch
 import torch.nn as nn
@@ -703,7 +703,8 @@ class TransformerBlock(nn.Module):
 
     def forward(
         self, x: torch.Tensor, smolgen_bias: torch.Tensor | None = None, links: LayerLinks | None = None,
-    ) -> torch.Tensor:
+    ) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor | None]:
+        """The new tokens; with ``links`` also the scores that an edge site after this block reads (or ``None``)."""
   # x: (B,64,D), smolgen_bias: (B,H,64,64) or None
         b, t, d = x.shape
         residual = x
@@ -730,8 +731,10 @@ class TransformerBlock(nn.Module):
         if self.q_norm is not None and self.k_norm is not None:
             q = self.q_norm(q)
             k = self.k_norm(k)
+        scores: torch.Tensor | None = None
         if links is not None:
             smolgen_bias = links.bias(q, k, smolgen_bias)
+            scores = links.site_scores(q, k, smolgen_bias)
 
         out = F.scaled_dot_product_attention(
             q, k, v,
@@ -745,10 +748,11 @@ class TransformerBlock(nn.Module):
         branch_scale = self.residual_branch_scale
         if self.pre_norm:
             x = residual + out * branch_scale
-            return x + self.ffn(self.ln2(x)) * branch_scale
-        x = self.ln1(x + out * branch_scale)
-        x = self.ln2(x + self.ffn(x) * branch_scale)
-        return x
+            x = x + self.ffn(self.ln2(x)) * branch_scale
+        else:
+            x = self.ln1(x + out * branch_scale)
+            x = self.ln2(x + self.ffn(x) * branch_scale)
+        return x if links is None else (x, scores)
 
 
 POLICY_EMBEDDING_MODES = ("off", "linear", "residual_mish")
@@ -1396,7 +1400,8 @@ class ChessNet(nn.Module):
         if relations is None:
             if self.training:
                 # Rows without relation matrices train the net without the option, silently and to the last bit
-                # (both offline tests of 2026-06-15). A net at play may still meet a caller that has none.
+                # (both offline tests of 2026-06-15). A net at play may still meet a caller that has none. In a batch
+                # where some rows have them, the others get zeros (replay/dataset.py); that is not refused here.
                 raise ValueError("this net has use_dynamic_relations or policy_dynamic_relations on, but the training "
                                  "batch carries no relations: the option would do nothing")
             return None
@@ -1409,7 +1414,7 @@ class ChessNet(nn.Module):
         self, idx: int, blk: nn.Module, t: torch.Tensor, phase_idx: torch.Tensor | None,
         shared_smolgen_bias: torch.Tensor | None, relations_f: torch.Tensor | None,
         links: LayerLinks | None = None,
-    ) -> torch.Tensor:
+    ) -> Any:
         """Recompute all token-dependent bias on every visit to this block."""
         smolgen_bias = shared_smolgen_bias
         if self.layer_smolgens is not None:
@@ -1429,10 +1434,8 @@ class ChessNet(nn.Module):
             smolgen_bias = dyn if smolgen_bias is None else smolgen_bias + dyn
         extra = () if links is None else (links,)
         if self._use_grad_ckpt and self.training:
-            t = cast(torch.Tensor, grad_checkpoint(blk, t, smolgen_bias, *extra, use_reentrant=False))
-        else:
-            t = cast(torch.Tensor, blk(t, smolgen_bias, *extra))
-        return t
+            return grad_checkpoint(blk, t, smolgen_bias, *extra, use_reentrant=False)
+        return blk(t, smolgen_bias, *extra)
 
     def _encode_tokens(
         self, x: torch.Tensor, relations: torch.Tensor | None = None, *, eval_passes: int | None = None,
@@ -1501,8 +1504,8 @@ class ChessNet(nn.Module):
                 t = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f)
             else:
                 links = self.pair_links.layer(idx, link_state)
-                t = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f, links)
-                link_state = self.pair_links.finish_layer(idx, links, link_state)
+                t, scores = self._run_block(idx, blk, t, phase_idx, shared_smolgen_bias, relations_f, links)
+                link_state = self.pair_links.finish_layer(idx, scores, link_state)
             if self.loop_gates is not None and idx + 1 == self.loop_stop:
                 # Repeat before the exit width adapter. Internal adapters are
                 # identities by construction. Keep the graph at gate zero so

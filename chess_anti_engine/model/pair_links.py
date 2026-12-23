@@ -64,12 +64,15 @@ _LINKS_PREFIX = "pair_links."
 
 
 def is_link_table(name: str) -> bool:
-    """A parameter of the links (a ``torch.compile`` prefix allowed). They take no weight decay.
+    """A table of the links (a ``torch.compile`` prefix allowed): one number a channel, head or offset. It takes no
+    weight decay.
 
     Decay pulls a table that is read sparsely towards zero while hardly any gradient holds it, and it is not the
-    matrix of a layer: the rule "two or more dimensions decay" does not mean them.
+    matrix of a layer: the rule "two or more dimensions decay" does not mean it. The three matrices of an edge site
+    are such layers and decay like any other.
     """
-    return name.removeprefix("_orig_mod.").startswith(_LINKS_PREFIX)
+    name = name.removeprefix("_orig_mod.")
+    return name.startswith(_LINKS_PREFIX) and not name.startswith(_LINKS_PREFIX + "sites.")
 
 
 def is_trunk_part_key(name: str) -> bool:
@@ -145,7 +148,7 @@ class BoardLinks(nn.Module):
         pieces = (torch.stack((planes[:, 0:12], planes[:, 13:25]), 1) > 0.5).view(b, 2, 2, 6, 64)
         side = pieces.any(3)
         occupied = side.any(2)                                                       # [B, ply, 64]
-        # .float() is free here; it keeps the count exact in a model cast to bf16
+        # .float() twice: a cast of the model to bf16 casts the table too
         count = (occupied.float() @ self.between.float()).view(b, 2, 1, 64, 64)      # pieces between i and j
         clear = count < 0.5
         diagonal = (pieces[..., _BISHOP, :] | pieces[..., _QUEEN, :]).unsqueeze(-1)  # [B, ply, side, i, 1]
@@ -196,20 +199,22 @@ class LinkState:
 
 
 class LayerLinks:
-    """One block's view of the links: the block hands in its queries and keys and gets its bias."""
+    """One block's view of the links: the block hands in its queries and keys and gets its bias. It keeps nothing, so that
+    a checkpointed or compiled block has no side effect."""
 
     def __init__(self, links: PairLinks, layer: int, state: LinkState) -> None:
         self._links, self._layer, self._state = links, layer, state
-        self.scores: torch.Tensor | None = None  # a site block's attention scores before the softmax
 
     def bias(self, q: torch.Tensor, k: torch.Tensor, other: torch.Tensor | None) -> torch.Tensor:
         """The block's whole additive bias ``[B, heads, 64, 64]``: the links plus ``other`` (smolgen, if any)."""
         out = self._links.bias(self._layer, q, k, self._state)
-        if other is not None:
-            out = out + other
-        if self._layer in self._links.sites_after:
-            self.scores = (q @ k.transpose(-1, -2)) / math.sqrt(q.shape[-1]) + out
-        return out
+        return out if other is None else out + other
+
+    def site_scores(self, q: torch.Tensor, k: torch.Tensor, bias: torch.Tensor) -> torch.Tensor | None:
+        """The attention scores before the softmax, for the edge update after this block; ``None`` without a site."""
+        if self._layer not in self._links.sites_after:
+            return None
+        return (q @ k.transpose(-1, -2)) / math.sqrt(q.shape[-1]) + bias
 
 
 class EdgeSite(nn.Module):
@@ -301,14 +306,12 @@ class PairLinks(nn.Module):
         by_query, by_key = torch.bmm(weights, state.rows).view(b, t, 2 * h, t).split(h, 2)
         return by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
 
-    def finish_layer(self, layer: int, links: LayerLinks, state: LinkState) -> LinkState:
+    def finish_layer(self, layer: int, scores: torch.Tensor | None, state: LinkState) -> LinkState:
         """After a block: at a site, the updated edge state for the blocks that follow."""
-        site = self.sites_after.get(layer)
-        if site is None:
+        if scores is None:
             return state
         assert state.edge is not None
-        assert links.scores is not None
-        edge = self.sites[site](state.edge, links.scores)
+        edge = self.sites[self.sites_after[layer]](state.edge, scores)
         return LinkState(self._rows(state.fixed, edge), state.fixed, state.pair, edge)
 
     def policy_bias(self, state: LinkState) -> torch.Tensor | None:

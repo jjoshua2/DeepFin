@@ -167,7 +167,9 @@ class TrunkPartsModelConfig(ModelConfig):
     """A trunk with BT6-like parts: attention links from the board, output gate, gated feed-forward, pre-norm.
 
     An explicit extension like ``TiedPassModelConfig``: ordinary checkpoints and manifests keep their v20 payload,
-    byte for byte, and these write v22, which older strict loaders refuse before they load a weight.
+    byte for byte, and these write v22, which an older strict loader refuses before it loads a weight. The manifest
+    path of an older worker or broker has no such check: it drops the unknown tensors and plays another net. So
+    publish such a net only to workers of this code.
     """
 
     trunk_parts: TrunkParts
@@ -421,7 +423,8 @@ def resume_model_config_from_arch(arch: dict, config_cfg: ModelConfig) -> ModelC
     topo = model_config_from_manifest_dict(arch)
     wanted = trunk_parts_of(config_cfg)
     if wanted is not None and wanted != trunk_parts_of(topo):
-        # The checkpoint owns the topology, so the run would go on without the parts its config asks for.
+        # The checkpoint owns the topology, so the run would go on without the parts its config asks for. A config
+        # that names no parts asks for nothing: it resumes a net with parts as it resumes any other topology.
         raise ValueError(f"the run config asks for {wanted}, but the checkpoint was trained with "
                          f"{trunk_parts_of(topo)}: a net with other trunk_parts starts from new weights")
     overrides = {k: getattr(config_cfg, k) for k in _RESUME_CONFIG_OWNED_ENCODING_KEYS}
