@@ -28,16 +28,16 @@ also differs between other arms of that sweep whose losses are all identical.
 
 ## Why
 
-- **The rows held no links.** They were collected on 2026-05-26 and 2026-06-02. The option, and the shard field that stores the links, came on
+- **The rows held no links.** Their files were written on 2026-05-25 and on 2026-06-01 and 02. The option, and the shard field that stores the links, came on
   2026-06-10. None of the 2,425 shards has the field (counted on 2026-12-23).
 - **Nothing said so.** The trainer passes the links on if the batch has them and calls the net without them if not. The net then skipped
   the whole term. Its weights got no gradient and stayed at zero.
 - **The self-play of today's scratch loop could not have used the option either:** its shared evaluator refuses inputs with links.
 
-## Two more empty arms in the same sweeps
+## More empty arms in the same sweeps
 
-- `cat_blend_0p3` and `cat_blend_0p5` in the first window equal `baseline` in all 116 losses. The second window ran them again, and there
-  they did change the training. A verdict on the blend can rest only on the second window.
+- `cat_blend_0p3` and `cat_blend_0p5` in the first window equal `baseline` in all 116 losses. So does `cat_blend_0p7` in the 56 that it logged
+  before it was restarted and never finished. The second window ran all three again, and there they did change the training. A verdict on the blend can rest only on the second window.
 - `sparse_ce` in the second window equals `baseline` in all 85 losses, because those rows lack its labels too. [The list of ideas](../archive/future_ideas.md)
   already says so, and no document draws a conclusion from it.
 
@@ -46,6 +46,6 @@ also differs between other arms of that sweep whose losses are all identical.
 - "Shelved" was no reason against links between squares in the attention, and must not be quoted as one.
 - The old option is not taken up again. A new design computes its links inside the net from the input planes that every row and every search
   already carries, so there is no field that can be missing. It gets its own record before anything trains.
-- The net now refuses to train with the old option on rows without links. That guard comes with the code of the new design.
+- With the code of the new design (#2141) the net refuses to train with the old option on rows without links.
 - **The lesson for reading any test:** two arms whose losses agree to the last digit are one arm. Check that first, before the size of a
   difference.
