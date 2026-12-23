@@ -302,7 +302,7 @@ def cmd_train(a: argparse.Namespace) -> int:
             fh.write(json.dumps(rec) + "\n")
         say(stage="window", **rec)
         if ran_away(c["run"], a.arm):
-            say(stage="train", arm=a.arm, ran_away=max(largest), window=k)
+            say(stage="train", arm=a.arm, ran_away=largest, window=k)   # all of them: max() can lose a NaN
             return 0
     say(stage="train", arm=a.arm, complete=True, wall_seconds=round(time.perf_counter() - t_start, 1))
     return 0
@@ -929,7 +929,7 @@ def cmd_next(a: argparse.Namespace) -> int:
 
 
 def parts_owed(run: Path, plan: dict[str, Any]) -> list[str]:
-    """Step 2, only after GO ON for a net with links: the winner without one part each, and with (or without) the edge state."""
+    """Step 2, only after GO ON for `b` or `e6`: the winner without one part each, and with (or without) the edge state."""
     verdict = json.loads((run / "decision.json").read_text())["verdict"] if (run / "decision.json").exists() else ""
     winner = verdict.removeprefix("GO ON: ")
     if winner == verdict or winner[0] not in "be":
