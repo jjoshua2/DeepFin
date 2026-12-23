@@ -71,7 +71,7 @@ def world(tmp_path):
 
     def seams(**kw: Any) -> g.Seams:
         base: dict[str, Any] = {"proc_root": proc.root, "home": home, "uid": 4242, "pid": SELF, "nvidia_smi": smi, "sleep": lambda s: None,
-                                "gpu_rdevs": lambda: {0xBEEF}, "fd_stat": proc.fd_stat, "today": lambda: TODAY}
+                                "gpu_rdevs": lambda: {0xBEEF}, "fd_stat": proc.fd_stat, "today": lambda: TODAY, "dev_root": tmp_path / "dev"}
         return g.Seams(**{**base, **kw})
 
     w = SimpleNamespace(proc=proc, home=home, smi=smi, seams=seams, policy=policy, add=add, tmp=tmp_path, work=work, allow=allow)

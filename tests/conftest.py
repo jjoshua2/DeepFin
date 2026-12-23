@@ -698,6 +698,21 @@ def reaped_prefetch_buffer_count() -> int:
 
 
 @pytest.fixture(autouse=True)
+def _no_gate_of_a_test_opens_the_gpu(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A pass of the launch gate opens the GPU device and keeps it (``gpu_gate.hold_gpu_device``). A test that gives the gate a made-up
+    machine but not a made-up ``/dev`` would hold the real one until the session ends, and every launch on this machine would be refused."""
+    from chess_anti_engine.utils import gpu_gate
+
+    hold = gpu_gate.hold_gpu_device
+
+    def only_a_made_up_one(path: str) -> None:
+        assert not path.startswith("/dev/"), f"a test's gate was about to hold {path}: give its Seams a dev_root"
+        hold(path)
+
+    monkeypatch.setattr(gpu_gate, "hold_gpu_device", only_a_made_up_one)
+
+
+@pytest.fixture(autouse=True)
 def _reap_replay_prefetch_threads() -> Iterator[None]:
     """Close every ``DiskReplayBuffer`` whose prefetch thread this test started.
 

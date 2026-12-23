@@ -409,6 +409,60 @@ def test_the_loops_phase_uses_it_says_so_and_seals_the_same_bytes(tmp_path: Path
         assert (line["stage"], line.get("cuda_graphs")) == ("train", counts if name == "on" else None)
 
 
+def test_a_resumed_window_counts_every_update_of_the_window(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Killed in its sixth update and resumed from the snapshot behind its third: the net and the counts of a window that nobody stopped."""
+    from tests.test_simple_rl_aux_surprise import _same
+    from tests.test_simple_rl_weight_average import _COMMON, _phase_run
+
+    class Killed(BaseException):
+        pass
+
+    recorder = _Recorder()
+    monkeypatch.setattr(pass_graph, "record_on_card", recorder)
+    on = Trainer.record_training_pass
+    monkeypatch.setattr(Trainer, "record_training_pass", lambda self: on(self, recorder))
+    monkeypatch.setattr(TrainSettings, "validate", lambda _self: None)      # it refuses this device
+    chosen: dict[str, Any] = {**_COMMON, "weight_average": "ema", "batch_size": 4, "snapshot_updates": (3,), "cuda_graphs": True}
+    settings = TrainSettings(**chosen)
+
+    def window(run: Path) -> dict[str, Any]:
+        return train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000" / "model.pt", prev_trainer_checkpoint=None, settings=settings)
+
+    whole, cut = _phase_run(tmp_path / "whole"), _phase_run(tmp_path / "cut")
+    want = window(whole)
+    with monkeypatch.context() as mp:
+        update = wavg.WeightAverage.update
+
+        def dies_in_the_sixth(self: wavg.WeightAverage) -> None:
+            if self.steps == 5:
+                raise Killed
+            update(self)
+
+        mp.setattr(wavg.WeightAverage, "update", dies_in_the_sixth)
+        with pytest.raises(Killed):
+            window(cut)
+    got = window(cut)
+    assert (want["resumed_from_snapshot"], got["resumed_from_snapshot"]) == (None, 3)
+    counts = got["cuda_graphs"]
+    assert counts["replayed"] + counts["plain"] == got["updates"] > 6
+    average = {"recorded": want["cuda_graphs"]["average"]["recorded"] + 1, "replayed": got["updates"]}      # the new process records once more
+    assert counts == {**want["cuda_graphs"], "average": average}
+    for file in ("model.pt", wavg.AVERAGE_MODEL_FILE):
+        x, y = (torch.load(run / "gen_0001" / "train" / file, map_location="cpu", weights_only=False) for run in (whole, cut))
+        assert _same(x, y), file
+
+
+def test_an_exact_epoch_is_refused_before_anything_is_recorded(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Its loss is weighted by the whole epoch's row counts, which a recorded pass is not given."""
+    from chess_anti_engine.simple_rl.learn import ScheduledSampler
+
+    recorder = _Recorder()
+    monkeypatch.setattr(ScheduledSampler, "exact_without_replacement", True, raising=False)
+    with pytest.raises(ValueError, match="a recorded training pass refuses exact-epoch replay"):
+        _trained(recorder)
+    assert recorder.made == []
+
+
 def test_the_loops_flag_reaches_the_settings_and_is_pinned(tmp_path: Path) -> None:
     from scripts import simple_rl_loop
 
