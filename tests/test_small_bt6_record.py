@@ -76,7 +76,8 @@ class Run:
             windows = [{"window": k, "updates": UPDATES, "lr": self.bts.bn.rate(self.plan, k)} for k in (1, 2, 3, 4)]
             _write(self.run / arm / "arm.json", {"windows": windows, "seed": self.plan["seeds"][seed], "sources_sha256": self.plan["sources_sha256"],
                                                  "flags": ["--seed", "x", *self.plan["train_flags"]]})
-            (self.run / arm / "windows.jsonl").write_text(json.dumps({"largest_scores": [3.0, largest]}) + "\n")
+            looks = [{"window": w["window"], "largest_scores": [3.0, largest if w["window"] == 2 else 20.0]} for w in windows[:last]]
+            (self.run / arm / "windows.jsonl").write_text("".join(json.dumps(x) + "\n" for x in looks))
             noise = np.random.default_rng(int(seed)).normal(0, 0.1, ROWS)
             for w in windows[:last]:
                 k, train = w["window"], self.run / arm / f"run/gen_{w['window']:04d}/train"
@@ -204,11 +205,16 @@ def test_the_interval_holds_the_scatter_between_seeds(bts: Any, tmp_path: Path) 
 
 def _times(bts: Any, **slower: float) -> dict[str, Any]:
     """Six rounds of replays, two readings of a training pass and the launches; ``slower`` stretches a net's GPU time."""
-    size = {64: 1.8, 128: 3.0, 185: 4.2, 256: 5.4, 512: 9.4}
-    return {"ms": {n: [{b: t * slower.get(n, 1.0) * (1 + 0.002 * k) for b, t in size.items()} for k in range(6)] for n in bts.SPEED_NETS},
-            "passes": {n: [50.0 * slower.get(n, 1.0), 50.5 * slower.get(n, 1.0)] for n in bts.SPEED_NETS},
-            "launch": {n: {"passes": 2000, "optimizer": 270} for n in bts.SPEED_NETS}, "checks": {"rows_per_second": 54000.0, "waiting": 0.9},
-            "want": bts.REGISTERED["depth"]}
+    size, slower = {64: 1.8, 128: 3.0, 185: 4.2, 256: 5.4, 512: 9.4}, {"b6": 0.85, "b7": 0.95, **slower}
+    return {"ms": {n: [{b: (t * slower.get(n, 1.0) * (1 + 0.002 * k), 0.9) for b, t in size.items()} for k in range(6)] for n in bts.SPEED_NETS},
+            "passes": {n: [(50.0 * slower.get(n, 1.0), 0.9), (50.5 * slower.get(n, 1.0), 0.9)] for n in bts.SPEED_NETS},
+            "launch": {n: {"passes": 2000, "optimizer": 270} for n in bts.SPEED_NETS}, "control": [(9.5, 0.9)] * 6, "want": bts.REGISTERED["depth"]}
+
+
+def _stretch(times: dict[str, Any], net: str, by: float, rounds: tuple[int, ...] = tuple(range(6)), sizes: tuple[int, ...] = (64, 128, 185, 256, 512),
+             share: float = 0.9) -> None:
+    for k in rounds:
+        times["ms"][net][k].update({b: (times["ms"][net][k][b][0] * by, share) for b in sizes})
 
 
 @pytest.mark.parametrize(("slower", "nets"), [
@@ -221,22 +227,38 @@ def test_the_gpu_time_chooses_the_depth(bts: Any, slower: dict[str, float], nets
     assert got["time_per_update"]["b8"] == pytest.approx(1.0)
 
 
+def test_the_batch_sizes_of_self_play_weigh_the_times(bts: Any) -> None:
+    times = _times(bts)
+    _stretch(times, "b8", 1.3, sizes=(64,))   # slower at small batches only
+    assert bts.choose(**times)["time_per_search"]["b8"] == pytest.approx(1.0366, abs=1e-4)   # the reviewer's own sum
+
+
+@pytest.mark.parametrize(("slower", "word"), [({"b7": 1.05, "b8": 1.0}, "6, 7 and 8 blocks"), ({"k": 1.04}, "a smaller smolgen")])
+def test_an_impossible_order_of_the_nets_chooses_nothing(bts: Any, slower: dict[str, float], word: str) -> None:
+    got = bts.choose(**_times(bts, **slower))
+    assert got["nets"] == []
+    assert word in got["problems"][0]
+
+
 def test_an_update_costs_its_launches_or_the_card_whichever_is_longer(bts: Any) -> None:
     ours = {"passes": 2000, "optimizer": 270}
     assert bts.update_ms(ours, ours, 60.0) == pytest.approx(122.6)
     assert bts.update_ms({"passes": 2400, "optimizer": 135}, ours, 60.0) == pytest.approx(78.8 * 1.2 + 27.2 / 2 + 16.6)
     assert bts.update_ms(ours, ours, 100.0) == pytest.approx(100.0 + 27.2 + 16.6)
     slow_card = _times(bts, b8=1.5)
-    slow_card["passes"] = {n: [2 * x for x in v] for n, v in slow_card["passes"].items()}
+    slow_card["passes"] = {n: [(2 * x, share) for x, share in v] for n, v in slow_card["passes"].items()}
     got = bts.choose(**slow_card)["time_per_update"]
     assert (got["ours"], got["b8"]) == (pytest.approx(1.0), pytest.approx((150.75 + 43.8) / (100.5 + 43.8)))   # against ours, also when the card is the slower part
     assert bts.cost(2.0, 1.0) == pytest.approx(1.82)
 
 
 @pytest.mark.parametrize(("fault", "word"), [
-    (lambda t: t["checks"].update(rows_per_second=48000.0), "54800 are known"), (lambda t: t["checks"].update(rows_per_second=61000.0), "54800 are known"),
-    (lambda t: t["checks"].update(waiting=0.1), "launch gaps"), (lambda t: t["passes"]["b7"].append(60.0), "b7: two readings of a training pass"),
-    (lambda t: t["ms"]["b8"][3].update({b: 1.05 * v for b, v in t["ms"]["b8"][3].items()}), "b8: the rounds differ")])
+    (lambda t: t.update(control=[(10.7, 0.9)] * 6), "54800 are known"), (lambda t: t.update(control=[(8.4, 0.9)] * 6), "54800 are known"),
+    (lambda t: t["passes"]["b7"].append((60.0, 0.9)), "b7: two readings of a training pass"),
+    (lambda t: _stretch(t, "b8", 1.05, rounds=(3,)), "b8: the rounds differ"),
+    (lambda t: _stretch(t, "b8", 1.5, rounds=(0, 2, 5), sizes=(64,), share=0.1), "b8: only 3 rounds without launch gaps"),
+    (lambda t: t["passes"].update(k=[(50.0, 0.1), (50.0, 0.2)]), "k: no training pass without launch gaps"),
+    (lambda t: t.update(control=[(9.5, 0.0)] * 6), "never read without launch gaps")])
 def test_a_failed_check_of_the_gpu_times_chooses_nothing(bts: Any, fault: Callable[[dict[str, Any]], None], word: str) -> None:
     times = _times(bts)
     fault(times)
@@ -244,6 +266,17 @@ def test_a_failed_check_of_the_gpu_times_chooses_nothing(bts: Any, fault: Callab
     assert got["nets"] == []
     assert len(got["problems"]) == 1
     assert word in got["problems"][0]
+
+
+def test_a_few_readings_with_launch_gaps_are_named_and_not_used(bts: Any) -> None:
+    times = _times(bts)
+    _stretch(times, "b8", 1.5, rounds=(1, 4), sizes=(64,), share=0.1)
+    times["passes"]["b8"][1], times["control"][2] = (90.0, 0.2), (30.0, 0.0)
+    got = bts.choose(**times)
+    assert (got["nets"], got["problems"]) == (["b8", "e6", "k"], [])
+    assert got["generation_cost"]["b8"] == pytest.approx(1.0)
+    assert got["readings_with_gaps"] == ["b8, round 2, 64 rows: 10% waited", "b8, round 5, 64 rows: 10% waited", "b8, training pass 2: 20% waited",
+                                         "ours with all heads, round 3: 0% waited"]
 
 
 class _Mark:
@@ -309,18 +342,47 @@ def test_the_processors_of_other_programs_are_counted_without_our_own(bts: Any, 
     assert bts.others((10.0, 5000.0, 40.0)) == pytest.approx(5.0)
 
 
+@pytest.mark.parametrize("link", [True, False])
 @pytest.mark.parametrize(("changed", "bad"), [(None, []), ("arm.json", ["ours_1: not the net that run BN sealed"]),
                                               ("model_avg.pt", ["ours_1: not the net that run BN sealed"])])
-def test_the_control_must_be_the_net_that_bn_sealed(bts: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, changed: str | None, bad: list[str]) -> None:
+def test_the_control_must_be_the_net_that_bn_sealed(bts: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, link: bool, changed: str | None,
+                                                    bad: list[str]) -> None:
     r = Run(bts, tmp_path)
     r.train("ours_1")
-    (r.run / "ours_1").rename(tmp_path / "small")
-    (r.run / "ours_1").symlink_to(tmp_path / "small")
+    if link:
+        (r.run / "ours_1").rename(tmp_path / "small")
+        (r.run / "ours_1").symlink_to(tmp_path / "small")
     monkeypatch.setattr(bts, "REGISTERED", bts.core(r.plan))
     last = json.loads((r.run / "ours_1/run/gen_0004/train/manifest.json").read_text())["outputs"]["model_avg"]["sha256"]
     sealed = {"arm.json": bts.sha(r.run / "ours_1/arm.json"), "model_avg.pt": last}
     monkeypatch.setattr(bts, "CONTROL", sealed if changed is None else {**sealed, changed: "another"})
     assert bts.check_arms(r.run, r.plan, ["ours_1"]) == bad
+
+
+def test_reading_right_after_step_0_works(bts: Any, tmp_path: Path) -> None:
+    r = Run(bts, tmp_path)
+    (r.run / "scores/rows.npz").unlink()
+    assert r.read()["verdict"] == "NOT FINISHED"
+    _edit(r.run / "depth/depth.json", lambda d: d.update(nets=[]))
+    assert r.read()["verdict"] == "TOO SLOW"
+
+
+def test_swap_is_tried_when_all_links_nets_lost_also_when_k_has_won(bts: Any) -> None:
+    nets = ["b7", "e6", "k"]
+    assert bts.owed(nets, {"b7": "LOSES", "e6": "LOSES", "k": "WINS"}) == ["swap_1"]
+    assert bts.owed(nets, {"b7": "LOSES", "e6": "LOSES", "k": "WINS", "swap": "owed 2"}) == ["ours_2", "swap_2"]
+    assert bts.owed(nets, {"b7": "LOSES", "e6": "LOSES", "k": "WINS", "swap": "owed 3"}) == []   # a net has won: no third seeds
+    assert bts.owed(nets, {"b7": "LOSES", "e6": "NOT SHOWN", "k": "WINS"}) == []
+
+
+def test_a_window_counts_only_after_the_look_at_its_scores(bts: Any, tmp_path: Path) -> None:
+    r = Run(bts, tmp_path, b7=0.0)
+    r.train("ours_1", "b7_1")
+    assert bts.finished(r.run, r.plan, "b7_1")
+    log = r.run / "b7_1/windows.jsonl"
+    log.write_text("".join(log.read_text().splitlines(keepends=True)[:3]))   # stopped between the seal of window 4 and the look
+    assert not bts.finished(r.run, r.plan, "b7_1")
+    assert "b7_1" not in bts.scored_arms(r.run, r.plan)
 
 
 def test_a_slower_net_must_win_by_more(bts: Any) -> None:

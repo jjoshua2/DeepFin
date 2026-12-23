@@ -66,7 +66,8 @@ REGISTERED: dict[str, Any] = {
     "speed": {**bn.shape_change(bn.REGISTERED), "seed": 2026122314},     # as BN's shapes: 768 games, cut at 48 plies, no resignation
     "match": {**bn.REGISTERED["match"], "seed": 2026122313},
     # Step 0. Our net's rate at 512 rows with all heads was measured on 2026-12-07 (one process, replays only): within the band, or nothing counts.
-    "depth": {"sizes": [64, 128, 185, 256, 512], "pass_rows": 512, "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "agree": 0.03, "waiting": 0.25, "rows_per_second": 54800.0, "band": 0.10},
+    "depth": {"sizes": [64, 128, 185, 256, 512], "pass_rows": 512, "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "agree": 0.03, "waiting": 0.25, "least_rounds": 4, "rows_per_second": 54800.0, "band": 0.10,
+              "in_order": True},
     # A wall-clock reading counts if other programs used at most this many processors meanwhile. BN's own bound for the updates of our net.
     "quiet": {"others": 6.0, "updates_per_second": bn.QUIET["updates_per_second"]},
 }
@@ -266,7 +267,7 @@ def cmd_train(a: argparse.Namespace) -> int:
         return 9
     todo = arm["windows"][:windows_of(plan, a.arm)]
     log = c["arm_dir"] / "windows.jsonl"
-    if (run_dir / f"gen_{len(todo):04d}" / "train" / "manifest.json").exists() or ran_away(c["run"], a.arm):
+    if finished(c["run"], plan, a.arm) or ran_away(c["run"], a.arm):
         say(stage="train", arm=a.arm, complete=True, already=True)
         return 0
     import torch
@@ -282,20 +283,21 @@ def cmd_train(a: argparse.Namespace) -> int:
     for p in todo:
         k, args = int(p["window"]), c["args"][p["lr"]]
         args.command = "train"   # only so that do_train does not also gather the replay command's trained-row samples
-        if (run_dir / f"gen_{k:04d}" / "train" / "manifest.json").exists():
+        if k in looked(c["run"], a.arm):
             continue
         if stopped(c["run"]):
             say(stage="train", arm=a.arm, stopped=f"before window {k}: HOLD or STOP present")
             return 9
         t0 = time.perf_counter()
-        if planned_phase_updates(run_dir, k, c["settings"][p["lr"]]) != p["updates"]:
-            raise SystemExit(f"window {k}: the loop's plan over the references is not the plan of {p['updates']} updates")
-        c["loop"].do_train(args, run_dir, k)
-        bn.prune(run_dir, k - 1, plan["score_windows"])
+        if not (run_dir / f"gen_{k:04d}" / "train" / "manifest.json").exists():   # else it was sealed just before a stop, and only the look is missing
+            if planned_phase_updates(run_dir, k, c["settings"][p["lr"]]) != p["updates"]:
+                raise SystemExit(f"window {k}: the loop's plan over the references is not the plan of {p['updates']} updates")
+            c["loop"].do_train(args, run_dir, k)
+            bn.prune(run_dir, k - 1, plan["score_windows"])
         wall = time.perf_counter() - t0
         largest = largest_scores(run_dir / f"gen_{k:04d}" / "train" / "model.pt", probe, a.device)
         rec = {"arm": a.arm, "window": k, "lr": p["lr"], "updates": p["updates"], "wall_seconds": round(wall, 1),
-               "largest_scores": [round(x, 2) for x in largest]}
+               "largest_scores": [round(x, 2) for x in largest], "peak_mib": torch.cuda.max_memory_reserved() >> 20 if a.device.startswith("cuda") else 0}
         with log.open("a") as fh:
             fh.write(json.dumps(rec) + "\n")
         say(stage="window", **rec)
@@ -304,6 +306,12 @@ def cmd_train(a: argparse.Namespace) -> int:
             return 0
     say(stage="train", arm=a.arm, complete=True, wall_seconds=round(time.perf_counter() - t_start, 1))
     return 0
+
+
+def looked(run: Path, arm: str) -> set[int]:
+    """The windows whose attention scores were read. Only then is a window done."""
+    log = run / arm / "windows.jsonl"
+    return {x["window"] for x in map(json.loads, log.read_text().splitlines()) if "largest_scores" in x} if log.exists() else set()
 
 
 def ran_away(run: Path, arm: str) -> bool:
@@ -317,14 +325,15 @@ def ran_away(run: Path, arm: str) -> bool:
 
 def finished(run: Path, plan: dict[str, Any], arm: str) -> bool:
     last = windows_of(plan, arm)
-    return (run / arm / "run" / f"gen_{last:04d}" / "train" / "manifest.json").exists()
+    sealed = (run / arm / "run" / f"gen_{last:04d}" / "train" / "manifest.json").exists()
+    return sealed and ((run / arm).is_symlink() or last in looked(run, arm))   # run BN did not log the scores of its net
 
 
 # ---------------------------------------------------------------------------------------------------------------------
 # step 0: GPU time of the untrained nets, and how many blocks the links net gets
 # ---------------------------------------------------------------------------------------------------------------------
 
-def replay_ms(replay: Any, count: int, ahead: Any, ahead_count: int, cuda: bool) -> tuple[float, float]:
+def replay_ms(replay: Any, count: int, ahead: Any, ahead_count: int, cuda: bool) -> Reading:
     """The card's time of one replay in ms, and the share of replays that still waited when the last one was launched. Events lie between
     replays that are queued back to back, behind ``ahead``; while some wait, no launch gap is in the time, whatever the processor does."""
     import torch
@@ -382,7 +391,7 @@ def output_loss(out: dict[str, Any]) -> Any:
     return sum(torch.where(v.float() > -1e8, v.float(), 0.0).square().mean() for v in out.values())
 
 
-def pass_ms(model_file: Path, x: Any, device: str, count: int) -> tuple[float, float]:
+def pass_ms(model_file: Path, x: Any, device: str, count: int) -> Reading:
     """The card's time of one forward and backward pass of a training batch, captured as one graph and replayed back to back."""
     import torch
 
@@ -397,12 +406,15 @@ def pass_ms(model_file: Path, x: Any, device: str, count: int) -> tuple[float, f
             out = model(rows)
         output_loss(out).backward()
 
+    if cuda:
+        torch.cuda.reset_peak_memory_stats()
     for _ in range(2):   # what a first run allocates may not land in the graph
         once()
         model.zero_grad(set_to_none=True)
     if not cuda:
         return replay_ms(once, count, None, 0, cuda)
     torch.cuda.synchronize()
+    say(stage="depth", net=model_file.parents[2].name, plain_pass_peak_mib=torch.cuda.max_memory_reserved() >> 20)   # before the graph takes its own memory
     graph = torch.cuda.CUDAGraph()
     with torch.cuda.graph(graph):
         once()
@@ -439,28 +451,49 @@ def update_ms(launch: dict[str, int], ours: dict[str, int], gpu_ms: float) -> fl
     return max(q["passes"] * launch["passes"] / ours["passes"], gpu_ms) + q["optimizer"] * launch["optimizer"] / ours["optimizer"] + q["rest"]
 
 
-def choose(ms: dict[str, list[dict[int, float]]], passes: dict[str, list[float]], launch: dict[str, dict[str, int]], checks: dict[str, float],
-           want: dict[str, float]) -> dict[str, Any]:
-    """The nets that will be trained: the links net gets the most blocks with a generation of at most 1.05 of ours. ``ms`` has a net's
-    replay times by batch size, one set a round; a net is compared with ours inside each round."""
-    def play(by_size: dict[int, float]) -> float:
-        known = sorted(by_size)
-        return sum(k * float(np.interp(n, known, [by_size[m] for m in known])) for n, k in MIX.items())
+Reading = tuple[float, float]   # ms of the card, and the share of replays that still waited when the last one was launched
 
-    rounds = {net: [play(a) / play(b) for a, b in zip(r, ms["ours"], strict=True)] for net, r in ms.items()}
+
+def choose(ms: dict[str, list[dict[int, Reading]]], passes: dict[str, list[Reading]], control: list[Reading], launch: dict[str, dict[str, int]],
+           want: dict[str, Any]) -> dict[str, Any]:
+    """The nets that will be trained: the links net gets the most blocks with a generation of at most 1.05 of ours. ``ms`` has a net's
+    replay times by batch size, one set a round; a net is compared with ours inside each round. A reading with launch gaps is not used."""
+    def queued(*readings: Reading) -> bool:
+        return all(share >= want["waiting"] for _, share in readings)
+
+    def play(by_size: dict[int, Reading]) -> float:
+        known = sorted(by_size)
+        return sum(k * float(np.interp(n, known, [by_size[m][0] for m in known])) for n, k in MIX.items())
+
+    gaps = [f"{net}, round {k + 1}, {n} rows: {x[1]:.0%} waited" for net, r in ms.items() for k, by_size in enumerate(r) for n, x in by_size.items() if not queued(x)]
+    gaps += [f"{net}, training pass {k + 1}: {x[1]:.0%} waited" for net, p in passes.items() for k, x in enumerate(p) if not queued(x)]
+    gaps += [f"ours with all heads, round {k + 1}: {x[1]:.0%} waited" for k, x in enumerate(control) if not queued(x)]
+    rounds = {net: [play(a) / play(b) for a, b in zip(r, ms["ours"], strict=True) if queued(*a.values(), *b.values())] for net, r in ms.items()}
+    kept = {net: [x[0] for x in p if queued(x)] for net, p in passes.items()}
+    known = [x[0] for x in control if queued(x)]
+    bad = [f"{net}: only {len(r)} rounds without launch gaps" for net, r in rounds.items() if len(r) < want["least_rounds"]]
+    bad += [f"{net}: no training pass without launch gaps" for net, p in kept.items() if not p]
+    if not known:
+        bad.append("the known rate was never read without launch gaps")
+    if bad:
+        return {"generation_cost": {}, "nets": [], "problems": bad, "readings_with_gaps": gaps}
     searches = {net: float(np.median(r)) for net, r in rounds.items()}
-    updates = {net: update_ms(launch[net], launch["ours"], float(np.median(passes[net]))) for net in ms}
+    updates = {net: update_ms(launch[net], launch["ours"], float(np.median(kept[net]))) for net in ms}
     updates = {net: u / updates["ours"] for net, u in updates.items()}
     costs = {net: cost(searches[net], updates[net]) for net in ms}
-    bad = [f"{net}: the rounds differ by {max(r) / min(r) - 1:.1%}" for net, r in rounds.items() if not max(r) / min(r) - 1 <= want["agree"]]
-    bad += [f"{net}: two readings of a training pass differ by {max(p) / min(p) - 1:.1%}" for net, p in passes.items() if not max(p) / min(p) - 1 <= 2 * want["agree"]]
-    if not abs(checks["rows_per_second"] / want["rows_per_second"] - 1) <= want["band"]:
-        bad.append(f"our net made {checks['rows_per_second']:.0f} rows a second, {want['rows_per_second']:.0f} are known")
-    if not checks["waiting"] >= want["waiting"]:
-        bad.append(f"only {checks['waiting']:.0%} of the replays waited in the queue: launch gaps are in the times")
+    rate = 1e3 * max(want["sizes"]) / float(np.median(known))
+    bad += [f"{net}: the rounds differ by {max(r) / min(r) - 1:.1%}" for net, r in rounds.items() if not max(r) / min(r) - 1 <= want["agree"]]
+    bad += [f"{net}: two readings of a training pass differ by {max(p) / min(p) - 1:.1%}" for net, p in kept.items() if not max(p) / min(p) - 1 <= 2 * want["agree"]]
+    if not abs(rate / want["rows_per_second"] - 1) <= want["band"]:
+        bad.append(f"our net made {rate:.0f} rows a second, {want['rows_per_second']:.0f} are known")
+    if want["in_order"] and not searches["b6"] < searches["b7"] < searches["b8"]:
+        bad.append("6, 7 and 8 blocks do not take longer in that order")
+    if want["in_order"] and not searches["k"] <= 1 + want["agree"]:
+        bad.append("a smaller smolgen is slower than ours")
     b = next((f"b{n}" for n in DEPTHS if costs[f"b{n}"] <= RULE["most"]), None)
     nets = [] if bad or b is None else [b, *(["e6"] if costs["e6"] <= RULE["most_edge"] else []), "k"]
-    return {"generation_cost": costs, "time_per_search": searches, "time_per_update": updates, "rounds": rounds, "nets": nets, "problems": bad}
+    return {"generation_cost": costs, "time_per_search": searches, "time_per_update": updates, "rounds": rounds, "rows_per_second": rate, "nets": nets,
+            "problems": bad, "readings_with_gaps": gaps}
 
 
 def outputs_apart(plain: Any, graph: Any, x: Any, sizes: list[int]) -> float:
@@ -559,38 +592,35 @@ def cmd_depth(a: argparse.Namespace) -> int:
     replays = {net: forward_replays(f, x, a.device, sizes, True) for net, f in files.items()}
     known = forward_replays(files["ours"], x, a.device, [most], False)[most]   # with all heads, as on 2026-12-07
     ahead = replays["ours"][most][0]
-    ms: dict[str, list[dict[int, float]]] = {net: [] for net in SPEED_NETS}
-    control, waits = [], []
+    ms: dict[str, list[dict[int, Reading]]] = {net: [] for net in SPEED_NETS}
+    control: list[Reading] = []
     for turn in range(want["rounds"]):
         order = SPEED_NETS if turn % 2 == 0 else SPEED_NETS[::-1]
         for net in order:
             ms[net].append({})
         for n in sizes:
             for net in order:
-                ms[net][-1][n], waiting = replay_ms(replays[net][n][0], want["replays"], ahead, want["ahead"], cuda)
-                waits.append(waiting)
-        control.append(replay_ms(known[0], want["replays"], ahead, want["ahead"], cuda)[0])
-        say(stage="depth", round=turn + 1, ms_at_most_rows={net: round(m[-1][most], 3) for net, m in ms.items()})
+                ms[net][-1][n] = replay_ms(replays[net][n][0], want["replays"], ahead, want["ahead"], cuda)
+        control.append(replay_ms(known[0], want["replays"], ahead, want["ahead"], cuda))
+        say(stage="depth", round=turn + 1, ms_at_most_rows={net: round(m[-1][most][0], 3) for net, m in ms.items()},
+            least_waiting=min(x[1] for m in ms.values() for x in m[-1].values()))
     del replays, known, ahead
     gc.collect()
     if cuda:
         torch.cuda.empty_cache()
-    passes: dict[str, list[float]] = {net: [] for net in SPEED_NETS}
+    passes: dict[str, list[Reading]] = {net: [] for net in SPEED_NETS}
     for order in (SPEED_NETS, SPEED_NETS[::-1]):   # one at a time: six captured training passes do not fit on the card together
         for net in order:
-            got, waiting = pass_ms(files[net], x[:want["pass_rows"]], a.device, want["passes"])
-            passes[net].append(got)
-            waits.append(waiting)
+            passes[net].append(pass_ms(files[net], x[:want["pass_rows"]], a.device, want["passes"]))
             gc.collect()
             if cuda:
                 torch.cuda.empty_cache()
-    checks = {"rows_per_second": 1e3 * most / float(np.median(control)), "waiting": min(waits)}
     launch = json.loads((out / "launches.json").read_text())
-    chosen = choose(ms, passes, launch, checks, want)
+    chosen = choose(ms, passes, control, launch, want)
     name = f"bad_{len(list(out.glob('bad_*.json'))) + 1}" if chosen["problems"] else "depth"
-    write_json(out / f"{name}.json", {"at": time.strftime("%F %T"), "load": os.getloadavg()[0], "forward_ms": ms, "pass_ms": passes, "launches": launch,
-                                      "checks": checks, **chosen})
-    say(stage="depth", complete=not chosen["problems"], checks=checks, **{k: v for k, v in chosen.items() if k != "rounds"})
+    write_json(out / f"{name}.json", {"at": time.strftime("%F %T"), "load": os.getloadavg()[0], "forward_ms_and_share_waiting": ms,
+                                      "pass_ms_and_share_waiting": passes, "all_heads_ms_and_share_waiting": control, "launches": launch, **chosen})
+    say(stage="depth", complete=not chosen["problems"], **{k: v for k, v in chosen.items() if k != "rounds"})
     return 1 if chosen["problems"] else 0 if chosen["nets"] else 10
 
 
@@ -756,7 +786,7 @@ def cmd_score(a: argparse.Namespace) -> int:
         rows = [gr.row_losses(model, r, a.device) for r, _ in parts]
         res = {key: np.concatenate([x[key] for x in rows]) for key in ("ce", "nll")}
         last = k == windows_of(plan, arm)
-        if last:
+        if last and not split_arm(arm)[2]:   # a half run never saw these generations
             more = [gr.row_losses(model, r, a.device) for r in seen]
             res |= {f"seen_{key}": np.concatenate([x[key] for x in more]) for key in ("ce", "nll")}
         if last and k == len(plan["generations"]):   # this scorer against the loop's own reading of the newest generation's held-out rows
@@ -789,7 +819,7 @@ def check_arms(run: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
             bad.append(f"{arm}: another seed or other rows")
         if [x for x in have["flags"] if x in plan["train_flags"]] != plan["train_flags"]:
             bad.append(f"{arm}: other training flags")
-        if (run / arm).is_symlink() and core(plan) == REGISTERED:
+        if arm == "ours_1" and core(plan) == REGISTERED:
             last = json.loads((run / arm / "run" / f"gen_{windows_of(plan, arm):04d}" / "train" / "manifest.json").read_text())
             if {"arm.json": sha(run / arm / "arm.json"), "model_avg.pt": last["outputs"]["model_avg"]["sha256"]} != CONTROL:
                 bad.append(f"{arm}: not the net that run BN sealed")
@@ -864,9 +894,7 @@ def owed(nets: list[str], words: dict[str, str]) -> list[str]:
         return ["ours_1", *first]
     if second := [f"{n}_2" for n in words if words[n] == "owed 2"]:
         return ["ours_2", *second]
-    if "WINS" in words.values():
-        return []
-    if third := [f"{n}_3" for n in words if words[n] == "owed 3"]:
+    if "WINS" not in words.values() and (third := [f"{n}_3" for n in words if words[n] == "owed 3"]):
         return ["ours_3", *third]
     links = [n for n in nets if n != "k"]
     if "swap" not in words and all(words[n] == "LOSES" for n in links):   # were the links at fault, or the gates and the norm?
@@ -998,13 +1026,17 @@ def cmd_read(a: argparse.Namespace) -> int:
 
 def reported(run: Path, plan: dict[str, Any], arms: list[str], winner: str | None) -> dict[str, Any]:
     """Decides nothing: each net's losses on new and on trained rows, and each take-out against its whole net after half the rows."""
+    if not (run / "scores" / "rows.npz").exists():   # only step 0 has run
+        return {}
     with np.load(run / "scores" / "rows.npz") as z:
         has, seen_has = z["has_policy"], z["seen_has_policy"]
     out: dict[str, Any] = {"levels": {}, "take_outs": {}}
     for arm in arms:
         with np.load(run / "scores" / f"{arm}_w{windows_of(plan, arm):02d}.npz") as z:
-            new, old = (z["ce"][has].mean(), z["nll"].mean()), (z["seen_ce"][seen_has].mean(), z["seen_nll"].mean())
-        out["levels"][arm] = {"policy": float(new[0]), "value": float(new[1]), "policy_gap": float(new[0] - old[0]), "value_gap": float(new[1] - old[1])}
+            level = {"policy": float(z["ce"][has].mean()), "value": float(z["nll"].mean())}
+            if "seen_ce" in z:
+                level |= {"policy_gap": level["policy"] - float(z["seen_ce"][seen_has].mean()), "value_gap": level["value"] - float(z["seen_nll"].mean())}
+        out["levels"][arm] = level
     for arm in arms:
         _, seed, half = split_arm(arm)
         if half and winner:
