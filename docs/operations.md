@@ -1758,7 +1758,8 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
   would let a launch pass until the first trainer has opened the card.
 
 **`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
-(`train/pass_graph.py`). It is off by default until [its record](experiments/2026-12-23-recorded-training-pass.md) reads USE IT. The train
+(`train/pass_graph.py`). It is off by default. [Its record](experiments/2026-12-23-recorded-training-pass.md) reads CORRECT, BUT TOO LITTLE GAIN: the same bits on the card,
+2.19 times as many updates a second for the main line's net, but 1.49 for a small net with links, and the rule asked for 1.5 from both. The train
 summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly.
 A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
