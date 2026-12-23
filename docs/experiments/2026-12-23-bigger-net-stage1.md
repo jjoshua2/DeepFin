@@ -291,8 +291,8 @@ On 29,940 held-out rows of generations 488 to 495, weight averages:
 - **The training losses say the same** (not registered, no interval). Each row is new to the net when it is trained on, so they are a second reading on far more rows, of the raw nets. Over the last 18 generations the large net
   led by 0.0328 in policy and was behind by 0.0013 in value. The rows are new, but not all the games: a net has seen other rows of the same games. So the value reading is less clean than the held-out one.
 
-**An observation only, for a later choice of shape.** The two nets have nearly the same value heads (2.17M and 2.20M numbers) and very different trunks (3.4 times the blocks). The larger trunk helped the policy all the way, and the value only in the first half. So something other
-than the trunk may hold the value back later on: the heads, their halved step, or the noise in the results of games. This run cannot tell these apart. It suggests to ask about the value heads as a question of its own.
+**An observation only, for a later choice of shape.** The two nets have nearly the same value heads (2.16M and 2.20M numbers) and very different trunks (3.4 times the blocks); the policy heads grew too, from 0.47M to 0.95M. The larger net helped the policy all the way, and the value
+only in the first half. So something other than the trunk may hold the value back later on: the heads, their halved step, or the noise in the results of games. This run cannot tell these apart. It suggests to ask about the value heads as a question of its own.
 
 ### The five shapes, reported only
 
