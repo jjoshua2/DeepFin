@@ -104,7 +104,7 @@ PLAIN_NETS = TRIOS[0] + TRIOS[3]
 
 
 def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0), slow: str = "", apart: tuple[str, ...] = (), other_rows: tuple[str, int] = ("", 0),
-           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", steps: int = 4) -> None:
+           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", stopped: bool = False, steps: int = 4) -> None:
     """Four steps of three nets. ``took``: the whole windows of each net of a step, in seconds; the one that is ``slow`` needs 40 more. The other
     arguments name a net that is not as it should be."""
     log: list[str] = []
@@ -121,6 +121,8 @@ def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0),
                         f"{net}| " + json.dumps({"stage": "train", "generation": k, **(counts if (net in GRAPH_NETS and net != silent) or net == loud else {})}),
                         f"{net}| " + json.dumps({"stage": "window", "window": k, "wall_seconds": (seconds + 40 * (net == slow)) * (0.6 if (k == 1) == (net in GRAPH_NETS) else 0.4)})]
             log.append(f"{net}| " + json.dumps({"stage": "train", "arm": "small", "complete": True, "wall_seconds": 1.0}))
+        if stopped and rc in nets:
+            log.append(json.dumps({"side_by_side": "stopping", "signal": 15}))
         log.append(json.dumps({"side_by_side": "done", "nets": {net: int(net == rc) for net in nets}}))
     (run / "cell.log").write_text("\n".join(log) + "\n")
 
@@ -149,7 +151,10 @@ def pairs_reader(reader: ModuleType) -> Iterator[ModuleType]:
     *(({what: (net, k)}, 1, "DO NOT USE IT") for what in ("replayed", "average") for net in GRAPH_NETS for k in (1, 2)),
     *(({"silent": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),
     *(({"loud": net}, 1, "DO NOT USE IT") for net in PLAIN_NETS),                               # a plain net that had graphs is no control
-    ({"rc": "ours4"}, 1, "none, the cell is not complete"),
+    *(({"rc": net}, 1, "none, the cell is not complete") for net in PLAIN_NETS),
+    *(({"rc": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),                                # it failed by itself
+    *(({"rc": net, "stopped": True}, 1, "none, the cell is not complete") for net in GRAPH_NETS),
+    ({"rc": "oursg3", "steps": 3}, 1, "DO NOT USE IT"),
     ({"steps": 3}, 1, "none, the cell is not complete"),
 ])
 def test_the_rule_of_the_second_timing(pairs_reader: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], cell: dict[str, Any], rc: int,

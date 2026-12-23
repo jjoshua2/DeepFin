@@ -110,9 +110,14 @@ switch is the one open decision. The cell above asked another question: each net
 |---|---:|---:|
 | `ours` alone (cell above) | 1.51 | 2.19 |
 | `links` alone (cell above) | 1.22 | 1.49 |
-| three nets at once: graphs here, plain in the [other cell](2026-12-23-nets-side-by-side.md#verdict) two hours earlier | 96.0 s against 217.0 s: 2.26 | 5.4 to 6.3 against 3.0 to 3.2 |
+| three nets at once: graphs here, plain in the [other cell](2026-12-23-nets-side-by-side.md#verdict) two hours earlier | 96.0 s against 217.0 s: 2.26 | 5.4 to 6.3 against 2.9 to 3.2 |
 
-The last line compares two hours. The same plain nets alone took 1.35 (`ours`) and 1.38 (`links`) times longer in the earlier hour. So about 1.6 to 1.7 is expected for whole windows. No cell has read it.
+The last line compares two hours, and the earlier one was slower. For the same plain nets alone, the updates took 1.10 (`ours`) and 1.08 (`links`) times longer in it, and everything outside the updates 1.75 and 1.80
+times. With the two parts scaled apart, three plain nets would need 134 s in the later hour if the time outside the updates is as with graphs, and 155 s if it scales as it did for the nets alone. Against 96.0 s that is a
+gain of **1.4 to 1.6: the line lies in the middle of what is expected,** and the cell may well end on either side of it.
+
+**Why 1.5.** It is the line of both earlier cells and was not fitted to these numbers. It means a third of the training time. The switch has a price: no later change of the loss or the net may let the host read
+anything inside a pass, and that shows only on a card. For less than a third we do not take it on.
 
 **Hypothesis.** Two nets of the main line's shape and one with links, trained at once with recorded passes, need at least 1.5 times less time than without, and end on the same bits.
 
@@ -141,13 +146,19 @@ takes as long as its slowest net. Step 1 against 2 and step 4 against 3 are the 
   replayed all updates but two a window, and all of the average; no plain net recorded anything; and the gain is at least 1.5.
 - **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
 - **DO NOT USE IT:** anything else.
-- **No verdict:** a step is not complete, or the plain nets of one kind differ among themselves.
+- **A net with graphs that fails by itself** (not because the cell was stopped) also means DO NOT USE IT.
+- **No verdict:** a step is not complete for another reason, or the plain nets of one kind differ among themselves. Then the cause is written into this record first, and the cell may run once more, whole. A second
+  end without a verdict closes the question: the switch stays off.
 
-**Confounds.** The machine's load is not controlled. The order plain, graphs, graphs, plain takes a steady drift out. Two pairs give no error bar: a gain close to the line is decided by the rule, not shown.
+**Confounds.** The machine's load is not controlled. A busy processor slows the plain trainers more than those with graphs, so load raises the gain; the log keeps the load of every second. The order plain, graphs,
+graphs, plain takes a steady drift out. Two pairs give no error bar: a gain close to the line is decided by the rule, not shown.
 
 **Rehearsal.** The script that runs on the card has run on the CPU from its preparation to the verdict (`cell.sh rehearse`), with two tiny shapes in place of the two nets and the tests' stand-in for the recorder:
 all twelve nets equal, on the same rows, with every replay that the rule asks for, and a verdict at the end. The times of the rehearsal mean nothing, because the stand-in is slow. The first cell could not read
 itself because this step was missing.
+
+**Files.** The bank is `~/chess-artifacts/operations/STEP-GRAPH-PAIRS-20261223/` (`$BANK2` above). Its list of the cell's own files, `SHA256SUMS`, has the sha256
+`a8c0494fe033cded012ed92b832918ef56fc815243ad5a94b544122f1626456a`.
 
 **Recovery.** The cell writes only into its own bank. The switch is off everywhere else.
 

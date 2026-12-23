@@ -31,6 +31,10 @@ def read(run: Path) -> int:
     log = (run / "cell.log").read_text().splitlines()
     done = [json.loads(x)["nets"] for x in log if x.startswith("{") and '"side_by_side": "done"' in x]
     print("ends:", done)
+    if any(rc for nets in done for net, rc in nets.items() if any(net in x for x in GRAPHS)) and not any('"side_by_side": "stopping"' in x for x in log):
+        print("a net with graphs failed by itself")
+        print("VERDICT: DO NOT USE IT")
+        return 1
     if done != [dict.fromkeys(nets, 0) for nets in STEPS]:
         print("VERDICT: none, the cell is not complete")
         return 1
