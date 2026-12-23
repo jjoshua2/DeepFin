@@ -1,0 +1,103 @@
+"""read_cell.py <run folder>: the reading of the GPU cell of side_by_side.py (docs/experiments/2026-12-23-nets-side-by-side.md). CPU torch.
+
+The folder holds cell.log (all that the cell's program printed), card.txt (a line a second: time, use in %, memory in MiB, load) and one
+folder a net. Exit 0: every net ended as alone, the starved one failed alone, the memory was kept; 4: weights differ, and `ours4` has to
+say whether the card repeats a training at all; 1: anything else.
+"""
+import hashlib
+import json
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import torch
+
+ALONE = {"ours2": "ours1", "ours3": "ours1", "links2": "links1"}     # every net that trained beside others, and the same net alone
+STEPS = [["ours1"], ["links2", "ours2", "ours3", "starved"], ["links1"]]
+LEAST_GAIN = 1.5
+FILES = ("model.pt", "model_avg.pt", "weight_average_state.pt")
+
+
+def content(run: Path, net: str) -> dict[str, str]:
+    """Every tensor and number of the last generation: weights, optimizer, average, the average's state."""
+    out: dict[str, str] = {}
+
+    def walk(x: Any, at: str) -> None:
+        if isinstance(x, torch.Tensor):
+            raw = x.contiguous().reshape(-1).view(torch.uint8).numpy().tobytes() if x.numel() else b""
+            out[at] = f"{x.dtype} {tuple(x.shape)} {hashlib.sha256(raw).hexdigest()}"
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, f"{at}/{k}")
+        elif isinstance(x, (list, tuple)):
+            for i, v in enumerate(x):
+                walk(v, f"{at}/{i}")
+        else:
+            out[at] = repr(x)
+
+    (train,) = (run / net).glob("*/run/gen_0002/train")
+    for name in FILES:
+        walk(torch.load(train / name, map_location="cpu", weights_only=False), name)
+    return out
+
+
+def apart(run: Path, net: str, other: str) -> int:
+    a, b = content(run, net), content(run, other)
+    bad = [k for k in {**a, **b} if a.get(k) != b.get(k)]
+    print(f"{net} against {other} alone: {len(b)} values, {len(bad)} different", bad[:4])
+    return len(bad)
+
+
+def read(run: Path) -> int:
+    log = (run / "cell.log").read_text().splitlines()
+    said = [json.loads(x) for x in log if x.startswith("{") and '"side_by_side"' in x]
+    done = [x for x in said if x["side_by_side"] == "done"]
+    print("ends:", [x["nets"] for x in done])
+    if [sorted(x["nets"]) for x in done[:3]] != STEPS:
+        print("VERDICT: none, the cell is not complete")
+        return 1
+    ended = {x["net"]: x["wall_seconds"] for x in said if x["side_by_side"] == "ended"}
+    at = {(x["side_by_side"], x["net"]): time.mktime(time.strptime(x["at"], "%Y-%m-%d %H:%M:%S")) for x in said if "net" in x}
+
+    codes = done[1]["nets"]
+    alone = (codes["starved"] == 1 and any(x.startswith("starved| ") and "out of memory" in x for x in log)
+             and not any(rc for x in done for net, rc in x["nets"].items() if net != "starved"))
+    print("the starved net failed by torch's own refusal, and no other net failed:", alone)
+    if not alone:
+        print("VERDICT: DO NOT USE IT")
+        return 1
+
+    different = sum([apart(run, net, other) for net, other in ALONE.items()])
+    repeats = apart(run, "ours4", "ours1") == 0 if "ours4" in ended else None
+
+    rows = [x.replace(",", " ").split() for x in (run / "card.txt").read_text().splitlines()]
+    card = [(int(t), int(use), int(mib), float(load)) for t, use, mib, load in (x for x in rows if len(x) == 4)]
+    before = min(mib for t, _, mib, _ in card if t <= at["started", "ours1"] + 1)
+    peak, allowed = max(mib for _, _, mib, _ in card), max(x["allowed_mib"] for x in done)
+    kept = peak <= before + allowed
+    print(f"card: {before} MiB before, {peak} at the peak, {allowed} allowed on top; kept: {kept}")
+
+    for net in ("ours1", *ALONE, "links1"):
+        steps = [(int(m[1]), float(m[2])) for x in log if (m := re.match(rf"{net}\| \[trainer\] window_timing steps=(\d+) train_time_s=([\d.]+)", x))]
+        print(f"{net}: {ended[net]:.0f} s in all, updates a second", [round(n / s, 2) for n, s in steps])
+    print("torch reserved at the most, MiB:", {x.split("|")[0]: json.loads(x.split("| ", 1)[1])["reserved_mib"] for x in log if '"side_by_side": "peak"' in x})
+    for what, those in (("ours alone", ["ours1"]), ("three together", list(ALONE)), ("links alone", ["links1"])):
+        lo, hi = at["started", those[0]], min(at["ended", net] for net in those)
+        span = [(use, load) for t, use, _, load in card if lo <= t <= hi]
+        print(f"{what}: card busy {sum(u for u, _ in span) / len(span):.0f} %, load {sum(x for _, x in span) / len(span):.1f}")
+    gain = sum(ended[other] for other in ALONE.values()) / max(ended[net] for net in ALONE)
+    print(f"three nets together took {gain:.2f} times less time than one after another")
+    if different and repeats is None:
+        print("VERDICT: open until ours4 says whether the card repeats a training")
+        return 4
+    if different:
+        print("VERDICT: DO NOT USE IT", "" if repeats else "(nor does the card repeat a net alone: amend the rule before reading how large the differences are)")
+        return 1
+    print("VERDICT:", "DO NOT USE IT" if not kept else "USE IT" if gain >= LEAST_GAIN else "CORRECT, BUT TOO LITTLE GAIN")
+    return 0 if kept else 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(read(Path(sys.argv[1])))

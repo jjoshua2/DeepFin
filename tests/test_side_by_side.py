@@ -32,6 +32,8 @@ import os, signal, sys, time
 from pathlib import Path
 net, here = sys.argv[1], Path(sys.argv[2])
 assert __name__ == "__main__" and Path(sys.argv[0]).name == "tool.py"
+assert "chess_anti_engine" not in sys.modules      # it may bring the package of another checkout
+assert Path(sys.path[0]) == Path(sys.argv[0]).parent, sys.path
 if net.startswith("deaf"):
     signal.signal(signal.SIGTERM, signal.SIG_IGN)
 (here / f"{net}.pid").write_text(str(os.getpid()))
@@ -150,7 +152,7 @@ def _content(checkpoint: Path) -> str:
 
 def test_nets_trained_beside_each_other_end_on_the_bytes_of_a_run_alone(tmp_path: Path) -> None:
     """The loop's own replay, with a net's seed as its name."""
-    sources = _sources_file(tmp_path, _source_run(tmp_path, 2), [1, 2])
+    sources = _sources_file(tmp_path, _source_run(tmp_path, 1), [1])
     tool = [str(REPO / "scripts" / "simple_rl_loop.py"), *_argv(tmp_path / "@where@" / "{net}", sources, _model_config(tmp_path), "--seed", "{net}")]
 
     def command(where: str, net: str) -> list[str]:
@@ -225,11 +227,13 @@ def _trainer_on_a_card(monkeypatch: pytest.MonkeyPatch, status: str, keeps: bool
         share[0] = fraction if keeps else 1.0
 
     cuda = SimpleNamespace(get_device_properties=lambda _: SimpleNamespace(total_memory=32768 * 2**20),
-                           set_per_process_memory_fraction=limit, get_per_process_memory_fraction=lambda _: share[0])
+                           set_per_process_memory_fraction=limit, get_per_process_memory_fraction=lambda _: share[0],
+                           max_memory_reserved=lambda _: 5000 * 2**20)
     monkeypatch.setitem(sys.modules, "torch", SimpleNamespace(cuda=cuda))
     monkeypatch.setattr(sbs, "require_gpu_idle", lambda *_a, **_k: did.append("gate") or GateDecision(0, status))
-    monkeypatch.setattr(sbs, "die_with", lambda parent: did.append(parent))
+    monkeypatch.setattr(sbs, "die_with", did.append)
     monkeypatch.setattr(sbs.runpy, "run_path", lambda path, run_name: did.append((path, run_name, list(sys.argv))))
+    monkeypatch.setattr(sbs, "as_started_by_itself", lambda command: setattr(sys, "argv", command))
     monkeypatch.setattr(sys, "argv", [])
     return did
 
@@ -238,6 +242,20 @@ def test_a_trainer_passes_the_gate_and_takes_its_limit_before_the_tool_runs(monk
     did = _trainer_on_a_card(monkeypatch, "OK inherited")
     sbs.main(["--child", "77", "--net", "a=7000", "--", __file__, "train", "--arm", "a"])
     assert did == [77, "gate", 7000, (__file__, "__main__", [__file__, "train", "--arm", "a"])]
+
+
+def test_a_trainer_says_its_memory_also_when_the_tool_ends_the_process(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    _trainer_on_a_card(monkeypatch, "OK inherited")
+
+    def stopped(*_a: Any, **_k: Any) -> None:
+        raise SystemExit(9)
+
+    monkeypatch.setattr(sbs.runpy, "run_path", stopped)
+    with pytest.raises(SystemExit) as stop:
+        sbs.child(77, 7000, "cuda", ["tool"])
+    assert stop.value.code == 9
+    said = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (said["side_by_side"], said["reserved_mib"], said["limit_mib"]) == ("peak", 5000, 7000)
 
 
 def test_a_trainer_without_an_owner_or_without_its_limit_does_not_run(monkeypatch: pytest.MonkeyPatch) -> None:

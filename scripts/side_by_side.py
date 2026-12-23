@@ -14,7 +14,8 @@ trainer; ``CONTEXT_MIB`` a trainer comes on top. The tool needs no change: its p
 * **A trainer that fails does not stop the others.** They train to their end, and the exit code says that one failed.
 * **TERM or INT** goes to all trainers; what is left after ``STOP_SECONDS`` is killed. A trainer dies with this program, also when this
   program is killed outright: none stays on the GPU without an owner.
-* **One log.** Every line of a trainer comes out here with its name before it, ``ours_2| ...``.
+* **One log.** Every line of a trainer comes out here with its name before it, ``ours_2| ...``. Its last line says how much memory torch
+  reserved at the most.
 
 Exit codes: 0 every trainer returned 0; 8 the GPU gate refused; 9 none failed and at least one returned 9 (stopped by HOLD or STOP);
 2 usage; 1 anything else.
@@ -40,6 +41,7 @@ if __package__ in (None, ""):
 
 from chess_anti_engine.utils.gpu_gate import EXIT_REFUSED, require_gpu_idle
 
+ROOT = str(Path(__file__).resolve().parents[1])
 MAX_NETS = 4
 CONTEXT_MIB = 1024     # a CUDA process outside torch's allocator: context, kernels, handles
 RESERVE_MIB = 2048     # stays free for the desktop
@@ -102,8 +104,23 @@ def child(parent: int, limit_mib: int, device: str, command: list[str]) -> None:
         if passed != "OK inherited":
             raise SystemExit(f"side_by_side: the gate says {passed!r}: this process was not started by the owner of the run")
         limit_memory(limit_mib)
+    as_started_by_itself(command)
+    try:
+        runpy.run_path(command[0], run_name="__main__")
+    finally:
+        if device != "cpu":     # what the next run's limit can be read from
+            say(event="peak", reserved_mib=round(sys.modules["torch"].cuda.max_memory_reserved(0) / 2**20), limit_mib=limit_mib)
+
+
+def as_started_by_itself(command: list[str]) -> None:
+    """Take this program's own imports and paths away: a tool that brings its package from another checkout must get that one."""
+    for name in [m for m in sys.modules if m.partition(".")[0] == "chess_anti_engine"]:
+        del sys.modules[name]
+    if __package__ in (None, ""):
+        sys.path.remove(ROOT)
+        if not sys.flags.isolated:
+            sys.path[0] = str(Path(command[0]).resolve().parent)
     sys.argv = command
-    runpy.run_path(command[0], run_name="__main__")
 
 
 # ---------------------------------------------------------------- the owner
@@ -155,7 +172,7 @@ def own(limits: dict[str, int], reserve: int, device: str, command: list[str]) -
             trainers.append(Trainer(net, limit, device, [a.replace("{net}", net) for a in command], out))
             say(event="started", net=net, pid=trainers[-1].process.pid, limit_mib=limit)
     told = read = 0.0
-    while not all([t.finished() for t in trainers]):     # a list: every one that ended says so
+    while [t for t in trainers if not t.finished()]:     # a list: every one that has ended says so
         now = time.monotonic()
         if stop and not told:
             told = now
@@ -198,7 +215,7 @@ def main(argv: list[str]) -> int:
     if not command or not Path(command[0]).is_file():
         p.error("the tool that trains a net must follow --")
     if a.child is not None:
-        child(a.child, *limits.values(), a.device, command)
+        child(a.child, a.net[0][1], a.device, command)
         return 0
     if len(limits) != len(a.net) or len(limits) > MAX_NETS:
         p.error(f"one to {MAX_NETS} nets of different names")

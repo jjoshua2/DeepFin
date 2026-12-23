@@ -1738,6 +1738,22 @@ The live run counts as busy. `scripts/train.sh` and everything it starts never c
   `<pid>:<tool>:allowed`, and each child prints the loud override line too. A shared pass (below) leaves
   `<pid>:<tool>:shared`: a child's note repeats it, and a child that states no need of its own is checked anew instead.
 
+**Several nets of one experiment train at the same time** with `scripts/side_by_side.py`. A trainer waits for its own Python thread
+most of the time and leaves the card idle. The program is the one owner that passes the gate; each net trains in a child of its own,
+with the tool and the arguments that it would have alone:
+
+```bash
+$PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> train --arm {net} --device cuda ...
+```
+
+- The number is the most GPU memory (MiB) that torch may reserve for that net. The run does not start unless the card has room for all
+  limits, 1,024 MiB a process for the CUDA context, and 2,048 MiB that stay free (`--reserve-mib`).
+- It needs a plain `OK` of the gate for itself. A forced, shared or inherited pass starts nothing, and there is no `--allow-busy-gpu`.
+- A net that fails does not stop the others (exit code 1 at the end); STOP or HOLD of the tool gives 9. TERM ends all of them. No trainer
+  outlives the program.
+- **The tool's nets must not write to a common file.** Setup before it and scoring after it stay steps of their own.
+- Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) says what is shown so far.
+
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
 - **The launcher asks for it at its call and states the free GPU memory it needs.** Three do:
