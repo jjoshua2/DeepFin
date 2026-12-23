@@ -182,7 +182,8 @@ def normalize_phase_piece_thresholds(value: Any = None) -> tuple[int, int]:
 
 
 #: Options of TrunkParts that came after the first checkpoints with trunk parts. All are off by default.
-_LATER_PARTS = ("mixed_only", "raw_by_constants")
+_LATER_LINKS = ("mixed_only", "raw_by_constants", "weight_board_only", "head_scale")
+_LATER_PARTS = (*_LATER_LINKS, "input_norm")
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -217,6 +218,12 @@ class TrunkParts:
     mixed_only: bool = False
     # With mixed_only: the 34 channels count too, by one number a block, head and channel, never by query and key.
     raw_by_constants: bool = False
+    # BT6's weighting: query and key weight only the 34 channels; the pair stream counts by one number a head and channel.
+    weight_board_only: bool = False
+    # BT6's factor per block and head on the whole attention score, starts at 1.
+    head_scale: bool = False
+    # With pre_norm: one more norm between the input stage and the first block, as in BT6.
+    input_norm: bool = False
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -236,7 +243,7 @@ class TrunkParts:
             raise ValueError("trunk_parts turns every part off: that is an ordinary net, leave trunk_parts out")
         if not self.pair_links:
             idle = [k for k in ("pair_channels", "link_query_key", "policy_link", "blank_board", "edge_channels",
-                                "edge_sites", "edge_hidden", *_LATER_PARTS) if getattr(self, k)]
+                                "edge_sites", "edge_hidden", *_LATER_LINKS) if getattr(self, k)]
             if idle:
                 raise ValueError(f"trunk_parts {idle} do nothing without pair_links")
         if self.policy_link and not self.pair_channels:
@@ -251,6 +258,12 @@ class TrunkParts:
             raise ValueError("trunk_parts.mixed_only has no form with an edge state")
         if self.raw_by_constants and not self.mixed_only:
             raise ValueError("trunk_parts.raw_by_constants belongs to mixed_only: without it the blocks read the 34 channels anyway")
+        if self.weight_board_only and not (self.link_query_key and self.pair_channels):
+            raise ValueError("trunk_parts.weight_board_only says what query and key do not weight: it needs link_query_key and pair_channels")
+        if self.weight_board_only and (self.mixed_only or self.edge_channels):
+            raise ValueError("trunk_parts.weight_board_only has no form with mixed_only or an edge state")
+        if self.input_norm and not self.pre_norm:
+            raise ValueError("trunk_parts.input_norm belongs to pre_norm: a post-norm block norms the input itself")
 
     @classmethod
     def from_payload(cls, value: Any) -> TrunkParts | None:
