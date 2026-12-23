@@ -94,6 +94,22 @@ def test_a_position_whose_reply_ends_the_game_or_reaches_a_judging_position_is_d
     assert teach.lesson(tool, chess, p, {"pv": ["b8c6", "e2e4"]}, {four[3]["board"].epd()}) is None
 
 
+def test_a_board_is_taught_once_however_many_games_reach_it(teach: Any, tool: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    p = {"id": "a", "kind": "sound", "line": f"{OPENING}e2e4", "better": "c7c5", "played": "f7f6", "sf_better": 0.48, "sf_played": 0.47}
+    found = [p, {**p, "id": "b", "kind": "mistake"}, {**p, "id": "c", "line": f"{OPENING}d2d4"}, {**p, "id": "d", "line": f"{OPENING}g1f3"},
+             {**p, "id": "e", "kind": "mistake", "line": f"{OPENING}e2e4 f7f6 b1c3", "better": "b8c6", "played": "g8h6"},  # starts where b's fourth row stands
+             {**p, "id": "f", "kind": "mistake", "line": f"{OPENING}a2a3"}]
+    replies = {"a": "g1f3", "b": "b1c3", "c": "c2c4", "d": "e2e4", "e": "e4e5", "f": "h2h3"}
+    (tmp_path / "lists").mkdir()
+    (tmp_path / "lists" / "teach_436.jsonl").write_text("".join(json.dumps(q) + "\n" for q in found))
+    monkeypatch.setattr(teach, "labels_of", lambda *_: {k: {"pv": [v]} for k, v in replies.items()})
+    plan = {"teach": {**teach.TEACH, "mistakes_to_sound": 1}, "generations": [436], "positions": {"436": tool.sha(tmp_path / "lists" / "teach_436.jsonl")}}
+    pool = teach.pool_of(tool, chess, tmp_path, plan, set())
+    assert sorted(q["id"] for q in pool) == ["b", "c", "d", "f"]  # b is kept, not a, the sound move from the same position
+    boards = [r["board"].epd() for q in pool for r in teach.four_rows(tool, chess, q)]
+    assert len(set(boards)) == len(boards) == 16
+
+
 # --- the dose --------------------------------------------------------------------------------------------------------
 
 def test_every_position_lies_in_two_windows_five_or_six_apart_and_none_in_the_last(teach: Any) -> None:
@@ -130,8 +146,21 @@ def test_the_realised_count_adds_both_copies_of_a_row(teach: Any, tool: Any, tmp
             out = tmp_path / "run" / f"T_{r}" / "run" / f"gen_{k:04d}" / "train"
             out.mkdir(parents=True)
             np.savez(out / "presented.npz", gen=[g for g, _ in at], row=[i for _, i in at])
-    got = teach.realised_presentations(tool, tmp_path, {"generations": [436, 437, 438]})
+    got, without = teach.realised_presentations(tool, tmp_path, {"generations": [436, 437, 438]})
+    assert {k: without["T_1", k] for k in (1, 2, 3)} == pytest.approx({1: 2 / 10, 2: 3 / 19, 3: 2 / 10})  # the "book" rows, which have no target
+    assert without["T_4", 2] == pytest.approx(3 / 18)
     assert got == {f"T_{r}": {"4": 8} if r != "4" else {"3": 1, "4": 7} for r in SEEDS}
+
+
+def test_the_share_that_the_loss_found_without_a_target_is_read_from_the_log(teach: Any) -> None:
+    def warns(share: str) -> str:
+        return f"value blend: {share} of the WDL target fell onto the RAW GAME OUTCOME this iteration (search_wdl_frac leaked {share}; effective label mass sf=0.0)."
+
+    def closes(window: int) -> str:
+        return json.dumps({"at": "now", "stage": "window", "arm": "T_2", "window": window, "updates": 6})
+
+    log = "\n".join([warns("0.4709"), closes(1), warns("0.9999"), "stopped and started again", warns("0.4727"), closes(2), closes(3)])
+    assert teach.logged_shares(log) == {("T_2", 1): 0.4709, ("T_2", 2): 0.4727}
 
 
 def test_only_the_flags_that_carry_a_target_change(teach: Any, tool: Any) -> None:
@@ -226,6 +255,7 @@ class Pair:
     def __init__(self, teach: Any, tool: Any, root: Path, gain: float, own: float = 0.10) -> None:
         self.teach, self.tool, self.bank, self.extra, self.own = teach, tool, root / "teach", root / "extra", own
         self.shown = {f"T_{r}": {"4": 8} for r in SEEDS}
+        self.without = {(f"T_{r}", k): 0.71 for r in SEEDS for k in range(1, WINDOWS + 1)}
         self.runs = {"T": Run(tool, self.bank, {f"S_{r}": gain for r in SEEDS}), "O": Run(tool, self.extra, {f"P_{r}": 0.0 for r in SEEDS})}
         for (group, run), old in zip(self.runs.items(), "SP", strict=True):
             for r in SEEDS:
@@ -240,6 +270,13 @@ class Pair:
                 _edit(self.manifest(r, k), lambda m: m.update(config={"settings": {"value_search_source": "stored_search_wdl"}}))
         group_o = {"plan_sha256": tool.sha(self.extra / "inputs" / "plan.json"), "sources_sha256": tool.sha(self.extra / "mixed" / "O" / "sources.json")}
         _edit(self.bank / "inputs" / "plan.json", lambda p: p.update(train_flags=teach.taught_flags(p["train_flags"]), teach=teach.TEACH, group_O=group_o))
+
+        self.log()
+
+    def log(self, **other: float) -> None:
+        """The drive's log: the share of rows without a target that the loss found, for some windows another one than the rows have."""
+        lines = [(f"search_wdl_frac leaked {other.get(f'{arm}_{k}', share):.4f};", json.dumps({"stage": "window", "arm": arm, "window": k})) for (arm, k), share in self.without.items()]
+        (self.bank / "drive.log").write_text("\n".join(x for two in lines for x in two))
 
     def manifest(self, r: str, window: int) -> Path:
         return self.runs["T"].train(f"T_{r}", window) / "manifest.json"
@@ -260,19 +297,22 @@ class Pair:
     def read(self, monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         at_own = {"difference": self.own, "low": self.own - 0.01, "high": self.own + 0.01, "target": 0.30, "start": -0.05, "by_run": {"P": [-0.05] * 5}}
         monkeypatch.setattr(self.teach, "beside", lambda *_: {"margin_at_taught_mistakes": at_own})
-        monkeypatch.setattr(self.teach, "realised_presentations", lambda *_: self.shown)
+        monkeypatch.setattr(self.teach, "realised_presentations", lambda *_: (self.shown, self.without))
         self.teach.cmd_read(self.teach.argparse.Namespace(extra=str(self.extra), bank=str(self.bank)))
         return json.loads((self.bank / "run" / "decision.json").read_text())
 
 
 @pytest.mark.parametrize(("gain", "own", "change", "word", "text"), [
     (0.030, 0.10, {}, "CARRIES OVER", "the registered match comes next"),
-    (0.000, 0.10, {}, "DOES NOT", "Closed for this net size"),
-    (0.000, 0.08, {}, "DOES NOT", "Closed at this dose"),  # 23% of the way; the interval's upper end reaches 26%
+    (0.000, 0.10, {}, "DOES NOT", "No carry-over is shown, and it is smaller than the +0.010 asked for. Closed for this net size and this number of mistakes"),
+    (0.006, 0.10, {}, "DOES NOT", "The margin did rise, but by less than the +0.010 asked for. Closed for this net size and this number of mistakes"),
+    (0.000, 0.08, {}, "DOES NOT", "Closed at this dose only"),  # 23% of the way; the interval's upper end reaches 26%
     (0.000, 0.10, {"mistakes": 0.030, "loss": 0.008}, "HARM", "The margin alone would read CARRIES OVER"),
     (0.000, 0.10, {"mistakes": 0.030, "value": 0.008}, "HARM", "The margin alone would read CARRIES OVER"),
     (0.000, 0.10, {"mistakes": 0.000, "mean": -0.006}, "HARM", "The margin alone would read DOES NOT"),
-    (0.000, 0.10, {"shrink": 0.1}, "CARRIES OVER", "Only a change of calibration")])
+    (0.000, 0.10, {"shrink": 0.1}, "CARRIES OVER", "Only a change of calibration"),
+    (0.000, 0.10, {"mistakes": 0.030, "sound": 0.030}, "CARRIES OVER", "Only distrust of the net's own favourites"),  # every move of its own a little worse
+    (0.000, 0.10, {"mistakes": 0.045, "sound": 0.015}, "CARRIES OVER", "the registered match comes next")])
 def test_every_word_and_its_meaning(teach: Any, tool: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gain: float, own: float,
                                     change: dict[str, float], word: str, text: str) -> None:
     pair = Pair(teach, tool, tmp_path, gain, own)
@@ -286,15 +326,43 @@ def test_every_word_and_its_meaning(teach: Any, tool: Any, tmp_path: Path, monke
     assert got["lesson_at_its_own_positions"]["took"] is (own >= 0.25 * 0.35)
     if not change:
         assert got["deciding"]["difference"] == pytest.approx(gain, abs=1e-9)
+    if "shrink" not in change:
+        assert got["by_window"]["12"]["beyond_sound_moves"]["difference"] == pytest.approx(change.get("mistakes", gain) - change.get("sound", 0.0), abs=1e-9)
+
+
+def test_only_an_interval_above_zero_leads_to_the_match(teach: Any) -> None:
+    shown, not_shown = {"difference": 0.004, "low": 0.001}, {"difference": 0.004, "low": -0.001}
+    assert "match comes next" in teach.meaning("CARRIES OVER", shown, shown, shown, True, "")
+    assert "calibration" in teach.meaning("CARRIES OVER", shown, not_shown, shown, True, "")
+    assert "own favourites" in teach.meaning("CARRIES OVER", shown, shown, not_shown, True, "")
+    assert teach.meaning("DOES NOT", shown, shown, shown, True, "").startswith("The margin did rise")
+    assert teach.meaning("DOES NOT", not_shown, shown, shown, True, "").startswith("No carry-over is shown")
+
+
+def test_the_rise_beyond_the_sound_moves_is_read_within_games(teach: Any, tool: Any, tmp_path: Path) -> None:
+    """A game that lifts its mistake and its sound move alike says nothing about their difference, so it must not widen the interval."""
+    n, rng = 200, np.random.default_rng(5)
+    lift, own = rng.normal(0.02, 0.05, n), rng.normal(0.01, 0.004, n)
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs" / "deciding.jsonl").write_text("".join(json.dumps({"kind": kind, "game": i}) + "\n" for kind in ("mistake", "sound") for i in range(n)))
+    (tmp_path / "run" / "scores").mkdir(parents=True)
+    for arm in tool.ARMS:
+        gain = np.concatenate([lift + own, lift]) if arm.startswith("S") else np.zeros(2 * n)
+        np.savez(tmp_path / "run" / "scores" / f"{arm}_w12.npz", better=0.5 + gain, other=np.full(2 * n, 0.5))
+    got = teach.beyond_sound_moves(tool, tmp_path, {"score_windows": [12]})
+    assert got["difference"] == pytest.approx(own.mean())
+    assert got["half_width"] == pytest.approx(1.96 * own.std() / n**0.5, rel=0.1)
 
 
 @pytest.mark.parametrize(("plant", "problem"), [
     (lambda p: (p.summary("2", 5, updates=399), _edit(p.bank / "run" / "T_2" / "arm.json", lambda a: a["windows"].__setitem__(4, {"updates": 399}))),
      "the runs of one group did not make equal updates"),
     (lambda p: p.summary("2", 5, updates=399), "T stands for S, O for P: S_2: window 5 made 399 updates, not the planned number"),
-    (lambda p: p.summary("3", 7, realised_search_wdl_frac=0.0), "T_3: window 7 did not train on the rows' own value targets"),
+    (lambda p: p.summary("3", 7, realised_search_wdl_frac=0.0), "T_3: window 7 was not told to train on the rows' own value targets"),
+    (lambda p: p.log(T_3_7=1.0), "T_3: window 7: the trainer's loss found 1.0 of the rows without a target, the rows say 0.7100"),
+    (lambda p: (p.bank / "drive.log").write_text(""), "T_5: window 12: the trainer's loss found an unknown share of the rows without a target, the rows say 0.7100"),
     (lambda p: _edit(p.manifest("1", 2), lambda m: m["config"]["settings"].update(value_search_source="survivor_q")),
-     "T_1: window 2 did not train on the rows' own value targets"),
+     "T_1: window 2 was not told to train on the rows' own value targets"),
     (lambda p: p.serve_as_seed_one(), "T stands for S, O for P: two seeds served the rows in one order"),
     (lambda p: p.shown.update(T_4={"4": 7, "6": 1}), "T_4: taught rows were presented ['4', '6'] times, not 4"),
     (lambda p: (p.extra / "mixed" / "O" / "sources.json").write_text("[]"), "group O is not the one that the plan names"),

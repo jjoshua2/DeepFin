@@ -27,6 +27,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import re
 import shutil
 import sys
 from collections import Counter
@@ -336,18 +337,28 @@ def taught_shard(h: Any, chess: Any, rows: list[dict[str, Any]], arch: dict[str,
 
 
 def pool_of(h: Any, chess: Any, bank: Path, plan: dict[str, Any], barred: set[str]) -> list[dict[str, Any]]:
-    """Every position that is taught, in the order that decides which generations hold it."""
-    teach, labels = plan["teach"], labels_of(h, bank)
+    """Every position that is taught, in the order that decides which generations hold it. No board stands in two of all the rows:
+    of two games that reach one position only the first is taught, mistakes before sound moves."""
+    teach, labels, rows = plan["teach"], labels_of(h, bank), []
+    seen: set[str] = set()
+    left_out = {"met before": 0, "the reply ends the game or reaches a judging position": 0}
     have: dict[str, list[dict[str, Any]]] = {"mistake": [], "sound": []}
     for g in plan["generations"]:
         path = bank / "lists" / f"teach_{g}.jsonl"
         if h.sha(path) != plan["positions"][str(g)]:
             raise SystemExit(f"generation {g}: the list of positions is not the plan's")
-        for p in h.rows_of(path):
-            if p["id"] not in labels:
-                raise SystemExit(f"{p['id']} has no label: run `label` to its end first")
-            if (four := lesson(h, chess, p, labels[p["id"]], barred)) is not None:
-                have[p["kind"]].append({**p, "reply": labels[p["id"]]["pv"][0], "target_better": 1 - score(four[1]["wdl"]), "target_played": 1 - score(four[2]["wdl"])})
+        rows += h.rows_of(path)
+    for p in sorted(rows, key=lambda p: p["kind"] == "sound"):
+        if p["id"] not in labels:
+            raise SystemExit(f"{p['id']} has no label: run `label` to its end first")
+        four = lesson(h, chess, p, labels[p["id"]], barred)
+        boards = {r["board"].epd() for r in four or []}
+        if four is None or boards & seen:
+            left_out["met before" if four else "the reply ends the game or reaches a judging position"] += 1
+            continue
+        seen |= boards
+        have[p["kind"]].append({**p, "reply": labels[p["id"]]["pv"][0], "target_better": 1 - score(four[1]["wdl"]), "target_played": 1 - score(four[2]["wdl"])})
+    h.say(stage="pool", left_out=left_out)
     n = len(have["mistake"]) // teach["mistakes_to_sound"]
     if len(have["sound"]) < n:
         raise SystemExit(f"{len(have['sound'])} sound moves, {n} are needed")
@@ -582,19 +593,35 @@ def view(h: Any, extra: Path, bank: Path, plan: dict[str, Any]) -> tuple[Path, l
 
 
 def marked_as_planned(bank: Path, plan: dict[str, Any]) -> list[str]:
-    """The trainer itself read the targets: every run used the flags, and the held-out reading never saw a taught row."""
+    """Every window ran with the flags: its settings say so. That the loss met the targets is `logged_shares`' to show."""
     bad = []
     for r in REPEATS:
         for k in range(1, len(plan["generations"]) + 1):
             m = json.loads((bank / "run" / f"T_{r}" / "run" / f"gen_{k:04d}" / "train" / "manifest.json").read_text())
             if float(m["summary"]["realised_search_wdl_frac"]) != 1.0 or m["config"]["settings"]["value_search_source"] != SETTINGS["value_search_source"]:
-                bad.append(f"T_{r}: window {k} did not train on the rows' own value targets")
+                bad.append(f"T_{r}: window {k} was not told to train on the rows' own value targets")
     return bad
 
 
-def realised_presentations(h: Any, bank: Path, plan: dict[str, Any]) -> dict[str, dict[str, int]]:
-    """Run -> how many taught rows were presented how often, from the trainer's own list of the rows of every window. A row is known
-    by its position and its place among the four, so both copies count together."""
+def logged_shares(log: str) -> dict[tuple[str, int], float]:
+    """(run, window) -> the share of value rows that the trainer's loss found without a target, from its own warning in the drive's
+    log. A window that was cut off and made again has two warnings; the one before its closing line counts."""
+    out, last = {}, None
+    for line in log.splitlines():
+        if (m := re.search(r"search_wdl_frac leaked (\d\.\d+)", line)) is not None:
+            last = float(m.group(1))
+        elif line.startswith("{") and '"stage": "window"' in line:
+            r = json.loads(line)
+            if last is not None:
+                out[r["arm"], r["window"]] = last
+            last = None
+    return out
+
+
+def realised_presentations(h: Any, bank: Path, plan: dict[str, Any]) -> tuple[dict[str, dict[str, int]], dict[tuple[str, int], float]]:
+    """From the trainer's own list of the rows of every window: run -> how many taught rows were presented how often, and (run,
+    window) -> the share of its rows without a target. A row is known by its position and its place among the four, so both
+    copies count together."""
     code = {p["id"]: i for i, p in enumerate(h.rows_of(bank / "lists" / "pool.jsonl"))}
     rows: dict[int, np.ndarray] = {}      # window -> for each row of its generation the taught row that it holds, or -1
     for k, g in enumerate(plan["generations"], start=1):
@@ -604,23 +631,39 @@ def realised_presentations(h: Any, bank: Path, plan: dict[str, Any]) -> dict[str
                 parts.append(np.asarray([len(ROWS) * code[str(name)] + int(ply) % len(ROWS) if str(name) in code else -1
                                          for name, ply in zip(z["opening_id"].tolist(), z["ply_index"].tolist(), strict=True)], np.int64))
         rows[k] = np.concatenate(parts)
-    out = {}
+    out, without = {}, {}
     for r in REPEATS:
         shown = np.zeros(len(ROWS) * len(code), np.int64)
         for k in rows:
             with np.load(bank / "run" / f"T_{r}" / "run" / f"gen_{k:04d}" / "train" / "presented.npz") as z:
                 gen, row = z["gen"], z["row"]
-            for g in np.unique(gen).tolist():
-                at = rows[g][row[gen == g]]
-                np.add.at(shown, at[at >= 0], 1)
+            at = np.concatenate([rows[g][row[gen == g]] for g in np.unique(gen).tolist()])
+            np.add.at(shown, at[at >= 0], 1)
+            without[f"T_{r}", k] = float((at < 0).mean())
         values, n = np.unique(shown, return_counts=True)
         out[f"T_{r}"] = {str(v): c for v, c in zip(values.tolist(), n.tolist(), strict=True)}
-    return out
+    return out, without
 
 
 def pair(h: Any, t: dict[str, np.ndarray], o: dict[str, np.ndarray], cluster: np.ndarray) -> dict[str, Any]:
     """T minus O with the registered interval."""
     return h.contrast({f"{x}_{r}": of[r] for x, of in (("S", t), ("P", o)) for r in REPEATS}, cluster)
+
+
+def beyond_sound_moves(h: Any, pairs: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """D minus the same difference at the sound moves. A net that rates every move of its own lower gains the same margin at both. Whole
+    games are drawn, and a game can hold both kinds: each net's values are centred by kind, so that the mean of all is the
+    difference of the two means and their scatter is that difference's own (to first order)."""
+    positions, last = h.rows_of(pairs / "inputs" / "deciding.jsonl"), plan["score_windows"][-1]
+    mistake = np.asarray([p["kind"] == "mistake" for p in positions])
+    values = {}
+    for arm in h.ARMS:
+        with np.load(pairs / "run" / "scores" / f"{arm}_w{last:02d}.npz") as z:
+            margin = z["better"] - z["other"]
+        at = {True: float(margin[mistake].mean()), False: float(margin[~mistake].mean())}
+        weight = np.where(mistake, mistake.size / mistake.sum(), -mistake.size / (~mistake).sum())
+        values[arm] = at[True] - at[False] + (margin - np.where(mistake, at[True], at[False])) * weight
+    return h.contrast(values, np.asarray([int(p["game"]) for p in positions]))
 
 
 def beside(h: Any, extra: Path, bank: Path, plan: dict[str, Any]) -> dict[str, Any]:
@@ -686,16 +729,20 @@ def taken_in(at_own: dict[str, Any], least: float) -> dict[str, Any]:
     return {"share_of_the_way": at_own["difference"] / way, "low": at_own["low"] / way, "high": at_own["high"] / way, "took": at_own["difference"] / way >= least}
 
 
-def meaning(word: str, calibration: bool, took: bool, without_guards: str) -> str:
-    """The record's table of outcomes."""
+def meaning(word: str, d: dict[str, Any], order: dict[str, Any], beyond: dict[str, Any], took: bool, without_guards: str) -> str:
+    """The record's table of outcomes. Only CARRIES OVER with a better order and with more than at the sound moves leads to the match."""
     if word == "HARM":
         return f"No match and no arm. The price on ordinary positions decides. The margin alone would read {without_guards}."
     if word == "CARRIES OVER":
-        return ("Only a change of calibration is shown. No match; the owner decides." if calibration else
-                "The correction reaches mistakes that the net has not seen, as Stockfish judges them. It says nothing about strength: the registered match comes next.")
+        if order["low"] <= 0:
+            return "Only a change of calibration is shown. No match; the owner decides."
+        if beyond["low"] <= 0:
+            return "Only distrust of the net's own favourites is shown: the margin is not shown to rise more at the mistakes than at the sound moves. No match; the owner decides."
+        return "The correction reaches mistakes that the net has not seen, as Stockfish judges them. It says nothing about strength: the registered match comes next."
     if word == "DOES NOT":
-        return ("Closed for this net size: the net took the lesson in at its own positions, and it did not carry over. More visits are not the missing piece." if took else
-                "Closed at this dose. The net did not even take the lesson in at its own positions, so a larger dose or a larger net stays open.")
+        less = "The margin did rise, but by less than the +0.010 asked for. " if d["low"] > 0 else "No carry-over is shown, and it is smaller than the +0.010 asked for. "
+        return less + ("Closed for this net size and this number of mistakes: the net took the lesson in at its own positions, so more visits are not the missing piece." if took else
+                       "Closed at this dose only: the net did not even take the lesson in at its own positions, so a larger dose or a larger net stays open.")
     return "To the owner. No match."
 
 
@@ -716,9 +763,12 @@ def cmd_read(a: argparse.Namespace) -> int:
     bad += [f"T stands for S, O for P: {p}" for p in found if p not in more] + h.learned_check(pairs, plan)
     if h.sha(extra / "mixed" / "O" / "sources.json") != plan["group_O"]["sources_sha256"] or h.sha(extra / "inputs" / "plan.json") != plan["group_O"]["plan_sha256"]:
         bad.append("group O is not the one that the plan names")
-    seen = realised_presentations(h, bank, plan)
+    seen, without = realised_presentations(h, bank, plan)
+    logged = logged_shares((bank / "drive.log").read_text())
+    bad += [f"{arm}: window {k}: the trainer's loss found {logged.get((arm, k), 'an unknown share')} of the rows without a target, the rows say {share:.4f}"
+            for (arm, k), share in without.items() if abs(logged.get((arm, k), -1.0) - share) > 0.0002]
     bad += [f"{arm}: taught rows were presented {sorted(of)} times, not {2 * plan['teach']['copies']}" for arm, of in seen.items() if set(of) != {str(2 * plan["teach"]["copies"])}]
-    out |= {"problems": bad, "taught_rows_by_presentations": seen, **facts}
+    out |= {"problems": bad, "taught_rows_by_presentations": seen, "share_without_a_target_in_the_loss": {f"{arm} w{k:02d}": v for (arm, k), v in logged.items()}, **facts}
     if bad:
         h.write_json(bank / "run" / "decision.json", {**out, "verdict": "INVALID"})
         print("INVALID: no reading")
@@ -730,16 +780,14 @@ def cmd_read(a: argparse.Namespace) -> int:
     away = got["sound_distance"] = h.sound_distance(pairs, plan, h.rows_of(bank / "inputs" / "deciding.jsonl"))
     broken, d = h.guards_broken(got, plan["guards"]), got["margin"]
     word = h.verdict(d, broken, plan["point"])
-    calibration = word == "CARRIES OVER" and got["order_right"]["low"] <= 0
+    beyond = got["beyond_sound_moves"] = beyond_sound_moves(h, pairs, plan)
     rest = beside(h, extra, bank, plan)
     own = taken_in(rest["margin_at_taught_mistakes"], plan["teach"]["taken_in"])
-    text = meaning(word, calibration, own["took"], h.verdict(d, [], plan["point"]))
-    h.write_json(bank / "run" / "decision.json", {**out, "verdict": word, "meaning": text, "lesson_at_its_own_positions": own, "only_calibration_shown": calibration, "guards_broken": broken, "deciding": d,
+    text = meaning(word, d, got["order_right"], beyond, own["took"], h.verdict(d, [], plan["point"]))
+    h.write_json(bank / "run" / "decision.json", {**out, "verdict": word, "meaning": text, "lesson_at_its_own_positions": own, "guards_broken": broken, "deciding": d,
                                                   "by_window": by_window, "reported_only": rest})
     print(f"{word}: margin T - O {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}] at {d['n']} mistakes (point asked for {plan['point']:+.3f})")
-    if calibration:
-        print("  the order of the two moves is not shown to be better: only a change of calibration, no match")
-    for name in ("better_move", "wrong_move", "order_right", "sound_margin", "policy_loss", "value_loss", "mean_value"):
+    for name in ("better_move", "wrong_move", "order_right", "sound_margin", "beyond_sound_moves", "policy_loss", "value_loss", "mean_value"):
         r = got[name]
         print(f"  {name}: {r['difference']:+.4f} [{r['low']:+.4f}, {r['high']:+.4f}]" + (" HARM" if name in broken else ""))
     print(f"  sound_distance from Stockfish: T {away['S']:.4f}, O {away['P']:.4f}, F-435 {away['start']:.4f}" + (" HARM" if "sound_distance" in broken else ""))

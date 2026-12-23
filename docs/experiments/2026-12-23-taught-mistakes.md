@@ -29,6 +29,7 @@ Group O was trained as part of [run HS's extra readings](2026-12-22-hard-starts-
 
 - **Which positions.** Every mistake in HS's twelve found lists that may be used: 33,154 of 34,921. A mistake is a move of F's own games that loses 0.10 or more in expected score at 20,000 nodes. HS used about a third of
   them, only those whose better move the net still underrated. This test takes all.
+- **No board is taught twice under two names.** Where two games reach the same position, only the first one is taught, a mistake before a sound move. This drops a few dozen.
 - **Sound moves too,** one for every four mistakes (about 8,290), in exactly the same form. They show the net pairs of moves that are equally good.
 - **Left out,** as before: the games and all positions of both sets that judge (the 596 mistakes with their 494 sound moves, and the 192 mistakes from matches). Also left out are all of F's held-out games, because two guards are
   read on them.
@@ -73,7 +74,7 @@ The fit uses the results after sound moves. After mistakes F's results are less 
   rows are about 29% of all rows and carry about 31% of the value loss. One policy row in ten is a taught one.
 - **The copies pass a check of the trainer unseen, on purpose.** The replay code refuses more than two presentations of a game (`MAX_PRESENTATIONS = 2`) and counts them by game number. It guards against a store that is listed twice by mistake. Here a
   second copy is the point, so the copies carry numbers of their own. The coordinator allowed this for this offline test, and the four presentations are the owner's decision. The tool counts by position instead: `mix` refuses more than four, and the reading
-  counts what every run really presented. That count goes into the evidence file. **Never in a live line.**
+  counts what every run really presented. That count goes into the evidence file. As no board stands in two taught rows, four is the number for each board as well. **Never in a live line.**
 - **O's rows may hold the same position.** Where F had searched the mistaken move in full, the position before it is also an ordinary row with its game result. Those presentations come on top, as they do in O.
 - **Repeats and not weights.** The loop's value loss is a weighted mean, so a larger weight for the taught rows would take that much from the ordinary ones. Copies add training steps instead.
 - **T therefore makes more updates than O,** about 4,360 against 3,058. This cannot be separated from the lesson without a third group, but it can be bounded: O's own margin rose by 0.0036 over all its 3,058 updates, so 1,300 more at that pace give about 0.0015.
@@ -108,7 +109,7 @@ python -IBu hs_teach.py read --hs <run HS's bank> --extra <group O's bank> --ban
 
 The first line that fits gives the word.
 
-1. **INVALID:** a check fails (group O's rows, scorer, equal updates within a group, the same start, the seals, the trainer's flags). No number is shown. Repair and repeat.
+1. **INVALID:** a check fails (group O's rows, scorer, equal updates within a group, the same start, the seals, the trainer's flags, the share of rows that the trainer's loss found without a target). No number is shown. Repair and repeat.
 2. **HARM:** a guard is broken.
 3. **CARRIES OVER:** D is at least +0.010 and its interval lies above zero.
 4. **DOES NOT:** the interval's upper end is below +0.010.
@@ -120,23 +121,27 @@ O's and T's final nets are also read at 480 of the mistakes that T was taught (a
 
 ### What each outcome means
 
-| word | lesson taken in | what it says | what follows |
+| word | and | what it says | what follows |
 |---|---|---|---|
-| CARRIES OVER | | The correction reaches unseen mistakes, as Stockfish judges them. | The [match](#what-comes-after) |
-| CARRIES OVER, but the order of the two moves is not shown to be better | | Only a change of calibration is shown. | No match; the owner decides |
-| DOES NOT | yes | **Closed for this net size.** The net learned the corrections where they were taught, and they did not carry over. More visits are not the missing piece. | No arm |
-| DOES NOT | no | **Closed at this dose only.** The net did not even learn them where they were taught. A larger dose or a larger net stays open. | No arm |
+| CARRIES OVER | the order of the two moves is better, and the margin rose more at the mistakes than at the sound moves | The correction reaches unseen mistakes, as Stockfish judges them. | The [match](#what-comes-after) |
+| CARRIES OVER | the order is not shown to be better | Only a change of calibration is shown. | No match; the owner decides |
+| CARRIES OVER | the order is better, but the margin is not shown to rise more at the mistakes than at the sound moves | Only distrust of the net's own favourites is shown. | No match; the owner decides |
+| DOES NOT | lesson taken in | **Closed for this net size and this number of mistakes.** The net learned the corrections where they were taught, and less than +0.010 of it reached other mistakes. More visits are not the missing piece. | No arm |
+| DOES NOT | lesson not taken in | **Closed at this dose only.** The net did not even learn them where they were taught. A larger dose or a larger net stays open. | No arm |
 | HARM | | The lesson costs too much on ordinary positions. The reading says what the margin alone would have given, and that answers the question of this test. | No match, no arm |
 | UNRESOLVED | | The interval holds both. | The owner decides; no match |
 
-DOES NOT closes nothing about other lessons: labels on ordinary positions, a larger net, or a search that finds the mistakes while it plays.
+"Better" and "more" mean that the lower end of the interval lies above zero. **DOES NOT means less than +0.010, not nothing:** if D's interval lies above zero, the reading says that the margin did rise, but by less than asked for.
+
+DOES NOT says nothing about many more mistakes. A live line would find new ones every generation, and this test teaches about 33,000 from twelve. DOES NOT closes nothing about other lessons: labels on ordinary positions, a larger net, or a search that finds the mistakes while it plays.
 
 ### What could fake a pass
 
 - **Flatter values.** At the 596 mistakes the nets still have a negative margin (about −0.05), so pulling every value 10% closer to 0.5 raises it by 0.005. Three things stand against this: the scale of the labels, the order of the two moves, which HS's rule already
   asks for, and a reported second margin with every net brought to the same spread of values on ordinary rows.
-- **Distrust of its own favourites.** Most taught mistakes are moves that the net liked. If it only learned to rate such moves lower, its margin would rise at sound moves as well. The margin at the 494 sound moves is reported beside D, and the fourth guard
-  limits it.
+- **Distrust of its own favourites.** Every taught move was F's own choice, and four of five were mistakes. So the cheapest thing to learn is to rate every move of its own a little lower. The margin at the 596 mistakes would then rise, and at the 494 sound moves just as
+  much. **The fourth guard does not catch this:** today's margin at the sound moves is −0.029 and Stockfish's is +0.003, so such a shift brings the net nearer to Stockfish there, up to a shift of about 0.06. That is why the match also needs **D minus the same
+  difference at the sound moves**, with its interval above zero. Whole games are drawn for it, as for D. On the banked groups its interval is ±0.003 wide (S − O −0.0017, P − O −0.0027). A blind shift of 0.015 on S's scores leaves it unchanged.
 - **More updates:** see [the dose](#the-dose).
 
 ### Reported beside it, deciding nothing
@@ -167,7 +172,7 @@ Written on 2026-12-23 before any run. **The most likely single word is CARRIES O
 
 | word | chance |
 |---|---:|
-| CARRIES OVER | 35% |
+| CARRIES OVER | 35%, of which a quarter with a rise that is no larger at the mistakes than at the sound moves |
 | DOES NOT | 25% |
 | HARM, most likely by the policy loss | 25% |
 | UNRESOLVED | 15% |
@@ -189,17 +194,20 @@ All stages ran in order on tiny nets, on the banks of the proofs of run HS and o
 - **The changed flags alone change nothing.** O's rows without any taught row, trained with T's flags, gave the same net as the banked tiny O run, bit for bit: all 116 averaged tensors after windows 2 and 4, and all 413 tensors of the last checkpoint with its
   optimizer. So a row without a target trains on its game result exactly as before.
 - **The taught rows are encoded as F's own.** 1,190 positions that F had stored itself were rebuilt from their moves by the tool. Inputs, legal moves, hashes, types and the index of the move played were equal in every row.
+- **The loss found the targets.** The trainer warns how large a share of the rows had no target of their own. In all 20 windows of the proof that share equals the one counted from the stores and the lists of presented rows, to the fourth decimal. The reading checks this for
+  every window of the real runs too; the trainer's own summary field cannot show it, because it only repeats the setting.
 - **The dose is real.** By the trainer's own lists of presented rows, each of the five runs presented all 2,408 taught rows exactly four times. The mean target of the taught rows is exactly 0.5.
 - **The reading runs to its end,** with every line that this record names. In this proof the rule itself gives INVALID, because group O's tiny nets cover 49.7% of the way of the tiny main line and HS's check asks for 50%. The same happened in the proof of
-  the extra readings; the real group O passes that check. With this one check left out, all others pass and all numbers print. They mean nothing for nets of this size.
+  the extra readings; the real group O covers 93% and passes. With this one check left out, all others pass and all numbers print. They mean nothing for nets of this size.
 - **The new searches agree with the banked values:** over the first 6,420 of them the value of the move played correlates at 0.99 with the finder's.
-- **Tests:** `tests/test_taught_mistakes.py`, 27 cases. 21 faults were planted in the tool one at a time, among them swapped values, the wrong move as target, judging positions let in, a fifth presentation and a skipped check. The tests catch every one.
+- **Tests:** `tests/test_taught_mistakes.py`, 36 cases. 25 faults were planted in the tool one at a time, among them swapped values, the wrong move as target, judging positions let in, a fifth presentation, a skipped check and a skipped comparison with the sound moves. The tests catch every one.
 
 Not proven here: the GPU stages at full size. They are HS's own commands with the three flags changed, and the drive stops at the first check that fails.
 
 ## The frozen inputs
 
-The positions are chosen and the plan is written. The replies are still being searched, so the rows do not exist yet. **Before the launch** a commit adds to this section the exact numbers of mistakes and sound moves, the hash of the plan and of the list of taught
+The positions are chosen. The replies are still being searched, so the rows do not exist yet. The plan in the bank was written before the 25% line was added to it, so the tool does not take it for the registered one. It is written again before the rows are made; the lists of positions have to
+come out the same. **Before the launch** a commit adds to this section the exact numbers of mistakes and sound moves, the hash of the plan and of the list of taught
 positions, the share of rows and of the value loss, and the counts that `mix` prints. The launch refuses without complete rows. A position is dropped only if Stockfish's reply ends the game or reaches a judging position.
 
 ## Limits
