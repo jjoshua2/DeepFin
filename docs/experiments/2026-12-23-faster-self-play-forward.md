@@ -93,8 +93,8 @@ Everything is measured against the exact network (fp32), because today's path is
 | value (win minus loss), mean difference | 1.25 × today's, and 0.006 | 0.004 | 0.026 |
 | value, largest difference | 0.10 | 0.02 | 0.16 |
 | positions where the best prior move changes | 1.25 × today's + 8 | 1.2% | 4.9% |
-| **moves chosen by a search of 100** that are the exact network's, 2,048 roots | today's share − 1.5 points | read in the run | |
-| policy target of these searches, mean total variation distance | 1.25 × today's | read in the run | |
+| **moves chosen by a search of 100** that are the exact network's, 2,048 roots | today's share − 1.5 points | 24 of 24 | |
+| policy target of these searches, mean total variation distance | 1.25 × today's | 0.030 | |
 
 So the caps allow about a quarter of what one generation of training changes. The search also runs once with other random numbers: that shows how little a move means that flips here.
 
@@ -158,7 +158,8 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 - **The shapes** compute what this record says: a tiny one is worked out by hand in fp32 beside its bf16 code.
 - **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Ten faults planted in the code are all noticed.
 - **Rounding, with the card's number formats by hand,** 128 real positions against fp32: today 0.0062 (prior) and 0.0042 (value); `lean` 0.0063 and 0.0043; **`lean16` 0.0014 and 0.0009.**
-- **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's. Over three searches `lean16`'s policy targets were 0.001 from the exact network's, today's 0.024.
+- **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's.
+- **Whole searches** of 100 from 24 real positions, against the exact network: today's path and `lean16` chose its move all 24 times. The policy targets were 0.030 off with today's path and 0.012 with `lean16`. The exact network itself with other random numbers chose the same move 20 times, with targets 0.027 off.
 - **The lines that need a card** ran against stand-ins for graphs, streams and events. The compiler takes `lean16` as a whole.
 - **Not checkable without the card:** its speeds, fp16 and convolution kernels inside captured graphs, cuDNN's timed choice before a capture, and the memory of six processes.
 
