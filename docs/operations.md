@@ -1756,6 +1756,10 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
 - **Hold every run whose checkout is older than this program while it is used.** An older gate does not know the program's name, and
   would let a launch pass until the first trainer has opened the card.
 
+**`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
+(`train/pass_graph.py`). It is off by default until [its record](experiments/2026-12-23-recorded-training-pass.md) reads USE IT. The train
+summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly.
+
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
 - **The launcher asks for it at its call and states the free GPU memory it needs.** Three do:

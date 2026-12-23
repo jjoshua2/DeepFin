@@ -57,7 +57,7 @@ def _cell(run: Path, *, seconds: float = 25.0, replayed: int | None = 132, contr
 
 @pytest.mark.parametrize(("cell", "rc", "word"), [
     ({}, 0, "USE IT"),
-    ({"seconds": 40 / 1.5}, 0, "USE IT"),
+    ({"seconds": 26.6}, 0, "USE IT"),
     ({"seconds": 26.8}, 0, "CORRECT, BUT TOO LITTLE GAIN"),
     ({"replayed": 131}, 1, "DO NOT USE IT"),          # an update ran plainly that should not have
     ({"replayed": None}, 1, "DO NOT USE IT"),         # the switch did not reach the training
