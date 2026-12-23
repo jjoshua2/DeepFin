@@ -34,6 +34,7 @@ from tests.test_uci_time_forfeits import _mock_worker
 
 # Production-shaped prices of one 16-sim chunk (ms).
 GPU_PRICE = 4.0        # RTX 5090: ~0.23 ms/sim (303 sims in 69 ms, window 12) plus fixed cost
+CLOCK_PRICE = 6.5      # the clock rule's own price, which the debug line names too (#1765)
 LOADED_CPU_PRICE = 350.0  # loaded CPU: timed 16-sim chunks took 320-410 ms (#1763)
 
 
@@ -117,6 +118,7 @@ def _dispatch_waited_go(timed_out: _TimedOut, monkeypatch: pytest.MonkeyPatch, *
     (review C's reproduction: 60 ms)."""
     worker = _mock_worker()
     worker.fastest_min_chunk_ms.return_value = price
+    worker.measured_min_chunk_ms.return_value = CLOCK_PRICE
     worker.run.return_value = SearchResult("e2e4", None, 16, ("e2e4",), 0)
     if far_watchdog:
         sync_ms += _mt_limits(movetime + _FAR_MS, overhead).deadline_ms - _mt_limits(movetime, overhead).deadline_ms
@@ -239,6 +241,7 @@ def test_debug_on_names_the_gate_and_the_waits_halves(
         assert f"gate={gate} " in line
         assert f"threshold_ms={min(20.0, price + 8.0):.1f}" in line
         assert f"price_ms={price:.1f}" in line
+        assert line.endswith(f" clock_chunk_ms={CLOCK_PRICE:.1f}")
         for field in ("entry_ms=", "join_ms=", "os_exit_ms=", "polls=", "waited_ms=1 ", "queued_ms="):
             assert field in line, line
     finally:

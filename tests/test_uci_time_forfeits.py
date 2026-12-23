@@ -49,6 +49,7 @@ from chess_anti_engine.uci.time_manager import (
 )
 from chess_anti_engine.position import from_fen
 from tests.position_as_board import board_of
+from tests.test_uci_info_line_protocol import _SpreadEvaluator
 
 # -- F3: the clock caps the deadline ------------------------------------------
 
@@ -285,6 +286,70 @@ def test_minimal_chunks_alone_are_priced_as_measured() -> None:
     w3 = _bare_worker()
     _feed(w3, [(512, 4000.0)] * 6)  # a slow device: its own rate when that is dearer
     assert w3.measured_min_chunk_ms() == pytest.approx(125.0)
+
+
+# An RTX-5090-like machine: 6 ms fixed + 0.08 ms per sim.
+def _gpu_chunks(*sims: int) -> list[tuple[int, float]]:
+    return [(s, 6.0 + 0.08 * s) for s in sims]
+
+
+_GPU_STARTUP = _gpu_chunks(2048, *search_module._CALIBRATION_CHUNK_SIMS)
+
+
+def _at_once(w: Any, clock: int, inc: int | None = None) -> bool:
+    return limits_from_go(GoArgs(wtime_ms=clock, btime_ms=clock, winc_ms=inc, binc_ms=inc),
+                          side_to_move_is_white=True, move_overhead_ms=30,
+                          min_chunk_ms=w.measured_min_chunk_ms()).clock_exhausted
+
+
+@pytest.mark.parametrize("stalled", [(300, 140.0), (24, 150.0), (16, 150.0)])
+def test_one_stalled_chunk_does_not_lock_the_sudden_death_rule_in(stalled) -> None:
+    """#1765: the fit extrapolates one stalled chunk to a 16-sim price several
+    times the real one. The rule then answered every later move unsearched, and
+    with no chunk timed again the price stayed for the rest of the game."""
+    w = _bare_worker()
+    _feed(w, [*_GPU_STARTUP, *_gpu_chunks(2048, 2048), stalled])
+    modelled = w._modelled_min_chunk_ms()
+    assert modelled is not None
+    assert modelled > 40.0  # the hazard is there: 7.3 ms is real
+    assert w.measured_min_chunk_ms() < 9.0
+    assert not _at_once(w, 1300)  # 20 x (20 + 40 + 8) + 30 = 1390 ms by the fit
+    assert not _at_once(w, 1000, inc=10)
+    assert _at_once(w, 700)  # the rule itself still holds: 20 x (20 + 7.3 + 8) + 30
+
+
+def test_a_machine_that_turned_slow_raises_the_price_within_two_minimal_chunks() -> None:
+    """The timed price must not hide a real slowdown: searching on at the old
+    price would flag."""
+    w = _bare_worker()
+    _feed(w, _GPU_STARTUP)
+    assert w.measured_min_chunk_ms() < 9.0
+    _feed(w, [(16, 100.0)])
+    assert w.measured_min_chunk_ms() < 9.0  # one slow chunk may be a stall
+    _feed(w, [(16, 100.0)])
+    assert w.measured_min_chunk_ms() > 40.0  # the fit's, itself still on its way up
+    assert _at_once(w, 1300)
+
+
+def test_a_minimal_chunk_that_cost_nothing_does_not_lower_the_price() -> None:
+    """A chunk below a solved root returns in a fraction of a millisecond."""
+    w = _bare_worker()
+    _feed(w, [*[(16, 60.0), (32, 80.0), (64, 120.0)] * 2, (16, 60.0), (16, 0.3)])
+    assert w._modelled_min_chunk_ms() > 10.0
+    assert w.measured_min_chunk_ms() > 10.0
+
+
+def test_the_timed_price_never_raises_the_models_and_starts_over_on_a_new_topology() -> None:
+    w = _bare_worker()
+    _feed(w, [(16, 90.0)] * 3 + _gpu_chunks(128, 512, 2048) * 8)
+    modelled = w._modelled_min_chunk_ms()
+    assert modelled is not None
+    assert modelled < 20.0  # the larger chunks show that the slow spell is over
+    assert w.measured_min_chunk_ms() == pytest.approx(modelled)
+    w._evaluator = object()  # a slower topology: the old one's samples say nothing
+    _feed(w, [(128, 300.0), (512, 900.0), (64, 220.0)])
+    assert w.measured_min_chunk_ms() == pytest.approx(w._modelled_min_chunk_ms())
+    assert w.measured_min_chunk_ms() > 100.0
 
 
 def test_a_topology_change_keeps_the_last_fixed_cost_as_a_prior() -> None:
@@ -701,6 +766,52 @@ def test_the_sudden_death_threshold_scales_with_the_measured_speed() -> None:
     # Slow device, 32 ms: 20 x (20 + 32 + 8) = 1200 ms -> 1000 is at once.
     assert exhausted(1000, 32.0)
     assert not exhausted(1300, 32.0)
+
+
+class _PacedEvaluator(_SpreadEvaluator):
+    """1 ms per row, plus one stall when armed: chunk times the test controls."""
+
+    stall_s = 0.0
+
+    def evaluate_encoded(self, x, relations=None):
+        stall, self.stall_s = self.stall_s, 0.0
+        time.sleep(0.001 * len(x) + stall)
+        return super().evaluate_encoded(x, relations)
+
+
+def test_after_one_stall_a_real_engine_still_searches_in_sudden_death(out) -> None:
+    """The real path of #1765: warmup and calibration, a search with one stalled
+    network call, then sudden-death gos with 2.5 s left. Every one of them was
+    answered unsearched."""
+    from chess_anti_engine.mcts.gumbel import GumbelConfig
+
+    evaluator = _PacedEvaluator()
+    worker = SearchWorker(evaluator, device="cpu", chunk_sims=512, gumbel_cfg=GumbelConfig(
+        simulations=512, topk=16, temperature=0.0, add_noise=False))
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.warmup_search()
+        # The calibration times the minimal chunk itself, not only larger ones.
+        assert len(worker._recent_min_chunks) == 2
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go nodes 512"))
+        out.wait_bestmoves(1)
+        engine._wait_for_search()
+        evaluator.stall_s = 0.45
+        engine.dispatch(parse_command("go nodes 64"))
+        out.wait_bestmoves(2)
+        engine._wait_for_search()
+        modelled = worker._modelled_min_chunk_ms()
+        assert modelled is not None
+        assert modelled > 97.0  # 20 x (20 + 97 + 8) + 30 > 2500 ms: the hazard is there
+        for n in range(3):
+            engine.dispatch(parse_command("go wtime 2500 btime 2500"))
+            out.wait_bestmoves(3 + n)
+            engine._wait_for_search()
+        assert not [line for line in out.lines if "clock too short to search" in line]
+    finally:
+        engine.close()
+        worker.close()
 
 
 def test_the_engine_prices_the_sudden_death_rule_with_the_workers_rate(out) -> None:

@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import dataclasses
 import itertools
+import statistics
 import threading
 from dataclasses import dataclass
 import collections
@@ -354,9 +355,17 @@ _MIN_FIRST_CHUNK = 64
 # >= 3 chunks), it predicts conservatively from the mean chunk: never faster
 # than the mean chunk for a smaller one, never faster per sim for a larger one.
 _CHUNK_MODEL_DECAY = 0.85
-# Chunk sizes `calibrate_chunk_model` times after the startup warmup: three
-# sizes, so the model fits and the overrun bound has three judged chunks.
-_CALIBRATION_CHUNK_SIMS = (128, 32, 64)
+# Chunk sizes `calibrate_chunk_model` times after the startup warmup: several
+# sizes, so the model fits and the overrun bound has three judged chunks; the
+# last is the minimal chunk itself, so its price is timed and not extrapolated.
+_CALIBRATION_CHUNK_SIMS = (128, 32, 64, MIN_SEARCH_CHUNK_SIMS)
+# The fit extrapolates to a minimal chunk, and one stalled chunk moves it far
+# (28 s where timed 16-sim chunks took 320-410 ms, #1763). So the price the
+# clock rule reads never exceeds the median of this many recent minimal chunks
+# (`measured_min_chunk_ms`, #1765). A median, because one stalled chunk must not
+# raise it and one that cost nothing (a solved root) must not lower it; three,
+# because a machine that turned slow for good must raise it within two moves.
+_MIN_CHUNK_SAMPLES = 3
 _CHUNK_MODEL_MIN_SPREAD = 0.25
 # The first chunk of a timed search (no running measurement of its own yet) is
 # sized to at most 1 / max(B, this) of the usable time, B the overrun bound below.
@@ -1108,6 +1117,9 @@ class SearchWorker:
         # The fastest minimal chunk timed on `_cm_key`, scaled to 16 sims (ms;
         # None: none yet): the price of a minimal search (`fastest_min_chunk_ms`).
         self._fastest_min_chunk: float | None = None
+        # The last minimal chunks timed on `_cm_key` (ms, NOT scaled to 16 sims:
+        # each is at least what a 16-sim chunk costs), see `_MIN_CHUNK_SAMPLES`.
+        self._recent_min_chunks: collections.deque[float] = collections.deque(maxlen=_MIN_CHUNK_SAMPLES)
   # Running (EWMA) mean/variance of actual / predicted chunk time.
         self._overrun_n: int = 0
         self._overrun_mean: float = 1.0
@@ -2247,10 +2259,12 @@ class SearchWorker:
             self._cm_last_fixed = None
             self._overrun_n, self._overrun_mean, self._overrun_var = 0, 1.0, 0.0
             self._fastest_min_chunk = None
+            self._recent_min_chunks = collections.deque(maxlen=_MIN_CHUNK_SAMPLES)
         if _MIN_TIME_CAPPED_CHUNK <= completed <= 2 * _MIN_TIME_CAPPED_CHUNK:
             per_min = float(dt_ms) * _MIN_TIME_CAPPED_CHUNK / float(completed)
             best = self._fastest_min_chunk
             self._fastest_min_chunk = per_min if best is None else min(best, per_min)
+            self._recent_min_chunks.append(float(dt_ms))
         d = _CHUNK_MODEL_DECAY
         x, t = float(completed), float(dt_ms)
         c = self._cm
@@ -2336,9 +2350,25 @@ class SearchWorker:
         return self._fastest_min_chunk
 
     def measured_min_chunk_ms(self) -> float | None:
-        """Predicted wall time of the smallest time-capped chunk on the current
-        topology, or None before it has timed a chunk. Prices the minimal
-        search of the sudden-death at-once rule.
+        """Wall time of the smallest time-capped chunk on the current topology,
+        or None before it has timed a chunk. Prices the minimal search of the
+        sudden-death at-once rule.
+
+        The chunk-time model's price (`_modelled_min_chunk_ms`), but never more
+        than the median of the last minimal chunks really timed (#1765). A
+        price too high is not a passing error here: the rule then answers every
+        move unsearched, no chunk is timed any more, and the price stays for
+        the rest of the game. One banked session on a loaded CPU answered 91
+        gos in a row that way, with a full second on the clock."""
+        modelled = self._modelled_min_chunk_ms()
+        timed = self._recent_min_chunks  # once: a search thread may start a new one
+        if modelled is None or not timed:
+            return modelled
+        return min(modelled, statistics.median_low(timed))
+
+    def _modelled_min_chunk_ms(self) -> float | None:
+        """The chunk-time model's price of the smallest time-capped chunk, or
+        None before the current topology has timed a chunk.
 
         Not `_predict_chunk_ms` once the model cannot separate fixed from
         per-sim cost: that prices a small chunk like the mean chunk, which is
