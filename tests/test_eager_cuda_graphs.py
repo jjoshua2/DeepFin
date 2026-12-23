@@ -9,6 +9,7 @@ model) the flag is refused rather than silently dropped.
 from __future__ import annotations
 
 from collections.abc import Callable
+from typing import Any
 
 import numpy as np
 import pytest
@@ -29,9 +30,18 @@ def _model(device: str) -> torch.nn.Module:
 
 def _model_with_links(device: str) -> torch.nn.Module:
     """Attention links, edge state and gates; the tables off zero, so that a wrong replay of the links shows."""
+    return _linked(device, edge_channels=4, edge_sites=(0,), edge_hidden=8)
+
+
+def _model_with_mixed_links(device: str) -> torch.nn.Module:
+    """The cheaper form of the links."""
+    return _linked(device, mixed_only=True, raw_by_constants=True)
+
+
+def _linked(device: str, **form: Any) -> torch.nn.Module:
     torch.manual_seed(0)
-    parts = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, edge_channels=4, edge_sites=(0,),
-                       edge_hidden=8, output_gate=True, gated_ffn=True, pre_norm=True)
+    parts = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, output_gate=True, gated_ffn=True,
+                       pre_norm=True, **form)
     model = build_model(with_trunk_parts(ModelConfig(
         embed_dim=32, num_layers=2, num_heads=2, use_smolgen=False, input_history_encoding=LC0_HISTORY_ROOT_LEGACY_META), parts))
     with torch.no_grad():
@@ -60,7 +70,7 @@ def test_refused_for_compiled_model() -> None:
 
 
 @needs_cuda
-@pytest.mark.parametrize("make", [_model, _model_with_links])
+@pytest.mark.parametrize("make", [_model, _model_with_links, _model_with_mixed_links])
 def test_graph_outputs_are_bitwise_eager_on_every_path(make: Callable[[str], torch.nn.Module]) -> None:
     model = make("cuda")
     eager = DirectGPUEvaluator(model, device="cuda", max_batch=64, n_slots=2, legal_bf16=False)
