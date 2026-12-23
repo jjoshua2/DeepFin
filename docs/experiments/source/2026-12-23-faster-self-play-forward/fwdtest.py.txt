@@ -456,24 +456,24 @@ class Crew:
                     break
         return out
 
-    def window(self, plan: list[list[int]], seconds: float) -> dict[str, Any]:
+    def window(self, plan: list[list[int]], seconds: float, limit: float) -> dict[str, Any]:
         start = time.monotonic() + 0.3
         for i, p in enumerate(self.procs):
             assert p.stdin is not None
             p.stdin.write(json.dumps({"plan": plan, "offset": i * len(plan) // self.n, "start": start, "seconds": seconds}) + "\n")
             p.stdin.flush()
-        got = self.lines(seconds + 60)
+        got = self.lines(min(seconds + 60, limit))
         calls = max(1, sum(g["calls"] for g in got))
         return {"rows_per_s": sum(g["rows"] for g in got) / seconds, "seconds": seconds, "rows_per_forward": sum(g["rows"] for g in got) / max(1, sum(g["forwards"] for g in got)),
                 "launch_ms_per_call": 1e3 * sum(g["launch_s"] for g in got) / calls, "wait_ms_per_call": 1e3 * sum(g["wait_s"] for g in got) / calls, "workers": got}
 
-    def close(self) -> None:
+    def close(self, limit: float) -> None:
         for p in self.procs:
             with contextlib.suppress(OSError, ValueError):
                 assert p.stdin is not None
                 p.stdin.write('{"quit": true}\n')
                 p.stdin.close()
-        end = time.monotonic() + 30
+        end = time.monotonic() + min(30.0, limit)
         for p in self.procs:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 p.wait(max(0.1, end - time.monotonic()))
@@ -600,7 +600,9 @@ class Driver:
 
     def mix(self, name: str, order: Sequence[str], sizes: Sequence[int], plan: list[list[int]], seconds: float) -> bool:
         """The deciding cell: six processes on each arm of ``order`` in turn, two windows each. Finished only if every crew has both windows, on a card that was
-        ours alone. An unfinished cell is played anew as a whole, so that its order stays balanced."""
+        ours alone. An unfinished cell is played anew as a whole, so that its order stays balanced. A crew ends with the time limit, wherever it is then."""
+        def rest() -> float:
+            return 240.0 if self.dry else self.left()
         path = self.out / f"{name}.json"
         if self.kept(name):
             return True
@@ -615,12 +617,15 @@ class Driver:
             r: dict[str, Any] = {"arm": arm, "procs": self.procs}
             crew = Crew(self, arm, sizes, self.procs, max(sum(c) for c in plan))
             try:
-                ready = crew.lines(min(240.0, max(30.0, self.left())))
-                r["ready_s"], r["workers"] = max(g["ready_s"] for g in ready), ready
-                r["windows"] = [crew.window(plan, seconds), crew.window(plan, seconds)]
+                ready = crew.lines(min(240.0, rest() - 2 * (seconds + 1)))
+                r["ready_s"], r["workers"], r["windows"] = max(g["ready_s"] for g in ready), ready, []
+                for _ in range(2):
+                    if rest() < seconds + 1:
+                        raise TimeoutError(f"{arm}: no time left for a window")
+                    r["windows"].append(crew.window(plan, seconds, rest()))
                 if self.gate is not None:
                     r["card"] = smi()
-                crew.close()
+                crew.close(max(0.0, rest()))
             except (TimeoutError, RuntimeError, BrokenPipeError) as exc:
                 r["error"] = f"{type(exc).__name__}: {exc}"
             finally:
@@ -709,9 +714,9 @@ def run(a: argparse.Namespace) -> None:
         redo(d.out, a.redo)
     sizes, plan, seconds = ((4, 8), [[4, 8], [4], [8]], 6.0) if d.dry else (MIX_SIZES, mix_plan(), 8.0)
     if a.again:
-        k = len(mixes(d.out)) + 1
-        if k == 1 or k > MIXES:
-            say(f"not played again: {k - 1} finished mix cells in this folder; at least 1 is needed and {MIXES} are the most the rule allows")
+        k, word = len(mixes(d.out)) + 1, decide(d.out)["verdict"]
+        if k > MIXES or not word.startswith("NOT RESOLVED"):
+            say(f"not played again: {k - 1} finished mix cells, of {MIXES} at most, and the verdict is {word}; only NOT RESOLVED allows another one")
             raise SystemExit(2)
         d.mix(f"mix{k}", ORDER, sizes, plan, seconds)
     else:
@@ -925,7 +930,7 @@ def decide(out: Path) -> dict[str, Any]:
         doubt = starved or (too_much(mid, alone) if on_card else "")
         if doubt:
             ok, why, word = None, doubt, "UNREAD"
-        elif ok is None and word != "NO":
+        elif ok is None:              # also when the arm is too slow anyway: a missing cell is never a verdict
             word = "UNREAD"
         elif ok is False:
             word = "NO"

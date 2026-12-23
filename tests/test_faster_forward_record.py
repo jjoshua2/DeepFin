@@ -1,6 +1,7 @@
 """The test in docs/experiments/2026-12-23-faster-self-play-forward.md: its two rewritten networks are the same network, and its rule reads made-up runs right."""
 from __future__ import annotations
 
+import argparse
 import importlib.util
 import json
 import sys
@@ -225,10 +226,75 @@ def test_a_fast_arm_with_worse_answers_cannot_win(made: Run, break_it: Any) -> N
     assert (r["verdict"], r["arm"]) == ("SMALLER GAIN", "lean")
 
 
-def test_answers_that_were_never_compared_are_unread(made: Run) -> None:
+@pytest.mark.parametrize("speed", [1.7, 1.1])                    # also when the arms are too slow anyway
+@pytest.mark.parametrize("cell", ["search", "refs"])
+def test_answers_that_were_never_compared_are_unread(made: Run, cell: str, speed: float) -> None:
+    made.rate.update(lean=speed, lean16=speed)
     made.write()
-    made.put("search", {"finished": False, "arms": {}})
+    assert made.verdict()[0] == ("YES" if speed == 1.7 else "NO")
+    made.put(cell, {"finished": False, "arms": {}})
     assert made.verdict()[0] == "UNREAD"
+
+
+@pytest.mark.parametrize(("speed", "verdict"), [(1.7, "YES"), (1.51, "NOT RESOLVED at 1.5"), (1.35, "SMALLER GAIN"), (1.1, "NO")])
+def test_the_deciding_cell_is_played_again_only_after_not_resolved(made: Run, monkeypatch: pytest.MonkeyPatch, speed: float, verdict: str) -> None:
+    f = made.fwd
+    played: list[str] = []
+
+    class Driver:
+        out, dry, gate, budget, device = made.out, False, None, 60.0, "cuda"
+
+        def __init__(self, _: Any) -> None: ...
+
+        def mix(self, name: str, *_: Any) -> None:
+            played.append(name)
+    monkeypatch.setattr(f, "Driver", Driver)
+    monkeypatch.setattr(f, "read", lambda _: None)
+    monkeypatch.setattr(f, "stop_on_signals", lambda: None)
+    made.rate.update(lean=speed, lean16=speed)
+    assert made.write().verdict()[0] == verdict
+    again = argparse.Namespace(dry=False, redo=[], again=True)
+    if verdict.startswith("NOT RESOLVED"):
+        f.run(again)
+    else:
+        with pytest.raises(SystemExit):
+            f.run(again)
+    assert played == (["mix2"] if verdict.startswith("NOT RESOLVED") else [])
+
+
+# What a crew needs until it is ready and for a window, of the 100 s that are left; the windows that it gets.
+@pytest.mark.parametrize(("start_s", "window_s", "windows"), [(5, 8, 2), (80, 8, 2), (90, 8, 0), (80, 15, 1), (80, 500, 0), (500, 8, 0)])
+def test_no_crew_runs_past_the_time_limit(made: Run, monkeypatch: pytest.MonkeyPatch, start_s: float, window_s: float, windows: int) -> None:
+    f = made.fwd
+    d = f.Driver.__new__(f.Driver)
+
+    def takes(seconds: float, limit: float) -> None:
+        d.budget -= min(seconds, limit)
+        if seconds > limit:
+            raise TimeoutError
+
+    class Crew:
+        def __init__(self, *_: Any) -> None: ...
+
+        def lines(self, limit: float) -> list[dict[str, Any]]:
+            takes(start_s, limit)
+            return [{"ready_s": start_s}]
+
+        def window(self, _plan: Any, seconds: float, limit: float) -> dict[str, float]:
+            assert limit > seconds                  # none begins that could not end in time
+            takes(window_s, limit)
+            return {"rows_per_s": 1.0}
+
+        def close(self, limit: float) -> None:
+            d.budget -= min(30.0, limit)
+
+        def kill(self) -> None: ...
+    vars(d).update(out=made.out, dry=False, budget=100.0, started=f.time.monotonic(), procs=6, gate=None, made_by=f.made_by(made.out), may_start=lambda: None)
+    monkeypatch.setattr(f, "Crew", Crew)
+    done = d.mix("mix1", ["today"], (4,), [[4]], 8.0)
+    cell = f.load(made.out / "mix1.json")
+    assert (done, cell["finished"], len(cell["runs"][0].get("windows", []))) == (windows == 2, windows == 2, windows)
+    assert d.left() > -0.5
 
 
 @pytest.mark.parametrize("break_it", [

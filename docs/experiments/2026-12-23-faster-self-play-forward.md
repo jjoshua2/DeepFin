@@ -77,9 +77,9 @@ python -B fwdtest.py read --out <bank>/run      # the driver runs it at its end;
 |---|---|---|
 | **YES** | the whole range is at 1.5 or more, and the answers pass | a switch in the collect's evaluator, off by default; four generations of self-play each way by the clock. The main line takes it up only with a record of its own (below) |
 | **SMALLER GAIN** | the whole range is at 1.25 or more, and the answers pass | the same switch, when nobody has to wait for it. No work on compiled graphs, unless `fused` shows 1.25 times more than `lean16` |
-| **NOT RESOLVED** | the range crosses 1.5, or 1.25 | the deciding cell once more (8 minutes), at most twice; all are read together. Still open after the third: the lower word |
+| **NOT RESOLVED** | the range crosses 1.5, or 1.25 | the deciding cell once more (8 minutes), at most twice, and refused after any other word; all are read together. Still open after the third: the lower word |
 | **NO** | the whole range is below 1.25, or the answers fail | today's forward stays. If only the answers failed, a form with some parts in a finer format would be a new test |
-| **UNREAD** | a check below fails, or a cell is missing | no verdict. Missing cells: the same command. A finished cell at fault: `REDO="<cell>"` sets it aside and plays it anew, and is refused after any other word |
+| **UNREAD** | a check below fails, or a cell is missing | no verdict. Also when an arm is too slow anyway. Missing cells: the same command. A finished cell at fault: `REDO="<cell>"` sets it aside and plays it anew, and is refused after any other word |
 
 If both arms pass, the better word counts, then the faster arm.
 
@@ -113,7 +113,7 @@ The two caps on the largest difference are there for errors that are rare and gr
 - Six processes gain more than 1.10 times what the card's time alone allows (`one_today` over the arm's cell, over the line's batch sizes). Copies and launches do not shrink with the net, so something else made the difference.
 - A cell was made by other code. Every cell holds the digest of the test's files and the commit of the network's code. Another one is neither kept nor read.
 
-**Stops.** The GPU gate is asked before every cell and after every crew, without its override; a foreign process ends the run. A marker file or TERM stops it at the next cell or at once. Nothing new begins after the time limit.
+**Stops.** The GPU gate is asked before every cell and after every crew, without its override; a foreign process ends the run. A marker file or TERM stops it at the next cell or at once. Nothing begins after the time limit, and a cell or crew that reaches it is ended there and stays unfinished.
 
 **Recovery.** The run writes only into its own bank and changes no code in use. The same command does the missing cells. An unfinished deciding cell is played anew as a whole. After a repair of the code all cells are played anew, and the old ones are set aside, not deleted.
 
@@ -147,7 +147,7 @@ A shape then needs about 3.5 times today's speed, more than expected of any of t
 
 ## Confounds and limits
 
-- **A full machine.** The six processes hardly compute, so the card should be the limit. The arms alternate, so a changing load touches all alike. If the processors do slow the crews, the gain comes out too small, not too large.
+- **A full machine.** The six processes hardly compute, so the card should be the limit. The arms alternate, so a changing load touches all alike. If the processors do slow the crews, the gain can come out too small or too large, and the two checks of the card's pace above are there to say UNREAD.
 - **No games.** The players' own work is missing. The generations above are an estimate; only self-play by the clock can confirm it, and nothing is adopted before that.
 - **The searches** leave out tablebase probes at the leaves, for all arms.
 - **Other nets.** `lean16` covers nets with smolgen, also a small one. Nets with attention links are refused by the code and need their own version; what is learnt here about fp16 and casts holds for them too. Their costs against ours would have to be measured again after a YES.
@@ -164,9 +164,9 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 
 - **The same network.** In fp32 the rewritten code gives the original's outputs (tests: a tiny net with every folded term switched on; and 128 real positions with the real weights). Each folded term is changed in turn, and the rewrite follows. Nets of another design are refused.
 - **The shapes** compute what this record says: a tiny one is worked out by hand in fp32 beside its bf16 code.
-- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Seventeen faults planted in the code are all noticed.
+- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Twenty-three faults planted in the code are all noticed.
 - **Rounding, with the card's number formats by hand,** 128 real positions against fp32: today 0.0062 (prior) and 0.0042 (value); `lean` 0.0063 and 0.0043; **`lean16` 0.0014 and 0.0009.**
-- **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's.
+- **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's. That was before the reviews; the repaired parts ran again one by one.
 - **Whole searches** of 100 from 24 real positions, against the exact network: today's path and `lean16` chose its move all 24 times. The policy targets were 0.030 off with today's path and 0.012 with `lean16`. The exact network itself with other random numbers chose the same move 20 times, with targets 0.027 off.
 - **The lines that need a card** ran against stand-ins for graphs, streams and events. The compiler takes `lean16` as a whole.
 - **Not checkable without the card:** its speeds, fp16 and convolution kernels inside captured graphs, cuDNN's timed choice before a capture, and the memory of six processes.
