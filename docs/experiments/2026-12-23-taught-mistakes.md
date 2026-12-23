@@ -222,6 +222,25 @@ Not proven here: the GPU stages at full size. They are HS's own commands with th
   `af7830a15e85a8f86a8deeb96a83b84fbe9a07247b6f7310e211dd420bc13b5c`. The launch checks them, and each run hashes every store again before it starts.
 - The plan was written again after the 25% line had been added to it. All twelve lists of positions came out the same, so the replies searched for the first plan are valid.
 
+## Exploratory: what the rise of the policy loss is made of
+
+**This decides nothing and does not reopen the verdict.** The coordinator asked for it after the result was known: HARM, by a policy loss that is 0.0175 higher than O's. The plan below was written and committed before any of its numbers was computed.
+
+**The question.** How much of the 0.0175 is only a sharper or flatter policy, and how much is a shift from the moves of F's own search towards Stockfish's? Neither would mean that T's net knows less about ordinary positions. What is left over would.
+
+**What is read,** on the CPU, from the ten banked final nets, with [`hs_policy.py`](source/2026-12-23-taught-mistakes/hs_policy.py.txt):
+
+- **Rows:** the 4,534 of the 22,904 held-out rows whose game number ends in 0 or 1. All of them would take more than two hours.
+- **Stockfish's move** on each of these rows: 20,000 nodes, as in the finder.
+- **Sharper or flatter:** the policy loss of every net after one factor on its logits that suits it best, fitted on the other half of the games. Also the entropy.
+- **Agreement:** how often the net's first move is the stored target's first move, and how often it is Stockfish's.
+- **The split.** O's net is changed as little as possible to imitate T's net of the same seed: by one factor on all logits, by one bonus on Stockfish's move, and by both together. The policy loss of each imitation says how much of the rise that kind of change brings.
+- **Where the rise lies:** on rows where the target's first move is Stockfish's, and on the others.
+
+Each difference is T − O with the interval of the deciding reading.
+
+**The guess.** T's policy is sharper, because a taught row names a single move. Factor and bonus together explain less than half of the rise.
+
 ## Limits
 
 - **One start and one draw of games and lists.** The interval holds the scatter between training seeds and between the judging games. It does not hold another draw of mistakes or another start net.
