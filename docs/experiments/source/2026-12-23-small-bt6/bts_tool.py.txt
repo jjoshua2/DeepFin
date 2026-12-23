@@ -1,0 +1,1073 @@
+"""bts_tool.py: run BTS, the test of the small BT6-like net (docs/experiments/2026-12-23-small-bt6.md).
+
+Does a net that reads its attention links from the board (model/pair_links.py) learn more from the same rows than today's net with
+smolgen? Every net starts from new weights and trains on run BN's rows with run BN's rates. BN's `small` is the first control seed.
+
+    <python> -IBu bts_tool.py plan  --inputs I                # CPU: write plan.json over the inputs, once
+    <python> -IBu bts_tool.py rehearse --pin P --inputs I --openings T --tiny D --out O             # CPU: opens what the GPU steps will open
+    <python> -IBu bts_tool.py trial --pin P --inputs I --run R --device cuda --syzygy S --tiny T    # BN's short match, with a tiny links net
+    <python> -IBu bts_tool.py depth --pin P --inputs I --run R --device cuda                       # step 0: GPU time, which fixes the depth
+    <python> -IBu bts_tool.py wall  --pin P --inputs I --run R --device cuda --openings T          # reported only: real play and training
+    <python> -IBu bts_tool.py next  --run R --inputs I        # numpy: which nets are owed now, one a line; exit 10 = none
+    <python> -IBu bts_tool.py setup --pin P --inputs I --run R --device cuda --arm b7_1             # CPU: opens no device
+    <python> -IBu bts_tool.py train --pin P --inputs I --run R --device cuda --arm b7_1
+    <python> -IBu bts_tool.py score --pin P --inputs I --run R --device cuda                        # every finished net, once
+    <python> -IBu bts_tool.py match --pin P --inputs I --run R --device cuda --syzygy S             # only when a net has won in loss
+    <python> -IBu bts_tool.py read  --run R --inputs I --out R/decision.json                        # numpy: THE deciding command
+
+A net is named by its shape: `ours`; `b7` (links, output gate, gated feed-forward, pre-norm, 7 blocks); `e6` (the same with the edge state,
+6 blocks); `k` (ours with a small smolgen); `swap` (ours, smolgen replaced by the links). `b7-blank` is b7 without one part. `b7_2` is b7
+with the second seed; `b7-blank_1h` stops after half the rows. It loads run BN's bn_tool.py (and that one run GR's gr_tool.py), which
+must lie beside it as the bytes on main. Exit codes: 0 done, 7 the machine is too full for `wall`, 8 the GPU gate
+refused, 9 HOLD or STOP present, 10 nothing owed, 1 else.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import itertools
+import json
+import math
+import os
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+BN_SHA256 = "8517a84f3fd537fb02f4a3c33ef96d799d7a3de2d0b88e026b6ea921d0a75733"
+
+
+def _bn() -> Any:
+    if "bn_tool" not in sys.modules:
+        path = Path(__file__).resolve().with_name("bn_tool.py")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != BN_SHA256:
+            raise SystemExit("bn_tool.py beside this file is not run BN's")
+        spec = importlib.util.spec_from_file_location("bn_tool", path)
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules["bn_tool"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["bn_tool"])
+    return sys.modules["bn_tool"]
+
+
+bn = _bn()
+gr, sha, write_json, say, stopped = bn.gr, bn.sha, bn.write_json, bn.say, bn.stopped
+
+#: Rows, rates and flags are BN's. What is new here: the seeds, and the match's.
+REGISTERED: dict[str, Any] = {
+    **{k: bn.REGISTERED[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags")},
+    "seeds": {"1": bn.REGISTERED["seed"], "2": 2026122311, "3": 2026122312},
+    "half": 36,                                          # windows of a take-out: before the rate falls, where every net has a snapshot
+    "trained_rows": 28000,                               # rows of the deciding generations that the nets did train on: reported only
+    "speed": {**bn.shape_change(bn.REGISTERED), "seed": 2026122314},     # as BN's shapes: 768 games, cut at 48 plies, no resignation
+    "match": {**bn.REGISTERED["match"], "seed": 2026122313},
+    # Step 0. Our net's rate at 512 rows with all heads was measured on 2026-12-07 (one process, replays only): within the band, or nothing counts.
+    "depth": {"sizes": [64, 128, 185, 256, 512], "pass_rows": 512, "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "agree": 0.03, "waiting": 0.25, "least_rounds": 4, "rows_per_second": 54800.0, "band": 0.10,
+              "in_order": True},
+    # A wall-clock reading counts if other programs used at most this many processors meanwhile. BN's own bound for the updates of our net.
+    "quiet": {"others": 6.0, "updates_per_second": bn.QUIET["updates_per_second"]},
+}
+#: Batches of the line's self-play, from an emulation of its search (FORWARD-SPEED-20261222, inputs/mix.json): rows of a forward -> forwards.
+MIX = {16: 12, 32: 4, 64: 44, 96: 79, 128: 93, 166: 4, 168: 12, 170: 28, 256: 12, 340: 36, 512: 44}
+#: ms of an update of our net on a quiet machine (HARD-REPLAY-20261222, S_1, generation 4: 268 updates in 32.9 s): launching the forward and
+#: backward pass, launching gradient norm and optimizer, and the rest (waiting for rows). The card is faster than the launches there.
+UPDATE_MS = {"passes": 78.8, "optimizer": 27.2, "rest": 16.6}
+#: The control with the first seed is run BN's `small`, read where it lies: its last net and its setup, as BN sealed them.
+CONTROL = {"arm.json": "0386ecf01bec2913f6f6c3d2a1bd692d81237a75911462083efbb9d69f565684",
+           "model_avg.pt": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181"}
+RULE = {"share_play": 0.82, "share_train": 0.18,          # of a generation today: 308 s of play, 67 s of training
+        "most": 1.05, "most_edge": 1.10,                  # a generation's cost against ours: links nets, and the one with the edge state
+        "drop": 0.010, "win": -0.010, "value": 0.003,     # held-out loss minus ours, nats
+        "largest_score": 60.0, "match_go": 30.0, "law": 160.0,
+        "graph_apart": 1e-3}                              # captured against plain outputs: more is no longer the same net
+DEPTHS = (8, 7, 6)
+SPEED_NETS = ("ours", "b6", "b7", "b8", "e6", "k")
+LINKS = {"pair_links": True, "pair_channels": 16, "link_query_key": True, "policy_link": True, "blank_board": False,
+         "edge_channels": 0, "edge_sites": [], "edge_hidden": 0, "output_gate": False, "gated_ffn": False, "pre_norm": False}
+TRUNK = {"output_gate": True, "gated_ffn": True, "pre_norm": True}
+EDGE = {"edge_channels": 16, "edge_sites": [2], "edge_hidden": 32}
+NO_SMOLGEN = {"use_smolgen": False, "smolgen_bias_norm": "none", "smolgen_bias_scale": "none"}   # its scale would stay as idle numbers
+#: What a take-out changes in a net with links: (its trunk parts, the rest of the net).
+TAKE_OUT: dict[str, tuple[dict[str, Any], dict[str, Any]]] = {
+    "blank": ({"blank_board": True}, {}),                 # the 34 board channels read zero; the offsets and all shapes stay
+    "shared": ({"link_query_key": False}, {}),            # a piece's own query and key no longer weight the links
+    "nogate": ({"output_gate": False}, {}),
+    "mish": ({"gated_ffn": False}, {"ffn_mult": 1.5}),    # today's feed-forward
+    "postnorm": ({"pre_norm": False}, {"use_deepnorm": True}),
+}
+#: Learned numbers, each tensor counted once.
+PARAMETERS = {
+    "ours": 16001237, "k": 8318677, "swap": 6645077, "b6": 6066229, "b7": 6619589, "b8": 7172949, "e6": 6121989, "e7": 6683669, "e8": 7245349,
+    "b6-blank": 6066229, "b6-shared": 5912629, "b6-nogate": 5671477, "b6-mish": 6065461, "b6-postnorm": 6065717,
+    "b7-blank": 6619589, "b7-shared": 6440389, "b7-nogate": 6159045, "b7-mish": 6618693, "b7-postnorm": 6619077,
+    "b8-blank": 7172949, "b8-shared": 6968149, "b8-nogate": 6646613, "b8-mish": 7171925, "b8-postnorm": 7172437,
+    "e6-blank": 6121989, "e6-shared": 5919237, "e6-nogate": 5727237, "e6-mish": 6121221, "e6-postnorm": 6121477,
+}
+
+
+def net_spec(ours: dict[str, Any], net: str) -> dict[str, Any]:
+    """The model file of a net, from ours."""
+    name, _, change = net.partition("-")
+    out = dict(ours)
+    if name == "k":
+        out |= {"smolgen_hidden_channels": 16, "smolgen_hidden_sz": 128, "smolgen_gen_sz": 64}
+    elif name == "swap":
+        out |= {**NO_SMOLGEN, "trunk_parts": dict(LINKS)}
+    elif name[:1] in ("b", "e") and name[1:].isdigit():
+        out |= {**NO_SMOLGEN, "num_layers": int(name[1:]), "use_deepnorm": False, "qkv_projection": "fused", "ffn_mult": 1.0,
+                "trunk_parts": {**LINKS, **TRUNK, **(EDGE if name[0] == "e" else {})}}
+    elif name != "ours":
+        raise SystemExit(f"unknown net {net!r}")
+    if change:
+        if change not in TAKE_OUT or "trunk_parts" not in out:
+            raise SystemExit(f"unknown net {net!r}")
+        parts, rest = TAKE_OUT[change]
+        out |= {**rest, "trunk_parts": {**out["trunk_parts"], **parts}}
+    return out
+
+
+def split_arm(arm: str) -> tuple[str, str, bool]:
+    """'b7-blank_1h' -> net 'b7-blank', seed '1', trained on half the windows."""
+    net, _, seed = arm.rpartition("_")
+    half = seed.endswith("h")
+    return net, seed.removesuffix("h"), half
+
+
+def windows_of(plan: dict[str, Any], arm: str) -> int:
+    return plan["half"] if split_arm(arm)[2] else len(plan["generations"])
+
+
+def core(plan: dict[str, Any]) -> dict[str, Any]:
+    return {k: plan[k] for k in REGISTERED}
+
+
+def cost(play: float, train: float) -> float:
+    """A generation's time against ours, from the time of a search and of an update against ours."""
+    return RULE["share_play"] * play + RULE["share_train"] * train
+
+
+FILES = ("ours.json", "line_train_manifest.json", "line_collect_manifest.json", "openings.pgn", "panel_settings.json")
+
+
+def cmd_plan(a: argparse.Namespace) -> int:
+    """Write plan.json: the registered plan, the generations of BN's sources.json and every input's sha256. Once, before launch."""
+    inputs = Path(a.inputs)
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
+    records = json.loads((inputs / "sources.json").read_text())
+    write_json(inputs / "plan.json", {**plan, "generations": [r["generation"] for r in records], "files": {f: sha(inputs / f) for f in FILES},
+                                      "sources_sha256": sha(inputs / "sources.json")})
+    say(stage="plan", sources=len(records), rows=sum(r["rows"] for r in records), registered=core(plan) == REGISTERED)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# set up and train one net (BN's functions, with this run's nets and seeds)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def arm_context(a: argparse.Namespace) -> dict[str, Any]:
+    """bn_tool.arm_context for a net that is made from ours and has a seed of its own. ``a.first``: only the first sources (step 0)."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = bn.load_plan(inputs)
+    loop = gr.loop_module(pin)
+    from chess_anti_engine.simple_rl.common import git_identity
+    from chess_anti_engine.simple_rl.learn import TrainSettings, recorded_settings
+
+    net, seed, _ = split_arm(a.arm)
+    if sha(inputs / "ours.json") != plan["files"]["ours.json"]:
+        raise SystemExit("ours.json does not match plan.json")
+    if first := getattr(a, "first", 0):   # step 0 trains on a few generations only: their own list of sources
+        records = json.loads((inputs / "sources.json").read_text())[:first]
+        inputs = run / "inputs"
+        inputs.mkdir(parents=True, exist_ok=True)
+        write_json(inputs / "sources.json", records)
+        (inputs / "sources.txt").write_text("".join(f"{r['path']}\n" for r in records))
+        plan = {**plan, "generations": plan["generations"][:first], "sources_sha256": sha(inputs / "sources.json")}
+    plan = {**plan, "seed": plan["seeds"][seed]}
+    spec, arm_dir = run / "nets" / f"{net}.json", run / a.arm
+    ours = json.loads((Path(a.inputs).resolve() / "ours.json").read_text())
+    spec.parent.mkdir(parents=True, exist_ok=True)
+    if not spec.exists():
+        write_json(spec, net_spec(ours, net))
+    if json.loads(spec.read_text()) != net_spec(ours, net):
+        raise SystemExit(f"{spec} is not this net's")
+    flags = ["replay", "--out-dir", str(arm_dir), "--sources-file", str(inputs / "sources.txt"), "--model-config", str(spec),
+             "--seed", str(plan["seed"]), "--device", a.device, *plan["train_flags"]]
+    args = {lr: loop.parser().parse_args([*flags, "--lr", str(lr)]) for lr in (plan["lr"], plan["lr_last"])}
+    settings = {lr: loop.train_settings(x, arm_dir / "run") for lr, x in args.items()}
+    for s in settings.values():
+        loop._refuse_replay_settings(s, None)
+    if core(plan) == REGISTERED:
+        reference = json.loads((Path(a.inputs) / "line_train_manifest.json").read_text())["config"]["settings"]
+        if differ := [d for s in settings.values() for d in bn.differences(s, reference, TrainSettings())]:
+            raise SystemExit("the settings are not the main line's: " + "; ".join(differ))
+    identity = {"arm": a.arm, "seed": plan["seed"], "model_config_sha256": sha(spec), "sources_sha256": plan["sources_sha256"],
+                "git": git_identity(), "flags": flags[1:], "settings": {str(lr): recorded_settings(s) for lr, s in settings.items()}}
+    return {"loop": loop, "plan": plan, "inputs": inputs, "run": run, "arm_dir": arm_dir, "run_dir": arm_dir / "run",
+            "spec": spec, "args": args, "settings": settings, "identity": json.loads(json.dumps(identity, default=str))}
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    """BN's setup. Refuses a net whose learned numbers are not the registered count."""
+    if (Path(a.run) / a.arm).is_symlink():
+        say(stage="setup", arm=a.arm, already="run BN trained it")
+        return 0
+    bn.arm_context = arm_context
+    rc = bn.cmd_setup(a)
+    have = json.loads((Path(a.run) / a.arm / "arm.json").read_text())["parameters"]["all"]
+    plan = bn.load_plan(Path(a.inputs))
+    if core(plan) == REGISTERED and have != PARAMETERS[split_arm(a.arm)[0]]:
+        raise SystemExit(f"{a.arm} has {have} learned numbers, registered are {PARAMETERS[split_arm(a.arm)[0]]}")
+    return rc
+
+
+def largest_scores(model_file: Path, rows: Any, device: str) -> list[float]:
+    """The largest attention score of each block, before the softmax, with everything that is added to it. BT6-like nets have run away
+    here in training (CeresTrain clips at 60)."""
+    import torch
+    from torch.nn import functional
+
+    from chess_anti_engine.simple_rl.learn import _forward
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    seen: list[float] = []
+    fused = functional.scaled_dot_product_attention
+
+    def noted(q: Any, k: Any, v: Any, attn_mask: Any = None, **kw: Any) -> Any:
+        scores = q.float() @ k.float().transpose(-1, -2) / math.sqrt(q.shape[-1])
+        seen.append(float((scores if attn_mask is None else scores + attn_mask.float()).abs().max()))
+        return fused(q, k, v, attn_mask=attn_mask, **kw)
+
+    model = load_model_from_checkpoint(model_file, device=device)
+    functional.scaled_dot_product_attention = noted
+    try:
+        with torch.no_grad():
+            _forward(model, rows, device)
+    finally:
+        functional.scaled_dot_product_attention = fused
+    return seen
+
+
+def cmd_train(a: argparse.Namespace) -> int:
+    t_start = time.perf_counter()
+    if (Path(a.run) / a.arm).is_symlink():
+        say(stage="train", arm=a.arm, already="run BN trained it")
+        return 0
+    c = arm_context(a)
+    run_dir, plan, arm = c["run_dir"], c["plan"], bn.sealed_arm(c)
+    if arm is None:
+        raise SystemExit(f"{a.arm} is not set up: run `setup` first")
+    if stopped(c["run"]):
+        say(stage="train", arm=a.arm, stopped="HOLD or STOP present")
+        return 9
+    todo = arm["windows"][:windows_of(plan, a.arm)]
+    log = c["arm_dir"] / "windows.jsonl"
+    if finished(c["run"], plan, a.arm) or ran_away(c["run"], a.arm):
+        say(stage="train", arm=a.arm, complete=True, already=True)
+        return 0
+    import torch
+
+    from chess_anti_engine.simple_rl.learn import planned_phase_updates
+
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    bn.gate(a.device)
+    probe = gr.heldout_rows(Path(json.loads((c["inputs"] / "sources.json").read_text())[-1]["path"]), 0.05)[0]["x"][:512]
+    say(stage="train", arm=a.arm, parameters=arm["parameters"]["all"], windows=len(todo), updates=sum(p["updates"] for p in todo),
+        ready_seconds=round(time.perf_counter() - t_start, 1))
+    for p in todo:
+        k, args = int(p["window"]), c["args"][p["lr"]]
+        args.command = "train"   # only so that do_train does not also gather the replay command's trained-row samples
+        if k in looked(c["run"], a.arm):
+            continue
+        if stopped(c["run"]):
+            say(stage="train", arm=a.arm, stopped=f"before window {k}: HOLD or STOP present")
+            return 9
+        t0 = time.perf_counter()
+        if not (run_dir / f"gen_{k:04d}" / "train" / "manifest.json").exists():   # else it was sealed just before a stop, and only the look is missing
+            if planned_phase_updates(run_dir, k, c["settings"][p["lr"]]) != p["updates"]:
+                raise SystemExit(f"window {k}: the loop's plan over the references is not the plan of {p['updates']} updates")
+            c["loop"].do_train(args, run_dir, k)
+            bn.prune(run_dir, k - 1, plan["score_windows"])
+        wall = time.perf_counter() - t0
+        largest = largest_scores(run_dir / f"gen_{k:04d}" / "train" / "model.pt", probe, a.device)
+        rec = {"arm": a.arm, "window": k, "lr": p["lr"], "updates": p["updates"], "wall_seconds": round(wall, 1),
+               "largest_scores": [round(x, 2) for x in largest], "peak_mib": torch.cuda.max_memory_reserved() >> 20 if a.device.startswith("cuda") else 0}
+        with log.open("a") as fh:
+            fh.write(json.dumps(rec) + "\n")
+        say(stage="window", **rec)
+        if ran_away(c["run"], a.arm):
+            say(stage="train", arm=a.arm, ran_away=max(largest), window=k)
+            return 0
+    say(stage="train", arm=a.arm, complete=True, wall_seconds=round(time.perf_counter() - t_start, 1))
+    return 0
+
+
+def looked(run: Path, arm: str) -> set[int]:
+    """The windows whose attention scores were read. Only then is a window done."""
+    log = run / arm / "windows.jsonl"
+    return {x["window"] for x in map(json.loads, log.read_text().splitlines()) if "largest_scores" in x} if log.exists() else set()
+
+
+def ran_away(run: Path, arm: str) -> bool:
+    """A net with links whose attention scores passed the limit. It is not trained further and has lost."""
+    log = run / arm / "windows.jsonl"
+    if split_arm(arm)[0] in ("ours", "k") or not log.exists():
+        return False
+    scores = [x for line in log.read_text().splitlines() for x in json.loads(line)["largest_scores"]]
+    return any(not x <= RULE["largest_score"] for x in scores)   # also when one is not a number, which max() can lose
+
+
+def finished(run: Path, plan: dict[str, Any], arm: str) -> bool:
+    last = windows_of(plan, arm)
+    sealed = (run / arm / "run" / f"gen_{last:04d}" / "train" / "manifest.json").exists()
+    return sealed and ((run / arm).is_symlink() or last in looked(run, arm))   # run BN did not log the scores of its net
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# step 0: GPU time of the untrained nets, and how many blocks the links net gets
+# ---------------------------------------------------------------------------------------------------------------------
+
+def replay_ms(replay: Any, count: int, ahead: Any, ahead_count: int, cuda: bool) -> Reading:
+    """The card's time of one replay in ms, and the share of replays that still waited when the last one was launched. Events lie between
+    replays that are queued back to back, behind ``ahead``; while some wait, no launch gap is in the time, whatever the processor does."""
+    import torch
+
+    if not cuda:   # a stand-in for the proof: no queue, no card
+        t = [time.perf_counter()]
+        for _ in range(count):
+            replay()
+            t.append(time.perf_counter())
+        return float(np.median(np.diff(t))) * 1e3, 1.0
+    marks = [torch.cuda.Event(enable_timing=True) for _ in range(count + 1)]
+    torch.cuda.synchronize()
+    for _ in range(ahead_count):
+        ahead()
+    marks[0].record()
+    for m in marks[1:]:
+        replay()
+        m.record()
+    waiting = sum(not m.query() for m in marks[1:]) / count
+    marks[-1].synchronize()
+    spans = [a.elapsed_time(b) for a, b in itertools.pairwise(marks)]
+    return float(np.median(spans[count // 5:])), waiting
+
+
+def forward_replays(model_file: Path, x: Any, device: str, sizes: list[int], heads_only: bool) -> dict[int, Any]:
+    """The captured graphs of a net, one a batch size, by an evaluator with self-play's settings (plain forwards on the CPU)."""
+    from chess_anti_engine.inference import DirectGPUEvaluator
+    from chess_anti_engine.uci.model_loader import enable_search_heads_only, load_model_from_checkpoint
+
+    model = load_model_from_checkpoint(model_file, device=device)
+    if heads_only:
+        enable_search_heads_only(model, volatility=False)
+    cuda = device.startswith("cuda")
+    ev = DirectGPUEvaluator(model, device=device, max_batch=max(sizes), use_amp=True, amp_dtype="bfloat16", n_slots=1, input_bf16=False,
+                            legal_bf16=False, pad_to_compiled_buckets=False, cuda_graphs=cuda, cuda_graph_max_rows=max(sizes))
+    out: dict[int, Any] = {}
+    for n in sizes:
+        def run(n: int = n) -> None:
+            ev.get_input_buffer(n)[:] = x[:n]
+            ev.evaluate_inplace(n)
+
+        run()
+        if cuda:
+            (graph,) = [g[0] for (rows, _), g in ev._eager_graphs._graphs.items() if rows == n]
+            out[n] = (graph.replay, ev)   # the evaluator keeps the graph's memory
+        else:
+            out[n] = (run, ev)
+    return out
+
+
+def output_loss(out: dict[str, Any]) -> Any:
+    """One loss over all outputs (illegal moves left out): only its cost matters, and it is the same for every net."""
+    import torch
+
+    return sum(torch.where(v.float() > -1e8, v.float(), 0.0).square().mean() for v in out.values())
+
+
+def pass_ms(model_file: Path, x: Any, device: str, count: int) -> Reading:
+    """The card's time of one forward and backward pass of a training batch, captured as one graph and replayed back to back."""
+    import torch
+
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    cuda = device.startswith("cuda")
+    model = load_model_from_checkpoint(model_file, device=device).train()
+    rows = torch.from_numpy(np.ascontiguousarray(x)).float().to(device)
+
+    def once() -> None:
+        with torch.autocast(device.split(":")[0], dtype=torch.bfloat16, cache_enabled=False):
+            out = model(rows)
+        output_loss(out).backward()
+
+    if cuda:
+        torch.cuda.reset_peak_memory_stats()
+    for _ in range(2):   # what a first run allocates may not land in the graph
+        once()
+        model.zero_grad(set_to_none=True)
+    if not cuda:
+        return replay_ms(once, count, None, 0, cuda)
+    torch.cuda.synchronize()
+    say(stage="depth", net=model_file.parents[2].name, plain_pass_peak_mib=torch.cuda.max_memory_reserved() >> 20)   # before the graph takes its own memory
+    graph = torch.cuda.CUDAGraph()
+    with torch.cuda.graph(graph):
+        once()
+    return replay_ms(graph.replay, count, graph.replay, 2, cuda)
+
+
+def launches(model_file: Path, x: Any) -> dict[str, int]:
+    """What an update launches, counted on the CPU: every operation of a forward and backward pass that writes something, and the weight
+    tensors that the optimizer steps through."""
+    import torch
+    from torch.utils._python_dispatch import TorchDispatchMode
+
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    class Count(TorchDispatchMode):
+        n = 0
+
+        def __torch_dispatch__(self, func: Any, types: Any, args: Any = (), kwargs: Any = None) -> Any:
+            if not func.is_view and "detach" not in func.name():
+                self.n += 1
+            return func(*args, **(kwargs or {}))
+
+    model = load_model_from_checkpoint(model_file, device="cpu").train()
+    rows = torch.from_numpy(np.ascontiguousarray(x[:2])).float()
+    with Count() as seen, torch.autocast("cpu", dtype=torch.bfloat16):
+        output_loss(model(rows)).backward()
+    return {"passes": seen.n, "optimizer": sum(p.grad is not None for p in model.parameters())}
+
+
+def update_ms(launch: dict[str, int], ours: dict[str, int], gpu_ms: float) -> float:
+    """An update's time on a quiet machine. The trainer launches kernel by kernel, slower than the card runs them: so a net with more kernels costs
+    more, and the card's time counts only where it is the longer of the two."""
+    q = UPDATE_MS
+    return max(q["passes"] * launch["passes"] / ours["passes"], gpu_ms) + q["optimizer"] * launch["optimizer"] / ours["optimizer"] + q["rest"]
+
+
+Reading = tuple[float, float]   # ms of the card, and the share of replays that still waited when the last one was launched
+
+
+def choose(ms: dict[str, list[dict[int, Reading]]], passes: dict[str, list[Reading]], control: list[Reading], launch: dict[str, dict[str, int]],
+           want: dict[str, Any]) -> dict[str, Any]:
+    """The nets that will be trained: the links net gets the most blocks with a generation of at most 1.05 of ours. ``ms`` has a net's
+    replay times by batch size, one set a round; a net is compared with ours inside each round. A reading with launch gaps is not used."""
+    def queued(*readings: Reading) -> bool:
+        return all(share >= want["waiting"] for _, share in readings)
+
+    def play(by_size: dict[int, Reading]) -> float:
+        known = sorted(by_size)
+        return sum(k * float(np.interp(n, known, [by_size[m][0] for m in known])) for n, k in MIX.items())
+
+    gaps = [f"{net}, round {k + 1}, {n} rows: {x[1]:.0%} waited" for net, r in ms.items() for k, by_size in enumerate(r) for n, x in by_size.items() if not queued(x)]
+    gaps += [f"{net}, training pass {k + 1}: {x[1]:.0%} waited" for net, p in passes.items() for k, x in enumerate(p) if not queued(x)]
+    gaps += [f"ours with all heads, round {k + 1}: {x[1]:.0%} waited" for k, x in enumerate(control) if not queued(x)]
+    rounds = {net: [play(a) / play(b) for a, b in zip(r, ms["ours"], strict=True) if queued(*a.values(), *b.values())] for net, r in ms.items()}
+    kept = {net: [x[0] for x in p if queued(x)] for net, p in passes.items()}
+    known = [x[0] for x in control if queued(x)]
+    bad = [f"{net}: only {len(r)} rounds without launch gaps" for net, r in rounds.items() if len(r) < want["least_rounds"]]
+    bad += [f"{net}: no training pass without launch gaps" for net, p in kept.items() if not p]
+    if not known:
+        bad.append("the known rate was never read without launch gaps")
+    if bad:
+        return {"generation_cost": {}, "nets": [], "problems": bad, "readings_with_gaps": gaps}
+    searches = {net: float(np.median(r)) for net, r in rounds.items()}
+    updates = {net: update_ms(launch[net], launch["ours"], float(np.median(kept[net]))) for net in ms}
+    updates = {net: u / updates["ours"] for net, u in updates.items()}
+    costs = {net: cost(searches[net], updates[net]) for net in ms}
+    rate = 1e3 * max(want["sizes"]) / float(np.median(known))
+    bad += [f"{net}: the rounds differ by {max(r) / min(r) - 1:.1%}" for net, r in rounds.items() if not max(r) / min(r) - 1 <= want["agree"]]
+    bad += [f"{net}: two readings of a training pass differ by {max(p) / min(p) - 1:.1%}" for net, p in kept.items() if not max(p) / min(p) - 1 <= 2 * want["agree"]]
+    if not abs(rate / want["rows_per_second"] - 1) <= want["band"]:
+        bad.append(f"our net made {rate:.0f} rows a second, {want['rows_per_second']:.0f} are known")
+    if want["in_order"] and not searches["b6"] < searches["b7"] < searches["b8"]:
+        bad.append("6, 7 and 8 blocks do not take longer in that order")
+    if want["in_order"] and not searches["k"] <= 1 + want["agree"]:
+        bad.append("a smaller smolgen is slower than ours")
+    b = next((f"b{n}" for n in DEPTHS if costs[f"b{n}"] <= RULE["most"]), None)
+    nets = [] if bad or b is None else [b, *(["e6"] if costs["e6"] <= RULE["most_edge"] else []), "k"]
+    return {"generation_cost": costs, "time_per_search": searches, "time_per_update": updates, "rounds": rounds, "rows_per_second": rate, "nets": nets,
+            "problems": bad, "readings_with_gaps": gaps}
+
+
+def outputs_apart(plain: Any, graph: Any, x: Any, sizes: list[int]) -> float:
+    """The largest difference between two evaluators' outputs, every batch size twice and on other rows the second time."""
+    apart = []
+    for turn in range(2):
+        for n in sizes:
+            rows, got = x[turn:turn + n] if turn + n <= len(x) else x[:n], []
+            for ev in (plain, graph):
+                ev.get_input_buffer(n)[:] = rows
+                got.append([np.array(o, copy=True) for o in ev.evaluate_inplace(n)])
+            apart += [np.abs(u - v).max() for u, v in zip(*got, strict=True)]
+    return float(np.max(apart))   # numpy's max keeps a NaN, Python's loses it
+
+
+def check_graphs(model_file: Path, x: Any, inputs: Path, device: str) -> dict[str, Any]:
+    """Self-play replays captured GPU graphs of the net, and no net with links had run through one before. So: the collect's own evaluator
+    against the plain forward on real rows, every batch size twice (captured, then replayed). The zero tables are filled first; at zero a
+    graph that lost the links would agree. On the CPU there are no graphs, and this only runs through."""
+    import torch
+
+    from chess_anti_engine.inference import DirectGPUEvaluator
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.uci.model_loader import enable_search_heads_only, load_model_from_checkpoint
+
+    model = load_model_from_checkpoint(model_file, device=device)
+    noise, filled = torch.Generator().manual_seed(1), 0
+    with torch.no_grad():
+        for w in model.parameters():
+            if not w.any():
+                w.copy_(torch.randn(w.shape, generator=noise) * 0.1)
+                filled += 1
+    settings = bn.collect_settings(inputs, device)
+    if settings.search_heads_only:
+        enable_search_heads_only(model, volatility=False)
+    cuda = device.startswith("cuda")
+    plain = DirectGPUEvaluator(model, device=device, max_batch=512, use_amp=True, amp_dtype="bfloat16", n_slots=1, input_bf16=False,
+                               legal_bf16=False, pad_to_compiled_buckets=False)
+    graph = collect._evaluator(model, settings) if cuda else plain
+    sizes = sorted({min(n, len(x)) for n in (1, 37, 200, 512)})
+    apart = outputs_apart(plain, graph, x, sizes)
+    stats = graph.cuda_graph_stats if cuda else None
+    res = {"tables_filled": filled, "largest_difference": apart, "batches": sizes, "graphs": stats}
+    if not apart <= RULE["graph_apart"]:   # also when it is not a number
+        raise SystemExit(f"captured and plain outputs differ: {res}")
+    if stats is not None and (stats["captures"] < len(sizes) or stats["replays"] < len(sizes) or stats["eager_over_max_rows"]):
+        raise SystemExit(f"the self-play evaluator did not use its graphs: {res}")
+    return res
+
+
+def untrained(a: argparse.Namespace, folder: Path, names: tuple[str, ...]) -> dict[str, argparse.Namespace]:
+    """New nets with the first seed, each set up for two generations of training. CPU only; what exists is left alone."""
+    bn.arm_context = arm_context
+    out = {}
+    for net in names:
+        out[net] = argparse.Namespace(**{**vars(a), "run": str(folder), "arm": f"{net}_1", "first": 2})
+        bn.cmd_setup(out[net])
+    return out
+
+
+def cmd_depth(a: argparse.Namespace) -> int:
+    """Captured graphs against plain outputs; then the GPU time of every shape, forward and training pass, and the depth that follows."""
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    plan = bn.load_plan(inputs)
+    out, want, cuda = run / "depth", plan["depth"], a.device.startswith("cuda")
+    if (out / "depth.json").exists():
+        say(stage="depth", complete=True, already=True)
+        return 0 if json.loads((out / "depth.json").read_text())["nets"] else 10
+    if stopped(run):
+        say(stage="depth", stopped="HOLD or STOP present")
+        return 9
+    gr.loop_module(Path(a.pin).resolve())
+    files = {net: Path(y.run) / y.arm / "run" / "gen_0000" / "model.pt" for net, y in untrained(a, out / "nets", SPEED_NETS).items()}
+    if not (out / "rows.npy").exists():   # real rows of the newest generation
+        newest = max(json.loads((inputs / "sources.json").read_text()), key=lambda s: s["generation"])
+        np.save(out / "rows.npy", gr.heldout_rows(Path(newest["path"]), float(plan["train_flags"][plan["train_flags"].index("--holdout-frac") + 1]))[0]["x"][:600])
+    x = np.load(out / "rows.npy")
+    x = np.concatenate([x] * (600 // len(x) + 1))[:600]
+    if not (out / "launches.json").exists():
+        write_json(out / "launches.json", {net: launches(f, x) for net, f in files.items()})
+    if a.prepare:
+        return 0
+    bn.gate(a.device)
+    if not (out / "graphs.json").exists():
+        graphs = {}
+        for net in SPEED_NETS:
+            if net not in ("ours", "k"):
+                graphs[net] = check_graphs(files[net], x, inputs, a.device)
+                say(stage="graphs", net=net, **graphs[net])
+        write_json(out / "graphs.json", graphs)
+    import gc
+
+    import torch
+
+    sizes, most = want["sizes"], max(want["sizes"])
+    replays = {net: forward_replays(f, x, a.device, sizes, True) for net, f in files.items()}
+    known = forward_replays(files["ours"], x, a.device, [most], False)[most]   # with all heads, as on 2026-12-07
+    ahead = replays["ours"][most][0]
+    ms: dict[str, list[dict[int, Reading]]] = {net: [] for net in SPEED_NETS}
+    control: list[Reading] = []
+    for turn in range(want["rounds"]):
+        order = SPEED_NETS if turn % 2 == 0 else SPEED_NETS[::-1]
+        for net in order:
+            ms[net].append({})
+        for n in sizes:
+            for net in order:
+                ms[net][-1][n] = replay_ms(replays[net][n][0], want["replays"], ahead, want["ahead"], cuda)
+        control.append(replay_ms(known[0], want["replays"], ahead, want["ahead"], cuda))
+        say(stage="depth", round=turn + 1, ms_at_most_rows={net: round(m[-1][most][0], 3) for net, m in ms.items()},
+            least_waiting=min(x[1] for m in ms.values() for x in m[-1].values()))
+    del replays, known, ahead
+    gc.collect()
+    if cuda:
+        torch.cuda.empty_cache()
+    passes: dict[str, list[Reading]] = {net: [] for net in SPEED_NETS}
+    for order in (SPEED_NETS, SPEED_NETS[::-1]):   # one at a time: six captured training passes do not fit on the card together
+        for net in order:
+            passes[net].append(pass_ms(files[net], x[:want["pass_rows"]], a.device, want["passes"]))
+            gc.collect()
+            if cuda:
+                torch.cuda.empty_cache()
+    launch = json.loads((out / "launches.json").read_text())
+    chosen = choose(ms, passes, control, launch, want)
+    name = f"bad_{len(list(out.glob('bad_*.json'))) + 1}" if chosen["problems"] else "depth"
+    write_json(out / f"{name}.json", {"at": time.strftime("%F %T"), "load": os.getloadavg()[0], "forward_ms_and_share_waiting": ms,
+                                      "pass_ms_and_share_waiting": passes, "all_heads_ms_and_share_waiting": control, "launches": launch, **chosen})
+    say(stage="depth", complete=not chosen["problems"], **{k: v for k, v in chosen.items() if k != "rounds"})
+    return 1 if chosen["problems"] else 0 if chosen["nets"] else 10
+
+
+def busy() -> tuple[float, float, float]:
+    """Now, the processor seconds that the whole machine has spent, and those of this program and its ended children."""
+    user, nice, system, _, _, irq, softirq, steal = (int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9])
+    return time.time(), (user + nice + system + irq + softirq + steal) / os.sysconf("SC_CLK_TCK"), sum(os.times()[:4])
+
+
+def others(since: tuple[float, float, float]) -> float:
+    """How many processors other programs used since then, on average."""
+    t, all_of_them, ours = (b - a for a, b in zip(since, busy(), strict=True))
+    return max(0.0, (all_of_them - ours) / t)
+
+
+def cmd_wall(a: argparse.Namespace) -> int:
+    """Reported only, and wanted before anything is adopted: the chosen nets and ours play the main line's self-play and train two
+    generations, by the clock on the wall, twice, forward and back. It begins only on a quiet machine, and a reading beside other programs
+    does not count: a full machine adds time to every net, so a slow net looks cheap."""
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    plan = bn.load_plan(inputs)
+    out, quiet = run / "wall", plan["quiet"]
+    if (out / "wall.json").exists():
+        say(stage="wall", complete=True, already=True)
+        return 0
+    if stopped(run):
+        say(stage="wall", stopped="HOLD or STOP present")
+        return 9
+    names = ("ours", *json.loads((run / "depth" / "depth.json").read_text())["nets"])
+    loop, work = gr.loop_module(Path(a.pin).resolve()), out / "work"
+    if (work / "begun").exists():   # a measurement that did not end: readings from two days would not belong together
+        shutil.rmtree(work)
+    nets = [untrained(a, work / f"train_{turn}", names) for turn in (0, 1)]
+    if a.prepare:
+        return 0
+    bn.gate(a.device)
+    since = busy()
+    time.sleep(a.listen)
+    if (now := others(since)) > quiet["others"]:
+        say(stage="wall", not_begun=f"other programs use {now:.1f} processors, at most {quiet['others']:g} are allowed")
+        return 7
+    (work / "begun").write_text(time.strftime("%F %T"))
+    res: dict[str, dict[str, list[float]]] = {net: {"searches_per_second": [], "updates_per_second": [], "others": []} for net in names}
+    for turn, order in enumerate((names, names[::-1])):
+        for net in order:
+            if stopped(run):
+                say(stage="wall", stopped=f"before {net}: HOLD or STOP present")
+                return 9
+            y = nets[turn][net]
+            folder, since = Path(y.run) / y.arm, busy()
+            played = bn.play_speed(folder / "run" / "gen_0000" / "model.pt", work / "play", inputs, a.device, a.openings,
+                                   **{**plan["speed"], "seed": plan["speed"]["seed"] + turn})
+            c = arm_context(y)
+            for p in bn.sealed_arm(c)["windows"]:
+                args = c["args"][plan["lr"]]
+                args.command = "train"
+                loop.do_train(args, c["run_dir"], int(p["window"]))
+            second = bn.summary(Path(y.run), y.arm, 2)   # the first generation also builds the kernels
+            res[net]["searches_per_second"].append(played["searches_per_second"])
+            res[net]["updates_per_second"].append(second["updates"] / second["wall_seconds"])
+            res[net]["others"].append(others(since))
+            say(stage="wall", net=net, turn=turn, **{k: round(v[-1], 2) for k, v in res[net].items()})
+    got = wall_cost(res, quiet)
+    name = f"loud_{len(list(out.glob('loud_*.json'))) + 1}" if got["loud"] else "wall"
+    write_json(out / f"{name}.json", {"at": time.strftime("%F %T"), "readings": res, **got})
+    shutil.rmtree(work)   # untrained nets, two generations each: no further use
+    say(stage="wall", complete=not got["loud"], **got)
+    return 7 if got["loud"] else 0
+
+
+def wall_cost(res: dict[str, dict[str, list[float]]], quiet: dict[str, float]) -> dict[str, Any]:
+    """A generation's cost against ours by the clock. Of the readings that count the faster one is taken: other work only slows a net down."""
+    keys = ("searches_per_second", "updates_per_second")
+    count = {net: [n for n, o in enumerate(r["others"]) if o <= quiet["others"]] for net, r in res.items()}
+    loud = [f"{net}: other programs used {min(res[net]['others']):.1f} processors or more" for net, n in count.items() if not n]
+    if loud:
+        return {"generation_cost": {}, "loud": loud}
+    best = {net: [max(r[what][n] for n in count[net]) for what in keys] for net, r in res.items()}
+    if best["ours"][1] < quiet["updates_per_second"]:
+        loud = [f"ours made {best['ours'][1]:.1f} updates a second, on a quiet machine at least {quiet['updates_per_second']:g}"]
+    return {"generation_cost": {net: cost(best["ours"][0] / s, best["ours"][1] / u) for net, (s, u) in best.items()}, "loud": loud}
+
+
+def cmd_rehearse(a: argparse.Namespace) -> int:
+    """CPU, before a launch: self-play starts and plays with the recorded settings, so that the engine, the tablebases and the openings are
+    opened as they will be on the GPU. A tiny ours and a tiny net with links play a few short games. The match's runner may not start on the
+    CPU while the long line runs; its rehearsal is `trial`, right after step 0."""
+    inputs, tiny = Path(a.inputs).resolve(), Path(a.tiny).resolve()
+    sys.path.insert(0, a.pin)
+    plan, small = bn.load_plan(inputs), bn.load_plan(tiny / "inputs")
+    short = {"games": 6, "concurrency": 6, "collect_procs": 1, "sims": 8, "fast_sims": 4, "max_plies": 24}
+    for arm in bn.ARMS:
+        net = bn.final_net(tiny / "run", small, arm)[0]
+        try:
+            got: Any = bn.play_speed(net, Path(a.out) / arm, inputs, "cpu", a.openings, **{**plan["speed"], **short})["plies"]
+        except ValueError as exc:
+            if "no shards in" not in str(exc):   # it played, and no game ended before the cut
+                raise
+            got = "played, no game ended"
+        say(stage="rehearse", net=arm, plies=got)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# losses
+# ---------------------------------------------------------------------------------------------------------------------
+
+def trained_rows(store: Path, frac: float, count: int, seed: int) -> dict[str, np.ndarray]:
+    """A fixed sample of the rows of one generation that every net trained on."""
+    from chess_anti_engine.simple_rl.collect import gather_rows, generation_shards, shard_row_meta
+    from chess_anti_engine.simple_rl.learn import TRAIN_KEYS, holdout_mask
+
+    shards = generation_shards(store)
+    free = [~holdout_mask(shard_row_meta(s), frac) for s in shards]
+    total = sum(int(f.sum()) for f in free)
+    keep = np.zeros(total, dtype=bool)
+    keep[np.random.default_rng(seed).choice(total, min(count, total), replace=False)] = True
+    masks, at = [], 0
+    for f in free:
+        n = int(f.sum())
+        mask = f.copy()
+        mask[f] = keep[at:at + n]
+        masks.append(mask)
+        at += n
+    return gather_rows([list(zip(shards, masks, strict=True))], keys=TRAIN_KEYS, pack=[False])[0]
+
+
+def cmd_score(a: argparse.Namespace) -> int:
+    """Per-row losses of every finished net after each scored window, on the held-out rows; after its last window also on trained rows."""
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    plan = bn.load_plan(inputs)
+    if stopped(run):
+        say(stage="score", stopped="HOLD or STOP present")
+        return 9
+    sys.path.insert(0, a.pin)
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    out = run / "scores"
+    out.mkdir(parents=True, exist_ok=True)
+    todo = [(arm, k) for arm in trained_arms(run, plan) for k in plan["score_windows"] if k <= windows_of(plan, arm)
+            and not (out / f"{arm}_w{k:02d}.npz").exists()]
+    if not todo:
+        say(stage="score", complete=True, already=True)
+        return 0
+    bn.gate(a.device)
+    frac = float(plan["train_flags"][plan["train_flags"].index("--holdout-frac") + 1])
+    sources = [s for s in json.loads((inputs / "sources.json").read_text()) if s["generation"] in plan["deciding_generations"]]
+    parts = [gr.heldout_rows(Path(s["path"]), frac) for s in sources]
+    seen = [trained_rows(Path(s["path"]), frac, plan["trained_rows"] // len(sources), s["generation"]) for s in sources]
+    has = np.concatenate([np.asarray(r["has_policy"], dtype=bool) for r, _ in parts])
+    gen = np.concatenate([np.full(ids.size, s["generation"]) for s, (_, ids) in zip(sources, parts, strict=True)])
+    if not (out / "rows.npz").exists():
+        np.savez(out / "rows.npz", game_id=np.concatenate([ids for _, ids in parts]), generation=gen, has_policy=has,
+                 seen_has_policy=np.concatenate([np.asarray(r["has_policy"], dtype=bool) for r in seen]))
+    for arm, k in todo:
+        train = run / arm / "run" / f"gen_{k:04d}" / "train"
+        manifest = json.loads((train / "manifest.json").read_text())
+        want = manifest["outputs"]["model_avg"]["sha256"]
+        if sha(train / "model_avg.pt") != want:
+            raise SystemExit(f"{train}/model_avg.pt is not the net its manifest sealed")
+        t0 = time.perf_counter()
+        model = load_model_from_checkpoint(train / "model_avg.pt", device=a.device)
+        rows = [gr.row_losses(model, r, a.device) for r, _ in parts]
+        res = {key: np.concatenate([x[key] for x in rows]) for key in ("ce", "nll")}
+        last = k == windows_of(plan, arm)
+        if last and not split_arm(arm)[2]:   # a half run never saw these generations
+            more = [gr.row_losses(model, r, a.device) for r in seen]
+            res |= {f"seen_{key}": np.concatenate([x[key] for x in more]) for key in ("ce", "nll")}
+        if last and k == len(plan["generations"]):   # this scorer against the loop's own reading of the newest generation's held-out rows
+            own, sel = manifest["summary"]["weight_average"]["heldout_average"], gen == plan["generations"][-1]
+            res |= {"check": np.array([own["policy_ce"], res["ce"][sel & has].mean(), own["value_nll"], res["nll"][sel].mean()])}
+        tmp = out / f"{arm}_w{k:02d}.tmp.npz"
+        np.savez(tmp, net_sha256=np.asarray(want), **res)
+        tmp.replace(out / f"{arm}_w{k:02d}.npz")
+        say(stage="scored", net=arm, window=k, seconds=round(time.perf_counter() - t0, 1))
+    say(stage="score", complete=True)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the rule (numpy only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def trained_arms(run: Path, plan: dict[str, Any]) -> list[str]:
+    return sorted(d.name for d in run.iterdir() if (d / "arm.json").exists() and finished(run, plan, d.name))
+
+
+def check_arms(run: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
+    """BN's checks: the planned updates and rates, the optimizer carried, no held-out row presented, nets of one seed saw the same rows
+    in the same order, and the scorer agrees with the loop's own reading."""
+    bad: list[str] = []
+    order: dict[str, dict[str, list[Any]]] = {}
+    for arm in arms:
+        have, rows, done = json.loads((run / arm / "arm.json").read_text()), [], 0
+        if have["seed"] != plan["seeds"][split_arm(arm)[1]] or have["sources_sha256"] != plan["sources_sha256"]:
+            bad.append(f"{arm}: another seed or other rows")
+        if [x for x in have["flags"] if x in plan["train_flags"]] != plan["train_flags"]:
+            bad.append(f"{arm}: other training flags")
+        if arm == "ours_1" and core(plan) == REGISTERED:
+            last = json.loads((run / arm / "run" / f"gen_{windows_of(plan, arm):04d}" / "train" / "manifest.json").read_text())
+            if {"arm.json": sha(run / arm / "arm.json"), "model_avg.pt": last["outputs"]["model_avg"]["sha256"]} != CONTROL:
+                bad.append(f"{arm}: not the net that run BN sealed")
+        for w in have["windows"][:windows_of(plan, arm)]:
+            k = w["window"]
+            s = bn.summary(run, arm, k)
+            rows.append(gr.order_digest(run / arm / "run" / f"gen_{k:04d}" / "train"))
+            done += int(s["updates"])
+            want = bn.rate(plan, k) * min(1.0, done / bn.warmup(plan))
+            if s["updates"] != w["updates"] or s["end_step"] != done:
+                bad.append(f"{arm}: window {k} did not make the planned updates")
+            if s["optimizer_continued"] != (k > 1):
+                bad.append(f"{arm}: window {k} did not carry the optimizer as planned")
+            if any(abs(lr / want - 1) > 0.02 for lr in s["realised_lr_param_groups"]):
+                bad.append(f"{arm}: window {k} ended at the rates {s['realised_lr_param_groups']}, not {want}")
+        ledger = json.loads((run / arm / "run" / "presentation_ledger.json").read_text())["generations"]
+        if any(h["holdout_presented"] for h in ledger.values()):
+            bad.append(f"{arm}: a held-out row was presented")
+        order.setdefault(split_arm(arm)[1], {})[arm] = rows
+        with np.load(run / "scores" / f"{arm}_w{windows_of(plan, arm):02d}.npz") as z:
+            if "check" in z and (abs(z["check"][0] - z["check"][1]) > 1e-3 or abs(z["check"][2] - z["check"][3]) > 1e-3):
+                bad.append(f"{arm}: this scorer and the loop's own held-out reading differ")
+    for seed, by_arm in order.items():
+        longest = max(by_arm.values(), key=len)
+        bad += [f"{arm}: other rows than the other nets of seed {seed}" for arm, rows in by_arm.items() if rows != longest[:len(rows)]]
+    return bad
+
+
+def contrast(run: Path, new: list[str], old: list[str], window: int) -> dict[str, Any]:
+    """New minus old, averaged over the seeds, on the held-out rows. The interval adds the games' error and the scatter between runs of
+    one net, as in run GR; with one seed there is no scatter to see, and no interval."""
+    with np.load(run / "scores" / "rows.npz") as z:
+        has, game = z["has_policy"], z["game_id"]
+
+    def rows(arm: str, key: str) -> np.ndarray:
+        with np.load(run / "scores" / f"{arm}_w{window:02d}.npz") as z:
+            return z[key][has] if key == "ce" else z[key]
+
+    _, inverse = np.unique(game[has], return_inverse=True)
+    runs = [[rows(arm, "ce") for arm in side] for side in (new, old)]
+    d, se = gr.interval(np.mean(runs[0], axis=0) - np.mean(runs[1], axis=0), inverse, int(inverse.max()) + 1)
+    value = [float(np.mean([rows(arm, "nll").mean() for arm in side])) for side in (new, old)]
+    out: dict[str, Any] = {"policy": d, "games_standard_error": se, "value": value[0] - value[1], "seeds": len(new),
+                           "by_seed": [float(x.mean() - y.mean()) for x, y in zip(*runs, strict=True)]}
+    if len(new) > 1:
+        scatter = gr.run_scatter({"new": [float(x.mean()) for x in runs[0]], "old": [float(x.mean()) for x in runs[1]]})
+        half = math.sqrt((gr.Z * se) ** 2 + (gr.QUANTILE[len(new)] * scatter * math.sqrt(2 / len(new))) ** 2)
+        out |= {"run_scatter": scatter, "low": d - half, "high": d + half}
+    return out
+
+
+def word(x: dict[str, Any] | None, away: bool) -> str:
+    """One net's standing against ours."""
+    if away:
+        return "LOSES"
+    if x is None:
+        return "owed 1"
+    if x["seeds"] == 1:
+        return "LOSES" if x["policy"] >= RULE["drop"] else "owed 2"
+    if x["policy"] <= RULE["win"] and x["high"] < 0 and x["value"] <= RULE["value"]:
+        return "WINS"
+    if x["low"] > 0:
+        return "LOSES"
+    return "owed 3" if x["seeds"] == 2 else "NOT SHOWN"
+
+
+def owed(nets: list[str], words: dict[str, str]) -> list[str]:
+    """The nets to train next, always the smallest useful step; empty when the reading in losses is complete."""
+    if not nets:
+        return []
+    if first := [f"{n}_1" for n in words if words[n] == "owed 1"]:
+        return ["ours_1", *first]
+    if second := [f"{n}_2" for n in words if words[n] == "owed 2"]:
+        return ["ours_2", *second]
+    if "WINS" not in words.values() and (third := [f"{n}_3" for n in words if words[n] == "owed 3"]):
+        return ["ours_3", *third]
+    links = [n for n in nets if n != "k"]
+    if "swap" not in words and all(words[n] == "LOSES" for n in links):   # were the links at fault, or the gates and the norm?
+        return ["swap_1"]
+    return []
+
+
+def standing(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    depth = json.loads((run / "depth" / "depth.json").read_text())
+    nets, scored = depth["nets"], set(scored_arms(run, plan))
+    last = len(plan["generations"])
+    compared: dict[str, Any] = {}
+    words: dict[str, str] = {}
+    for net in [*nets, *(["swap"] if (run / "swap_1").exists() else [])]:
+        seeds = [s for s in plan["seeds"] if {f"{net}_{s}", f"ours_{s}"} <= scored]
+        compared[net] = contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], last) if seeds else None
+        words[net] = word(compared[net], any(ran_away(run, f"{net}_{s}") for s in plan["seeds"]))
+    waiting = [arm for arm in owed(nets, words) if arm not in scored]
+    winners = sorted((n for n in words if words[n] == "WINS"), key=lambda n: compared[n]["policy"])
+    return {"nets": nets, "words": words, "compared": compared, "owed": waiting, "winner": winners[0] if winners and not waiting else None,
+            "generation_cost": depth["generation_cost"]}
+
+
+def cmd_next(a: argparse.Namespace) -> int:
+    run, plan = Path(a.run), bn.load_plan(Path(a.inputs))
+    if bad := check_arms(run, plan, scored_arms(run, plan)):
+        print("next: INVALID: " + "; ".join(bad), file=sys.stderr)
+        return 1
+    arms = parts_owed(run, plan) if a.parts else standing(run, plan)["owed"]
+    print("\n".join(arms))
+    return 0 if arms else 10
+
+
+def parts_owed(run: Path, plan: dict[str, Any]) -> list[str]:
+    """Step 2, only after GO ON for a net with links: the winner without one part each, and with (or without) the edge state."""
+    verdict = json.loads((run / "decision.json").read_text())["verdict"] if (run / "decision.json").exists() else ""
+    winner = verdict.removeprefix("GO ON: ")
+    if winner == verdict or winner[0] not in "be":
+        return []
+    arms = [f"{winner}-{change}_1h" for change in TAKE_OUT] + [f"{'e' if winner[0] == 'b' else 'b'}{winner[1:]}_1h"]
+    return [arm for arm in arms if arm not in scored_arms(run, plan) and not ran_away(run, arm)]
+
+
+def scored_arms(run: Path, plan: dict[str, Any]) -> list[str]:
+    if not (run / "scores").exists():
+        return []
+    return [arm for arm in trained_arms(run, plan) if (run / "scores" / f"{arm}_w{windows_of(plan, arm):02d}.npz").exists()]
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the match: the winner in loss against ours
+# ---------------------------------------------------------------------------------------------------------------------
+
+def match_go(generation_cost: float) -> float:
+    """The Elo at equal searches that is worth a next step: 30, and more when the net's generations take longer than ours."""
+    return RULE["match_go"] + max(0.0, RULE["law"] * math.log(generation_cost))
+
+
+def cmd_match(a: argparse.Namespace) -> int:
+    """Played whole, by BN's runner and settings; in its files `large` is the new net and `small` is ours. A match that ended without its
+    result is played again from nothing, once."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = bn.load_plan(inputs)
+    if stopped(run):
+        say(stage="match", stopped="HOLD or STOP present")
+        return 9
+    if check_arms(run, plan, scored_arms(run, plan)) or not (winner := standing(run, plan)["winner"]):
+        say(stage="match", owed=False)
+        return 10
+    tries = bn.tries(run)
+    if any((d / "match.jsonl").exists() for d in tries):
+        say(stage="match", complete=True, already=True)
+        return 0
+    if len(tries) >= 2:
+        raise SystemExit("two tries ended without a result; not played again")
+    nets = {"large": bn.final_net(run, plan, f"{winner}_1")[0], "small": bn.final_net(run, plan, "ours_1")[0]}
+    d = run / "match" / f"try_{len(tries) + 1}"
+    d.mkdir(parents=True)
+    cmd = bn.match_command(plan, inputs, pin, d, nets, a.device, a.syzygy)
+    cmd[cmd.index("--label") + 1] = "small-bt6"
+    write_json(d / "command.json", {"command": cmd, "winner": winner})
+    rc = bn.play_match(cmd, d, pin, "match")
+    if rc == 8 and not (d / "games.jsonl").exists():   # the gate refused before any game: no try is used up
+        d.rename(run / f"match_refused_{int(time.time())}")
+        return 8
+    return 0 if rc == 0 else 1
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    run, inputs = Path(a.run), Path(a.inputs)
+    plan = bn.load_plan(inputs)
+    arms = scored_arms(run, plan)
+    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "rule": RULE, "arms": arms}
+    if bad := check_arms(run, plan, arms):
+        write_json(Path(a.out), {**out, "problems": bad, "verdict": "INVALID"})
+        print("INVALID: no reading\n" + "\n".join(f"  problem: {b}" for b in bad))
+        return 0
+    x = standing(run, plan)
+    out |= {"problems": [], "standing": x, "verdict": "NOT FINISHED"}
+    if not x["nets"]:
+        out["verdict"] = "TOO SLOW"
+    elif not x["owed"] and x["winner"] is None:
+        out["verdict"] = "NO WINNER"
+    elif x["winner"]:
+        costs = x["generation_cost"]
+        go = match_go(costs.get(x["winner"], costs["b8"]))   # `swap` is not measured; b8 has its links and its number of blocks
+        played = [d for d in bn.tries(run) if (d / "match.jsonl").exists()]
+        out |= {"match_go": go, "verdict": f"MATCH OWED: {x['winner']}"}
+        if played:
+            seats = (bn.final_net(run, plan, f"{x['winner']}_1")[1], bn.final_net(run, plan, "ours_1")[1])
+            match = bn.read_match(played[0], plan, seats, json.loads((inputs / "panel_settings.json").read_text())["ours"])
+            out |= {"match": match, "problems": match["problems"]}
+            out["verdict"] = "INVALID" if match["problems"] else ("GO ON" if match["elo"] >= go else "STOP") + f": {x['winner']}"
+    out["reported"] = reported(run, plan, arms, x["winner"])
+    if (run / "wall" / "wall.json").exists():
+        out["generation_cost_by_the_clock"] = json.loads((run / "wall" / "wall.json").read_text())["generation_cost"]
+    write_json(Path(a.out), out)
+    print(out["verdict"])
+    for net, c in x["compared"].items():
+        if c is not None:
+            span = f" [{c['low']:+.4f}, {c['high']:+.4f}]" if "low" in c else ""
+            print(f"  {net} minus ours, {c['seeds']} seed(s): policy loss {c['policy']:+.4f}{span}, value {c['value']:+.4f}: {x['words'][net]}")
+    if "match" in out:
+        print(f"  match {out['match'].get('elo', math.nan):+.1f} Elo at {plan['match']['sims']} searches, go on from {out['match_go']:+.0f}; " + "; ".join(out["problems"]))
+    if not out["registered_plan"]:
+        print("  not the registered plan: a proof run, no decision")
+    return 0
+
+
+def reported(run: Path, plan: dict[str, Any], arms: list[str], winner: str | None) -> dict[str, Any]:
+    """Decides nothing: each net's losses on new and on trained rows, and each take-out against its whole net after half the rows."""
+    if not (run / "scores" / "rows.npz").exists():   # only step 0 has run
+        return {}
+    with np.load(run / "scores" / "rows.npz") as z:
+        has, seen_has = z["has_policy"], z["seen_has_policy"]
+    out: dict[str, Any] = {"levels": {}, "take_outs": {}}
+    for arm in arms:
+        with np.load(run / "scores" / f"{arm}_w{windows_of(plan, arm):02d}.npz") as z:
+            level = {"policy": float(z["ce"][has].mean()), "value": float(z["nll"].mean())}
+            if "seen_ce" in z:
+                level |= {"policy_gap": level["policy"] - float(z["seen_ce"][seen_has].mean()), "value_gap": level["value"] - float(z["seen_nll"].mean())}
+        out["levels"][arm] = level
+    for arm in arms:
+        _, seed, half = split_arm(arm)
+        if half and winner:
+            out["take_outs"][arm] = {"against": f"{winner}_{seed}", **contrast(run, [arm], [f"{winner}_{seed}"], plan["half"])}
+    return out
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    device = ("pin", "inputs", "run", "device")
+    commands = {"depth": (cmd_depth, device), "wall": (cmd_wall, (*device, "openings")), "next": (cmd_next, ("run", "inputs")), "setup": (cmd_setup, (*device, "arm")),
+                "train": (cmd_train, (*device, "arm")), "score": (cmd_score, device), "match": (cmd_match, (*device, "syzygy")),
+                "rehearse": (cmd_rehearse, ("pin", "inputs", "openings", "tiny", "out")),
+                "read": (cmd_read, ("run", "inputs", "out")), "trial": (bn.cmd_trial, (*device, "syzygy", "tiny")), "plan": (cmd_plan, ("inputs",))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name == "next":
+            s.add_argument("--parts", action="store_true", help="step 2 instead of step 1")
+        if name == "plan":
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name == "train":
+            s.add_argument("--threads", type=int, default=0)
+        if name in ("depth", "wall"):
+            s.add_argument("--prepare", action="store_true", help="CPU only: make the nets, then stop")
+            s.add_argument("--listen", type=float, default=20.0, help="seconds to listen for other programs before the first reading")
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

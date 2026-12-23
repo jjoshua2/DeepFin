@@ -92,6 +92,7 @@ RECORD_TESTS = (
     "tests/test_nets_side_by_side_record.py",
     "tests/test_no_absolute_home_paths.py",
     "tests/test_run_table_record.py",
+    "tests/test_small_bt6_record.py",
     "tests/test_taught_mistakes.py",
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
