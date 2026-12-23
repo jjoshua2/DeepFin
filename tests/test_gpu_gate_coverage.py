@@ -48,6 +48,7 @@ GATED_PY = {
     "scripts/rl_vn_phase.py": False,
     "scripts/rl_vo_phase.py": False,
     "scripts/rl_vp_phase.py": False,
+    "scripts/rl_run_phase.py": False,
     "scripts/head_timing.py": False,
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
@@ -141,15 +142,17 @@ def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
         text = path.read_text()
         if "shared_need_mib" in text:
             asks[str(path.relative_to(REPO))] = re.findall(r"require_gpu_idle\((?:[^()]|\([^()]*\))*shared_need_mib=([\w.]+)", text)
-    assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"]}
+    assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"],
+                    "scripts/rl_run_phase.py": ["need"], "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
     flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
-    assert flagged == ["bt4_node_odds_match.py"]
+    assert sorted(flagged) == ["bt4_node_odds_match.py", "vp_panel.py"]  # the second for a run with a table, not for VP
 
 
-def test_only_vps_child_takes_a_shared_card_of_those_that_ask_for_the_gates_word():
+def test_only_vps_child_and_the_tables_take_a_shared_card_of_those_that_ask_for_the_gates_word():
     """Every other supervised child, and the timing tools that read the decision's status, take a card of their own only."""
     asks = {Path(path).stem: re.findall(r"\b(?:result|gate)\.status (==|!=|in) ([\w.\"]+)", (REPO / path).read_text()) for path in GATED_PY}
     assert asks.pop("rl_vp_phase") == [("in", "vp_checks.GATE_PASSES")]
+    assert asks.pop("rl_run_phase") == [("in", "run_checks.Checks.GATE_PASSES")]
     children = {name for name in asks if re.fullmatch(r"rl_\w+_phase", name)}
     assert len(children) == 6
     assert {name for name, said in asks.items() if said} == children | {"head_timing", "bench_optional_width", "value_game_weighting_screen"}

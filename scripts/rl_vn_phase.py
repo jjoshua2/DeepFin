@@ -207,7 +207,7 @@ def identity(run: Path, admit: Callable[[], None]) -> int:
     return int(simple_rl_loop.main(args) or 0)
 
 
-def main(checks: Any = vn_checks, phase_type: type[VnPhase] = VnPhase, admit: Callable[..., None] = gate,
+def main(checks: Any = vn_checks, phase_type: Callable[[Path, str, int], VnPhase] = VnPhase, admit: Callable[..., None] = gate,
          doc: str | None = __doc__, *, exit_after_receipt: bool = False) -> int:
     """The child's command. A later run's child (scripts/rl_vo_phase.py) passes its own checks module, audit and
     gate, and shares everything else.

@@ -1,0 +1,299 @@
+"""The table of a run: every value that differs from one supervised run to the next, in one file (scripts/runs/<name>.py).
+
+``Table`` reads one. It takes every value by its name; one it does not take refuses, and so does one that is missing. Nothing has a
+default. What the lines realise follows from the base line's settings, the run's change and the line's own change, in that
+order: whether a line has the value blend, which searches it plays, which limits it therefore needs. A line's own change alone
+says nothing of that, because the control may inherit what the last run's winner changed.
+
+The limits of a line hold for the settings they were measured at. The table names those settings (``measured_at``), for the
+fork's generation and for the line's own, and they must be the ones that the two realise. Limits measured with another number of
+searches, another value target or another cache are refused.
+
+    python scripts/run_table.py <NAME>     the block of values that the run's record must hold, word for word
+
+What a name means is in scripts/runs/__init__.py; who reads it, in scripts/run_checks.py and scripts/run_panel.py. No torch.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import math
+import re
+import sys
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+if __name__ == "__main__":
+    sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from scripts.tied_matches import NODES  # the opponents that the panel can play, full-strength Stockfish at so many nodes
+from scripts.tied_prepare import check
+from scripts.vm_checks import GAMES  # a generation's, which the collect processes share evenly
+
+ROOT = Path(__file__).resolve().parents[1]
+N_MIN = 4  # the panel reads a line at four generations
+DEPTHS = ("100", "256")  # the panel's two
+PANEL_CHUNKS = 16  # the panel's own chunks of 100 openings; the pilot's come after them
+ROOT_MOVES = 16  # a full search visits every one of its 16 candidates, which the proof of its width counts
+OLD_RUNS = frozenset({"VK", "VL", "VM", "VN", "VO", "VP"})  # runs with code of their own
+
+
+def _whole(least: int) -> Callable[[Any], bool]:
+    return lambda x: type(x) is int and x >= least
+
+
+def _number(low: float, high: float = math.inf) -> Callable[[Any], bool]:
+    """A float above ``low`` and at most ``high``."""
+    return lambda x: type(x) is float and math.isfinite(x) and low < x <= high
+
+
+def _text(form: str) -> Callable[[Any], bool]:
+    return lambda x: type(x) is str and re.fullmatch(form, x) is not None
+
+
+def _one_of(*words: str) -> Callable[[Any], bool]:
+    return lambda x: x in words
+
+
+SHARE, FLAG, DIGEST = _number(0, 1), (lambda x: type(x) is bool), _text("[0-9a-f]{64}")
+MOST, FEW = _number(0.5, 1), _number(0, 0.5)  # a limit that says "nearly all" or "nearly none"; beyond the half it could not fail
+
+# Every setting that a table can change, and what it may be. A line's base settings and ``measured_at`` name them all.
+SETTINGS: dict[str, Callable[[Any], bool]] = {
+    "sims": _whole(ROOT_MOVES), "fast_sims": _whole(1), "collect_procs": lambda x: _whole(1)(x) and GAMES % x == 0,
+    "gumbel_leaf_cache_entries": _whole(0), "resign_threshold": lambda x: type(x) is float and -1 < x < 0,
+    "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
+RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
+# What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
+# A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
+# join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
+# run_checks.RunPhase, and the sealed output that such a collect has more, ``start_lines``, has to be allowed at the fork.
+LEVERS: dict[str, tuple[str, ...]] = {"searches": ("sims", "fast_sims", "collect_procs"), "value blend": ("value_search_weight",)}
+TRAIN = ("value_search_weight",)  # the settings of the learn step; every other one is the collect's
+
+# The limits of the value blend's proof, by the names of scripts/vp_proofs.py, and what each may be.
+VALUE_LIMITS = {"search_seen_min": ("SEARCH_SEEN_MIN", MOST), "survivor_min": ("SURVIVOR_MIN", MOST), "fallback_max": ("FALLBACK_MAX", FEW),
+                "target_apart": ("TARGET_APART", SHARE), "target_apart_min": ("TARGET_APART_MIN", SHARE)}
+
+
+def leaves(table: Any, at: tuple[str, ...] = ()) -> list[tuple[tuple[str, ...], Any]]:
+    """Every value of the table with its place, in the table's order; an empty group is a value."""
+    if not isinstance(table, dict) or not table:
+        return [(at, table)]
+    return [x for k, sub in table.items() for x in leaves(sub, (*at, k))]
+
+
+class Reader:
+    """Takes a table's values one by one, and knows which were not taken."""
+
+    def __init__(self, table: Any) -> None:
+        check(isinstance(table, dict) and json.loads(json.dumps(table)) == table, "a table holds JSON values only")
+        self.table, self.taken = json.loads(json.dumps(table)), set()
+
+    def _at(self, path: tuple[str, ...]) -> Any:
+        x: Any = self.table
+        for i, k in enumerate(path):
+            check(isinstance(x, dict) and k in x, f"the table gives no {'.'.join(path[:i + 1])}")
+            x = x[k]
+        return x
+
+    def group(self, *path: str) -> list[str]:
+        """The names in a group, in the table's order."""
+        x = self._at(path)
+        check(isinstance(x, dict), f"{'.'.join(path)} must be a group of values")
+        if not x:
+            self.taken.add(path)
+        return list(x)
+
+    def take(self, *path: str, of: Callable[[Any], bool]) -> Any:
+        x = self._at(path)
+        check(of(x), f"{'.'.join(path)}: {x!r} is no value of it")
+        self.taken.add(path)
+        return x
+
+    def untaken(self) -> list[str]:
+        return [".".join(p) for p, _ in leaves(self.table) if p not in self.taken]
+
+
+@dataclass(frozen=True)
+class Line:
+    n: int
+    change: dict[str, Any]
+    settings: dict[str, Any]  # every one of SETTINGS as the line's generations realise it
+    limits: SimpleNamespace  # what the proofs judge the line by, under the names of scripts/vp_values.py
+    calls: tuple[float, float]  # the least and the most evaluator calls a ply against the fork's generation
+    apart: bool  # it trains on another value target than the control
+    drift_max: float | None  # its value drift stop; None: it has none
+    min_sealed: int | None  # arms: the fewest sealed generations it is read with when it ended early
+    needs_clear_gain: bool
+
+    @property
+    def mix(self) -> float:
+        return mix(self.settings)
+
+
+# What the blend's share and its proof take for granted, and no table can change. The claim compares the base line's.
+VALUE_TARGET = {"value_outcome_weight": 1.0, "value_search_source": "survivor_q", "value_draw_source": "net"}
+
+
+def mix(settings: dict[str, Any]) -> float:
+    """The search's share of the value target, under ``VALUE_TARGET``."""
+    return settings["value_search_weight"] / (VALUE_TARGET["value_outcome_weight"] + settings["value_search_weight"])
+
+
+class Table:
+    """One table, read in full. Raises ValueError when a value is missing, unread, or not admissible beside the others."""
+
+    def __init__(self, table: dict) -> None:
+        r = Reader(table)
+        self.table = r.table
+        self.name: str = r.take("name", of=_text("[A-Z]{2}"))
+        check(self.name not in OLD_RUNS, f"{self.name} is a run with code of its own")
+        self.record: str = r.take("record", of=_text(r"docs/experiments/[\w.-]+\.md"))
+        self.smoke_waived: bool = r.take("smoke_waived", of=FLAG)
+        self.parent_kind: str = r.take("parent", "kind", of=_text("[A-Z]{2}"))
+        check(self.parent_kind != self.name, "a run cannot continue itself")
+        self.parent_line: str = r.take("parent", "line", of=_text("[A-Z]"))
+        self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner"))
+        self.base: dict[str, Any] = self._settings(r, "base_settings")
+        self.run_change: dict[str, Any] = {k: r.take("run_change", k, of=SETTINGS[k]) for k in self._known(r, RUN_LEVEL, "run_change")}
+        self._differs(self.run_change, self.base, "run_change")
+        self.control: str = r.take("control", of=_text("[A-Z]"))
+        names = r.group("lines")
+        check(names[:1] == [self.control], "the control must be the first line")
+        check(len(names) > 1, "a run needs a line beside its control")
+        check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", self.parent_line) for x in names),
+              "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
+        self.drift: SimpleNamespace | None = self._drift(r)
+        self.lines: dict[str, Line] = {}
+        for x in names:
+            self.lines[x] = self._line(r, x)
+        self.arms = tuple(names[1:])
+        check(all(x.n <= self.lines[self.control].n for x in self.lines.values()), "a line has more generations than the control")
+        changes = [json.dumps(self.lines[x].change, sort_keys=True) for x in self.arms]
+        check(len(set(changes)) == len(changes), "two arms make the same change")
+        check((self.drift is not None) is any(x.mix > 0 for x in self.lines.values()),
+              "value_drift: a table must say how the drift is read when a line has the value blend, and null when none has")
+        self.disk_floor_gib: int = r.take("disk", "floor_gib", of=_whole(1))
+        self.claim_min_gib: int = r.take("disk", "claim_min_gib", of=_whole(self.disk_floor_gib))
+        self.book: tuple[str, str] = (r.take("panel", "book", "file", of=_text(r"[\w./-]+\.jsonl")), r.take("panel", "book", "sha256", of=DIGEST))
+        self.ladder: list[str] = r.take("panel", "ladder", of=lambda x: isinstance(x, list) and all(k in NODES for k in x)
+                                        and [int(k[1:]) for k in x] == sorted({int(k[1:]) for k in x}))
+        self.start_rungs: dict[str, str] = {s: r.take("panel", "start_rungs", s, of=_one_of(*self.ladder)) for s in DEPTHS}
+        self.pilot_chunks: list[int] = r.take("panel", "pilot_chunks", of=lambda x: isinstance(x, list) and len(x) > 0
+                                              and all(map(_whole(PANEL_CHUNKS), x)) and len(set(x)) == len(x))
+        self.order: list[str] = r.take("panel", "order", of=lambda x: isinstance(x, list) and sorted(map(str, x)) == sorted(self.arms))
+        left = r.untaken()
+        check(not left, f"nothing reads {', '.join(left)}")
+
+    @staticmethod
+    def _known(r: Reader, names: tuple[str, ...], *path: str) -> list[str]:
+        """The names in a group that may hold only some of ``names``. Another one is left for ``untaken`` to report."""
+        return [k for k in r.group(*path) if k in names]
+
+    @staticmethod
+    def _settings(r: Reader, *path: str) -> dict[str, Any]:
+        """A full set of the settings."""
+        return {k: r.take(*path, k, of=test) for k, test in SETTINGS.items()}
+
+    @staticmethod
+    def _differs(change: dict[str, Any], base: dict[str, Any], what: str) -> None:
+        check(all(base[k] != x for k, x in change.items()), f"{what}: a value that is the base line's own is no change")
+
+    @staticmethod
+    def _drift(r: Reader) -> SimpleNamespace | None:
+        if r._at(("value_drift",)) is None:
+            return r.take("value_drift", of=lambda x: x is None)
+        return SimpleNamespace(positions=r.take("value_drift", "positions", of=_whole(1)), probe=r.take("value_drift", "probe", of=DIGEST),
+                               stops_control=r.take("value_drift", "stops_control", of=FLAG))
+
+    def _line(self, r: Reader, x: str) -> Line:
+        at, control = ("lines", x), x == self.control
+        n = r.take(*at, "generations", of=_whole(N_MIN))
+        allowed = tuple(k for names in LEVERS.values() for k in names)
+        change = {k: r.take(*at, "change", k, of=SETTINGS[k]) for k in self._known(r, allowed, *at, "change")}
+        self._differs(change, self.base, f"line {x}")
+        settings = {**self.base, **self.run_change, **change}
+        check(settings["sims"] > settings["fast_sims"], f"line {x}: the full searches must be deeper than the fast ones")
+        levers = [name for name, keys in LEVERS.items() if set(keys) & set(change)]
+        check(not levers if control else len(levers) == 1, f"line {x}: the control changes nothing, and every other line one lever: {levers}")
+        searches = any(k in change for k in ("sims", "fast_sims"))
+        check(searches or "collect_procs" not in change, f"line {x}: another number of processes alone is no lever")
+        # The limits, and what they were measured at.
+        for whose, realised in (("fork", self.base), ("line", settings)):
+            measured = self._settings(r, *at, "limits", "measured_at", whose)
+            other = {k: f"{measured[k]} and not {realised[k]}" for k in SETTINGS if measured[k] != realised[k]}
+            check(not other, f"line {x}: its limits were measured at other settings of the {whose}: {other}")
+        calls = tuple(r.take(*at, "limits", "calls", k, of=_number(0)) for k in ("least", "most"))
+        check(calls[0] < calls[1], f"line {x}: limits.calls: the least is not below the most")
+        if searches:
+            check(not calls[0] <= 1 <= calls[1], f"line {x}: its limits of the calls must tell its searches from the fork's")
+        factors = (1.0, *(settings[k] / self.base[k] for k in ("sims", "fast_sims")))  # a ply costs at most as many calls more
+        same_cache = "gumbel_leaf_cache_entries" not in self.run_change
+        slack = 2 if same_cache else 10
+        check(min(factors) / slack <= calls[0] and calls[1] <= max(factors) * slack,
+              f"line {x}: its limits of the calls, {calls[0]} to {calls[1]}, are too wide to tell anything")
+        if same_cache:
+            check(calls[0] < max(factors) and calls[1] > min(factors) if searches else calls[0] <= 1 <= calls[1],
+                  f"line {x}: its limits of the calls, {calls[0]} to {calls[1]}, exclude what its searches can cost: {min(factors)} to "
+                  f"{max(factors)} times the fork's")
+        limits = {"FULL_VISITS_MIN": r.take(*at, "limits", "full_visits_min", of=MOST)}
+        if mix(settings) > 0:
+            limits |= {name: r.take(*at, "limits", "value", k, of=test) for k, (name, test) in VALUE_LIMITS.items()}
+            check(limits["TARGET_APART"] < mix(settings), f"line {x}: limits.value.target_apart: with {mix(settings)} of the search's value "
+                                                          "in it no target is further than that from the outcome")
+        apart = "value_search_weight" in change
+        if apart:
+            limits["LOSS_APART"] = r.take(*at, "limits", "loss_apart", of=SHARE)
+        stops = self.drift is not None and (self.drift.stops_control if control else mix(settings) > 0)
+        return Line(
+            n=n, change=change, settings=settings, limits=SimpleNamespace(**limits), calls=(calls[0], calls[1]), apart=apart,
+            drift_max=r.take(*at, "limits", "value_drift_max", of=_number(0, 1)) if stops else None,  # of the 2 between a won and a lost value
+            min_sealed=None if control else r.take(*at, "min_sealed", of=lambda y: _whole(N_MIN)(y) and y <= n),
+            needs_clear_gain=not control and r.take(*at, "qualifies", of=_one_of("clear gain", "point")) == "clear gain")
+
+    @property
+    def digest(self) -> str:
+        """Of the values and of their order, which is the order of the lines in a round."""
+        return hashlib.sha256(json.dumps(self.table).encode()).hexdigest()
+
+
+def load(name: str) -> dict:
+    """The table of the run ``name``, from its file."""
+    check(re.fullmatch("[A-Z]{2}", name) is not None, f"{name!r} names no run")
+    try:
+        table = importlib.import_module(f"scripts.runs.{name.lower()}").TABLE
+    except ModuleNotFoundError as exc:
+        raise ValueError(f"no table of a run {name} (scripts/runs/{name.lower()}.py)") from exc
+    check(table.get("name") == name, f"scripts/runs/{name.lower()}.py holds the table of another run")
+    return table
+
+
+def block(table: dict) -> str:
+    """Every value of the table as the run's record must hold it."""
+    return "\n".join(["| value | registered |", "| --- | --- |",
+                      *(f"| `{'.'.join(p)}` | `{json.dumps(x)}` |" for p, x in leaves(table))]) + "\n"
+
+
+def check_record(table: dict, root: Path = ROOT) -> None:
+    """The run's record holds the table's values, all of them and no others."""
+    path = root / table["record"]
+    check(path.is_file(), f"the run has no record {table['record']}")
+    rows = path.read_text().splitlines()
+    heads = [i for i, x in enumerate(rows) if x.replace(" ", "") == "|value|registered|"]
+    first = last = heads[0] if len(heads) == 1 else 0
+    while first > 0 and rows[first - 1].strip():
+        first -= 1
+    while last < len(rows) and rows[last].strip():
+        last += 1  # up to a blank line on either side: a row more above or below the block would look registered
+    check("\n".join(rows[first:last]) + "\n" == block(table), f"{table['record']} does not hold the table's values, once and alone between "
+          f"two blank lines (python scripts/run_table.py {table['name']} prints them)")
+
+
+if __name__ == "__main__":
+    print(block(Table(load(sys.argv[1])).table), end="")
