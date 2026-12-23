@@ -64,7 +64,11 @@ REGISTERED: dict[str, Any] = {
 }
 #: What the rule reads. Need: the Elo at equal searches that makes up for fewer generations in the same time, by the growth
 #: law (160 a factor e) at the measured cost of a generation. Half of it is the line to go on, never under 30.
-RULE = {"law": 160.0, "share_collect": 0.88, "share_train": 0.12, "least_go": 30, "gap": 20, "no_match": 0.005, "between": 0.015}
+RULE = {"law": 160.0, "share_collect": 0.88, "share_train": 0.12, "least_go": 30, "gap": 20, "no_match": 0.005, "between": 0.015, "planned_go": 50}
+#: What a quiet machine shows. Line A, generations 488 to 495: 37,500 to 39,600 searches and 6.4 to 7.8 updates a second; the long line
+#: beside other jobs 24,700 to 28,300 and 2.7 to 3.4.
+QUIET = {"searches_per_second": 33000.0, "updates_per_second": 6.0, "apart": 0.07}
+SPEED_ORDER = ("small", "large", "large", "small")
 #: Reported only: untrained nets of these shapes in the same self-play, one full set of games each, cut at a ply that nearly all
 #: reach, so that every process stays full and a net's strength plays no part.
 SHAPES = ("256x8", "384x8", "256x16", "384x12", "512x8")
@@ -344,13 +348,29 @@ def final_net(run: Path, plan: dict[str, Any], arm: str) -> tuple[Path, str]:
 # speed: nets in the line's own self-play, and the updates a second of the two trainings
 # ---------------------------------------------------------------------------------------------------------------------
 
-def play_speed(net: Path, out: Path, inputs: Path, device: str, openings: str, **change: Any) -> dict[str, float]:
-    """One self-play collection with line A's own settings of generation 495, but for ``change`` and the device."""
-    from chess_anti_engine.simple_rl.collect import CollectSettings, collect_generation
+def collect_settings(inputs: Path, device: str, **change: Any) -> Any:
+    """Line A's own self-play settings of generation 495, but for ``change`` and the device; refused when they cannot play here. The
+    collect opens the recorded Stockfish also when it asks it for nothing."""
+    from chess_anti_engine.simple_rl.collect import CollectSettings, validate_settings
 
     have = json.loads((inputs / "line_collect_manifest.json").read_text())["config"]["settings"]
     mine = {k: tuple(v) if isinstance(v, list) else v for k, v in have.items()}
-    settings = CollectSettings(**{**mine, "device": device, "sf_path": "", **change})
+    settings = CollectSettings(**{**mine, "device": device, **change})
+    validate_settings(settings)
+    if not os.access(settings.sf_path, os.X_OK) or not Path(settings.sf_path).is_file():
+        raise SystemExit(f"self-play needs the recorded Stockfish, and {settings.sf_path!r} is no program here")
+    return settings
+
+
+def shape_change(plan: dict[str, Any], games: int = 0, plies: int = 0) -> dict[str, Any]:
+    return {**plan["speed"], "games": games or SHAPE_GAMES, "max_plies": plies or SHAPE_PLIES, "resign_threshold": None}
+
+
+def play_speed(net: Path, out: Path, inputs: Path, device: str, openings: str, **change: Any) -> dict[str, float]:
+    """One self-play collection with ``collect_settings``."""
+    from chess_anti_engine.simple_rl.collect import collect_generation
+
+    settings = collect_settings(inputs, device, **change)
     if out.exists():
         shutil.rmtree(out)
     s = collect_generation(gen_dir=out / "gen_0001" / "collect", generation=1, checkpoint=net, train_jsonl=Path(openings), settings=settings)
@@ -360,14 +380,24 @@ def play_speed(net: Path, out: Path, inputs: Path, device: str, openings: str, *
             "searches_per_second": plies * budget / s["active_seconds"]}
 
 
-def cost(small: dict[str, float], large: dict[str, float]) -> dict[str, float]:
-    """What the large net costs, and the two lines of the rule that follow from it."""
-    t = small["searches_per_second"] / large["searches_per_second"]
-    u = small["updates_per_second"] / large["updates_per_second"]
+def cost(small: dict[str, Any], large: dict[str, Any]) -> dict[str, Any]:
+    """What the large net costs, and the two lines of the rule that follow from it. Each net brings its readings of self-play and its
+    updates a second. A busy processor adds the same seconds to both nets and makes the large one look cheap; so when the machine was not
+    quiet, the lines do not fall below the planned ones."""
+    def searches(x: dict[str, Any]) -> float:
+        played = sum(r["searches_per_second"] * r["active_seconds"] for r in x["readings"])
+        return played / sum(r["active_seconds"] for r in x["readings"])
+
+    t, u = searches(small) / searches(large), small["updates_per_second"] / large["updates_per_second"]
+    busy = [f"{name}: two readings {max(v) / min(v) - 1:.0%} apart" for name, x in (("small", small), ("large", large))
+            if max(v := [r["searches_per_second"] for r in x["readings"]]) > min(v) * (1 + QUIET["apart"])]
+    busy += [f"small made {got:.0f} {what}, a quiet machine gives at least {QUIET[what]:.0f}"
+             for what, got in (("searches_per_second", searches(small)), ("updates_per_second", small["updates_per_second"])) if got < QUIET[what]]
     c = RULE["share_collect"] * t + RULE["share_train"] * u
     need = RULE["law"] * math.log(c) if c > 1 else 0.0
-    go = max(RULE["least_go"], 5 * math.floor(need / 10 + 0.5))
-    return {"time_per_search": t, "time_per_update": u, "generation_cost": c, "need_elo": need, "go_elo": go, "stop_elo": go - RULE["gap"]}
+    go = max(RULE["least_go"], 5 * math.floor(need / 10 + 0.5), RULE["planned_go"] if busy else 0)
+    return {"time_per_search": t, "time_per_update": u, "generation_cost": c, "need_elo": need, "go_elo": go, "stop_elo": go - RULE["gap"],
+            "not_quiet": busy}
 
 
 def cmd_speed(a: argparse.Namespace) -> int:
@@ -383,14 +413,19 @@ def cmd_speed(a: argparse.Namespace) -> int:
         return 0
     nets = {arm: final_net(run, plan, arm) for arm in ARMS}
     gate(a.device)
-    res: dict[str, Any] = {}
+    res: dict[str, Any] = {arm: {"net_sha256": nets[arm][1], "readings": []} for arm in ARMS}
+    for i, arm in enumerate(SPEED_ORDER):   # from the first each time: readings of two hours apart would not belong together
+        before = os.getloadavg()[0]
+        seed = plan["speed"]["seed"] + len(res[arm]["readings"])
+        r = play_speed(nets[arm][0], out / f"{i}_{arm}", inputs, a.device, a.openings, **{**plan["speed"], "seed": seed})
+        res[arm]["readings"].append({**r, "load": [before, os.getloadavg()[0]]})
+        say(stage="speed", arm=arm, **res[arm]["readings"][-1])
     for arm in ARMS:
-        res[arm] = {"net_sha256": nets[arm][1], **play_speed(nets[arm][0], out / arm, inputs, a.device, a.openings, **plan["speed"])}
-        say(stage="speed", arm=arm, **res[arm])
         w = [summary(run, arm, k) for k in range(2, len(plan["generations"]) + 1)]   # all but the first, which builds the kernels
         res[arm]["updates_per_second"] = sum(x["updates"] for x in w) / sum(x["wall_seconds"] for x in w)
-    write_json(out / "speed.json", {**res, **cost(res["small"], res["large"])})
-    say(stage="speed", complete=True, **cost(res["small"], res["large"]))
+    lines = cost(res["small"], res["large"])
+    write_json(out / "speed.json", {**res, **lines})
+    say(stage="speed", complete=True, **lines)
     return 0
 
 
@@ -399,7 +434,7 @@ def cmd_shapes(a: argparse.Namespace) -> int:
     inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
     plan = load_plan(inputs)
     loop = gr.loop_module(Path(a.pin).resolve())
-    out = run / "shapes"
+    out, failed = run / "shapes", dict[str, str]()
     gate(a.device)
     for shape in SHAPES:
         done = out / f"{shape}.json"
@@ -413,15 +448,22 @@ def cmd_shapes(a: argparse.Namespace) -> int:
             raise SystemExit(f"{spec} does not match plan.json")
         net = loop.init_run(out / f"net_{shape}", init_checkpoint=None, random_init=True, model_config=str(spec), arch_from=None,
                             seed=plan["seed"])
-        res = play_speed(net, out / f"play_{shape}", inputs, a.device, a.openings,
-                         **{**plan["speed"], "games": a.games or SHAPE_GAMES, "max_plies": a.plies or SHAPE_PLIES, "resign_threshold": None})
-        write_json(done, {"shape": shape, "parameters": split_of(net), **res})
+        try:
+            res = play_speed(net, out / f"play_{shape}", inputs, a.device, a.openings, **shape_change(plan, a.games, a.plies))
+        except (RuntimeError, ValueError) as exc:   # e.g. not one game ended before the cut, or no room for this net: the others still count
+            failed[shape] = f"{type(exc).__name__}: {exc}"[:400]
+            say(stage="shapes", shape=shape, failed=failed[shape])
+            continue
+        write_json(done, {"shape": shape, "parameters": split_of(net), "load": os.getloadavg()[0], **res})
         say(stage="shapes", shape=shape, **res)
-    rows = [json.loads((out / f"{s}.json").read_text()) for s in SHAPES]
+    rows = [json.loads((out / f"{s}.json").read_text()) for s in SHAPES if s not in failed]
+    if not rows or SHAPES[0] in failed:
+        raise SystemExit(f"no shape to compare with: {failed}")
     base = rows[0]["searches_per_second"]
-    write_json(out / "shapes.json", [{**r, "time_per_search": base / r["searches_per_second"]} for r in rows])
-    say(stage="shapes", complete=True, time_per_search={r["shape"]: round(base / r["searches_per_second"], 3) for r in rows})
-    return 0
+    rows = [{**r, "time_per_search": base / r["searches_per_second"]} for r in rows]
+    write_json(out / "shapes.json", {"shapes": rows, "failed": failed})
+    say(stage="shapes", complete=not failed, time_per_search={r["shape"]: round(r["time_per_search"], 3) for r in rows}, failed=failed)
+    return 1 if failed else 0
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -553,6 +595,8 @@ def problems(run: Path, plan: dict[str, Any]) -> list[str]:
     speed = json.loads((run / "speed" / "speed.json").read_text())
     bad += [f"the speed was measured with another net than {arm}'s last" for arm in ARMS
             if speed[arm]["net_sha256"] != final_net(run, plan, arm)[1]]
+    if any(speed[k] != v for k, v in cost(speed["small"], speed["large"]).items()):
+        bad.append("the cost and the lines in speed.json do not follow from its readings")
     if speed["time_per_search"] < 1 or speed["time_per_update"] < 1:
         bad.append("the large net was measured faster than the small one: something else ran beside a measurement")
     return bad
@@ -567,7 +611,7 @@ def cmd_owed(a: argparse.Namespace) -> int:
     x, speed = losses(run, plan)["policy_lead"][-1], json.loads((run / "speed" / "speed.json").read_text())
     owed = x["lead"] >= RULE["no_match"]
     lines = {"owed": owed, "speed_sha256": sha(run / "speed" / "speed.json"), "policy_lead": x["lead"], "least": RULE["no_match"],
-             **{k: speed[k] for k in ("time_per_search", "generation_cost", "need_elo", "go_elo", "stop_elo")}}
+             **{k: speed[k] for k in ("time_per_search", "generation_cost", "need_elo", "go_elo", "stop_elo", "not_quiet")}}
     if not tries(run):
         write_json(run / "owed.json", lines)
     elif json.loads((run / "owed.json").read_text()) != lines:   # a match has begun: its lines were sealed before the first game
@@ -609,12 +653,15 @@ def panel_differences(cmd: list[str], panel: dict[str, Any]) -> list[str]:
 
 
 def cmd_settings(a: argparse.Namespace) -> int:
-    """CPU: the match that would be played has the panel's settings on both sides."""
+    """CPU: the match that would be played has the panel's settings on both sides, and the self-play of ``speed`` and ``shapes`` can play."""
     inputs = Path(a.inputs).resolve()
     plan = load_plan(inputs)
     cmd = match_command(plan, inputs, Path(a.pin), Path("match"), {arm: Path(arm) for arm in ARMS}, "cuda", a.syzygy)
     bad = panel_differences(cmd, json.loads((inputs / "panel_settings.json").read_text()))
-    say(stage="settings", differences_from_the_panel=bad)
+    sys.path.insert(0, a.pin)
+    for change in (plan["speed"], shape_change(plan)):
+        collect_settings(inputs, "cuda", **change)
+    say(stage="settings", differences_from_the_panel=bad, self_play="can play")
     return 1 if bad else 0
 
 
@@ -792,6 +839,8 @@ def cmd_read(a: argparse.Namespace) -> int:
           + f"; go on from {speed['go_elo']:+.0f}, stop to {speed['stop_elo']:+.0f}")
     print(f"  the large net's policy loss is {lead:+.4f} lower; a search takes it {speed['time_per_search']:.2f} times as long, "
           f"a generation costs {speed['generation_cost']:.2f} times as much, need {speed['need_elo']:.0f} Elo")
+    if speed["not_quiet"]:
+        print("  the machine was not quiet, so the lines are at least the planned ones: " + "; ".join(speed["not_quiet"]))
     if not out["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0

@@ -49,11 +49,13 @@ other setting of the architecture is equal; a head keeps 32 numbers.
   the 54th on. Optimizer state and weight average carry over. This is not the `replay` command, which cannot resume or change the rate;
   the setup uses that command's own checks and its schedule.
 - **It can be stopped between any two generations** and goes on there. The two nets are separate steps.
+- **Recovery.** The run writes only into its own bank and reads the main line's rows; it changes no net, no row and no setting of any other run, so nothing has to be put back. After a crash the same command goes on: a net at its first
+  unfinished generation, speed and losses from their beginning, the match as described below.
 
 ## Readings, in order
 
-1. **Speed.** Both trained nets play 1,536 games of line A's self-play, six processes of 128 boards. Searches a second give `t`, the time of
-   a search in the large net against the small one. The training logs give `u`, the same for an update.
+1. **Speed.** Both trained nets play 1,536 games of line A's self-play, six processes of 128 boards, in the order small, large, large, small. Searches a second give `t`, the time of
+   a search in the large net against the small one. The training logs give `u`, the same for an update. Every reading stores the machine's load before and after it.
 2. **Losses** on the held-out games of generations 488 to 495, which no net of this run trained on, after 18, 36, 53 and 71 generations. A-495 is
    scored too, for reference only: the rows carry its own line's judgement, which favours it.
 3. **The match, which decides:** large against small, averaged nets, 256 searches each, 400 opening pairs with both colours, search settings of VP's
@@ -62,7 +64,10 @@ other setting of the architecture is equal; a head keeps 32 numbers.
    again. The openings are new: 400 lines that meet neither the training books nor the books of VP's panel and the long line's.
 4. **Reported only:** the speed of untrained nets of five shapes (below).
 
-Before the first net trains, two tiny nets play a two-minute trial of the match with the real runner and settings, and the reader checks the result. If that fails, nothing is trained.
+Before the first net trains, two tiny nets play a two-minute trial of the match on the GPU, and the reader checks the result. If that fails, nothing is trained. The runner and all search settings are the real ones, but
+it plays 6 pairs with 4 searches, cut at 40 plies. It does not try the memory or the speed of the real match.
+
+**The deciding command:**
 
 ```bash
 python -IBu bn_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json
@@ -82,7 +87,13 @@ equal searches to make up for the lost generations. With the planned `t` = 1.84 
 - **stop up to** 20 below that
 
 Both nets' speed is measured before the match. The tool then writes both lines to a file, and that file's digest is stored with the match's command before the first game. The reading is INVALID if the
-lines or the speed changed after the first game. What the formula gives:
+lines or the speed changed after the first game.
+
+**The speed counts only from a quiet machine.** Other work on the processors adds the same seconds to both nets, so the large one looks cheap and the lines fall. Line A made 37,500 to 39,600 searches and
+6.4 to 7.8 updates a second in its last quiet generations; the long line, beside other jobs, makes 24,700 to 28,300 and 2.7 to 3.4. So if `small` makes under 33,000 searches or under 6 updates a second, or if the two readings of a net differ by more than
+7%, **the lines are at least the planned +50 and +30.** They may still be higher.
+
+What the formula gives:
 
 | `t` | 1.5 | 1.6 | **1.84** | 2.0 | 2.2 |
 |---|---:|---:|---:|---:|---:|
@@ -103,7 +114,8 @@ The first draft said +30 to go on and +20 to stop. That cannot be defended for a
 - Stage 2 would give the large net three to five times the updates of stage 1. If a lead grows with the logarithm of the updates, counted from the first 1,000 to
   2,500, it grows by a factor of 1.5 to 2.2 in that time. This is an assumption; VL2's lead in loss did not grow at all. A lead of +30 would then end between +45 and +66 and fail. A lead of half the
   need can just reach it.
-- **Half is still generous.** The need is counted in matches against Stockfish. Direct matches between our nets have shown about twice as much.
+- **Half is still generous, and GO ON is no forecast that the net will pay.** "Can just reach it" holds only if direct Elo count in full. But the need is counted in matches against Stockfish, and direct matches between our nets have shown
+  about twice as much. By these numbers a direct lead of about +90 to +130 in stage 1 would be needed. GO ON at +50 says only that the next stage is worth its price.
 - Under +30, 400 pairs cannot tell a lead from nothing. So the line never goes below that.
 - 0.005 nats for a match is low on purpose: VL2's large net led by 0.011 on average, and by 0.003 at the end, without any gain in Elo.
 
@@ -141,15 +153,17 @@ A match that ends without a result is played again whole, once, and never resume
 | | GPU minutes, expected (range) |
 |---|---:|
 | trial of the match with tiny nets | 2 (1 to 4) |
-| train `small` | 37 (30 to 54) |
-| train `large` | 57 (48 to 84) |
-| speed of both | 6 (5 to 9) |
+| train `small` | 37 (30 to 72) |
+| train `large` | 57 (48 to 96) |
+| speed of both, twice | 11 (9 to 18) |
 | losses | 4 (2 to 6) |
 | match | 21 (17 to 30) |
 | five shapes, reported | 7 (6 to 12) |
-| **all** | **about 2.2 hours (1.8 to 3.3)** |
+| **all** | **about 2.3 hours (1.9 to 4.0)** |
 
-The rows are read into memory shortly before the gap. The match and everything else that uses the GPU runs only while the long line is held. The line must be held for that time: it loses no generation and comes about 22 generations later, about 5 Elo by the growth law at its present length.
+The expected times are for a quiet machine. Beside today's other jobs an update takes the long line more than twice as long as it took line A, and the upper ends allow for that.
+
+The rows are read into memory shortly before the gap. The match and everything else that uses the GPU runs only while the long line is held. The line must be held for that time: it loses no generation. It falls behind by about 13 generations at its present pace (22 at the quiet machine's), 4 to 7 Elo by the growth law.
 
 ## The five shapes
 
@@ -188,6 +202,8 @@ Part A comes first, because part B would otherwise be paid twice.
 
 ## Limits
 
+- The benchmark reads `t` about 4% too low: in VGR it gave 1.21, and the loop itself 1.26, because the last games of a short run leave the GPU half empty. That is 7 Elo less need. The shares 0.88 and 0.12 are VGR's too; line A's last
+  generations have 81% collection, 11% updates and 8% that does not depend on the net, which is 6 Elo less than the formula says. The two errors point in opposite directions and cancel within 2 Elo for `t` from 1.5 to 2.2, so the formula stays simple.
 - One seed a net. A lucky start can move the result by 10 Elo or more.
 - The fall of the learning rate at the end is new for a net from new weights here. It is the same for both.
 - The learning rates are today's net's. A larger net may want others. None is tried.

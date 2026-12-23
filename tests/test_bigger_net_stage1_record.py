@@ -54,6 +54,11 @@ def _edit(path: Path, change: Callable[[Any], None]) -> None:
     path.write_text(json.dumps(value))
 
 
+def _measured(searches: float, updates: float, second: float | None = None) -> dict[str, Any]:
+    """One net's part of speed.json: two readings of self-play and the updates a second."""
+    return {"readings": [{"searches_per_second": s, "active_seconds": 100.0} for s in (searches, second or searches)], "updates_per_second": updates}
+
+
 class Run:
     """A finished run of four windows; ``lead`` is the large net's lead in policy loss, ``wins`` its won pairs of 20."""
 
@@ -76,11 +81,13 @@ class Run:
             np.savez(self.run / f"scores/{name}.npz", ce=level + noise, nll=0.8 + noise)
         same = {"loop_policy_ce": 1.4, "policy_ce": 1.4, "loop_value_nll": 0.8, "value_nll": 0.8}
         _write(self.run / "scores/checks.json", dict.fromkeys(bn.ARMS, same))
-        speed = {"small": {"searches_per_second": 33000.0, "updates_per_second": 7.8}, "large": {"searches_per_second": 18000.0, "updates_per_second": 4.5}}
-        for arm in bn.ARMS:
-            speed[arm]["net_sha256"] = bn.final_net(self.run, self.plan, arm)[1]
-        _write(self.run / "speed/speed.json", {**speed, **bn.cost(speed["small"], speed["large"])})
+        speed = {"small": _measured(38000.0, 7.8), "large": _measured(20700.0, 4.5)}
+        self.measure(speed["small"], speed["large"])
         self.wins = wins
+
+    def measure(self, small: dict[str, Any], large: dict[str, Any]) -> None:
+        nets = {arm: {"net_sha256": self.bn.final_net(self.run, self.plan, arm)[1], **x} for arm, x in (("small", small), ("large", large))}
+        _write(self.run / "speed/speed.json", {**nets, **self.bn.cost(small, large)})
 
     def _train(self, arm: str) -> None:
         windows = [{"window": k, "updates": UPDATES, "lr": self.bn.rate(self.plan, k)} for k in (1, 2, 3, 4)]
@@ -131,8 +138,26 @@ class Run:
 
 @pytest.mark.parametrize(("t", "u", "need", "go"), [(1.5, 1.73, 68, 35), (1.6, 1.73, 77, 40), (1.84, 1.73, 96, 50), (2.0, 1.73, 108, 55), (2.2, 1.73, 122, 60), (1.05, 1.0, 7, 30)])
 def test_the_lines_follow_from_the_measured_cost(bn: Any, t: float, u: float, need: float, go: float) -> None:
-    c = bn.cost({"searches_per_second": t, "updates_per_second": u}, {"searches_per_second": 1.0, "updates_per_second": 1.0})
-    assert (round(c["need_elo"]), c["go_elo"], c["stop_elo"]) == (need, go, go - 20)
+    c = bn.cost(_measured(38000.0, 7.8), _measured(38000.0 / t, 7.8 / u))
+    assert (round(c["need_elo"]), c["go_elo"], c["stop_elo"], c["not_quiet"]) == (need, go, go - 20, [])
+
+
+@pytest.mark.parametrize(("small", "large"), [
+    (_measured(32000.0, 7.8), _measured(21000.0, 4.5)),            # collection slowed by other work
+    (_measured(38000.0, 5.0), _measured(25000.0, 4.5)),            # training slowed by other work
+    (_measured(39000.0, 7.8, 36000.0), _measured(25000.0, 4.5)),   # two readings of a net 8% apart
+    (_measured(38000.0, 7.8), _measured(25000.0, 4.5, 23000.0))])
+def test_on_a_busy_machine_the_lines_do_not_fall_below_the_planned_ones(bn: Any, small: dict[str, Any], large: dict[str, Any]) -> None:
+    c = bn.cost(small, large)
+    assert len(c["not_quiet"]) == 1
+    assert (c["go_elo"], c["stop_elo"]) == (50, 30)
+    assert bn.cost(_measured(32000.0, 7.8), _measured(14000.0, 4.0))["go_elo"] == 65   # they may still rise
+    assert bn.cost(_measured(39000.0, 7.8, 36800.0), _measured(25000.0, 4.5))["not_quiet"] == []
+
+
+def test_the_two_readings_count_by_their_time(bn: Any) -> None:
+    small = {"readings": [{"searches_per_second": 40000.0, "active_seconds": 100.0}, {"searches_per_second": 38000.0, "active_seconds": 300.0}], "updates_per_second": 7.0}
+    assert bn.cost(small, _measured(20000.0, 7.0))["time_per_search"] == pytest.approx(38500 / 20000)
 
 
 @pytest.mark.parametrize(("point", "lead", "want"), [(None, 0.004, "STOP"), (50, 0.005, "GO ON"), (49, 0.0149, "STOP"), (49, 0.015, "GO ON"), (30, 0.05, "STOP"), (31, 0.05, "GO ON")])
@@ -186,9 +211,10 @@ FAILURES: dict[str, tuple[Callable[[Run], object], str]] = {
     "held-out row": (lambda r: _write(r.run / "small/run/presentation_ledger.json", {"generations": {"1": {"holdout_presented": 1}}}), "held-out row"),
     "scorer": (lambda r: _edit(r.run / "scores/checks.json", lambda c: c["large"].update(policy_ce=1.402)), "scorer"),
     "learned": (lambda r: np.savez(r.run / "scores/small_w04.npz", ce=np.full(ROWS, 1.75), nll=np.full(ROWS, 0.8)), "did not learn"),
-    "speed of another net": (_speed("small", {"net_sha256": "x"}), "another net"),
-    "speed the wrong way": (_speed("time_per_search", 0.9), "faster than the small one"),
-    "speed changed after the lines": (_speed("go_elo", 10), "do not come from this measurement"),
+    "speed of another net": (_speed("small", {"net_sha256": "x", **_measured(38000.0, 7.8)}), "another net"),
+    "speed the wrong way": (lambda r: r.measure(_measured(38000.0, 7.8), _measured(39000.0, 4.5)), "faster than the small one"),
+    "lines edited in speed.json": (_speed("go_elo", 10), "do not follow from its readings"),
+    "speed measured again after the lines": (lambda r: r.measure(_measured(38000.0, 7.8), _measured(25000.0, 4.5)), "do not come from this measurement"),
     "lines changed after the match": (lambda r: _edit(r.run / "owed.json", lambda o: o.update(go_elo=10)), "not those that were sealed"),
     "seats": (_row("candidate_sha256", "x"), "nets"),
     "book": (_row("openings_sha256", "x"), "openings"),
@@ -229,7 +255,7 @@ def test_the_lines_are_sealed_before_the_match_and_a_second_try_keeps_them(bn: A
     sealed = (r.run / "owed.json").read_bytes()
     assert r.owed() == 0   # the driver asks again after a try that failed
     assert (r.run / "owed.json").read_bytes() == sealed
-    _edit(r.run / "speed/speed.json", lambda s: s.update(go_elo=10))
+    r.measure(_measured(38000.0, 7.8), _measured(25000.0, 4.5))
     assert r.owed() == 1
     assert (r.run / "owed.json").read_bytes() == sealed
 
@@ -267,6 +293,21 @@ def test_the_match_has_the_panel_s_settings_on_both_sides(bn: Any) -> None:
         assert len(bn.panel_differences(other, PANEL)) == 1, flag
     assert bn.panel_differences([x for x in cmd if x != "--no-gumbel-noise"], PANEL) == ["the panel played without noise"]
     assert bn.panel_differences([*cmd, "--volatility", "1"], PANEL) == ["--volatility is not a setting of the panel"]
+
+
+def test_self_play_keeps_the_recorded_engine_and_refuses_without_it(bn: Any, tmp_path: Path) -> None:
+    engine = tmp_path / "stockfish"
+    engine.write_text("#!/bin/sh\n")
+    engine.chmod(0o755)
+    recorded = {"games": 3840, "concurrency": 128, "collect_procs": 6, "q_spread_floor": 2.0, "book_mix": [0.95, 0.05], "resign_threshold": -0.93, "sf_path": str(engine)}
+    _write(tmp_path / "line_collect_manifest.json", {"config": {"settings": recorded}})
+    speed = bn.collect_settings(tmp_path, "cuda", **bn.REGISTERED["speed"])
+    assert (speed.sf_path, speed.games, speed.q_spread_floor, speed.book_mix, speed.resign_threshold) == (str(engine), 1536, 2.0, (0.95, 0.05), -0.93)
+    shapes = bn.collect_settings(tmp_path, "cuda", **bn.shape_change(bn.REGISTERED))
+    assert (shapes.sf_path, shapes.games, shapes.max_plies, shapes.resign_threshold) == (str(engine), 768, 48, None)
+    engine.unlink()
+    with pytest.raises(SystemExit, match="recorded Stockfish"):
+        bn.collect_settings(tmp_path, "cuda", **bn.REGISTERED["speed"])
 
 
 def test_the_registered_plan(bn: Any) -> None:
