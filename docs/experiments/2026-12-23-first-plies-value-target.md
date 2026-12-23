@@ -1,7 +1,7 @@
 # 2026-12-23 · Which value should the first plies after a corrected start be taught?
 
 **Read 2026-12-23. A measurement on the CPU: no net was trained and nothing in the main line changes.** Two groups that were planned on it, U and U4, are
-[dropped](#decision) before any GPU time: they could not have reached their mark.
+[dropped](#decision) before any GPU time: by the projection below they would not have reached their mark.
 
 ## Question
 
@@ -12,13 +12,13 @@ U4 would have shown those rows four times instead of twice. Three things had to 
 ## The rows
 
 S has 135,525 rows from 12,930 start games in 12 generations. Few of them are early, because only plies with a full search are stored (about one in four). "Lesson" is the sum of
-result minus the net's raw value, with each row's weight in the loss (one over the square root of its game's rows).
+result minus the net's raw value, with each row's weight in the loss (one over the square root of its game's rows). Its intervals are 95 %, by game.
 
 | Rows less than x plies after the start | Rows a generation | Share of all rows | Share of S's lesson |
 |---:|---:|---:|---:|
-| 4 | 1,078 | 1.5 % | 63 % |
-| **8** | **2,103** | **3.0 %** | **82 %** |
-| 12 | 3,064 | 4.3 % | 89 % |
+| 4 | 1,078 | 1.5 % | 63 % [54, 77] |
+| **8** | **2,103** | **3.0 %** | **82 % [71, 98]** |
+| 12 | 3,064 | 4.3 % | 89 % [79, 105] |
 
 At x = 8 the marked rows have 4.7 % of the value loss's weight. Expected score of the side that made the better move, on 1,200 of these rows drawn at random:
 
@@ -65,18 +65,19 @@ Here the best share of our own value is 0.59 [0.41, 0.78].
 - In the second one our own net plays the game on from the row. Its value knows its own later mistakes, and Stockfish's does not.
 - So the first asks for the value of the position, the second for the result that our net will get from it. Which of the two is the better target is open.
 
-**What it says about weak labels.** The owner's worry was that Stockfish at few nodes caps the value head. By the first judge even 2,000 nodes are closer than our search, so at these rows,
-for this net, the label's strength is not the limit today. That can change as the net grows, hence the rule below.
+**What it says about weak labels.** The owner's worry was that Stockfish at few nodes caps the value head. By the first judge even 2,000 nodes are better than our search. By the
+second one, 20,000 nodes are not shown to be better than our search. So nothing here shows that the label's strength is the limit today, but the case against it rests on the first judge
+alone. It can also change as the net grows, hence the rule below.
 
 ## Why U and U4 are dropped
 
-These are projections from run HS, in proportion to the dose, not measurements.
+These are projections from run HS, in proportion to the dose, not measurements. They follow the mean of the target only. That the average is also less noisy than a result is not in them.
 
 - **U − S:** about −0.0007 at S's own starts, where HS resolved ±0.003. Nothing could have been seen.
 - **U4 − O** (O is plain self-play)**:** about 1.7 times S's lesson. At S's own starts that would show (about +0.016).
 - **At the 596 mistakes that decide, U4 stays far below the mark of +0.010.** S − O of the margin is −0.0001 [−0.0026, +0.0024]. Times 1.7, even the upper end gives only +0.004.
 - **The reason:** S raised the value after the better move and after the wrong move alike (+0.0032 and +0.0033 over O). No row of S, U or U4 shows a position after the wrong move. Group T,
-  registered separately, has such rows.
+  which is planned, has such rows.
 
 ## The price of start games
 
@@ -97,10 +98,22 @@ anything. The data cannot separate "fewer ordinary rows" from "start games of an
 ## What earlier work does and does not show
 
 - **The old loop's stalled value head** (ledger, 2026-08-12, "the SF teacher is not the bottleneck"): the head lay 57.7 cp from the ruler, its Stockfish labels at 200,000 nodes 16.1 cp. So the
-  stall is no evidence that the labels were too weak. A later entry of the same day corrects the reading: 31 % of the trained target was our own search value, so part of the gap was an error
-  of the target. That is a warning about averaging. No run that isolates it was found.
-- **Supervised training with and without Stockfish's value** is not settled. [E against D](2026-09-27-factorial58-d-e-phase-arena.md) is inconclusive.
-  [Selected-E against D](2026-09-28-selected-e-vs-d-direct-strict-readout.md) is −19.0 Elo [−33.4, −4.7], inconclusive by its own rule. Both also changed other parts of the recipe.
+  stall is no evidence that the labels were too weak. A later entry of the same day corrects the reading: 31 % of the trained target was our own search value, which was off in a constant
+  direction, so part of the gap was an error of the target. That is a mechanism, not a comparison, and the 31 % was kept.
+- **A direct comparison in the old loop points for the average** (ledger, 2026-08-06, "TIER-4"; Elo against the common starting net, 200 games each):
+
+  | Value target | Elo [95 %] |
+  |---|---:|
+  | Stockfish alone | −65.0 [−111.7, −20.6] |
+  | 0.69 Stockfish and 0.31 our own search | −15.6 [−57.8, +26.1] |
+
+  It is weak evidence. The intervals overlap, so it gives an order only. It is one rig and one seed, only the value was trained, and neither target made the net stronger. Our own search alone was
+  bad in the wave before (−145.1 [−194.4, −100.9], with the auxiliary value heads still on). So it speaks for our own value as the smaller part, not for as much of it as possible.
+- **In supervised training a half share of another teacher helped.** [V50 against SF100](2026-09-13-combined35m-value-transfer.md): replacing half of Stockfish's value gave +31.3 Elo [+8.5, +54.3]
+  over 512 games. This is the stronger result of the two, but the other half was BT4, a stronger net than ours, and not our own value. It is one seed.
+- **Supervised training without any Stockfish value** is not settled. [Selected-E against D](2026-09-28-selected-e-vs-d-direct-strict-readout.md) is −19.0 Elo [−33.4, −4.7], inconclusive by its own rule,
+  and it also changed other parts of the recipe. [E against D](2026-09-27-factorial58-d-e-phase-arena.md) asked about phases of the game, not about strength.
+- **Taken together:** the first two comparisons point for averaging, each with one seed. I found none that points against it.
 - **"The value head memorises its games"** was a reason for the blend in the first plan. It is withdrawn: [arm VR's record](2026-12-11-rl-scratch-gumbel-arm-vr-fast-value-rows.md) had already
   withdrawn it for the scratch line.
 
@@ -112,11 +125,11 @@ By the coordinator, 2026-12-23:
 2. **Copies beyond the trainer's limit are allowed in offline replay tests only.** The trainer refuses more than two presentations of a row (`MAX_PRESENTATIONS = 2` in
    `chess_anti_engine/simple_rl/replay.py`) and counts by game id, so copies under new ids pass it unseen. A test that uses them says so in its record, counts by source position, refuses more
    than four, and puts the shares in its evidence file. A live line may not do it without a reviewed change of the trainer.
-3. **If group T carries over, T's rows with the averaged target come next.** Nothing is built yet. It needs:
+3. **If group T carries over, T's rows with the averaged target come next.** The second judge and the two comparisons above speak for it. Nothing is built yet. It needs:
    - **Positions:** T's own, about 42,000 lessons of four rows, so about 167,000 rows. No new choice, the same stores and order.
    - **Search:** our own value for each row, from the net that T starts from, at 100 searches without noise. That is about 17 million simulations.
    - **Its GPU time:** 7 to 23 minutes at the 12,000 to 40,000 simulations a second that self-play reaches. The speed on fixed positions has to be measured first.
-   - **Labels:** none new. Stockfish's half is T's own label.
+   - **Labels:** none new. Stockfish's part is T's own label. The share is still to be fixed: the owner proposed half, the old loop's comparison had 0.31 of our own.
    - **Training:** five runs. Group O's five took two hours.
 
 ## Limits
@@ -125,4 +138,4 @@ By the coordinator, 2026-12-23:
 - The sample holds Stockfish's expected score for each row, **not the raw centipawns or mates**, so another conversion needs new searches.
 - Our search value is the stored one, with 100 searches and the noise of self-play.
 
-**Files:** `~/chess-artifacts/operations/FIRST-PLIES-20261223/sample/` (rows, labels at every node count, scripts); its list of hashes, `SAMPLE-SHA256SUMS`, begins `c19945afcdd0f1c8`.
+**Files:** `~/chess-artifacts/operations/FIRST-PLIES-20261223/sample/` (rows, labels at every node count, scripts); its list of hashes, `SAMPLE-SHA256SUMS`, begins `31462bf5db50d8ca`.
