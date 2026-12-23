@@ -75,13 +75,15 @@ python -B fwdtest.py read --out <bank>/run      # the driver runs it at its end;
 
 | Word | When | What follows |
 |---|---|---|
-| **YES** | the whole range is at 1.5 or more, and the answers pass | a switch in the collect's evaluator, off by default; four generations of self-play each way by the clock; then the long line's next seam |
+| **YES** | the whole range is at 1.5 or more, and the answers pass | a switch in the collect's evaluator, off by default; four generations of self-play each way by the clock. The main line takes it up only with a record of its own (below) |
 | **SMALLER GAIN** | the whole range is at 1.25 or more, and the answers pass | the same switch, when nobody has to wait for it. No work on compiled graphs, unless `fused` shows 1.25 times more than `lean16` |
 | **NOT RESOLVED** | the range crosses 1.5, or 1.25 | the deciding cell once more (8 minutes), at most twice; all are read together. Still open after the third: the lower word |
 | **NO** | the whole range is below 1.25, or the answers fail | today's forward stays |
 | **UNREAD** | a check below fails, or a cell is missing | no verdict; find the cause |
 
 If both arms pass, the better word counts, then the faster arm.
+
+**The long line cannot simply switch.** Its record allows new code at a change of link only if games and rows stay as they were ([its confounds](2026-12-23-rl-scratch-long-line.md#confounds)). Another rounding changes some games, as another seed would. So a faster form begins with a new record, from a sealed end of that line.
 
 ### How far the answers may move
 

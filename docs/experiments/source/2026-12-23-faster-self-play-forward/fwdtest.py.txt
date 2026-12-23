@@ -752,7 +752,8 @@ def judge(lo: float, hi: float, cells: int) -> str:
 
 
 NEXT = {
-    "YES": "build the arm as a switch of the collect's evaluator, off by default; then four generations each way by the clock and the identity checks; then the line's next seam",
+    "YES": "build the arm as a switch of the collect's evaluator, off by default; then four generations each way by the clock. "
+           "The main line takes it up only with a record of its own: the long line's record allows no change that moves games, and other rounding moves them",
     "NOT RESOLVED at 1.5": "play the deciding cell once more: AGAIN=1 bash launch.sh",
     "SMALLER GAIN": "a switch, built the same way, only if nobody has to wait for it; no work on compiled graphs or TensorRT unless the cell `fused` shows 1.25 times more",
     "NOT RESOLVED at 1.25": "play the deciding cell once more: AGAIN=1 bash launch.sh",
