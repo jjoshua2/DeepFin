@@ -68,11 +68,14 @@ beside the record lists the cited files that went, one line each:
 
     <bank path, prefix form> | <archive folder>/<tar> | <member> | <sha256> | <YYYY-MM-DD HH:MM>
 
-(full sha256 and modification time in the record's time zone, both from the archive).
+(full sha256 and modification time in the record's time zone, both from the archive;
+the tars were made in the folder above, so a member's name is the end of its bank path).
 Only what is no longer on disk is looked up there. A plain run needs no drive, so it
 takes the list's word; `--archive-root <mount point>` compares every line with the
 manifest beside its tar (`<tar without .tar>.src.sha256`, one `<sha256>  <member>` a
 line) and fails on a line the manifest does not have. Use it when lines are added.
+The manifests hold no times, so nothing checks the time in a line: read it from the
+member's header in the tar.
 
 Exit status
 -----------
@@ -243,6 +246,8 @@ def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archive
         full = _under_prefix(parts[0], prefixes)
         if full is None:
             raise UsageError(f"{path}:{n}: {parts[0]!r} does not start with a bank prefix")
+        if not full.endswith("/" + parts[2]):
+            raise UsageError(f"{path}:{n}: {parts[2]!r} is not the end of {parts[0]!r}: another file's member?")
         if full in out:
             raise UsageError(f"{path}:{n}: {parts[0]!r} is listed twice")
         out[full] = Archived(*parts[1:])
@@ -251,11 +256,10 @@ def read_archive_list(path: Path, prefixes: dict[str, str]) -> dict[str, Archive
 
 def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
     """Every line that the manifest beside its tar does not bear out."""
-    by_tar: dict[str, dict[str, str]] = {}
-    for e in entries.values():
-        by_tar.setdefault(e.tar, {})[e.member] = e.sha256
     problems = []
-    for tar, wanted in sorted(by_tar.items()):
+    for tar in sorted({e.tar for e in entries.values()}):
+        wanted = {(e.member, e.sha256) for e in entries.values() if e.tar == tar}
+        members = {member for member, _ in wanted}
         manifest = root / (tar.removesuffix(".tar") + ".src.sha256")
         if not (root / tar).is_file() or not manifest.is_file():
             raise UsageError(f"no such archive, or no manifest beside it: {root / tar}")
@@ -263,9 +267,9 @@ def check_archive_list(entries: dict[str, Archived], root: Path) -> list[str]:
         with manifest.open(encoding="utf-8", errors="surrogateescape") as fh:
             for line in fh:
                 sha, _, member = line.rstrip("\n").partition("  ")
-                if member in wanted:
+                if member in members:
                     found[member] = sha
-        for member, sha in sorted(wanted.items()):
+        for member, sha in sorted(wanted):
             if member not in found:
                 problems.append(f"{tar}: no member {member}")
             elif found[member] != sha:
@@ -447,6 +451,9 @@ class Verifier:
             good = "ARCHIVED"
             where = "; in " + ", ".join(f"{tar}: {' '.join(e.member for _, e in gone if e.tar == tar)}"
                                         for tar in sorted({e.tar for _, e in gone}))
+        dangling = [f for f in matches if not os.path.exists(f) and f not in self.archive]
+        if dangling and (shas or mtime):  # glob.glob lists a link whose target is gone
+            return cite("DRIFT", f"stamp on a dangling link: {dangling[0]}")
         if shas:
             if len(shas) == 1:
                 pairs = [(shas[0], f) for f in matches]  # one stamp, every match byte-equal

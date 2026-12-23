@@ -410,6 +410,43 @@ def test_archived_glob_and_brace(bank: dict[str, Path]) -> None:
     assert rc == 1, out
 
 
+def test_brace_with_one_lost_option_is_missing(bank: dict[str, Path]) -> None:
+    _archive(bank, _line("a.json", "a"))
+    for body in ("| x | `B/{guard_aaa_rep0.json,old/run/a.json,old/run/lost.json}` |\n",
+                 "| x | `B/old/run/{a,lost}.json` |\n"):
+        rc, out, _ = _run(bank, body)
+        assert rc == 1, out
+        assert len(_status(out, "MISSING")) == 1, out
+
+
+def test_archived_star_does_not_reach_into_a_folder(bank: dict[str, Path]) -> None:
+    _archive(bank, _line("a.json", "a"), _line("deep/b.json", "b"))
+    rc, out, _ = _run(bank, f"| x | `B/old/run/*` [`{_sha('a')[:8]}`] |\n")
+    assert rc == 0, out  # one stamp for every match: deep/b.json would not hold it
+
+
+def test_each_record_is_checked_with_its_own_list(bank: dict[str, Path], capsys: pytest.CaptureFixture[str]) -> None:
+    body = "| x | `B/old/run/a.json` |\n"
+    _archive(bank, _line("a.json", "a"))
+    rc, _, log = _run(bank, body)
+    assert rc == 0
+    other = bank["tmp"] / "other.md"
+    other.write_text(log.read_text())
+    flags = ["--prefix-source", str(log), "--artifacts-root", str(bank["root"])]
+    assert VES.main([str(log), str(other), *flags]) == 1
+    missing = _status(capsys.readouterr().out, "MISSING")
+    assert len(missing) == 1
+    assert "other.md:" in missing[0]
+
+
+@pytest.mark.parametrize("stamp", ["[`deadbeef`]", "[mtime 11-20 02:22]"])
+def test_dangling_link_under_a_stamp_is_drift(bank: dict[str, Path], stamp: str) -> None:
+    (bank["one"] / "gone.link").symlink_to(bank["one"] / "nowhere")
+    rc, out, _ = _run(bank, f"| x | `B/*.link` {stamp} |\n")
+    assert rc == 1, out
+    assert "dangling" in _status(out, "DRIFT")[0], out
+
+
 def test_glob_with_one_file_kept_and_one_archived(bank: dict[str, Path]) -> None:
     kept = bank["one"] / "old" / "run" / "a.stats"
     kept.parent.mkdir(parents=True)
@@ -436,12 +473,15 @@ def test_a_file_on_disk_is_checked_on_disk(bank: dict[str, Path]) -> None:
 
 
 @pytest.mark.parametrize("line", [
-    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 16} | 2026-11-20 02:22\n",  # not a full sha256
-    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 64}\n",  # no time
-    f"B/old/a.json | {_TAR} | m/a.json | {'a' * 64} | 11-20 02:22\n",  # no year
+    f"B/old/a.json | {_TAR} | old/a.json | {'a' * 16} | 2026-11-20 02:22\n",  # not a full sha256
+    f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64}\n",  # no time
+    f"B/old/a.json | {_TAR} | old/a.json | {'a' * 64} | 11-20 02:22\n",  # no year
     f"B/old/a.json | {_TAR} |  | {'a' * 64} | 2026-11-20 02:22\n",  # no member
-    f"B/old/a.json | Drive-Archive-1 | m/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # a folder, no tar
-    f"old/a.json | {_TAR} | m/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # no bank prefix
+    f"B/old/a.json | Drive-Archive-1 | old/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # a folder, no tar
+    f"old/a.json | {_TAR} | old/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # no bank prefix
+    f"B/old/a.json | {_TAR} | old/b.json | {'a' * 64} | 2026-11-20 02:22\n",  # another file's member
+    f"B/old/a.json | {_TAR} | new/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # same name, another folder
+    f"B/old/a.json | {_TAR} | d/a.json | {'a' * 64} | 2026-11-20 02:22\n",  # only a part of a folder's name
     _line("a.json", "a") + _line("a.json", "b"),  # one file in two states
 ])
 def test_archive_line_not_in_form_is_a_usage_error(bank: dict[str, Path], line: str) -> None:
@@ -465,10 +505,20 @@ def test_archive_root_compares_the_list_with_the_manifest(bank: dict[str, Path])
     good = f"{_sha('z')}  {_GONE}/z.json\n{_sha('a')}  {_GONE}/a.json\n"
     manifest.write_text(good + f"{_sha('b')}  {_GONE}/b.json\n")
     assert VES.main(argv) == 0
+    (drive / _TAR).unlink()
+    assert VES.main(argv) == 2  # a manifest whose tar is gone
+    (drive / _TAR).write_text("tar")
     manifest.write_text(good + f"{_sha('c')}  {_GONE}/b.json\n")
     assert VES.main(argv) == 1  # another hash
     manifest.write_text(good)
     assert VES.main(argv) == 1  # no such member
+    # Two bank paths for one member: each line is compared, not only the last one.
+    manifest.write_text(f"{_sha('a')}  run/a.json\n")
+    log.write_text(log.read_text().replace("B/old/run/b.json", "B/new/run/a.json"))
+    for first, second, want in (("a", "a", 0), ("a", "b", 1), ("b", "a", 1)):
+        _archive(bank, *(f"B/{top}/run/a.json | {_TAR} | run/a.json | {_sha(text)} | 2026-11-20 02:22\n"
+                         for top, text in (("old", first), ("new", second))))
+        assert VES.main(argv) == want, (first, second)
 
 
 def test_real_log_marks_every_archived_file(bank: dict[str, Path]) -> None:
