@@ -1,0 +1,357 @@
+{
+ "about": "Run HS's extra readings: what run/extra.json rests on. All files lie in the bank named here, the paths are relative to it. The registered run is in identity.json.",
+ "bank": "HS-EXTRA-20261222",
+ "code_commit": "53784920c69512d2d4c903a3bf285abaaf4fc7bb",
+ "files_sha256": {
+  "run/extra.json": "4821e344ba69292a30327d3c018a03088e8681cfc209578437ebd9065b95f6f6",
+  "inputs/match.jsonl": "10782cf5bf18595b591eef67535869815e2e14511c47abb99bbcec1b0408743f",
+  "inputs/fast.json": "afcb0c746d488bbf3fb1c9c2d0a4f62236a9c33ceadb3b3ce30d58a095d39d18",
+  "run/judged.jsonl": "aaf623bd972a226709cb4f426a9dd7537fa096a01062bc4bba5a4c7803bd184b",
+  "scripts/hs_extra.py": "c5dac0c41d2f11f639827b99eeea2a2e5a84edaa2fbd5cfd99be457542ca67c9",
+  "drive.log": "e2baaa677620cf03e81eb4a0c19be2b3fe9264807e23f9412ee05dc38c8c3ebd"
+ },
+ "mix": {
+  "sources_sha256": "09181e0d3f23590296636dc159e487dc4d00f27357bd1a1d144d5d7fba7e6974",
+  "own_rows_in_the_replaced_shard": 135525,
+  "places": 135525,
+  "rows": 849756,
+  "generations": {
+   "436": {
+    "manifest_sha256": "7ec8fa1d28b854eb9942c87ab334ae9734f23ae97f0c68f45e82b78885163821",
+    "replaced_shard": 4,
+    "own_rows": 11386,
+    "places": 11386
+   },
+   "437": {
+    "manifest_sha256": "0b47137ecebd40c17cde4585409e9d4acec40485a4a612be54a4e201e342bff5",
+    "replaced_shard": 5,
+    "own_rows": 11549,
+    "places": 11549
+   },
+   "438": {
+    "manifest_sha256": "ac9e2a6ed995fda84457f0205081f519f6e80e150d3d6781b45192cd05906f38",
+    "replaced_shard": 0,
+    "own_rows": 11124,
+    "places": 11124
+   },
+   "439": {
+    "manifest_sha256": "700401654de420633bb4213db00a4d2c4a2dfd632063fc5f5b36eb8e64036fa1",
+    "replaced_shard": 1,
+    "own_rows": 11214,
+    "places": 11214
+   },
+   "440": {
+    "manifest_sha256": "36973dde39541e62b266321ef568f3d39793a0c8f04e8d446a579b5410ce1529",
+    "replaced_shard": 2,
+    "own_rows": 11047,
+    "places": 11047
+   },
+   "441": {
+    "manifest_sha256": "d6547c6ca82d95629156434bfa7f986058107c690bf69d31c1cd90c205154ccf",
+    "replaced_shard": 3,
+    "own_rows": 11497,
+    "places": 11497
+   },
+   "442": {
+    "manifest_sha256": "1aba6df6703d235dd00aee4a8d0891b14275384e1e16ee8871614c4ef8a712c9",
+    "replaced_shard": 4,
+    "own_rows": 11392,
+    "places": 11392
+   },
+   "443": {
+    "manifest_sha256": "854b99282ce587e9e5d2522b87ed961f5db6b954d040f74468dc148f284dde23",
+    "replaced_shard": 5,
+    "own_rows": 11235,
+    "places": 11235
+   },
+   "444": {
+    "manifest_sha256": "a331a920d0c580c261e609709c261170dae9155745f9270096791f79fa911bd3",
+    "replaced_shard": 0,
+    "own_rows": 11149,
+    "places": 11149
+   },
+   "445": {
+    "manifest_sha256": "3853b64a79ac7040db1684700c00f58112be55ea2e2b40517283f2f2dca6c700",
+    "replaced_shard": 1,
+    "own_rows": 11358,
+    "places": 11358
+   },
+   "446": {
+    "manifest_sha256": "69cefd984945cb2b788a79b6866c5ecb157e387d9c4b33e37c18eb7b73f37e05",
+    "replaced_shard": 2,
+    "own_rows": 11144,
+    "places": 11144
+   },
+   "447": {
+    "manifest_sha256": "fdbb4c2c74c1a9f75fbf2f87f130372f0d220afb8411e6f2e16d9eeffec43a49",
+    "replaced_shard": 3,
+    "own_rows": 11430,
+    "places": 11430
+   }
+  }
+ },
+ "arms": {
+  "O_1": {
+   "seed": 2026122201,
+   "last_seal_sha256": "a8108800eb7e4b55fecd38dc5ef62ecc4ea137e3551002f2741d8d21be7dfc1d",
+   "last_net_sha256": "4c254110d9e021fea18c8cdbff4caaddcad2938259de200f5bffbf4d7e0d2289",
+   "served_rows_sha256": "4298b9fe715ae2f4d66a71612cc23e38e8e435fd1e153c8b35eced23b0628a01",
+   "updates": 3058
+  },
+  "O_2": {
+   "seed": 2026122202,
+   "last_seal_sha256": "69832583c7f071ed7bcc18b574dc04866ac65a1748696c5d7f0665e04c35f85c",
+   "last_net_sha256": "d0be0d1efac2c770d44fdd9a8f39c117cf16e9524a15ef5a2506fe015c507808",
+   "served_rows_sha256": "3607fb0424eb145874505165bd15c5753953a825bc9e1f17ed18961bb303ce3a",
+   "updates": 3058
+  },
+  "O_3": {
+   "seed": 2026122203,
+   "last_seal_sha256": "33ef9aabcae16e89b76f425326e4076395a17e6df20401fdeacdafb9af3032d6",
+   "last_net_sha256": "13b106b8b074c4d72308db185bd1d120a9c5bbd8d712b9c70cb9c0e75b5f71d9",
+   "served_rows_sha256": "d68626d7d917e89a910966acd13ef30663f3f4d8a3982833ba175d186130cb10",
+   "updates": 3058
+  },
+  "O_4": {
+   "seed": 2026122204,
+   "last_seal_sha256": "6f7a56e8a1bdebfcb1a74a3ccf7b68d48ecbf218e7c4760130f0be6fe3e0f78f",
+   "last_net_sha256": "ce8d03b4f8a4b3bfddfe1f6b7369243875b5c1ad887b5ccdb3f009c1480acdb4",
+   "served_rows_sha256": "05d7ff106990879188a4c46c4d9bcfa0e0ef3d2647f5b99173650b3ded11a15d",
+   "updates": 3058
+  },
+  "O_5": {
+   "seed": 2026122205,
+   "last_seal_sha256": "6f25ba2d778a1e5bd8c6ba7135f703517b52e4a4d01c174c61c3b59ac79c2a6a",
+   "last_net_sha256": "cd2f149fd3314fd0947455b82171fb8472bbb8cc892e866e237b2220008d928b",
+   "served_rows_sha256": "ef5f9bb19a7f5b46af615b64230f7b60271e9a33c33f58292c29383adf0c585e",
+   "updates": 3058
+  }
+ },
+ "scores_sha256": {
+  "F447.npz": "14884db226ccbe5bf288a9829e11b75b0da621417f187a1e962ef78f7fe021c1",
+  "O_1_w04.npz": "e6c30550cd8342d55e1103d0cccf47160f70d1804e296a5074f8edca81d5512d",
+  "O_1_w08.npz": "b71786b72949e8c6492ead3ab39575704938492a11931258450e41e8bddeae23",
+  "O_1_w12.npz": "0dddb30fc1ed19266df041ebf39ead8aac4d95a3fab8a4475abd98d7c000265a",
+  "O_2_w04.npz": "2598d15a62137234fe1e64b073e6a6ee76cb4a8fcc6a41eadba61313f53c0217",
+  "O_2_w08.npz": "32514ddda3fbd30809726877cf3ab6a45fcec8d5f68155b6f75cb2de3902eb20",
+  "O_2_w12.npz": "5943db52e5d1db4a722fc013af7abecd36b3dddf1a54e7d3f4984c6b44a2ff16",
+  "O_3_w04.npz": "ede7914e2a3d4a12a3f14858f76006e33537ef226e6018a9a6c32e0ae7b100a9",
+  "O_3_w08.npz": "fbe90f36c4061de89292a036898ac9197c802c0ef9ebc4f61aacaece04d7406c",
+  "O_3_w12.npz": "a0043f040903b718e501bb27e9dcbbd1e3be441add2adecb22ccdf7eafd7e3a9",
+  "O_4_w04.npz": "1321fe6eb7cb3aec36c576562f0ea23b85b382a6593c99979fbe0be1a4f1a8de",
+  "O_4_w08.npz": "6efa7dc715f3f01cbc481f65fad57708433c5cd11595d09a5dc384da1fc25287",
+  "O_4_w12.npz": "46d348c9739a159d0475045034b4e79ccccffcc11f21de3562fbdf8cd69c83e0",
+  "O_5_w04.npz": "7a49278ac36e04f389b572f60867d4b5602f017c41e320cf085cd2ed658cdcc8",
+  "O_5_w08.npz": "ffef84511b3b69221ac81ba00b3f1578cc30e2f0632f132698d1e1fecb78665d",
+  "O_5_w12.npz": "f8a0bb86ef1127e8936e4891220c4292e4148867a74429e6a4dba89cb70875e1",
+  "checks.json": "2f215473765ec4db247cce7b26dc07df74a8d8f0d6aaba1e726d36d268c9bfee",
+  "rows.npz": "a4c7efce161b0d4841bdd4e9601cb7c1ca60061e4f3de74c743601d824b9f350",
+  "start.npz": "d237bd3fedcdc9599a9d405bc4a31d8d00877ac333810a4b550ec6ed9db48b3b",
+  "visited.npz": "46699c9753d2f8d74a094177af3c4496668a1952cb353c70650a4ab04d17f642"
+ },
+ "searched_sha256": {
+  "F447.json": "bc13f4ecc3455571c66090df550dcfe157e35d93562c3cbe06bef84c713aa002",
+  "O_1.json": "e9c0907a405a8b6697f2b7795848d33cb1524939221422fe8cbb0b5f8ddb01d1",
+  "O_2.json": "e3b10251c59232694abedf5efe9c23f2aff1212b00c66e870da6c745dafa2a31",
+  "O_3.json": "2d496ab5cd534b5b0679e3101d06b589821b2ac8f2af8027917d9c1470989dbb",
+  "O_4.json": "532cca1e5b293e4356d9da904a87dfa77b2a8bbc6793ea48ebab0e9045287918",
+  "O_5.json": "bcdec384aecf9c48f3fb7802077c0e0180a5d89725ed20e78c91f8ab8cee6c41",
+  "P_1.json": "a700845aa7ccdb503adbdcb3587eacf28780ed6bd8a437ce218206b9b1137724",
+  "P_2.json": "5da7b52e2e310effb50d6dbc259aa49a117aa2d8012fc818effac9de489c7e85",
+  "P_3.json": "8c893023481ee5c491e458ac16f183bc1ba41457074246adcbb2fd341d4ca447",
+  "P_4.json": "743b0bea481d53e18903c130c7be72005d44ab1b42017dd52b97f63716036a85",
+  "P_5.json": "1020336f16a1ad77ddea8b0594c1c1dd269d5f7011f8dff531b2187d22f91d2f",
+  "S_1.json": "11a0700d5271495d46972f826aeb016c27afc53275d52b057859323bc1cdea7e",
+  "S_2.json": "b0c9737a2741972cc5ded204d34353a08d8f43a3200b3474a830fe1f64a0494a",
+  "S_3.json": "c1a2f95dac1c674640831e1c8317b044bf1bbd05c78b65e6f5c355bbae5d309e",
+  "S_4.json": "dd81324f885497830a8bbb6aa6854ad0c5c85b5771852a6b2c8b12f4f5630152",
+  "S_5.json": "f34e56581d59f624adda1e9eec5f2f2db0308e08c49b9247dd658225da880e8e",
+  "start.json": "2aeb10fe6365b317e4c7ca906362d90ee4a73117cd7f20b7af2e99644894545e"
+ },
+ "moves_judged_anew": 1333,
+ "scorer_against_the_loop": {
+  "O_1_w08": {
+   "loop_policy_ce": 1.2450518571101186,
+   "loop_value_nll": 0.7932326197624207,
+   "policy_ce": 1.2450518571101186,
+   "value_nll": 0.7932327284784143
+  },
+  "O_1_w12": {
+   "loop_policy_ce": 1.2739097497739493,
+   "loop_value_nll": 0.8406923413276672,
+   "policy_ce": 1.2739097497739493,
+   "value_nll": 0.8406923494721447
+  },
+  "O_2_w08": {
+   "loop_policy_ce": 1.2475435524336416,
+   "loop_value_nll": 0.7949308753013611,
+   "policy_ce": 1.2475435524336416,
+   "value_nll": 0.7949308459077223
+  },
+  "O_2_w12": {
+   "loop_policy_ce": 1.274578405869221,
+   "loop_value_nll": 0.8413682579994202,
+   "policy_ce": 1.274578405869221,
+   "value_nll": 0.8413681705994314
+  },
+  "O_3_w08": {
+   "loop_policy_ce": 1.2439769997110073,
+   "loop_value_nll": 0.7931854724884033,
+   "policy_ce": 1.2439769997110073,
+   "value_nll": 0.7931855342856239
+  },
+  "O_3_w12": {
+   "loop_policy_ce": 1.2714914162321895,
+   "loop_value_nll": 0.841894805431366,
+   "policy_ce": 1.2714914162321895,
+   "value_nll": 0.84189472546724
+  },
+  "O_4_w08": {
+   "loop_policy_ce": 1.2475016477270198,
+   "loop_value_nll": 0.7909291982650757,
+   "policy_ce": 1.2475016477270198,
+   "value_nll": 0.7909292226232655
+  },
+  "O_4_w12": {
+   "loop_policy_ce": 1.2731617582137362,
+   "loop_value_nll": 0.8400558233261108,
+   "policy_ce": 1.2731617582137362,
+   "value_nll": 0.8400558276273132
+  },
+  "O_5_w08": {
+   "loop_policy_ce": 1.247781948892522,
+   "loop_value_nll": 0.7929897308349609,
+   "policy_ce": 1.247781948892522,
+   "value_nll": 0.7929896689153335
+  },
+  "O_5_w12": {
+   "loop_policy_ce": 1.2734918000784277,
+   "loop_value_nll": 0.8416258692741394,
+   "policy_ce": 1.2734918000784277,
+   "value_nll": 0.8416257976836344
+  }
+ },
+ "clear_mistakes_made_again": {
+  "about": "Asked for by the owner, made with the result known: positions at which the move chosen by the net's search loses 0.10 or more, by a million Stockfish nodes for each move alone. 1.96 standard errors, clustered by game or by opening.",
+  "596 mistakes of self-play": {
+   "100 searches": {
+    "F-435": {
+     "count": 217,
+     "of": 596,
+     "share": 0.3641,
+     "plus_minus": 0.0386,
+     "the_same_wrong_move": 159
+    },
+    "F-447": {
+     "count": 218,
+     "of": 596,
+     "share": 0.3658,
+     "plus_minus": 0.0387,
+     "the_same_wrong_move": 159
+    }
+   },
+   "256 searches": {
+    "F-435": {
+     "count": 169,
+     "of": 596,
+     "share": 0.2836,
+     "plus_minus": 0.0362,
+     "the_same_wrong_move": 113
+    },
+    "F-447": {
+     "count": 166,
+     "of": 596,
+     "share": 0.2785,
+     "plus_minus": 0.036,
+     "the_same_wrong_move": 105
+    }
+   }
+  },
+  "508 of them, fast moves": {
+   "100 searches": {
+    "F-435": {
+     "count": 166,
+     "of": 508,
+     "share": 0.3268,
+     "plus_minus": 0.0408,
+     "the_same_wrong_move": 122
+    },
+    "F-447": {
+     "count": 168,
+     "of": 508,
+     "share": 0.3307,
+     "plus_minus": 0.0409,
+     "the_same_wrong_move": 122
+    }
+   },
+   "256 searches": {
+    "F-435": {
+     "count": 131,
+     "of": 508,
+     "share": 0.2579,
+     "plus_minus": 0.038,
+     "the_same_wrong_move": 88
+    },
+    "F-447": {
+     "count": 130,
+     "of": 508,
+     "share": 0.2559,
+     "plus_minus": 0.0379,
+     "the_same_wrong_move": 84
+    }
+   }
+  },
+  "88 of them, 100 searches": {
+   "100 searches": {
+    "F-435": {
+     "count": 51,
+     "of": 88,
+     "share": 0.5795,
+     "plus_minus": 0.1031,
+     "the_same_wrong_move": 37
+    },
+    "F-447": {
+     "count": 50,
+     "of": 88,
+     "share": 0.5682,
+     "plus_minus": 0.1035,
+     "the_same_wrong_move": 37
+    }
+   },
+   "256 searches": {
+    "F-435": {
+     "count": 38,
+     "of": 88,
+     "share": 0.4318,
+     "plus_minus": 0.1035,
+     "the_same_wrong_move": 25
+    },
+    "F-447": {
+     "count": 36,
+     "of": 88,
+     "share": 0.4091,
+     "plus_minus": 0.1027,
+     "the_same_wrong_move": 21
+    }
+   }
+  },
+  "192 mistakes from matches": {
+   "256 searches": {
+    "F-435": {
+     "count": 103,
+     "of": 192,
+     "share": 0.5365,
+     "plus_minus": 0.0727,
+     "the_same_wrong_move": 69
+    },
+    "F-447": {
+     "count": 109,
+     "of": 192,
+     "share": 0.5677,
+     "plus_minus": 0.0672,
+     "the_same_wrong_move": 86
+    }
+   }
+  }
+ }
+}
