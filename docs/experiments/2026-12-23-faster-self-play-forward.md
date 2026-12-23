@@ -164,7 +164,7 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 
 - **The same network.** In fp32 the rewritten code gives the original's outputs (tests: a tiny net with every folded term switched on; and 128 real positions with the real weights). Each folded term is changed in turn, and the rewrite follows. Nets of another design are refused.
 - **The shapes** compute what this record says: a tiny one is worked out by hand in fp32 beside its bf16 code.
-- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Sixteen faults planted in the code are all noticed.
+- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Seventeen faults planted in the code are all noticed.
 - **Rounding, with the card's number formats by hand,** 128 real positions against fp32: today 0.0062 (prior) and 0.0042 (value); `lean` 0.0063 and 0.0043; **`lean16` 0.0014 and 0.0009.**
 - **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's.
 - **Whole searches** of 100 from 24 real positions, against the exact network: today's path and `lean16` chose its move all 24 times. The policy targets were 0.030 off with today's path and 0.012 with `lean16`. The exact network itself with other random numbers chose the same move 20 times, with targets 0.027 off.

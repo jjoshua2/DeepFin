@@ -215,7 +215,7 @@ def test_the_words(made: Run, lean16: float, lean: float, cells: int, want: tupl
     lambda r: r.off.update(lean16=float("nan")),
     lambda r: r.move.update(lean16=0.94),
     lambda r: r.target.update(lean16=0.03),
-    lambda r: vars(r).update(odd=40),                           # exact, but for 1 % of the positions
+    lambda r: vars(r).update(odd=5),                           # wrong at five positions: only the cap on the largest error sees it
     lambda r: r.not_finite.update(lean16=1),                   # seen only inside the searches
 ])
 def test_a_fast_arm_with_worse_answers_cannot_win(made: Run, break_it: Any) -> None:
@@ -250,7 +250,7 @@ def test_what_makes_a_run_unread(made: Run, break_it: Any) -> None:
 
 
 def test_gross_errors_at_a_few_positions_hide_in_the_mean(made: Run) -> None:
-    made.odd = 40
+    made.odd = 5
     r = made.write().fwd.distances(made.out)["lean16"]
     assert r["prior"] < made.fwd.CAPS["prior"] < made.fwd.CAPS["prior_max"] < r["prior_max"]
 
@@ -390,6 +390,7 @@ def test_both_lines_must_be_passed(made: Run) -> None:
     assert words == dict(zip(made.fwd.SHAPES, ("GO ON", "STOP", "STOP"), strict=True))
     assert r["verdict"] == "GO ON"
     assert r["shapes"][made.fwd.SHAPES[0]]["setting"].endswith(":tuned")       # the faster of the two settings
+    assert [r["shapes"][k]["why"] for k in made.fwd.SHAPES] == ["both lines", "a line is missed", "the card's time alone rules it out"]
     low, high = r["shapes"][made.fwd.SHAPES[0]]["generations_against_form"]["quiet machine"]
     assert 1.1 < low < high < 1.3
 
