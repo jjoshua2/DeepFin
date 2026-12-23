@@ -1,6 +1,6 @@
 # 2026-12-23 · Does a training pass recorded as one CUDA graph train the same net, faster?
 
-**Shown on the CPU with a stand-in for the recorder. The GPU cell below is registered, NOT launched. The switch is off by default
+**Shown on the CPU with a stand-in for the recorder, which notes every call, refuses reads by the host and replays without Python. The GPU cell below is registered, NOT launched. The switch is off by default
 (`--cuda-graphs` of the scratch loop, `cuda_graphs` in its settings).**
 
 ## Why
@@ -23,6 +23,8 @@ The scratch loop's trainer keeps the card about 20% busy. One update of the main
 
 - `train/pass_graph.py` records forward pass, loss, backward pass and gradient norm of one update. It repeats them for every batch of the same shape, loss weights and scale. Any other update runs as before; so do the
   first one of a window and its short last batch.
+- **The host may read nothing in a recorded pass.** The loss refuses value labels that claim to be real and are not finite, and reads their count for it. In a recorded pass
+  this count is read with the gradient norm, before the optimizer's step.
 - The clip, the optimizer's step and the learning rate are not recorded. They run as before, on the recorded gradients.
 - The update of the weight average is a recording of its own.
 - The memory of the recording is given back at the end of each training window.

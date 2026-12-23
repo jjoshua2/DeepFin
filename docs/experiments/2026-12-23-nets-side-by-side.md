@@ -1,7 +1,7 @@
 # 2026-12-23 · Can one run train several nets at the same time, with the weights that each would get alone?
 
-**Proven on the CPU. The GPU cell below is registered, NOT launched. Until it reads USE IT, no run uses
-[`side_by_side.py`](../../scripts/side_by_side.py).**
+**USE IT, for up to three nets at once ([`side_by_side.py`](../../scripts/side_by_side.py)). On the card, three nets that trained beside each other ended on
+the same bits as alone, in 2.18 times less time.**
 
 ## Why
 
@@ -75,4 +75,26 @@ and not the start of a process, which weighs far more in a training of a minute 
 
 ## Verdict
 
-Open.
+**USE IT** (2026-12-23, 12:48 to 12:58, at the merge commit f6951adb3). Steps 1 to 3 ran; the controls were not needed.
+
+| Clause | Reading |
+|---|---|
+| ended as alone | `ours2` and `ours3` equal `ours1` in all 2,434 entries (tensors and single numbers, 91.9 million numbers in all), `links2` equals `links1` in all 1,416. The card repeated these trainings exactly |
+| the starved net | failed by torch's refusal at its limit of 1,200 MiB; no other net failed |
+| memory of each step, MiB: taken / torch reserved + 1,024 a process | 5,020 / 5,400; 17,821 / 19,812; 6,409 / 6,788. In step 2 the three nets alone, after the starved one had ended: 16,444 / 17,588 |
+| time of the training windows | **2.18 times less** together than one after another (whole processes: 2.21 times) |
+
+All five nets were given the same rows in the same order (`presented.npz` of both generations, compared after the reading).
+
+| Net | Seconds of its two windows | Updates a second | Torch reserved at the most |
+|---|---|---|---|
+| `ours1`, alone | 85.0, 75.1 | 3.27, 3.51 | 4,376 MiB |
+| `ours2`, beside two | 109.3, 107.7 | 2.80, 3.18 | 4,376 MiB |
+| `ours3`, beside two | 106.7, 102.6 | 2.84, 3.07 | 4,376 MiB |
+| `links1`, alone | 82.6, 70.9 | 3.82, 3.99 | 5,764 MiB |
+| `links2`, beside two | 108.7, 101.6 | 2.77, 3.83 | 5,764 MiB |
+
+- **Where the time goes.** The updates took 4 to 38% longer beside two others. What a window does outside its updates (loading, copying, readings) took
+  1.3 to 1.8 times as long.
+- **Scope.** One cell on a busy machine (load 21 to 25), with trainings of 267 updates. The card was 8 to 11% busy with one net and 25% with three.
+- **Not shown:** four nets at once, nets of more than 16M numbers, and the gain on a quiet machine.

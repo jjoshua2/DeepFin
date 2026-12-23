@@ -4194,7 +4194,7 @@ class Trainer:
         if recorded is None:
             yield
             return
-        self.zclip._compute_grad_norm = lambda _model: recorded.grad_norm.item()  # pyright: ignore[reportAttributeAccessIssue]
+        self.zclip._compute_grad_norm = lambda _model: recorded.grad_norm()  # pyright: ignore[reportAttributeAccessIssue]
         try:
             yield
         finally:

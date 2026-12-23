@@ -1,7 +1,7 @@
 """A recorded training pass (train/pass_graph.py) trains the same net as one that launches its kernels one by one.
 
-A CPU has no graphs, so most tests use a recorder that does what a card does, as far as the trainer can see: nothing is computed while it
-records, and every replay computes from the same inputs into the same memory. The last test needs a card.
+A CPU has no graphs, so most tests use a recorder that does what a card's does: it notes every call with the memory that the call reads and
+writes, refuses a read by the host, leaves nothing computed, and replays the calls without running Python again. The last test needs a card.
 """
 from __future__ import annotations
 
@@ -16,12 +16,14 @@ from typing import Any
 import numpy as np
 import pytest
 import torch
+from torch.utils._python_dispatch import TorchDispatchMode, _disable_current_modes, _get_current_dispatch_mode
+from torch.utils._pytree import tree_flatten
 
 from chess_anti_engine.encoding.lc0 import LC0_HISTORY_ROOT_LEGACY_META
 from chess_anti_engine.model import with_trunk_parts
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.learn import TrainSettings, attach_value_head_lr, build_trainer, train_generation
-from chess_anti_engine.train import pass_graph
+from chess_anti_engine.train import losses, pass_graph
 from chess_anti_engine.train.trainer import Trainer
 from chess_anti_engine.utils.architecture import TrunkParts
 from tests.simple_rl_helpers import tiny_model_config
@@ -30,32 +32,93 @@ needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA grap
 ROWS = 60                       # seven batches of eight and a short one of four
 
 
-def _tensors(made: pass_graph._Recording) -> list[torch.Tensor]:
-    return [*made.losses.values(), *(x for pair in made.accuracy.values() for x in pair), *(g for _, g in made.grads if g is not None),
-            made.grad_norm]
+HOST_CALLS = {"aten::_local_scalar_dense", "aten::item", "aten::is_nonzero", "aten::equal", "aten::nonzero", "aten::masked_select",
+              "aten::unique", "aten::_unique2", "aten::unique_dim", "aten::unique_consecutive", "aten::bincount"}
+HOST_METHODS = ("tolist", "numpy", "cpu", "item", "__bool__", "__float__", "__int__", "__index__", "__array__", "__repr__", "__format__")     # on a CPU not all of them are calls
+
+
+def _refused(*_a: Any, **_k: Any) -> None:
+    raise RuntimeError("operation not permitted when stream is capturing")
+
+
+class _Tape(TorchDispatchMode):
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[tuple[Any, tuple[Any, ...], dict[str, Any], Any, bool]] = []
+        self.born: dict[int, torch.Tensor] = {}
+        self.random: list[str] = []
+        self.outside: dict[int, str] = {}       # memory that it did not make, and the first call that reads it
+
+    def __torch_dispatch__(self, func: Any, types: Any, args: tuple[Any, ...] = (), kwargs: dict[str, Any] | None = None) -> Any:
+        del types
+        kwargs = kwargs or {}
+        name = func.name().split(".")[0]
+        tensors = [x for x in tree_flatten((args, kwargs))[0] if isinstance(x, torch.Tensor)]
+        # A mask as an index: the card has to say how many rows it leaves. The same for counts of repeats.
+        by_mask = name in ("aten::index", "aten::index_put", "aten::index_put_") and any(x is not None and x.dtype == torch.bool for x in args[1])
+        if name in HOST_CALLS or by_mask or func.name() == "aten::repeat_interleave.Tensor":
+            _refused()
+        if torch.Tag.nondeterministic_seeded in func.tags:
+            self.random.append(func.name())
+        read = {x.untyped_storage()._cdata for x in tensors}
+        for at in read - set(self.born):
+            self.outside.setdefault(at, func.name())
+        out = func(*args, **kwargs)
+        fresh = [x for x in tree_flatten(out)[0] if isinstance(x, torch.Tensor) and x.untyped_storage()._cdata not in read]
+        self.born.update({x.untyped_storage()._cdata: x for x in fresh})
+        writes = any(a.alias_info is not None and a.alias_info.is_write for a in func._schema.arguments)
+        if writes or fresh:             # else a view, which computes nothing
+            self.calls.append((func, args, kwargs, out, writes))
+        return out
+
+    def replay(self) -> None:
+        with torch.no_grad():
+            for func, args, kwargs, was, writes in self.calls:
+                new = func(*args, **kwargs)
+                if not writes:
+                    for a, b in zip(tree_flatten(was)[0], tree_flatten(new)[0], strict=True):
+                        if isinstance(a, torch.Tensor):
+                            a.copy_(b)
 
 
 class _Recorder:
-    """A card's recorder for a pass (which returns its results) and for an average's update (which works in place)."""
-
     def __init__(self) -> None:
         self.made: list[str] = []
+        self.random: list[str] = []
+        self.passes: list[tuple[pass_graph._Recording, _Tape]] = []
 
     def __call__(self, work: Callable[[], Any]) -> tuple[Any, Callable[[], None]]:
-        if getattr(work, "__name__", "") == "_accumulate":
-            self.made.append("average")
-            return None, work
-        self.made.append("pass")
-        out = work()
-        memory = _tensors(out)
-        for t in memory:
-            t.fill_(math.nan)
+        average = getattr(work, "__self__", None)
+        self.made.append("average" if isinstance(average, wavg.WeightAverage) else "pass")
+        before = [a.clone() for a in average.acc] if isinstance(average, wavg.WeightAverage) else []
+        threshold = losses._as_floor_threshold
 
-        def replay() -> None:
-            for t, new in zip(memory, _tensors(work()), strict=True):
-                t.copy_(new)
+        def of_the_host(value: float) -> float:          # its tensor never is on a card
+            with _disable_current_modes():
+                return threshold(value)
 
-        return out, replay
+        def host_method(name: str) -> Callable[..., Any]:
+            plain = getattr(torch.Tensor, name)
+            return lambda *a, **k: plain(*a, **k) if _get_current_dispatch_mode() is None else _refused()
+
+        with pytest.MonkeyPatch.context() as mp:
+            for name in HOST_METHODS:
+                mp.setattr(torch.Tensor, name, host_method(name))
+            mp.setattr(losses, "_as_floor_threshold", of_the_host)
+            # On a CPU, one_hot reads the classes to check them. On a card it does not.
+            mp.setattr(torch.nn.functional, "one_hot", lambda t, n: torch.zeros((*t.shape, n), dtype=torch.long).scatter_(-1, t.unsqueeze(-1), 1))
+            with _Tape() as tape:
+                out = work()
+        self.random += tape.random
+        if isinstance(out, pass_graph._Recording):
+            self.passes.append((out, tape))
+        if isinstance(average, wavg.WeightAverage):
+            for a, b in zip(average.acc, before, strict=True):
+                a.copy_(b)
+        for t in tape.born.values():                    # nothing has been computed yet
+            whole = t.detach().new_empty(0).set_(t.untyped_storage())
+            whole.fill_(math.nan if t.is_floating_point() else 1)
+        return out, tape.replay
 
 
 def _batches() -> list[np.ndarray]:
@@ -71,7 +134,8 @@ def _links() -> Any:
 
 
 def _trained(record: Any = None, *, net: Any = None, device: str = "cpu", between: Callable[[Trainer, int], None] | None = None, windows: tuple[int, ...] = (8,),
-             **settings: Any) -> tuple[dict[str, Any], Trainer]:
+             batches: list[np.ndarray] | None = None, rows: Callable[[dict[str, Any]], None] | None = None, **settings: Any,
+             ) -> tuple[dict[str, Any], Trainer]:
     """Eight updates with the loop's own parts (NAdam, the value head's step scale, the average): everything that they leave behind."""
     from tests.test_simple_rl_learn import _scheduled
 
@@ -84,7 +148,9 @@ def _trained(record: Any = None, *, net: Any = None, device: str = "cpu", betwee
     if record is not None:
         t.record_training_pass(None if record is pass_graph.record_on_card else record)
         average.replay_updates(record)
-    sampler = _scheduled(ROWS, _batches())
+    sampler = _scheduled(ROWS, _batches() if batches is None else batches)
+    if rows is not None:
+        rows(sampler.rows)
     if net is not None:         # its planes; what they show does not matter here
         sampler.rows["x_lc0_root"], sampler.rows["has_x_lc0_root"] = sampler.rows["x"], np.ones(ROWS, dtype=np.uint8)
     if between is not None:
@@ -122,6 +188,75 @@ def test_a_replayed_pass_leaves_the_same_net_optimizer_average_and_metrics(setti
     assert t._pass_graph is not None
     assert t._pass_graph.counts == {"recorded": 1, "replayed": 6, "plain": 2}
     assert recorder.made == ["average", "pass"]
+    assert recorder.random == []
+    # All that it reads is in its key or in its own batch. A table that the code makes in the pass would come from the host's memory.
+    ((made, tape),) = recorder.passes
+    known = {x.untyped_storage()._cdata for x in (*t.model.parameters(), *t.model.buffers(), *made.batch.values())}
+    assert {at: call for at, call in tape.outside.items() if at not in known} == {}
+
+
+READS: dict[str, Callable[[torch.Tensor], Any]] = {
+    "item": lambda x: x.sum().item(), "tolist": lambda x: x.tolist(), "float": lambda x: float(x.sum()), "int": lambda x: int(x.sum()),
+    "a branch": lambda x: 1 if x.sum() > 0 else 0, "all": lambda x: bool((x > 0).all()), "numpy": lambda x: x.numpy(), "asarray": np.asarray,
+    "cpu": lambda x: x.cpu(), "print": str, "equal": lambda x: torch.equal(x, x), "nonzero": lambda x: x.nonzero(), "a mask": lambda x: x[x > 0],
+    "a mask written": lambda x: x.clone().index_put_((x > 0,), x[0]), "masked_select": lambda x: x.masked_select(x > 0),
+    "unique": lambda x: x.unique(), "repeats": lambda x: x.repeat_interleave((x > 0).long())}
+
+
+@pytest.mark.parametrize("read", READS)
+def test_the_stand_in_refuses_every_read_by_the_host(read: str) -> None:
+    """What makes the tests above say something about a card: the first version of the recorded loss read a count with ``tolist``."""
+    with pytest.raises(RuntimeError, match="not permitted when stream is capturing"):
+        _Recorder()(lambda: READS[read](torch.arange(3.0) + 1))
+
+
+def test_short_batches_in_a_row_are_replayed_at_their_own_scale() -> None:
+    batches = [np.arange(i, i + n) for i, n in ((0, 8), (8, 8), (16, 4), (20, 4), (24, 4), (28, 4))]
+    plain, _ = _trained(batches=batches, windows=(6,))
+    recorded, t = _trained(_Recorder(), batches=batches, windows=(6,))
+    assert _differ(plain, recorded) == []
+    assert t._pass_graph is not None
+    assert t._pass_graph.counts == {"recorded": 2, "replayed": 4, "plain": 2}
+
+
+def test_a_recording_holds_for_one_shape_and_one_scale_and_its_counts_are_copies() -> None:
+    from tests.test_simple_rl_learn import _scheduled
+
+    t = build_trainer(tiny_model_config(), TrainSettings(device="cpu"), log_dir=None)
+    graphs = t.record_training_pass(_Recorder())
+    sampler = _scheduled(20, [np.arange(8), np.arange(8, 16), np.arange(16, 20)])
+    one, two, short = (t._host_batch_to_tensors(sampler.sample_batch_arrays(8)) for _ in range(3))
+    two["policy_t"] = t.model(two["x"])["policy_own"].detach().masked_fill(two["legal_mask"] == 0, -1e9).softmax(-1)      # every guess is right
+    assert graphs.run(one, 1.0) is None
+    first = graphs.run(one, 1.0)
+    assert first is not None
+    kept = {k: (n.clone(), d.clone()) for k, (n, d) in first.accuracy.items()}
+    second = graphs.run(two, 1.0)
+    assert second is not None
+    assert any(not torch.equal(second.accuracy[k][0], kept[k][0]) for k in kept)
+    assert all(torch.equal(first.accuracy[k][i], kept[k][i]) for k in kept for i in (0, 1))
+    assert graphs.run(two, 0.5) is None
+    assert graphs.run(two, 0.5) is not None
+    assert graphs.run(short, 0.5) is None
+
+
+@pytest.mark.parametrize("graphs", [False, True])
+def test_a_value_label_that_claims_to_be_real_and_is_not_stops_the_update(graphs: bool) -> None:
+    """In the fifth batch, which is replayed. The host reads the count only after the pass, and still before the optimizer."""
+    def broken(rows: dict[str, Any]) -> None:
+        rows["search_wdl"] = np.array(rows["search_wdl"])
+        rows["has_search_wdl"] = np.ones(ROWS, dtype=np.uint8)
+        rows["search_wdl"][35] = np.nan
+
+    stopped: list[Trainer] = []
+    with pytest.raises(ValueError, match=r"search_wdl: 1 row\(s\)"):
+        _trained(_Recorder() if graphs else None, rows=broken, between=lambda t, _update: stopped.append(t))
+    t = stopped[-1]
+    assert int(t.step) == 4
+    assert {int(st["step"]) for st in t.opt.state.values()} == {4}
+    if graphs:
+        assert t._pass_graph is not None
+        assert t._pass_graph.counts == {"recorded": 1, "replayed": 4, "plain": 1}
 
 
 def test_a_weight_that_changes_between_two_updates_reaches_the_next_one() -> None:
@@ -151,18 +286,19 @@ def _frozen_weight(t: Trainer) -> None:
     next(t.model.parameters()).requires_grad_(False)
 
 
-@pytest.mark.parametrize("change", [_moved_weight, _moved_buffer, _frozen_weight])
-def test_a_tensor_of_the_net_that_moves_or_freezes_ends_the_recording(change: Callable[[Trainer], None]) -> None:
-    """A real recording would go on reading the old memory. The stand-in cannot show that, so the count has to."""
+@pytest.mark.parametrize(("change", "averages"), [(_moved_weight, 2), (_moved_buffer, 1), (_frozen_weight, 1)])
+def test_a_tensor_of_the_net_that_moves_or_freezes_ends_the_recording(change: Callable[[Trainer], None], averages: int) -> None:
     def between(t: Trainer, update: int) -> None:
         if update == 3:
             change(t)
 
+    recorder = _Recorder()
     plain, _ = _trained(between=between)
-    recorded, t = _trained(_Recorder(), between=between)
+    recorded, t = _trained(recorder, between=between)
     assert _differ(plain, recorded) == []
     assert t._pass_graph is not None
     assert t._pass_graph.counts == {"recorded": 2, "replayed": 5, "plain": 3}
+    assert recorder.made.count("average") == averages
 
 
 def test_the_recording_ends_with_the_window() -> None:
@@ -197,6 +333,17 @@ def test_a_pass_that_is_not_the_plain_one_is_refused_at_the_start_and_later(why:
 def test_no_card_no_graph() -> None:
     t = build_trainer(tiny_model_config(), TrainSettings(device="cpu"), log_dir=None)
     with pytest.raises(ValueError, match="CUDA device only"):
+        t.record_training_pass()
+
+
+def test_another_card_than_the_current_one_is_refused(monkeypatch: pytest.MonkeyPatch) -> None:
+    t = build_trainer(tiny_model_config(), TrainSettings(device="cpu"), log_dir=None)
+    monkeypatch.setattr(torch.cuda, "current_device", lambda: 0)
+    for device in ("cuda", "cuda:0"):
+        t.device = device
+        t.record_training_pass()
+    t.device = "cuda:1"
+    with pytest.raises(ValueError, match="current CUDA device only"):
         t.record_training_pass()
 
 
