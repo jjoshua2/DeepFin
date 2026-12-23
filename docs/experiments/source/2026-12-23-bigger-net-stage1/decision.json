@@ -1,0 +1,190 @@
+{
+ "losses": {
+  "level": {
+   "large_w18": {
+    "policy": 1.6492704781623908,
+    "value": 0.886113604048934
+   },
+   "large_w36": {
+    "policy": 1.5005275903321098,
+    "value": 0.8396601739394691
+   },
+   "large_w53": {
+    "policy": 1.4360243558192718,
+    "value": 0.8220933639602824
+   },
+   "large_w71": {
+    "policy": 1.3567208184255517,
+    "value": 0.8002312287159278
+   },
+   "line": {
+    "policy": 1.2501197646606896,
+    "value": 0.7856570115980014
+   },
+   "small_w18": {
+    "policy": 1.682103184850714,
+    "value": 0.8898619121403014
+   },
+   "small_w36": {
+    "policy": 1.5347522952532224,
+    "value": 0.8436546489657196
+   },
+   "small_w53": {
+    "policy": 1.4654824453733515,
+    "value": 0.8195235803639283
+   },
+   "small_w71": {
+    "policy": 1.3932213360510861,
+    "value": 0.8007876092008737
+   }
+  },
+  "policy_lead": [
+   {
+    "high": 0.036592708043601825,
+    "lead": 0.03283270668832347,
+    "low": 0.029072705333045117,
+    "window": 18
+   },
+   {
+    "high": 0.03838136618194429,
+    "lead": 0.03422470492111254,
+    "low": 0.03006804366028079,
+    "window": 36
+   },
+   {
+    "high": 0.03360716589798357,
+    "lead": 0.029458089554079435,
+    "low": 0.0253090132101753,
+    "window": 53
+   },
+   {
+    "high": 0.04076582925145086,
+    "lead": 0.036500517625534606,
+    "low": 0.032235205999618356,
+    "window": 71
+   }
+  ],
+  "value_lead": [
+   {
+    "high": 0.0061535742551260325,
+    "lead": 0.0037483080913673452,
+    "low": 0.001343041927608658,
+    "window": 18
+   },
+   {
+    "high": 0.0075018704664328514,
+    "lead": 0.003994475026250544,
+    "low": 0.00048707958606823655,
+    "window": 36
+   },
+   {
+    "high": 0.0014656360554689274,
+    "lead": -0.0025697835963542056,
+    "low": -0.0066052032481773385,
+    "window": 53
+   },
+   {
+    "high": 0.004620088289079324,
+    "lead": 0.0005563804849457777,
+    "low": -0.0035073273191877693,
+    "window": 71
+   }
+  ]
+ },
+ "match": {
+  "elo": 37.9336359919443,
+  "elo_se": 10.904513033481262,
+  "high": 59.30648153756758,
+  "low": 16.560790446321025,
+  "pairs": 400,
+  "problems": [],
+  "score": 0.554375,
+  "wins_draws_losses": [
+   381,
+   125,
+   294
+  ]
+ },
+ "match_owed": true,
+ "problems": [],
+ "registered_plan": true,
+ "rule": {
+  "between": 0.015,
+  "gap": 20,
+  "law": 160.0,
+  "least_go": 30,
+  "no_match": 0.005,
+  "planned_go": 50,
+  "share_collect": 0.88,
+  "share_train": 0.12
+ },
+ "speed": {
+  "generation_cost": 1.5573742532385406,
+  "go_elo": 50,
+  "large": {
+   "net_sha256": "6ca9a3a8ca6f51c35a598cef94f8040565510a16aa58a0c05747b80e03fb8bfc",
+   "readings": [
+    {
+     "active_seconds": 257.9255924539757,
+     "collect_procs": 6,
+     "games": 1536,
+     "load": [
+      51.306640625,
+      43.39453125
+     ],
+     "plies": 112858.0,
+     "searches_per_second": 16189.73115568251
+    },
+    {
+     "active_seconds": 261.8508103559725,
+     "collect_procs": 6,
+     "games": 1536,
+     "load": [
+      43.39453125,
+      45.4814453125
+     ],
+     "plies": 112759.0,
+     "searches_per_second": 15933.053612964844
+    }
+   ],
+   "updates_per_second": 2.4222251777945054
+  },
+  "need_elo": 70.88019714186896,
+  "not_quiet": [
+   "small made 25444 searches_per_second, a quiet machine gives at least 33000",
+   "small made 3 updates_per_second, a quiet machine gives at least 6"
+  ],
+  "small": {
+   "net_sha256": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181",
+   "readings": [
+    {
+     "active_seconds": 164.05530474701663,
+     "collect_procs": 6,
+     "games": 1536,
+     "load": [
+      29.2255859375,
+      51.306640625
+     ],
+     "plies": 111033.0,
+     "searches_per_second": 25041.68339045866
+    },
+    {
+     "active_seconds": 159.48258438595803,
+     "collect_procs": 6,
+     "games": 1536,
+     "load": [
+      45.4814453125,
+      61.021484375
+     ],
+     "plies": 111457.0,
+     "searches_per_second": 25858.052249892546
+    }
+   ],
+   "updates_per_second": 3.294504788900231
+  },
+  "stop_elo": 30,
+  "time_per_search": 1.584273242811696,
+  "time_per_update": 1.3601149963687345
+ },
+ "verdict": "GO ON"
+}
