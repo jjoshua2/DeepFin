@@ -193,6 +193,53 @@ def test_the_larger_net_needs_more_in_loss_and_in_both_matches(wf: Any, tmp_path
     assert r.play("k384x6_2", 20.0) == "GO ON: k384x6"         # both go on: the flat one is cheaper
 
 
+def test_the_match_step_plays_what_is_owed(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
+    r = Run(wf, tmp_path, monkeypatch, opponent="k", k384x6=-0.02, k384x8=-0.031, k=-0.005)
+    r.train("ours_1", "k_1", "k384x6_1", "k384x8_1", "ours_2", "k_2", "k384x6_2", "k384x8_2")
+    calls: list[list[str]] = []
+    ends = {"rc": 0, "elo": 30.0}
+
+    def play_match(cmd: list[str], d: Path, _pin: Path, _stage: str) -> int:
+        calls.append(cmd)
+        if ends["rc"] == 0:
+            r.play(d.parents[1].name, ends["elo"])
+        return int(ends["rc"])
+
+    monkeypatch.setattr(wf.bn, "play_match", play_match)
+
+    def step() -> int:
+        return wf.cmd_match(argparse.Namespace(inputs=str(r.inputs), run=str(r.run), pin=str(tmp_path), device="cuda", syzygy="tb"))
+
+    def last(flag: str) -> str:
+        return calls[-1][calls[-1].index(flag) + 1]
+
+    for net, seed in (("k384x6", 1), ("k384x8", 1), ("k384x6", 2)):      # 30 Elo is not enough for a second match of the larger net
+        assert step() == 0
+        assert last("--candidate") == str(r.run / f"{net}_{seed}/run/gen_0004/train/model_avg.pt")
+        assert last("--reference") == str(r.run / f"k_{seed}/run/gen_0004/train/model_avg.pt")
+        assert (last("--seed"), last("--label"), last("--games"), last("--sims")) == (str(2026122330 + seed), "wide-flat", "800", "256")
+    assert (step(), len(calls)) == (10, 3)
+    assert r.read()["verdict"] == "GO ON: k384x6"
+    (r.run / "matches/k384x6_2/match/try_1/match.jsonl").unlink()        # ended without its result: one more try, not two
+    ends["rc"] = 1
+    assert step() == 1
+    with pytest.raises(SystemExit):
+        step()
+    (r.run / "matches/k384x6_2/match/try_2").rename(tmp_path / "try_2")
+    ends["rc"] = 8                                                       # the gate refused before any game: no try is used up
+    assert (step(), len(wf.bn.tries(r.run / "matches/k384x6_2"))) == (8, 1)
+    arm = r.run / "k384x8_2/arm.json"
+    good = arm.read_text()
+    _write(arm, json.loads(good) | {"seed": 5})
+    assert step() == 10                                                  # and nothing is played while a check of the nets fails
+    arm.write_text(good)
+    r.problems["k384x6_1"] = ["match: seed"]
+    assert step() == 10                                                  # nothing goes on beside a match that does not count
+    got = r.read()
+    assert (got["verdict"], got["matches"]["k384x6"]["word"]) == ("INVALID", "INVALID")
+    capsys.readouterr()
+
+
 def test_a_winner_of_run_bts_is_the_opponent(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
     r = Run(wf, tmp_path, monkeypatch, opponent="k", k384x6=-0.02, k384x8=0.0, k=-0.015)
     r.train("ours_1", "k_1", "k384x6_1", "k384x8_1", "ours_2", "k_2", "k384x6_2")
@@ -213,10 +260,12 @@ def test_each_nets_seeds_depend_on_itself(wf: Any, tmp_path: Path, monkeypatch: 
     got = wf.standing(r.run, r.plan)
     assert ((got["words"]["k384x6"], got["words"]["k384x8"]), got["owed"]) == (words, owed)
     assert got["compared"]["k384x8"]["policy"] == pytest.approx(big, abs=1e-6)   # the reading itself stays as it is
+    assert got["winners"] == []                                # no match before every seed is trained
     assert r.read()["verdict"] == ("NOT FINISHED" if owed else "NO WINNER")
     if words == ("owed 3", "WINS"):
         r.train("ours_3", "k384x6_3")
-        assert r.read()["standing"]["words"]["k384x6"] == "NOT SHOWN"
+        after = r.read()["standing"]
+        assert (after["words"]["k384x6"], after["winners"]) == ("NOT SHOWN", ["k384x8"])
 
 
 def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_links(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
