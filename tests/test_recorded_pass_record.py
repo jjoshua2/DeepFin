@@ -104,11 +104,12 @@ PLAIN_NETS = TRIOS[0] + TRIOS[3]
 
 
 def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0), slow: str = "", apart: tuple[str, ...] = (), other_rows: tuple[str, int] = ("", 0),
-           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", code: int = 1, stopped: bool = False, steps: int = 4, over: str = "", unread: str = "") -> None:
+           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", code: int = 1, stopped: bool = False, steps: int = 4,
+           card: tuple[int | None, ...] = (30000, 26072, 26072, 30000)) -> None:
     """Four steps of three nets. ``took``: the whole windows of each net of a step, in seconds; the one that is ``slow`` needs 40 more. The other
     arguments name a net that is not as it should be."""
     log: list[str] = []
-    for nets, seconds in list(zip(TRIOS, took, strict=True))[:steps]:
+    for nets, seconds, used in list(zip(TRIOS, took, card, strict=True))[:steps]:
         for net in nets:
             _train(run, net, 1e-6 if net in apart else 0.0)
             for k, n in ((1, 134), (2, 133)):
@@ -121,11 +122,9 @@ def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0),
                         f"{net}| " + json.dumps({"stage": "train", "generation": k, **(counts if (net in GRAPH_NETS and net != silent) or net == loud else {})}),
                         f"{net}| " + json.dumps({"stage": "window", "window": k, "wall_seconds": (seconds + 40 * (net == slow)) * (0.6 if (k == 1) == (net in GRAPH_NETS) else 0.4)})]
             log.append(f"{net}| " + json.dumps({"stage": "train", "arm": "small", "complete": True, "wall_seconds": 1.0}))
-            if net != unread:
-                log.append(f"{net}| " + json.dumps({"side_by_side": "peak", "reserved_mib": 7001 if net == over else 7000, "limit_mib": 7000}))
         if stopped and rc in nets:
             log.append(json.dumps({"side_by_side": "stopping", "signal": 15}))
-        log.append(json.dumps({"side_by_side": "done", "nets": {net: code * (net == rc) for net in nets}}))
+        log.append(json.dumps({"side_by_side": "done", "nets": {net: code * (net == rc) for net in nets}, "allowed_mib": 26072, "card_used_peak_mib": used}))
     (run / "cell.log").write_text("\n".join(log) + "\n")
 
 
@@ -176,8 +175,7 @@ def test_the_rule_of_the_second_timing(pairs_reader: ModuleType, tmp_path: Path,
     ({"took": (110.0, 100.0, 100.0, 110.0)}, "yes", "CORRECT, BUT TOO LITTLE GAIN"),
     ({"took": (109.0, 100.0, 100.0, 300.0)}, "no", "USE IT"),                                  # each pair counts, not their median
     ({"took": (300.0, 100.0, 100.0, 109.0)}, "no", "USE IT"),
-    *(({"over": net}, "no", "USE IT") for net in (*PLAIN_NETS, *GRAPH_NETS)),
-    ({"unread": "oursg4"}, "no", "USE IT"),
+    *(({"card": card}, "no", "USE IT") for card in ((1, 26073, 1, 1), (1, 1, 26073, 1), (1, None, 1, 1), (1, 1, None, 1))),       # memory, also outside torch
 ])
 def test_the_adoption_is_a_reading_of_its_own(pairs_reader: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], cell: dict[str, Any], adopt: str,
                                               word: str) -> None:

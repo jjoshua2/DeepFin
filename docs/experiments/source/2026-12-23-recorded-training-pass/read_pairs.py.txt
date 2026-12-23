@@ -38,14 +38,15 @@ def end(verdict: str, *, adopt: bool = False, right: bool = False) -> int:
 
 def read(run: Path) -> int:
     log = (run / "cell.log").read_text().splitlines()
-    done = [json.loads(x)["nets"] for x in log if x.startswith("{") and '"side_by_side": "done"' in x]
+    ends = [json.loads(x) for x in log if x.startswith("{") and '"side_by_side": "done"' in x]
+    done = [x["nets"] for x in ends]
     print("ends:", done)
     if any(rc not in (0, STOPPED) for nets in done for net, rc in nets.items() if any(net in x for x in GRAPHS)) and not any('"side_by_side": "stopping"' in x for x in log):
         print("a net with graphs failed by itself")
         return end("DO NOT USE IT")
     if done != [dict.fromkeys(nets, 0) for nets in STEPS]:
         return end("none, the cell is not complete")
-    spent, right, repeats, fits = {}, True, True, True
+    spent, right, repeats = {}, True, True
     first = {kind: (read_cell.content(run, net), rows(run, net)) for kind, net in (("ours", "ours1"), ("link", "links1"))}
     for net in (net for nets in STEPS for net in nets):
         mine = [x.split("| ", 1)[1] for x in log if x.startswith(f"{net}| ")]
@@ -67,7 +68,6 @@ def read(run: Path) -> int:
         right &= switched and same_rows and (plain or not apart)
         spent[net] = sum(windows)
         peak = next((x for x in said if x.get("side_by_side") == "peak"), {})             # none in the rehearsal on the CPU
-        fits &= bool(peak) and peak["reserved_mib"] <= peak["limit_mib"]
         print(f"{net}: windows {windows} s, {sum(n for n, _ in updates) / sum(s for _, s in updates):.2f} updates a second; {len(apart)} of {len(weights)} values "
               f"apart; rows {'the same' if same_rows else 'OTHERS'}; replayed {[c and c['replayed'] for c in counts]}, {'as it should be' if switched else 'WRONG'}; "
               f"torch reserved {peak.get('reserved_mib')} of {peak.get('limit_mib')} MiB")
@@ -76,6 +76,9 @@ def read(run: Path) -> int:
     gain = statistics.median(gains)
     print(f"whole windows of three nets: plain {[round(x, 1) for x in plain_took]} s, with graphs {[round(x, 1) for x in graphs_took]} s; "
           f"{' and '.join(f'{x:.3f}' for x in gains)} times less, median {gain:.3f}")
+    card = [(x.get("card_used_peak_mib"), x.get("allowed_mib")) for x in ends]
+    print(f"most memory in use on the card (the desktop's included) and what the nets were allowed, MiB, a step: {card}")
+    fits = all(used is not None and used <= allowed for used, allowed in card[1:3])        # the steps with graphs; no reading on the CPU
     if not repeats:
         return end("none, the card does not repeat the plain training")
     return end("DO NOT USE IT" if not right else "USE IT" if gain >= LEAST_GAIN else "CORRECT, BUT TOO LITTLE GAIN",

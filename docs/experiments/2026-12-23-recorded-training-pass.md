@@ -146,12 +146,15 @@ takes as long as its slowest net. Step 1 against 2 and step 4 against 3 are the 
 
 - every net ran as the verdict below asks for: the same rows, the same bits, the right replays;
 - each of the two pairs, not only their median, takes at least 1.1 times less time with graphs; and
-- torch reserved no more than its limit for any net.
+- in both steps with graphs the card never held more memory, the desktop's included, than the three nets were allowed together (their limits and 1,024 MiB a process).
 
-If not, the switch stays off for them too, and there is no third timing.
+**It holds for the two shapes of this cell, with its loss settings, without a snapshot inside a phase.** Another shape, a snapshot, other loss settings or changed training code first shows equal bits: one short training
+plain, and one with graphs.
 
-**This clause was added after the estimate of 1.4 to 1.6 was known, so it will very probably pass.** That does no harm here, because it decides about time only and never about a result: a net trained with graphs is, bit for
-bit, the net trained without them, and every run of the cell has to show that again. Once the bits are equal, the one question left is whether the saving is worth the switch, and 1.5 was never derived from that.
+If the cell ends with a verdict and one of these is missing, the switch stays off, and there is no third timing.
+
+**This clause was added after the estimate of 1.4 to 1.6 was known, so it will very probably pass.** Where the bits are equal, it decides about time and not about a result: the one question left is
+whether the saving is worth the switch, and 1.5 was never derived from that. But test runs with graphs have no plain net to be compared with. Only the limit above, to what has shown equal bits, keeps the clause to time.
 
 **The verdict is the reading at the line of both earlier cells,** and is reported as it was registered:
 
@@ -173,7 +176,7 @@ all twelve nets equal, on the same rows, with every replay that the rule asks fo
 itself because this step was missing.
 
 **Files.** The bank is `~/chess-artifacts/operations/STEP-GRAPH-PAIRS-20261223/` (`$BANK2` above). Its list of the cell's own files, `SHA256SUMS`, has the sha256
-`fd75eb2dde5c410acda30e15bc82498ac994463580107bde5b0f1bcbfd9602b4`.
+`1fb9ac954309766e83bac807d92441c80dbcfef21dddf61dd7bd0af99c94ec0d`.
 
 **Recovery.** The cell writes only into its own bank. The switch is off everywhere else.
 
