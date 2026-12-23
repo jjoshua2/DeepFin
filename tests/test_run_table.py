@@ -87,7 +87,7 @@ def walked(request, vp, tmp_path_factory) -> SimpleNamespace:
 def split(tmp_path_factory) -> SimpleNamespace:
     """The sealed tiny VP run in two parts: A-3, B-3 and H-3 in the first one's directory, the fourth generations in the second's."""
     root = tmp_path_factory.mktemp("split").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced(vp_tiny.EVEN), vp_tiny.two_parts(root, mp) as made:
+    with vp_tiny.opened(vp_tiny.EVEN) as mp, vp_tiny.two_parts(root, mp) as made:
         return SimpleNamespace(first=made.one.run, run=made.two.run, probe=sha(made.two.run / "A/loop/probe.npz"))
 
 

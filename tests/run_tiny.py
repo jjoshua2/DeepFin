@@ -20,7 +20,6 @@ from typing import Any
 from unittest.mock import patch
 
 import chess
-import pytest
 
 from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_checks, run_control, run_table, vm_control, vn_control, vp_values
 from scripts.tied_prepare import sha, write
@@ -129,7 +128,7 @@ class around:
 @contextlib.contextmanager
 def sealed_vp(root: Path) -> Generator[SimpleNamespace]:
     """The sealed tiny VP run: A and B two generations each, H one."""
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
+    with vp_tiny.opened() as mp:
         loop, train_jsonl = vp_tiny.parent(root, mp)
         with vp_tiny.Walk(root / "walk", vp_tiny.boundary(loop, train_jsonl)) as w:
             assert w.start() == 0
