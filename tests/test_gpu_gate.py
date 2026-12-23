@@ -499,14 +499,21 @@ def test_gate_module_is_import_light():
 
 # A program that nobody has put on a list. Its /proc holds only the processes of the test, its GPU device is /dev/full.
 LAUNCH = """
-import os, subprocess, sys
+import os, subprocess, sys, time
 from pathlib import Path
 from chess_anti_engine.utils import gpu_gate as g
 root = Path(sys.argv[1])
 (root / "proc" / str(os.getpid())).symlink_to(f"/proc/{os.getpid()}")
 seams = g.Seams(proc_root=root / "proc", dev_root=root / "dev", home=root, nvidia_smi=lambda _: "0", sleep=lambda _: None)
 real, mark = g.check, {k: v for k, v in os.environ.items() if k == g.ENV_PASSED}
-g.check = lambda tool, **kw: real(tool, **kw, env=mark, seams=seams)
+def check(tool, **kw):
+    decision = real(tool, **kw, env=mark, seams=seams)
+    if sys.argv[2:] == ["together"]:          # both have looked before either holds
+        (root / f"looked-{os.getpid()}").touch()
+        while len(list(root.glob("looked-*"))) < 2:
+            time.sleep(0.01)
+    return decision
+g.check = check
 print(g.require_gpu_idle("tool_of_tomorrow").status, flush=True)
 if sys.argv[2:] == ["fork"]:
     pid = os.fork()
@@ -523,12 +530,33 @@ def _launch(root: Path, *more: str) -> subprocess.Popen[str]:
                             stderr=subprocess.PIPE, env=gpu_free_env({"PATH": os.environ["PATH"], "PYTHONPATH": str(REPO)}))
 
 
+def _machine(root: Path) -> None:
+    for name in ("proc", "dev"):
+        (root / name).mkdir()
+    (root / "dev/dxg").symlink_to("/dev/full")
+    (root / "launch.py").write_text(LAUNCH)
+
+
+def test_two_launches_that_look_at_the_same_moment_do_not_both_pass(tmp_path):
+    """Real processes. The first look of each is over before either holds the device. One or both must be refused, and say why."""
+    _machine(tmp_path)
+    both = [_launch(tmp_path, "together") for _ in range(2)]
+    said = [p.stdout.readline() for p in both if p.stdout is not None]          # each holds or has ended; the one that passed waits for its pipe
+    ends = [(p.returncode, err) for p in both for _, err in [p.communicate(timeout=60)]]
+    refused = [err for code, err in ends if code == g.EXIT_REFUSED]
+    assert len(refused) == said.count("") >= 1
+    assert said.count("OK\n") == 2 - len(refused)
+    for err in refused:
+        assert "REFUSED: another launch began at the same moment: a process holds the GPU device: pid " in err
+        assert "start one of them again" in err
+        assert ": OK" not in err
+    again = _launch(tmp_path)
+    assert again.communicate(timeout=60)[0] == "OK\n"
+
+
 def test_a_launch_that_passed_is_refused_company_until_it_ends_whatever_its_name(tmp_path):
     """Real processes. A tool reads its rows for seconds before torch opens the card: nothing but the gate can say so to the next one."""
-    (tmp_path / "proc").mkdir()
-    (tmp_path / "dev").mkdir()
-    (tmp_path / "dev/dxg").symlink_to("/dev/full")
-    (tmp_path / "launch.py").write_text(LAUNCH)
+    _machine(tmp_path)
     first = _launch(tmp_path, "fork")
     assert first.stdin is not None
     assert first.stdout is not None
@@ -597,6 +625,30 @@ def test_a_refused_launch_has_not_touched_the_device(world, monkeypatch, tmp_pat
     with pytest.raises(SystemExit) as stop:
         g.require_gpu_idle("simple_rl_loop", device="cuda")
     assert (stop.value.code, held) == (g.EXIT_REFUSED, [])
+
+
+@pytest.mark.parametrize(("env", "status"), [({}, "REFUSED"), ({g.ENV_ALLOW: "engine check"}, "OK allowed"), ({g.ENV_PASSED: "400:a_shell"}, "OK inherited")])
+def test_the_gate_looks_again_once_it_holds(world, monkeypatch, tmp_path, held, capsys, env, status):
+    """Another launch passes between the look and the hold. A forced launch and the child of one that passed go on, as they do beside anybody."""
+    _gate_with(monkeypatch, world, tmp_path, env=env)
+    world.smi.util = (50 if "allowed" in status else 0,)
+    hold = g.hold_gpu_device
+
+    def meanwhile(path: str) -> None:
+        hold(path)
+        world.proc.add(900, 1, ["python3", "tool_of_tomorrow.py"], gpu_fd=True)
+
+    monkeypatch.setattr(g, "hold_gpu_device", meanwhile)
+    if status != "REFUSED":
+        assert g.require_gpu_idle("simple_rl_loop", device="cuda").status == status
+        assert len(held) == 1
+        return
+    with pytest.raises(SystemExit) as stop:
+        g.require_gpu_idle("simple_rl_loop", device="cuda")
+    assert (stop.value.code, held, os.environ[g.ENV_PASSED]) == (g.EXIT_REFUSED, [], "")       # it lets go, so that the other one is not refused for it
+    said = capsys.readouterr().err
+    assert "REFUSED: another launch began at the same moment: a process holds the GPU device: pid 900 " in said
+    assert "simple_rl_loop: OK" not in said
 
 
 def test_a_launch_that_cannot_open_the_device_does_not_start(world, monkeypatch, tmp_path, held, capsys):

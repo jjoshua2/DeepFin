@@ -1722,8 +1722,9 @@ cheap to pass deliberately and impossible to pass by accident.
   - its fds cannot be read. A process with an empty command line is still fd-scanned; only a
     zombie (`State: Z`, which holds no fds) is skipped.
 - **A launch that has passed holds the device open itself**, from its pass to its end. A tool reads its rows for seconds before torch opens
-  the card, and until 2026-12-23 a second launch could pass in that gap unless the tool's name was on the list. A new tool now needs no
-  entry. Tools that run from an older checkout do, and so do shell launchers. A listed tool's steps on the CPU must be started with
+  the card, and until 2026-12-23 a second launch could pass in that gap unless the tool's name was on the list. Once it holds the device it
+  scans the processes again, so two launches that start together cannot both go on. Both may be refused; then start one of them again. A new
+  tool now needs no entry. Tools that run from an older checkout do, and so do shell launchers. A listed tool's steps on the CPU must be started with
   `CUDA_VISIBLE_DEVICES=`, or they count as GPU work.
 
 The live run counts as busy. `scripts/train.sh` and everything it starts never call the gate.
