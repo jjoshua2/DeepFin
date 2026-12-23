@@ -571,9 +571,11 @@ def test_archive_root_without_the_drive_is_no_silent_pass(bank: dict[str, Path])
 def test_a_position_saves_the_way_through_the_tar(bank: dict[str, Path]) -> None:
     """The largest tar has 3.9 million members, and to step through them takes two hours."""
     path, at = _on_the_drive(bank, ("z.json", "z", "2026-11-20 02:22"), ("a.json", "a", "2026-11-20 02:22"))
+    line = _line("a.json", "a").rstrip("\n")
+    _archive(bank, f"{line} | 0\n")                      # a wrong position is not made good by going on from there
+    assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == 1
     whole = path.read_bytes()
     path.write_bytes(b"\xff" * 512 + whole[512:])      # nobody can step over the first member any more
-    line = _line("a.json", "a").rstrip("\n")
     for position, want in ((f" | {at['a.json']}", 0), ("", 1), (" | 512", 1)):
         _archive(bank, f"{line}{position}\n")
         assert _against_the_drive(bank, "| x | `B/old/run/a.json` |\n") == want, position
