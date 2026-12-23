@@ -503,13 +503,19 @@ def _shown(r: dict[str, Any], digits: int = 4, scale: int = 1) -> str:
 
 
 def test_the_verdict_states_the_published_reading(teach: Any) -> None:
-    text = (RECORDS / f"{NAME}.md").read_text().split("## Verdict on 2026-12-23")[1].replace("**", "")
+    before, text = (RECORDS / f"{NAME}.md").read_text().replace("**", "").split("## Verdict on 2026-12-23")
     raw = (SOURCE / "decision.json").read_bytes()
     got, files = json.loads(raw), json.loads((SOURCE / "identity.json").read_text())["files_sha256"]
     assert files["run/decision.json"] == hashlib.sha256(raw).hexdigest()
     assert files["scripts/hs_teach.py"] == hashlib.sha256((SOURCE / "hs_teach.py.txt").read_bytes()).hexdigest()
     assert (got["verdict"], sorted(got["guards_broken"]), got["problems"], got["registered_plan"]) == ("HARM", ["mean_value", "policy_loss"], [], True)
     assert text.lstrip().startswith("HARM.")
+    assert before.split("\n\n")[1].startswith(f"{got['verdict']} (2026-12-23): no match, no arm.")
+    index = next(line for line in (RECORDS / "README.md").read_text().splitlines() if f"({NAME}.md#verdict-on-2026-12-23)" in line)
+    assert f"**{got['verdict']} (2026-12-23): no match, no arm.**" in index
+    for name in ("policy loss", "value loss", "mean value"):
+        row = next(line for line in text.splitlines() if line.startswith(f"| {name} |"))
+        assert row.endswith("| broken |" if name.replace(" ", "_") in got["guards_broken"] else "| held |"), name
     assert all(n == {str(teach.MOST_PRESENTATIONS): 164880} for n in got["taught_rows_by_presentations"].values())
     last, beside = got["by_window"]["12"], got["reported_only"]
     for name, row in {"policy_loss": "policy loss", "value_loss": "value loss", "mean_value": "mean value", "margin": "D = T \N{MINUS SIGN} O",
