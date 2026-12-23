@@ -334,3 +334,134 @@ def test_the_registered_plan(bn: Any) -> None:
     full = {**plan, "generations": gens}
     assert [bn.rate(full, k) for k in (1, 53, 54, 71)] == [0.001, 0.001, 0.00025, 0.00025]
     assert hashlib.sha256((SOURCE / "2026-12-21-grow-12-blocks-replay/gr_tool.py.txt").read_bytes()).hexdigest() == bn.GR_SHA256
+
+
+def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
+    slug = "2026-12-23-bigger-net-stage1"
+    text, raw = (SOURCE.parent / f"{slug}.md").read_text(), (SOURCE / slug / "decision.json").read_bytes()
+    decision, identity = json.loads(raw), json.loads((SOURCE / slug / "identity.json").read_text())
+    files, arms, speed, match = identity["files_sha256"], identity["arms"], decision["speed"], decision["match"]
+    assert files["run/decision.json"] == hashlib.sha256(raw).hexdigest()
+    assert files["scripts/bn_tool.py"] == hashlib.sha256((SOURCE / slug / "bn_tool.py.txt").read_bytes()).hexdigest()
+    assert files["scripts/gr_tool.py"] == bn.GR_SHA256
+    assert f"`{hashlib.sha256((SOURCE / slug / 'identity.json').read_bytes()).hexdigest()}`" in text
+
+    def signed(x: float, digits: int) -> str:
+        return f"{x:+.{digits}f}".replace("-", "\N{MINUS SIGN}")
+
+    def lead(r: dict[str, Any]) -> str:
+        return f"{signed(r['lead'], 4)} [{signed(r['low'], 4)}, {signed(r['high'], 4)}]"
+
+    # the word, and what would have changed it
+    small, large = speed["small"], speed["large"]
+    assert {k: speed[k] for k in bn.cost(small, large)} == bn.cost(small, large)
+    policy, value = decision["losses"]["policy_lead"], decision["losses"]["value_lead"]
+    go, stop, need, elo, by = speed["go_elo"], speed["stop_elo"], speed["need_elo"], match["elo"], policy[-1]["lead"]
+    assert (decision["registered_plan"], decision["problems"], decision["match_owed"], (go, stop)) == (True, [], True, (50, 30))
+    assert decision["rule"] == bn.RULE
+    assert decision["verdict"] == bn.verdict(elo, by, go, stop) == "GO ON"
+    assert bn.verdict(elo, bn.RULE["between"] - 1e-6, go, stop) == "STOP"  # "With a lead under 0.015 ..."
+    planned = math.log(0.88 * 1.84 + 0.12 * 1.73) * bn.RULE["law"]
+    assert f"the need is {planned:+.0f} instead of {need:+.0f}" in text
+
+    def lines(t: float, u: float) -> tuple[int, int]:
+        c = bn.cost(_measured(38000.0, 7.0), _measured(38000.0 / t, 7.0 / u))
+        assert c["not_quiet"] == []
+        return c["go_elo"], c["stop_elo"]
+
+    assert lines(speed["time_per_search"], speed["time_per_update"]) == (35, 15)  # "The formula alone ..."
+    assert bn.verdict(elo, 0.0, 35, 15) == "GO ON"
+    assert bn.verdict(elo, by, *lines(1.84, 1.73)) == "GO ON"  # "At the planned 1.84 it stays."
+    assert lines(2.1, 1.73) == (60, 40)
+    assert bn.verdict(elo, by, 60, 40) == "STOP"
+
+    for sentence in (
+        f"were {go:+d} to go on and {stop:+d} to stop",
+        f"the rule asks for {bn.RULE['between']}. **With a lead under {bn.RULE['between']} the same match would have read STOP.**",
+        f"a generation costs the large net {speed['generation_cost']:.2f} times as much, and the tool's need for that is {need:+.0f}. The whole interval lies below\n  {need:+.0f}.",
+        "The formula alone would have given +35 and +15, and the match alone would have read GO ON.",
+        "At the planned 1.84 it stays. From about `t` = 2.1 on, the formula gives +60 and +40, and this match would be a STOP.",
+    ):
+        assert sentence in text
+    assert match["high"] < need
+
+    # the match, counted again from the results of its pairs
+    results = identity["match_pairs"]["results"]
+    points = np.array([[{"W": 1.0, "D": 0.5, "L": 0.0}[x] for x in pair] for pair in results])
+    assert points.shape == (match["pairs"], 2) == (400, 2)
+    wins, draws, losses = (int((points == x).sum()) for x in (1.0, 0.5, 0.0))
+    assert [wins, draws, losses] == match["wins_draws_losses"]
+    p, se = points.mean(), points.mean(axis=1).std(ddof=1) / math.sqrt(len(points))
+    assert elo == pytest.approx(bn.elo(p))
+    assert match["high"] - elo == pytest.approx(elo - match["low"]) == pytest.approx(1.96 * se * 400 / math.log(10) / (p * (1 - p)), rel=1e-3)
+    interval = f"{elo:+.1f} [{match['low']:+.1f}, {match['high']:+.1f}]"
+    assert f"Large minus small is **{interval} Elo** at 256 searches each: {wins} games won, {draws} drawn, {losses} lost, in 400 opening pairs." in text
+    assert f"searches: {interval} Elo. **That it pays for its time is not shown:**" in text  # the head of the record
+    luck = 1.96 * math.hypot(match["elo_se"], 10.0)
+    assert f"it becomes [{elo - luck:+.0f}, {elo + luck:+.0f}], still below" in text
+    assert elo + luck < need
+
+    # the two currencies
+    low, mid, high = 0.26, 0.50, 0.73
+    assert f"**{need / mid:+.0f} in direct Elo** ({need / high:.0f} to {need / low:.0f} over that interval)" in text
+    assert f"{elo:+.1f} is worth about {elo * mid:+.0f} against Stockfish ({elo * low:.0f} to {elo * high:.0f})" in text
+    assert f"**{need / mid / 2.2:+.0f} to {need / mid / 1.5:+.0f} in direct Elo** would be needed now" in text
+    assert match["high"] < need / mid / 2.2
+
+    # the speed
+    (s1, s2), (l1, l2) = ([r["searches_per_second"] for r in x["readings"]] for x in (small, large))
+    assert f"| Searches a second, first pair | {s1:,.0f} | {l1:,.0f} | {s1 / l1:.2f} |" in text
+    assert f"| Searches a second, second pair | {s2:,.0f} | {l2:,.0f} | {s2 / l2:.2f} |" in text
+    assert f"| **Time per search, `t`** | | | **{speed['time_per_search']:.2f}** |" in text
+    assert f"| {small['updates_per_second']:.2f} | {large['updates_per_second']:.2f} | {speed['time_per_update']:.2f} |" in text
+    assert f"| **Cost of a generation, `c`** | | | **{speed['generation_cost']:.2f}** |" in text
+    played = [(r["searches_per_second"] * r["active_seconds"], r["active_seconds"]) for r in small["readings"]]
+    assert f"made {sum(s for s, _ in played) / sum(s for _, s in played):,.0f} searches a second; on a quiet machine it makes at least {bn.QUIET['searches_per_second']:,.0f}." in text
+    loads = [x for net in (small, large) for r in net["readings"] for x in r["load"]]
+    assert f"stood between {min(loads):.0f} and {max(loads):.0f}**" in text
+    shapes = {s["shape"].replace("x", " × "): s for s in identity["shapes"]["shapes"]}
+    order = ["256 × 8", "384 × 8", "256 × 16", "512 × 8", "384 × 12"]
+    assert "| Shape | " + " | ".join(order) + " |" in text
+    assert "| Searches a second | " + " | ".join(f"{shapes[s]['searches_per_second']:,.0f}" for s in order) + " |" in text
+    times = [shapes["256 × 8"]["searches_per_second"] / shapes[s]["searches_per_second"] for s in order]
+    assert "| Time per search | 1 | " + " | ".join(f"{t:.2f}" for t in times[1:]) + " |" in text
+    assert f"the untrained nets below gave {times[-1]:.2f} for the same two" in text
+    assert f"768 short games each, load {min(s['load'] for s in shapes.values()):.0f} to {max(s['load'] for s in shapes.values()):.0f}." in text
+    assert (shapes["256 × 8"]["parameters"]["all"], shapes["384 × 12"]["parameters"]["all"]) == (16_001_237, 32_800_677)
+
+    # the losses
+    scored = identity["scored_rows"]
+    assert f"On {scored['rows']:,} held-out rows of generations {scored['generations'][0]} to {scored['generations'][-1]}, weight averages:" in text
+    level = decision["losses"]["level"]
+    for kind in ("policy", "value"):
+        for arm in bn.ARMS:
+            after = [level[f"{arm}_w{r['window']}"][kind] for r in policy]
+            assert f"| {kind.capitalize()} loss, {arm} | " + " | ".join(f"{x:.4f}" for x in after) + " |" in text
+    for kind, readings in (("policy", policy), ("value", value)):
+        *before, last = map(lead, readings)
+        assert f"| **Lead of the large net, {kind}** | " + " | ".join(before) + f" | **{last}** |" in text
+    assert f"lower by {lead(policy[-1])} nats" in text
+    behind = {arm: level[f"{arm}_w71"]["policy"] - level["line"]["policy"] for arm in bn.ARMS}
+    assert f"their policy losses are {behind['small']:.3f} and {behind['large']:.3f} behind it" in text
+    assert f"It is {by / behind['small']:.0%} of the small net's distance to A-495, which reads {level['line']['policy']:.4f}." in text
+    distance = level["small_w71"]["value"] - level["line"]["value"]
+    assert f"the upper end is {value[-1]['high'] / distance:.0%} of the small net's distance to A-495 ({level['line']['value']:.4f})" in text
+    trained = {kind: np.subtract(arms["small"][f"training_{kind}_loss"], arms["large"][f"training_{kind}_loss"])[-18:].mean() for kind in ("policy", "value")}
+    assert f"led by {trained['policy']:.4f} in policy and was behind by {-trained['value']:.4f} in value" in text
+
+    # the checks
+    assert "| 71 and 9,606 in each net, in every generation the planned number |" in text
+    assert "| 0.001 up to generation 53, 0.00025 from generation 54 |" in text
+    for arm, run in arms.items():
+        assert (run["windows"], run["updates"], run["optimizer_carried_windows"], run["held_out_rows_presented"]) == (71, 9606, 70, 0)
+        assert (run["seed"], len(run["training_policy_loss"])) == (bn.REGISTERED["seed"], 71)
+        assert [run["rate_after_window"][k] for k in ("53", "54", "71")] == [0.001, 0.00025, 0.00025]
+        assert run["last_net_sha256"] == speed[arm]["net_sha256"]  # the nets that were scored and played are the ones whose speed was measured
+        check = identity["scorer_against_the_loop"][arm]
+        assert max(abs(check[key] - check[f"loop_{key}"]) for key in ("policy_ce", "value_nll")) < 1e-7
+        assert f"{run['rows_served']:,} for each net" in text
+    assert arms["small"]["served_order_sha256"] == arms["large"]["served_order_sha256"]
+    index = next(line for line in (SOURCE.parent / "README.md").read_text().splitlines() if f"({slug}.md" in line)
+    assert "**GO ON (2026-12-23)" in index
+    assert f"Large − small is {interval} Elo" in index
+    assert f"it needs about {need:+.0f}, counted against Stockfish" in index

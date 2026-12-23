@@ -1,7 +1,10 @@
 # 2026-12-23 · BN · Does a clearly larger net learn more from the same rows? Stage 1
 
-**Registration, before any training. Not launched.** A coordinator who did not write this record reviews its review, merges it and
-starts it. It changes no run and plays no training games. It trains two new nets on rows that are already banked.
+**[Verdict on 2026-12-23](#verdict-on-2026-12-23): GO ON, between the two lines, by the lead in loss.** From the same rows and updates the larger net plays better at equal
+searches: +37.9 [+16.6, +59.3] Elo. **That it pays for its time is not shown:** it would need more than that.
+
+**Launched 2026-12-23 08:30, read 12:38.** The registration below is unchanged apart from its "Not launched" status. Where it says that nothing has run yet, it speaks of the time
+before the launch. It changes no run and plays no training games. It trains two new nets on rows that are already banked.
 
 ## Why
 
@@ -225,3 +228,110 @@ Part A comes first, because part B would otherwise be paid twice.
 - The learning rates are today's net's. A larger net may want others. None is tried.
 - `need` rests on the growth law. After generation 187 the data cannot tell that law from a rate that dies out.
 - The factor two between direct matches and matches against Stockfish is rough (slope 0.50 [0.26, 0.73]) and comes from nets that were close to each other.
+
+## Verdict on 2026-12-23
+
+**GO ON.** Large minus small is **+37.9 [+16.6, +59.3] Elo** at 256 searches each: 381 games won, 125 drawn, 294 lost, in 400 opening pairs.
+
+**The match did not decide this alone.** The lines, sealed before the first game, were +50 to go on and +30 to stop. The result lies between them, and there the held-out policy
+loss decides. The large net's is lower by +0.0365 [+0.0322, +0.0408] nats; the rule asks for 0.015. **With a lead under 0.015 the same match would have read STOP.**
+
+- **What is shown.** From the same rows and the same number of updates, each row seen once, the larger net plays better at equal searches. It is the first of our size tests on the
+  scratch line that shows this; [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md), [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15) and
+  [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23) did not.
+- **What is not shown: that it pays.** By its measured speed a generation costs the large net 1.56 times as much, and the tool's need for that is +71. The whole interval lies below
+  +71. With the 10 Elo that the registration allows for the luck of one training run it becomes [+9, +67], still below. On a quiet machine the need is probably higher.
+
+The rule, its lines and the meaning of the words were registered before the launch. The sentences of this section were written with the result known.
+
+**Evidence.** [`decision.json`](source/2026-12-23-bigger-net-stage1/decision.json) is the reading as the tool wrote it. [`identity.json`](source/2026-12-23-bigger-net-stage1/identity.json) holds
+the hashes of what it rests on, both nets' training losses, the results of all 400 pairs, and the speed of the five shapes. The files themselves are in the bank `BIGGER-NET-20261223`, outside the
+repository. The sha256 of `identity.json` is `c9966fcf04c198b6486e252164c7fc6679033c8ca497f8e7574ae87b113a93b8`.
+
+### +71 and +37.9 are not the same currency
+
+- **The opponent.** The need comes from the growth law, which was measured in matches against Stockfish. This match was played directly between the two nets, and direct matches between our nets have shown about twice as much
+  (slope 0.50 [0.26, 0.73]). So the need is about **+142 in direct Elo** (97 to 273 over that interval). Or the other way round: +37.9 is worth about +19 against Stockfish (10 to 28).
+- **The time.** The need is meant for a net that has caught up with the main line. This match came after one pass from new weights. The registration assumed, without proof, that a lead grows by a factor of 1.5 to 2.2 until
+  the end of stage 2. Then about **+64 to +95 in direct Elo** would be needed now. The upper end of the interval, +59.3, is below that too.
+- **What the need leaves out.** It only makes up for the lost generations. To play better in the same time, the net must also make up for about 1.6 times fewer searches.
+
+### The speed was measured on a full machine
+
+| | small | large | small / large |
+|---|---:|---:|---:|
+| Searches a second, first pair | 25,042 | 16,190 | 1.55 |
+| Searches a second, second pair | 25,858 | 15,933 | 1.62 |
+| **Time per search, `t`** | | | **1.58** |
+| Updates a second in the training, `u` | 3.29 | 2.42 | 1.36 |
+| **Cost of a generation, `c`** | | | **1.56** |
+
+- **The load stood between 29 and 61** and changed during the readings. Today's net made 25,444 searches a second; on a quiet machine it makes at least 33,000. So the tool used its floor of +50 and +30.
+- **The error makes the large net look too cheap.** Other work adds about the same seconds to both nets, so the true `t` is probably higher. Two signs: earlier quiet runs gave 1.84 by extrapolation, and the untrained nets below gave 1.75 for the same two
+  shapes on the same full machine. At the planned cost the need is +96 instead of +71.
+- **The floor made the rule stricter here.** The formula alone would have given +35 and +15, and the match alone would have read GO ON.
+- **A quiet reading could turn the word.** At the planned 1.84 it stays. From about `t` = 2.1 on, the formula gives +60 and +40, and this match would be a STOP. So the speed is read again in a quiet hour before any stage 2, as registered.
+
+### The losses
+
+On 29,940 held-out rows of generations 488 to 495, weight averages:
+
+| After generation | 18 | 36 | 53 | 71 |
+|---|---:|---:|---:|---:|
+| Policy loss, small | 1.6821 | 1.5348 | 1.4655 | 1.3932 |
+| Policy loss, large | 1.6493 | 1.5005 | 1.4360 | 1.3567 |
+| **Lead of the large net, policy** | +0.0328 [+0.0291, +0.0366] | +0.0342 [+0.0301, +0.0384] | +0.0295 [+0.0253, +0.0336] | **+0.0365 [+0.0322, +0.0408]** |
+| Value loss, small | 0.8899 | 0.8437 | 0.8195 | 0.8008 |
+| Value loss, large | 0.8861 | 0.8397 | 0.8221 | 0.8002 |
+| **Lead of the large net, value** | +0.0037 [+0.0013, +0.0062] | +0.0040 [+0.0005, +0.0075] | −0.0026 [−0.0066, +0.0015] | **+0.0006 [−0.0035, +0.0046]** |
+
+- **The lead in policy did not fade.** VL2's had shrunk to 0.003 at its end. It is 26% of the small net's distance to A-495, which reads 1.2501.
+- **No gain in value is shown.** A small one is not ruled out: the upper end is 31% of the small net's distance to A-495 (0.7857).
+- **The training losses say the same** (not registered, no interval). Each row is new to the net when it is trained on, so they are a second reading on far more rows, of the raw nets. Over the last 18 generations the large net
+  led by 0.0328 in policy and was behind by 0.0013 in value.
+
+**An observation only, for a later choice of shape.** The two nets have nearly the same value heads (2.17M and 2.20M numbers) and very different trunks (3.4 times the blocks). The larger trunk helped the policy and not the value. So something other
+than the trunk may hold the value back: the heads, their halved step, or the noise in the results of games. This run cannot tell these apart. It suggests to ask about the value heads as a question of its own, and not to expect that the value loss will
+tell one trunk from another.
+
+### The five shapes, reported only
+
+Untrained nets, 768 short games each, load 39 to 47. One reading each, on the same full machine:
+
+| Shape | 256 × 8 | 384 × 8 | 256 × 16 | 512 × 8 | 384 × 12 |
+|---|---:|---:|---:|---:|---:|
+| Searches a second | 24,090 | 18,513 | 15,708 | 14,631 | 13,792 |
+| Time per search | 1 | 1.30 | 1.53 | 1.65 | 1.75 |
+
+They decide nothing, and the direction of their error is the same.
+
+### The checks, all passed
+
+| Check | Found |
+|---|---|
+| Generations and updates | 71 and 9,606 in each net, in every generation the planned number |
+| Rows | 4,900,947 for each net, the same in the same order, each once |
+| Held-out rows presented | none |
+| Learning rate | 0.001 up to generation 53, 0.00025 from generation 54 |
+| Optimizer | carried in 70 of 71 generations, new in the first |
+| Scorer against the loop's own reading | policy and value equal within 1e-7 (limit 0.001) |
+| Speed | measured with the two nets that played; the large one was slower |
+| Match | first try, whole; 400 different openings; every search setting as in VP's panel; no game cut at 600 plies |
+| Lines of the rule | sealed before the first game, and unchanged |
+| Files of the bank | unchanged since the launch |
+
+Beyond the registered checks, the Elo and its interval were computed again from the game log without the tool's reader, and agree.
+
+### The run
+
+- **2026-12-23, 08:30 to 12:45**, in one go, at the pin `3e3e72b56`. Training until 11:48, speed until 12:03, losses until 12:06, match 12:07 to 12:38, then the shapes.
+- **Cost: 4.3 GPU-hours**, above the registered range of 1.9 to 4.0. The small net trained for 87 minutes (range 30 to 72), the large one for 110 (48 to 96), and the match took 31 (17 to 30).
+- **Both nets trained beside other programs, and the load changed.** The comparison holds the rows and the updates equal, not the time. So the load does not touch the losses or the match. It does touch `u` and `t`.
+- **The guess before the run was wrong:** it said +10 to +20, and STOP with a chance of about 80%.
+
+### What follows
+
+- **Stage 2 may be registered.** The rule says no more than that. It is no forecast that the larger net will pay, and by the numbers above it is not on course to.
+- **First comes the clean speed** in a quiet hour. Then the next step gets a record of its own, with its own threshold.
+- **No claim about the main line.** Both nets are far weaker than A-495: their policy losses are 0.143 and 0.107 behind it.
+- **One seed for each net, one large shape, one amount of data.**
