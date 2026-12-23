@@ -1753,7 +1753,7 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
   outlives the program.
 - **The tool's nets must not write to a common file.** Setup before it and scoring after it stay steps of their own.
 - Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) shows three nets at once: the same bits as alone, in
-  2.18 times less time. Four at once are not shown.
+  2.18 times less time. Four at once are not shown, nor are nets of more than 16M numbers.
 - **Hold every run whose checkout is older than this program while it is used.** An older gate does not know the program's name, and
   would let a launch pass until the first trainer has opened the card.
 
