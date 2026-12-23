@@ -268,9 +268,13 @@ nets' scatter is unknown.
 D, grown − small after window 24, is +0.0041 [+0.0011, +0.0071] nats, and the whole interval lies above the threshold of −0.011.
 No arm for size now, and this test is not repeated. The question of size stays open.
 
-**Does the whole interval lie below zero? No.** The registration asks for this beside the word. The upper end is +0.0071, so it is
-not shown that twelve blocks learned more per update. The whole interval lies above zero: over these 24 windows the larger net
-learned slightly less per update, by this loss.
+**Does the whole interval lie below zero? No.** The registration asks for this beside the word. The upper end is +0.0071, so a gain
+per update is not shown. The whole interval lies above zero: after 24 windows the larger net's held-out loss is slightly higher.
+
+**An observation that was not registered:** the larger net fitted the rows it trained on better, and the held-out rows worse. Its
+training policy loss was lower in every window from 9 on, at both seeds, and by 0.006 in the last one
+([below](#the-training-loss-not-registered)). This suggests testing size together with fewer presentations of each row, or with more
+fresh rows.
 
 The rule, the word and its meaning were registered before the launch. The sentences of this section were written with the result
 known.
@@ -278,7 +282,8 @@ known.
 **Evidence.** [`decision.json`](source/2026-12-21-grow-12-blocks-replay/decision.json) is the reading as the tool wrote it, with
 every contrast after windows 12, 18 and 24. [`identity.json`](source/2026-12-21-grow-12-blocks-replay/identity.json) holds the
 hashes of what it rests on: the plan, the starting nets, the last seal and net of each run, the rows each run was served, and
-all score files. The files themselves are in the bank `GROW-REPLAY-20261221`, outside the repository.
+all score files. The files themselves are in the bank `GROW-REPLAY-20261221`, outside the repository. `identity.json` was made
+from them on 2026-12-23; its own sha256 is `6aaadcf2ac0380cd519731c22059c42a012cb69aedcb3bdbe7e9887b2d3c42c2`.
 
 ### The deciding reading
 
@@ -311,8 +316,24 @@ For scale: F-423, where all runs began, reads 1.3126, and F-447 reads 1.2581.
 - **On all 24 generations** (82,962 rows, 4,477 games) the difference is about the same. So the larger net did not keep the older
   targets better either.
 - **No difference in the value loss is shown.**
-- **The control's own pace** over the last six windows is −0.0001 nats a window: its loss on the deciding rows no longer fell. The
-  second review had measured the same of line F, and it is why the threshold is no break-even.
+- **The control no longer improved.** Its loss on the deciding rows rose by 0.0007 over the last six windows, from 1.2615 to
+  1.2622. (The tool stores the fall a window, −0.0001.) The second review had measured the same of line F, and it is why the
+  threshold is no break-even.
+
+### The training loss, not registered
+
+The review of this verdict added this comparison. It has no interval and decides nothing. The loss is the training policy loss of
+each window, from the sealed manifests; at each seed both nets saw the same rows in the same order.
+
+| Grown − small, mean over windows | 1 to 8 | 9 to 16 | 17 to 24 | 24 alone |
+|---|---:|---:|---:|---:|
+| Seed 1 | +0.0004 | −0.0015 | −0.0042 | −0.0056 |
+| Seed 2 | +0.0005 | −0.0018 | −0.0051 | −0.0066 |
+
+- **The two losses move apart.** The larger net's advantage on the rows it trained on grew, and so did its disadvantage on the
+  held-out rows.
+- **What it suggests:** testing size together with fewer presentations of each row, or with more fresh rows. Here nearly every row
+  was presented twice. This is a lead and no result: whether either would help was not tested.
 
 ### The checks, all passed
 
@@ -338,15 +359,16 @@ tool's reader. The differences agree, and the ends of the intervals agree to 4e-
 - **Training: 2026-12-22, 04:25 to 06:33**, in the order `small_1`, `grown_1`, `small_2`, `grown_2`, at the pin `53784920c`. Every
   run made its 24 windows in one go; none was resumed.
 - **23 hours lie between the training and the scoring.** At 06:33 the machine check refused the scoring, because run VP's panel was
-  still to be played. Ten minutes later the driver found the coordinator's STOP, set to leave the GPU to run VP, and ended. The
-  same launch command went on at 05:55 on 2026-12-23. It found all four runs complete, trained nothing, scored from 05:57 to
-  06:06 and read at 06:07.
+  still to be played. Ten minutes later the driver found the coordinator's STOP, set to leave the GPU to run VP, and ended. (The log
+  says only "HOLD or STOP present"; the coordinator confirmed the rest.) The same launch command went on at 05:55 on
+  2026-12-23. It found all four runs complete, trained nothing, scored from 05:57 to 06:06 and read at 06:07.
 - **The gap cannot have changed the reading.** The nets were sealed with their hashes when their windows ended, and the scored nets
   have the same hashes. The scorer also reproduces the held-out losses that the loop read during the training. Those losses stood
   in the trainer's log during the gap, but nothing was left to choose: the rows, the rule and the limit for a third pair were
   registered.
-- **After the registration one file of the bank changed:** the launcher's preflight, on 2026-12-22 before the launch. It learned the
-  locks of other jobs and when run VP counts as finished. The tool, the plan and the inputs stayed as they were.
+- **After the registration two files of the bank changed**, on 2026-12-22 before the launch: the launcher's preflight, and its line
+  in `SHA256SUMS`. The preflight learned the locks of other jobs and when run VP counts as finished. The tool, the plan and the
+  inputs stayed as they were.
 - **Cost: about 2.3 GPU-hours**, 2.1 of them training. That is the upper end of the expected 1.6 to 2.3.
 - **The times do not measure the cost of twelve blocks.** A window took 58, 83, 83 and 98 seconds (medians, in the order of the
   runs), so the second 8-block run was as slow as the first 12-block run. The 18% in the threshold still comes from VGR.

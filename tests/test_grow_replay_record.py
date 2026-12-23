@@ -305,6 +305,18 @@ def test_the_verdict_agrees_with_the_published_evidence(tool: Any) -> None:
         way = (levels["F423"] - (one + two) / 2) / (levels["F423"] - levels["F447"])
         assert f"covers {way:.0%} of the way" in text or f"`{net}` covers {way:.0%} |" in text
     assert f"reads {levels['F423']:.4f}, and F-447 reads {levels['F447']:.4f}" in text
+    assert f"NOT WORTH ITS COST.** The gain is smaller than {tool.THRESHOLD} nats." in text  # the head of the record
+    assert f"Grown minus small is {interval(d)} nats" in text
+    assert f"D, grown − small after window {WINDOWS}, is {interval(d)} nats" in text
+    assert f"The scatter of one run is {d['run_scatter']:.4f}," in text
+    before, last = (sum(levels[f"small_{r}_w{k}"] for r in tool.FIRST_PAIRS) / 2 for k in (18, WINDOWS))
+    assert f"rose by {last - before:.4f} over the last six windows, from {before:.4f} to\n  {last:.4f}." in text
+    assert last - before == pytest.approx(-6 * decision["control_nats_per_window_reported_only"])
+    for start in decision["heldout_before_first_update"].values():
+        assert f"policy {start['policy_ce']:.4f} and value {start['value_nll']:.4f} in all four" in text
+    index = next(line for line in (RECORDS / "README.md").read_text().splitlines() if f"({SLUG}.md" in line)
+    assert f"**{decision['verdict']} (" in index
+    assert f"Grown − small is {interval(d)} nats" in index
 
     assert {arm: run["updates"] for arm, run in arms.items()} == decision["updates_per_arm"]
     assert {(run["updates"], run["windows"], run["optimizer_carried_windows"], run["held_out_rows_presented"]) for run in arms.values()} == {
@@ -312,6 +324,22 @@ def test_the_verdict_agrees_with_the_published_evidence(tool: Any) -> None:
     assert len({run["served_rows_sha256"] for run in arms.values()}) == 1
     order = {arm: run["served_order_sha256"] for arm, run in arms.items()}
     assert order["small_1"] == order["grown_1"] != order["small_2"] == order["grown_2"]
+    plan_nets, scored = identity["nets_sha256_from_the_plan"], identity["scored_nets_sha256"]
+    assert (scored["F423"], scored["F447"]) == (plan_nets["f423_model_avg.pt"], plan_nets["f447_model_avg.pt"])
+    for arm, run in arms.items():
+        assert run["start_net_sha256"] == plan_nets["f423_model.pt" if arm.startswith("small") else f"grown_s{arm[-1]}/model.pt"]
+    checks = identity["scorer_against_the_loop"]
+    assert set(checks) == set(scored) - {"F423", "F447"}
+    assert max(abs(c[key] - c[f"loop_{key}"]) for c in checks.values() for key in ("policy_ce", "value_nll")) < 8e-8
+    trained = identity["training_policy_loss"]
+    for r in tool.FIRST_PAIRS:
+        apart = np.subtract(trained[f"grown_{r}"], trained[f"small_{r}"])
+        assert apart.shape == (WINDOWS,)
+        assert (apart[8:] < 0).all()  # "in every window from 9 on"
+        cells = [*apart.reshape(3, 8).mean(axis=1), apart[-1]]
+        assert f"| Seed {r} | " + " | ".join(number(x) for x in cells) + " |" in text
     for arm, run in arms.items():  # what was scored a day later is what the training had sealed
-        assert run["last_net_sha256"] == identity["scored_nets_sha256"][f"{arm}_w{WINDOWS}"]
+        assert run["last_net_sha256"] == scored[f"{arm}_w{WINDOWS}"]
         assert run["seed"] == tool.REGISTERED["seeds"][arm[-1]]
+    # The seals, the plan and the score files lie in the bank alone; the record pins the list of their hashes as a whole.
+    assert f"`{hashlib.sha256((source / 'identity.json').read_bytes()).hexdigest()}`" in text
