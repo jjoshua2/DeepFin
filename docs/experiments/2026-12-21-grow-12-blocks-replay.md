@@ -1,7 +1,14 @@
 # 2026-12-21 · GR · Does the mature net learn faster per update with twelve blocks than with eight?
 
-**Registration, before any training. Not launched.** A coordinator who did not write this record reviews it, merges it and
-starts it. It changes no setting of any run, plays no games and collects nothing. It trains copies of one net on rows that are
+**[Verdict on 2026-12-23](#verdict-on-2026-12-23): NOT WORTH ITS COST.** The gain is smaller than 0.011 nats. This does not show
+that twelve blocks cost more than they bring. Grown minus small is +0.0041 [+0.0011, +0.0071] nats of held-out policy loss. No arm
+for size now; the question stays open.
+
+**Launched 2026-12-22 04:24, read 2026-12-23 06:07.** The registration below is unchanged apart from its "Not launched" status.
+Where it says that nothing has run yet, it speaks of the time before the launch.
+
+**Registration, before any training.** A coordinator who did not write this record had it reviewed, merged it and
+started it. It changes no setting of any run, plays no games and collects nothing. It trains copies of one net on rows that are
 already banked.
 
 ## Why
@@ -254,3 +261,100 @@ their manifests sealed. The six run directories are set up, with 6,214 updates e
 **Not proven.** Nothing ran on a GPU: speed, memory and mixed precision are taken from VGR and from line F, whose training phase
 this is. VGR's 12-block net took 9.0 GiB in training. The GPU's Python 3.10 has only compiled the tool, not run it. The real
 nets' scatter is unknown.
+
+## Verdict on 2026-12-23
+
+**NOT WORTH ITS COST:** the gain is smaller than 0.011 nats. This does not show that twelve blocks cost more than they bring.
+D, grown − small after window 24, is +0.0041 [+0.0011, +0.0071] nats, and the whole interval lies above the threshold of −0.011.
+No arm for size now, and this test is not repeated. The question of size stays open.
+
+**Does the whole interval lie below zero? No.** The registration asks for this beside the word. The upper end is +0.0071, so it is
+not shown that twelve blocks learned more per update. The whole interval lies above zero: over these 24 windows the larger net
+learned slightly less per update, by this loss.
+
+The rule, the word and its meaning were registered before the launch. The sentences of this section were written with the result
+known.
+
+**Evidence.** [`decision.json`](source/2026-12-21-grow-12-blocks-replay/decision.json) is the reading as the tool wrote it, with
+every contrast after windows 12, 18 and 24. [`identity.json`](source/2026-12-21-grow-12-blocks-replay/identity.json) holds the
+hashes of what it rests on: the plan, the starting nets, the last seal and net of each run, the rows each run was served, and
+all score files. The files themselves are in the bank `GROW-REPLAY-20261221`, outside the repository.
+
+### The deciding reading
+
+Held-out policy loss on the 28,044 rows (1,512 games) of generations 440 to 447, after window 24:
+
+| Net | seed 1 | seed 2 | mean |
+|---|---:|---:|---:|
+| `small`, 8 blocks | 1.2629 | 1.2616 | 1.2622 |
+| `grown`, 12 blocks | 1.2662 | 1.2666 | 1.2664 |
+| **D = grown − small** | +0.0033 | +0.0050 | **+0.0041 [+0.0011, +0.0071]** |
+
+For scale: F-423, where all runs began, reads 1.3126, and F-447 reads 1.2581.
+
+- **Two pairs decide.** The scatter of one run is 0.0007, below the limit of 0.002, so the third pair was not played. The command
+  `scatter` settled this before D was read.
+- **The interval** is ±0.0030. Most of it is the scatter times 4.303. The games' standard error is 0.0005.
+- **The high bar did not make the word.** With a threshold of zero it would have been the same.
+
+### Reported beside it
+
+| Grown − small after window | 12 | 18 | 24 |
+|---|---:|---:|---:|
+| Policy loss, generations 440 to 447 (24 decides) | +0.0014 [+0.0005, +0.0024] | +0.0026 [+0.0008, +0.0045] | +0.0041 [+0.0011, +0.0071] |
+| Policy loss, all 24 generations | +0.0012 [+0.0005, +0.0019] | +0.0024 [+0.0014, +0.0034] | +0.0044 [+0.0016, +0.0072] |
+| Value loss, generations 440 to 447 | +0.0002 [−0.0012, +0.0016] | +0.0001 [−0.0032, +0.0035] | −0.0000 [−0.0033, +0.0033] |
+| Value loss, all 24 generations | +0.0001 [−0.0002, +0.0003] | +0.0001 [−0.0015, +0.0016] | −0.0001 [−0.0011, +0.0009] |
+
+- **The gap did not close.** The measured difference in policy loss is larger after window 24 than after window 12. What more
+  windows would do was not tested.
+- **On all 24 generations** (82,962 rows, 4,477 games) the difference is about the same. So the larger net did not keep the older
+  targets better either.
+- **No difference in the value loss is shown.**
+- **The control's own pace** over the last six windows is −0.0001 nats a window: its loss on the deciding rows no longer fell. The
+  second review had measured the same of line F, and it is why the threshold is no break-even.
+
+### The checks, all passed
+
+| Check | Found |
+|---|---|
+| Sealed windows | 24 of 24 in each of the four runs |
+| Updates | 6,214 in each run, in every window the planned number |
+| Optimizer | fresh in window 1, carried in the other 23 |
+| Rows | the same in all four runs |
+| Order | the same for both nets at each seed, different between the seeds |
+| Held-out rows presented | none |
+| Loss before the first update | policy 1.3073 and value 0.8428 in all four, at most 6e-8 apart (limit 0.001) |
+| Scorer against the loop's own reading | 12 nets: policy equal, value within 8e-8 (limit 0.001) |
+| Number of pairs | two, as the scatter asks |
+| The control learned | it covers 92% of the way from F-423 to F-447 (at least half was asked); `grown` covers 85% |
+| Plan | the registered one; all 24 sources unchanged before the scoring |
+
+Beyond the registered checks, all twelve contrasts of the table above were computed again from the banked losses without the
+tool's reader. The differences agree, and the ends of the intervals agree to 4e-6 with other random draws.
+
+### The run
+
+- **Training: 2026-12-22, 04:25 to 06:33**, in the order `small_1`, `grown_1`, `small_2`, `grown_2`, at the pin `53784920c`. Every
+  run made its 24 windows in one go; none was resumed.
+- **23 hours lie between the training and the scoring.** At 06:33 the machine check refused the scoring, because run VP's panel was
+  still to be played. Ten minutes later the driver found the coordinator's STOP, set to leave the GPU to run VP, and ended. The
+  same launch command went on at 05:55 on 2026-12-23. It found all four runs complete, trained nothing, scored from 05:57 to
+  06:06 and read at 06:07.
+- **The gap cannot have changed the reading.** The nets were sealed with their hashes when their windows ended, and the scored nets
+  have the same hashes. The scorer also reproduces the held-out losses that the loop read during the training. Those losses stood
+  in the trainer's log during the gap, but nothing was left to choose: the rows, the rule and the limit for a third pair were
+  registered.
+- **After the registration one file of the bank changed:** the launcher's preflight, on 2026-12-22 before the launch. It learned the
+  locks of other jobs and when run VP counts as finished. The tool, the plan and the inputs stayed as they were.
+- **Cost: about 2.3 GPU-hours**, 2.1 of them training. That is the upper end of the expected 1.6 to 2.3.
+- **The times do not measure the cost of twelve blocks.** A window took 58, 83, 83 and 98 seconds (medians, in the order of the
+  runs), so the second 8-block run was as slow as the first 12-block run. The 18% in the threshold still comes from VGR.
+
+### What follows
+
+- **No arm for size now, and this test is not repeated**, as registered.
+- **The question of size stays open.** The larger net started from the small one: its four new blocks changed no output at
+  first. It had only 24 windows to use them, on rows that 8-block nets had made. Not tested: longer training, a larger net
+  trained from scratch, a wider net, and games that a larger net plays itself.
+- **This is fit, not strength.** No game was played.

@@ -266,3 +266,52 @@ def test_the_record_states_the_tools_constants(tool: Any) -> None:
     flags = dict(zip(*[iter([f for f in plan["train_flags"] if f != "--reapply-optimizer-hparams"])] * 2, strict=True))
     assert (flags["--lr"], flags["--batch-size"], flags["--init-optimizer-state"]) == ("0.00025", "512", "fresh")
     assert set(tool.MAY_DIFFER) == {"seed", "snapshot_updates", "trunk_grad_probe"}
+
+
+def test_the_verdict_agrees_with_the_published_evidence(tool: Any) -> None:
+    text = (RECORDS / f"{SLUG}.md").read_text()
+    source = RECORDS / "source" / SLUG
+    raw = (source / "decision.json").read_bytes()
+    decision, identity = json.loads(raw), json.loads((source / "identity.json").read_text())
+    files, arms = identity["files_sha256"], identity["arms"]
+    assert files["run/decision.json"] == hashlib.sha256(raw).hexdigest()
+    assert files["scripts/gr_tool.py"] == hashlib.sha256((source / "gr_tool.py.txt").read_bytes()).hexdigest()
+
+    d, levels = decision["deciding"], decision["policy_loss_level"]
+    assert decision["registered_plan"] is True
+    assert decision["problems"] == []
+    assert decision["threshold_nats"] == -tool.THRESHOLD
+    assert decision["verdict"] == tool.verdict(d["low"], d["high"]) == "NOT WORTH ITS COST"
+    assert f"**{decision['verdict']}:**" in text
+    assert d == decision["by_window"]["policy_loss"][-1]
+    assert (d["window"], d["pairs"], d["quantile"]) == (WINDOWS, 2, tool.QUANTILE[2])
+    assert d["run_scatter"] <= tool.REGISTERED["third_pair_scatter"]
+    assert d["low"] > 0  # the text says that the whole interval lies above zero
+
+    def number(x: float) -> str:
+        return f"{x:+.4f}".replace("-", "\N{MINUS SIGN}")
+
+    def interval(r: dict[str, Any]) -> str:
+        return f"{number(r['difference'])} [{number(r['low'])}, {number(r['high'])}]"
+
+    assert set(decision["by_window"]) == {"policy_loss", "policy_loss_all_rows_reported_only", "value_loss_reported_only",
+                                          "value_loss_all_rows_reported_only"}
+    for name, readings in decision["by_window"].items():
+        assert "| " + " | ".join(interval(r) for r in readings) + " |" in text, name
+    assert f"| {number(d['by_seed']['1'])} | {number(d['by_seed']['2'])} | **{interval(d)}** |" in text
+    for net, blocks in (("small", 8), ("grown", 12)):
+        one, two = (levels[f"{net}_{r}_w{WINDOWS}"] for r in tool.FIRST_PAIRS)
+        assert f"| `{net}`, {blocks} blocks | {one:.4f} | {two:.4f} | {(one + two) / 2:.4f} |" in text
+        way = (levels["F423"] - (one + two) / 2) / (levels["F423"] - levels["F447"])
+        assert f"covers {way:.0%} of the way" in text or f"`{net}` covers {way:.0%} |" in text
+    assert f"reads {levels['F423']:.4f}, and F-447 reads {levels['F447']:.4f}" in text
+
+    assert {arm: run["updates"] for arm, run in arms.items()} == decision["updates_per_arm"]
+    assert {(run["updates"], run["windows"], run["optimizer_carried_windows"], run["held_out_rows_presented"]) for run in arms.values()} == {
+        (6214, WINDOWS, WINDOWS - 1, 0)}
+    assert len({run["served_rows_sha256"] for run in arms.values()}) == 1
+    order = {arm: run["served_order_sha256"] for arm, run in arms.items()}
+    assert order["small_1"] == order["grown_1"] != order["small_2"] == order["grown_2"]
+    for arm, run in arms.items():  # what was scored a day later is what the training had sealed
+        assert run["last_net_sha256"] == identity["scored_nets_sha256"][f"{arm}_w{WINDOWS}"]
+        assert run["seed"] == tool.REGISTERED["seeds"][arm[-1]]
