@@ -367,7 +367,9 @@ nothing.
   pays back part of each search, so each one costs only what the increment
   does not cover; an increment at or above the cost of a search leaves just the
   one-search floor. A minimal search costs the 20 ms deadline plus the predicted
-  time of one 16-simulation chunk (the chunk-time model below) plus ~8 ms of
+  time of one 16-simulation chunk (the chunk-time model below, but never more
+  than the median of the last three minimal chunks really timed, so one stalled
+  chunk cannot end the searching) plus ~8 ms of
   fixed cost; before any chunk is timed it is priced at 45 ms (a 900 ms
   sudden-death threshold; `wtime 500 movestogo 40` and `wtime 600 winc 10` are
   answered at once, `wtime 2000 winc 100` is searched). An explicit work bound is still
