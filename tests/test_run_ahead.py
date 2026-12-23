@@ -22,9 +22,9 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_ahead, run_checks, run_table, vm_control, vn_control, vo_search, vp_control, vp_proofs
+from scripts import run_ahead, run_checks, run_close, run_control, run_table, vm_control, vn_control, vo_search, vp_control, vp_proofs
 from scripts import vp_values as v
-from scripts.tied_prepare import read, sha
+from scripts.tied_prepare import read, sha, write
 from scripts.vm_control import EXIT_PAUSED, Interrupted
 from tests import run_tiny as rt
 from tests import vp_tiny
@@ -83,6 +83,11 @@ def threads(_run: Path, _line: str, _g: int) -> tuple:
     return torch.get_num_threads(), os.environ["OPENBLAS_NUM_THREADS"], signal.getsignal(signal.SIGINT) == signal.SIG_IGN
 
 
+def holds_a_device(_run: Path, _line: str, _g: int) -> None:
+    run_ahead.DEVICES = ("/dev/null",)
+    os.open("/dev/null", os.O_RDONLY)
+
+
 class TwoWords(ValueError):
     """An exception that cannot be made again from its text, as a process hands it over."""
 
@@ -98,20 +103,28 @@ def raises(_run: Path, line: str, _g: int) -> None:
 
 
 @pytest.fixture(scope="module")
-def sealed(tmp_path_factory) -> Iterator[SimpleNamespace]:
+def vp(tmp_path_factory) -> Iterator[SimpleNamespace]:
+    with rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as made:
+        yield made
+
+
+def _asks(root: Path, vp: SimpleNamespace, table: dict, mp: pytest.MonkeyPatch) -> dict[str, Any]:
+    """What the processes of a run of this table are told, and two of them."""
+    told = {"table": table, "probe": vp.probe, "seen": str(root / "seen")}
+    (root / "seen").mkdir()
+    (root / "told.json").write_text(json.dumps(told))
+    mp.setenv("RUN_TINY", str(root / "told.json"))
+    mp.setenv(run_ahead.SETTING, "2")
+    return told
+
+
+@pytest.fixture(scope="module")
+def sealed(vp, tmp_path_factory) -> Iterator[SimpleNamespace]:
     """A run after VP's line A, whose supervisor is lost in E-5: C-5, C-6 and D-5 are sealed."""
     root = tmp_path_factory.mktemp("ahead").resolve()
-    with pytest.MonkeyPatch.context() as mp, vp_tiny.replaced():
-        loop, train_jsonl = vp_tiny.parent(root, mp)
-        with vp_tiny.Walk(root / "vp", vp_tiny.boundary(loop, train_jsonl)) as w:
-            assert w.start() == 0
-        probe = sha(w.run / "A/loop/probe.npz")
-        told: dict[str, Any] = {"table": rt.after_a(probe, n=(2, 1, 1)), "probe": probe, "seen": str(root / "seen")}
-        (root / "seen").mkdir()
-        (root / "told.json").write_text(json.dumps(told))
-        mp.setenv("RUN_TINY", str(root / "told.json"))
-        mp.setenv(run_ahead.SETTING, "2")
-        with tiny(told), rt.Walk(root / "run", told["table"], w.run, lost=("E-5",)) as run, pytest.raises(vp_tiny.SupervisorLost):
+    with pytest.MonkeyPatch.context() as mp:
+        told = _asks(root, vp, rt.after_a(vp.probe, n=(2, 1, 1)), mp)
+        with tiny(told), rt.Walk(root / "run", told["table"], vp.run, lost=("E-5",)) as run, pytest.raises(vp_tiny.SupervisorLost):
             run.start()
         assert run.launched == ["I", "C-5", "C-6", "D-5", "E-5"]
         yield SimpleNamespace(walk=run, run=run.run, told=told, file=root / "told.json", seen=root / "seen")
@@ -312,6 +325,48 @@ def test_a_resume_ends_every_process_before_its_first_job(sealed, monkeypatch):
     assert sealed.walk.recount()["continue_from"].keys() == {"C", "D", "E"}
 
 
+def test_a_link_is_audited_by_the_processes_waits_without_them_and_keeps_the_entry_of_its_close(vp, tmp_path, monkeypatch, capsys):
+    """A link of a chain with A-5 and A-6 sealed: both resumes work these out in the processes. The first one meets the line's HOLD, and
+    waits with none of them left. A-7 fails twice, the link is closed, and its end record says so."""
+    root, seen, held = tmp_path.resolve(), tmp_path / "seen", []
+    told = _asks(root, vp, rt.a_chain(vp.probe, n=3), monkeypatch)
+    monkeypatch.setattr(run_ahead, "audit", audit)
+    monkeypatch.setattr(run_ahead, "values", values)
+
+    def child(run: Path, line: str, g: int) -> tuple[int, str]:
+        if g < 7:
+            return vp_tiny.produce(run, line, g, rt._child, run_control.PHASE)
+        (run / line / "loop/gen_0007/collect").mkdir(parents=True)
+        return 1, "[simple_rl] stamp collect_first_move generation=7 mono_ns=1 wall_ns=1 pid=1 proc=0/1\nRuntimeError: made up\n"
+
+    def says(_self: Any, _ns: int, _first: bool, text: str) -> None:
+        held.append((text, multiprocessing.active_children()))
+        marker.unlink()
+
+    with tiny(told), rt.Walk(root, told["table"], vp.run, lost=("A-7",), child=child, link=1) as w:
+        marker = root / f"{told['table']['name']}-HOLD"
+        with pytest.raises(vp_tiny.SupervisorLost):
+            w.start()
+        gc.collect()  # the lost supervisor's lock file
+        assert not list(seen.iterdir())
+        marker.touch()
+        with patch.object(run_control.Run, "says", says):
+            assert w.resume() == EXIT_PAUSED
+        assert held == [(f"{marker.name} lies beside the run; A-7 starts when it is gone", [])]
+        pids = {q.name: q.read_text() for q in seen.iterdir() if q.name in ("A-5", "A-6")}
+        assert pids.keys() == {"A-5", "A-6"}
+        assert str(os.getpid()) not in pids.values()
+        assert w.resume() == vm_control.EXIT_STOPPED
+        assert capsys.readouterr().out.count("auditing 2 sealed generations with 2 processes") == 2
+        permit, stop = root / "close.json", w.run / "stopped.json"
+        write(permit, {"run": str(w.run), "cause": "failures", "stopped_sha256": sha(stop), "revision": "f" * 40, "amendment": None})
+        assert run_close.close(w.a, sha(w.run / "start.json"), permit, sha(permit), w.command.Run) == 0
+    end = read(w.run / "end.json")
+    assert [r["generation"] for r in end["generations"]["A"]] == [5, 6]
+    assert (end["closed"]["last"], end["closed"]["cause"]) == (6, "failures")
+    assert not multiprocessing.active_children()
+
+
 # ── The processes ──────────────────────────────────────────────────────────
 
 
@@ -371,6 +426,14 @@ def test_a_process_that_hangs_is_a_pause_that_names_its_work(tmp_path, monkeypat
         pool.take(surroundings, "A", 600)
     pool.close()
     assert not [p for p in pool.pids if Path(f"/proc/{p}").exists()]
+
+
+def test_a_process_reports_the_devices_that_it_has_open(tmp_path):
+    """/dev/null stands for a GPU here, in the process that opens it."""
+    pool = run_ahead.Ahead(tmp_path, [(holds_a_device, "A", 1)], 1)
+    with pytest.raises(Interrupted, match=r"^A-1: a process of the parallel audit holds \['/dev/null'\]$"):
+        pool.take(holds_a_device, "A", 1)
+    pool.close()
 
 
 def test_an_open_gpu_device_or_a_process_that_stays_starts_no_job(tmp_path, monkeypatch):

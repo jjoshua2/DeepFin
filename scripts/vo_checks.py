@@ -291,6 +291,16 @@ def sealed_parent(p: dict, kind: str, registered_as: Callable[[dict], bool]) -> 
     """(run, end record, start record, decision file) of the permitted parent, a sealed run of ``kind`` with the table
     its own checks registered: its seals and its decision file's digest. The recount and the lines come after."""
     check(set(p) == PARENT_FIELDS, "parent fields")
+    run, end, pst = sealed_run(p, kind, registered_as)
+    dec = p["decision"]
+    check(isinstance(dec, dict) and set(dec) == {"file", "sha256"}, "decision fields")
+    decision = Path(str(dec["file"]))
+    check(decision.is_absolute() and sha(decision) == dec["sha256"], "decision digest")
+    return run, end, pst, decision
+
+
+def sealed_run(p: dict, kind: str, registered_as: Callable[[dict], bool]) -> tuple[Path, dict, dict]:
+    """(run, end record, start record) of the permitted parent, by its seals alone."""
     run = Path(str(p["run"]))
     check(run.is_absolute() and run.resolve(strict=True) == run
           and re.fullmatch(kind + r"-\d{8}", run.name) is not None, f"the parent must be a sealed {kind}-kind run")
@@ -299,11 +309,7 @@ def sealed_parent(p: dict, kind: str, registered_as: Callable[[dict], bool]) -> 
     end, pst = read(run / "end.json"), read(run / "start.json")
     check(end["start"] == sha(run / "start.json") and end["prepared"] == sha(run / "prepared.json"), "parent start seal")
     check(registered_as(pst), f"the parent is not {kind} as registered")
-    dec = p["decision"]
-    check(isinstance(dec, dict) and set(dec) == {"file", "sha256"}, "decision fields")
-    decision = Path(str(dec["file"]))
-    check(decision.is_absolute() and sha(decision) == dec["sha256"], "decision digest")
-    return run, end, pst, decision
+    return run, end, pst
 
 
 def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount_decision) -> dict:
