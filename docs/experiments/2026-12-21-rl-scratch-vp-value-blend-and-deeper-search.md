@@ -867,8 +867,9 @@ bound would call a true +16 a CLEAR GAIN only about one time in three.
 
 **256 simulations: CLEAR GAIN**, +37.97 [+17.16, +58.78] Elo. A's last four nets are clearly stronger than the nets it started from. That compares the end with the start and says nothing about the way between.
 
-**Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is +37.97 [+17.16, +58.78]. So the
-forecast lies just below the interval, and its own range reaches into it. This does not show that growth has sped up: it is one reading over one stretch, and single stretches scatter widely. Line M, with the old search,
+**Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is +37.97 [+17.16, +58.78]. That is
++22.4 ± 21.1 more, just at the edge of what chance gives. The ±3.5 covers only the slope of the logarithm. With the shape of the curve left free as well, the same readings forecast about +17 [+10, +25]. This does not show that growth has sped up:
+it is one reading over one stretch, and single stretches scatter widely. **Nobody should plan on faster growth because of it.** Line M, with the old search,
 read −0.4 [−21.2, +20.3] over the 48 generations before ([VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)). A also differs from F in the resignation at −0.93, the missing Stockfish labels and newer code.
 
 **100 simulations: CLEAR GAIN**, +33.28 [+12.13, +54.42] Elo.
@@ -919,9 +920,10 @@ The new revision differs from the old one only in the corrected check and the co
 | As they were | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
 | A-474 and B-474 at their lines' medians | B 491–494 against A 492–495 | H 472–475 against A 492–495 |
 | The first eight rounds and the first generations after the seam at their lines' medians too | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
+| Those from A-489 on (A-489, 491, 494, B-491, 493, 494, H-473, 475, 476) at their lines' medians too | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
 
-**Only B's four nets depend on this.** With A-474 and B-474 at their medians, B 491–494 would have been read. With the earlier slow generations at their medians too, the rule names the real nets again. A's and
-H's nets are the same in every row. The slow generations from A-489 on are not in this table; [the undisturbed pace](#the-time-match) takes every generation at its median. The expected effect is small: by the logarithm of the generation count, one generation of any line is worth about a third of an Elo point here. The number
+**Only B's four nets depend on this.** With A-474 and B-474 at their medians, B 491–494 would have been read. With the earlier slow generations at their medians too, the rule names the real nets again, and the last ones change nothing. A's and
+H's nets are the same in every row. [The undisturbed pace](#the-time-match) takes every generation at its median. The expected effect is small: by the logarithm of the generation count, one generation of any line is worth about a third of an Elo point here. The number
 itself can still differ by several Elo, because other nets give another number. The 50 in the bound is there for that.
 
 ### Written down after rounds 2, 12, 24 and 36
@@ -983,6 +985,8 @@ Every sealed generation passed all of its [live proofs](#live-proofs), in its ow
 - **Panel.** The operator's block is byte-identical to the [amended one](#the-panel-with-two-worktrees). It ran from 15:32 to 21:00 on 2026-12-22, 5.5 h. The GPU gate refused five cell starts, which were made again. The games were played at the run's own revision (`played_at`
   `1f181c72b7689e9b968dbaf4420ddde9c9f69447`), and the panel's code was main's `b613c4074e63d96bed16ff16e704b67394e076fb`. Decision sha256 `95f3c12be7869676cd80d4a79a056bbdfbba0f75af1f5e210597e8b647aa6606`. 128 panel cells and 12 pilot cells are sealed, 200 games each.
 - **Recount.** `check` recounts the decision file. The author of this verdict also recounted it from the 25,600 game lines, with a separate script that imports no code of the project: the same points, errors, words and matched nets.
+- **How the text was made.** The wording for every possible outcome was drafted and reviewed before any game of the panel was played. A script then picked the words that belong to the sealed decision and filled in the numbers. Written after the result was
+  known: the comparison with the forecast, the last row of the table on the slow generations and the paragraph below it, the line on the next run and what it needs, the last four rows of dated notes, and the refused cell starts of the panel. Three waits after the restart were recomputed with the final medians.
 - **Free disk** after each generation was between 145 and 203 GiB. The run pauses below 40.
 
 ### What this does not show
@@ -1005,8 +1009,8 @@ Every sealed generation passed all of its [live proofs](#live-proofs), in its ow
 - **[HS](2026-12-22-hard-starts-replay.md) asks** whether self-play from Stockfish's better move at our own mistakes teaches a correction that carries over to other games. It is a test of its own, and VP's words do not depend
   on it. CARRIES OVER leads to a live arm, but only when making the start lists slows a running collector by at most 10%. After HARM or DOES NOT there is no such arm. UNRESOLVED goes to the owner. After INVALID the
   fault is repaired and HS runs again. Such an arm needs its own limits for evaluator calls and for false resignations, because games from a list are shorter and reach more endgames.
-- **What the next run needs in any case:** its own registration, and a supervisor that accepts this run, with its two directories, as the parent. That code is merged only after it has reproduced this run's
-  start record, end seal and decision. The settings file that each line carries still names the old search, so the next run has to state the floor of 2.0 and the target batch of 64 itself. The openings
+- **What the next run needs in any case:** its own registration, and a supervisor that accepts this run, with its two directories, as the parent. That code is on main since #2114. Before its
+  merge it reproduced this run's start record, end seal and decision. The settings file that each line carries still names the old search, so the next run has to state the floor of 2.0 and the target batch of 64 itself. The openings
   of its panel exist already: `panel_2400.jsonl`, 2,400 lines that no earlier panel used (sha256 `6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4`).
 
 Evidence: `operations/VP-20261221/` and `operations/VP-20261222/` (`start.json`, `end.json`, `jobs/`, each generation's manifests, statistics and games), `operations/VP-20261222-panel/fixed/`
