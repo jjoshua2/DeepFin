@@ -224,7 +224,10 @@ class LayerLinks:
     def bias(self, q: torch.Tensor, k: torch.Tensor, other: torch.Tensor | None) -> torch.Tensor:
         """The block's whole additive bias ``[B, heads, 64, 64]``: the links plus ``other`` (smolgen, if any)."""
         out = self._links.bias(self._layer, q, k, self._state)
-        return out if other is None else out + other
+        if other is None:
+            return out
+        scale = self._links.scale  # it is a factor on the whole score, so on this part too
+        return out + (other if scale is None else other * scale[self._layer].to(other.dtype).view(-1, 1, 1))
 
     def site_scores(self, q: torch.Tensor, k: torch.Tensor, bias: torch.Tensor) -> torch.Tensor | None:
         """The attention scores before the softmax, for the edge update after this block; ``None`` without a site."""

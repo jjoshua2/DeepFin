@@ -219,6 +219,7 @@ class TrunkParts:
     # With mixed_only: the 34 channels count too, by one number a block, head and channel, never by query and key.
     raw_by_constants: bool = False
     # BT6's weighting: query and key weight only the 34 channels; the pair stream counts by one number a head and channel.
+    # With blank_board, query and key then weight nothing at all, not only the board.
     weight_board_only: bool = False
     # BT6's factor per block and head on the whole attention score, starts at 1.
     head_scale: bool = False

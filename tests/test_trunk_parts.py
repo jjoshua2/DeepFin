@@ -692,6 +692,31 @@ def test_every_reader_and_writer_carries_the_parts(tmp_path: Path) -> None:
     assert model_config_identity_key(_net(cfg).cfg) != model_config_identity_key(_net(_parts_config(B7, num_layers=3)).cfg)
 
 
+@pytest.mark.parametrize("parts", [BT6, E6_SCALED, MIXED_SCALED], ids=["BT6", "E6 scaled", "mixed+raw scaled"])
+def test_the_factor_per_head_reaches_smolgen_too(parts: TrunkParts, planes: torch.Tensor) -> None:
+    """At a factor of zero every score is zero, so nothing that makes scores can matter: no link, no query and no smolgen."""
+    net = _net(_parts_config(parts, use_smolgen=True))
+    _randomise(net)
+    links = cast(PairLinks, net.pair_links)
+    assert links.scale is not None
+
+    def changed_by_other_smolgen_weights() -> float:
+        with torch.no_grad():
+            before = net(planes)["wdl"]
+            smolgen = [p for n, p in net.named_parameters() if "smolgen" in n]
+            assert smolgen
+            for p in smolgen:
+                p.add_(torch.randn(p.shape, generator=torch.Generator().manual_seed(4)))
+            return float((net(planes)["wdl"] - before).abs().max())
+
+    with torch.no_grad():
+        links.scale.fill_(1.0)
+    assert changed_by_other_smolgen_weights() > 1e-4
+    with torch.no_grad():
+        links.scale.zero_()
+    assert changed_by_other_smolgen_weights() == 0.0
+
+
 def test_the_input_norm_stands_between_the_input_stage_and_the_first_block(planes: torch.Tensor) -> None:
     net = _net(_parts_config(BT6))
     tokens: list[torch.Tensor] = []
