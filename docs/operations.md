@@ -1753,6 +1753,8 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
   outlives the program.
 - **The tool's nets must not write to a common file.** Setup before it and scoring after it stay steps of their own.
 - Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) says what is shown so far.
+- **Hold every run whose checkout is older than this program while it is used.** An older gate does not know the program's name, and
+  would let a launch pass until the first trainer has opened the card.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 

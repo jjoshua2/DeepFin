@@ -12,8 +12,8 @@ trainer; ``CONTEXT_MIB`` a trainer comes on top. The tool needs no change: its p
 * **Memory.** The run does not start unless the card's free memory covers all limits, the contexts and ``--reserve-mib``. A trainer
   that asks for more than its limit gets torch's out-of-memory error itself, long before the card is full.
 * **A trainer that fails does not stop the others.** They train to their end, and the exit code says that one failed.
-* **TERM or INT** goes to all trainers; what is left after ``STOP_SECONDS`` is killed. A trainer dies with this program, also when this
-  program is killed outright: none stays on the GPU without an owner.
+* **TERM or INT** goes to all trainers; what is left after ``STOP_SECONDS`` is killed. A log that can no longer be written ends the run
+  in the same way. A trainer dies with this program, also when this program is killed outright: none stays on the GPU without an owner.
 * **One log.** Every line of a trainer comes out here with its name before it, ``ours_2| ...``. Its last line says how much memory torch
   reserved at the most.
 
@@ -49,10 +49,26 @@ STOP_SECONDS = 45      # the drivers kill what is left 60 s after their own TERM
 EXIT_STOPPED = 9
 CARD_EVERY = 30.0      # seconds between two readings of the card's memory
 PR_SET_PDEATHSIG = 1
+ONE_LINE = threading.Lock()
+LOST: list[str] = []
+
+
+def write_line(line: str) -> None:
+    """One write a line, and one at a time: the log is read line by line, and every trainer's lines come from a thread of their own.
+    A log that cannot be written (full disk, closed pipe) raises nothing here: ``LOST`` says so, and the owner ends the run."""
+    with ONE_LINE:
+        if LOST:
+            return
+        try:
+            sys.stdout.write(line + "\n")
+            sys.stdout.flush()
+        except (OSError, ValueError) as exc:
+            LOST.append(repr(exc))
+            sys.stdout = Path(os.devnull).open("w")  # noqa: SIM115 - else Python tries the lost one again at its end and changes the exit code
 
 
 def say(**record: Any) -> None:
-    print(json.dumps({"at": time.strftime("%F %T"), "side_by_side": record.pop("event"), **record}), flush=True)
+    write_line(json.dumps({"at": time.strftime("%F %T"), "side_by_side": record.pop("event"), **record}))
 
 
 def card_mib(field: str) -> int:
@@ -127,22 +143,22 @@ def as_started_by_itself(command: list[str]) -> None:
 
 
 class Trainer:
-    def __init__(self, net: str, limit_mib: int, device: str, command: list[str], out: threading.Lock) -> None:
+    def __init__(self, net: str, limit_mib: int, device: str, command: list[str]) -> None:
         self.net, self.started, self.ended = net, time.monotonic(), None
         flags = ["-u", *(["-I"] if sys.flags.isolated else []), *(["-B"] if sys.flags.dont_write_bytecode else [])]
         # From the main thread only: the kernel's "parent" of PR_SET_PDEATHSIG is the thread that started the process.
         self.process = subprocess.Popen(
             [sys.executable, *flags, str(Path(__file__).resolve()), "--child", str(os.getpid()), "--net", f"{net}={limit_mib}",
-             "--device", device, "--", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)
-        self._lines = threading.Thread(target=self._pass_on, args=(out,), daemon=True)
+             "--device", device, "--", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            # Without gate and limit a tool must not find the card; torch looks for one through the driver unless the second name is set.
+            env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"} if device == "cpu" else None)
+        self._lines = threading.Thread(target=self._pass_on, daemon=True)
         self._lines.start()
 
-    def _pass_on(self, out: threading.Lock) -> None:
+    def _pass_on(self) -> None:
         assert self.process.stdout is not None
-        for line in self.process.stdout:
-            with out:
-                sys.stdout.write(f"{self.net}| {line.decode(errors='replace').rstrip()}\n")
-                sys.stdout.flush()
+        for line in self.process.stdout:      # to its end, also when the log is lost: a full pipe would hold the trainer on the card
+            write_line(f"{self.net}| {line.decode(errors='replace').rstrip()}")
 
     def finished(self) -> bool:
         """Whether it has ended; its end is said once, after its last lines."""
@@ -165,15 +181,16 @@ def own(limits: dict[str, int], reserve: int, device: str, command: list[str]) -
     stop: list[int] = []
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, lambda number, _frame: stop.append(number))
-    out = threading.Lock()
     trainers: list[Trainer] = []
     for net, limit in limits.items():
         if not stop:
-            trainers.append(Trainer(net, limit, device, [a.replace("{net}", net) for a in command], out))
+            trainers.append(Trainer(net, limit, device, [a.replace("{net}", net) for a in command]))
             say(event="started", net=net, pid=trainers[-1].process.pid, limit_mib=limit)
     told = read = 0.0
     while [t for t in trainers if not t.finished()]:     # a list: every one that has ended says so
         now = time.monotonic()
+        if LOST and not stop:
+            stop.append(signal.SIGTERM)      # nobody would see how it went
         if stop and not told:
             told = now
             say(event="stopping", signal=stop[0])
@@ -207,7 +224,7 @@ def main(argv: list[str]) -> int:
     p.add_argument("--net", action="append", required=True, type=net_and_limit, metavar="NAME=MIB",
                    help=f"a net and the GPU memory torch may reserve for it; one to {MAX_NETS} times")
     p.add_argument("--reserve-mib", type=int, default=RESERVE_MIB, help="GPU memory that must stay free (default %(default)s)")
-    p.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="cpu: no gate and no memory limit (tests)")
+    p.add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="cpu: no gate, no memory limit, and the tools see no card (tests)")
     p.add_argument("--child", type=int, metavar="PID", help=argparse.SUPPRESS)
     own_args, command = (argv[:argv.index("--")], argv[argv.index("--") + 1:]) if "--" in argv else (argv, [])
     a = p.parse_args(own_args)

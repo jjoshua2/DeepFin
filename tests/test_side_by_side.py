@@ -22,10 +22,11 @@ import pytest
 
 from chess_anti_engine.utils.gpu_gate import GateDecision
 from scripts import side_by_side as sbs
+from tests._child_env import GPU_FREE, gpu_free_env
 from tests.test_simple_rl_replay import _argv, _model_config, _source_run, _sources_file
 
 REPO = Path(__file__).resolve().parents[1]
-ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("CAE_")}, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
+ENV = {**{k: v for k, v in os.environ.items() if not k.startswith("CAE_")}, "OMP_NUM_THREADS": "1"}
 
 TOOL = '''
 import os, signal, sys, time
@@ -52,6 +53,8 @@ if net.startswith("stops"):
     sys.exit(9)
 if net.startswith(("waits", "deaf")):
     time.sleep(120)
+while net.startswith("noisy"):
+    print("x" * 200, flush=True)
 wait_for("go")
 print("trained", flush=True)
 (here / f"{net}.trained").write_text("")
@@ -68,7 +71,7 @@ def _start(tmp_path: Path, *nets: str, stop_seconds: float = 45) -> subprocess.P
     owner = tmp_path / "owner.py"
     owner.write_text(f"import sys\nsys.path.insert(0, {str(REPO)!r})\nfrom scripts import side_by_side as s\n"
                      f"s.STOP_SECONDS = {stop_seconds}\nraise SystemExit(s.main(sys.argv[1:]))\n")
-    return subprocess.Popen([sys.executable, str(owner), *_command(tmp_path, *nets)], env=ENV, stdout=subprocess.PIPE,
+    return subprocess.Popen([sys.executable, str(owner), *_command(tmp_path, *nets)], env=gpu_free_env(ENV), stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, text=True)
 
 
@@ -82,7 +85,7 @@ def _wait(what: Any, seconds: float = 60) -> None:
 def _alive(tmp_path: Path, net: str) -> bool:
     try:
         stat = Path("/proc", (tmp_path / f"{net}.here").read_text(), "stat").read_text()
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):      # the second when it ends between the opening of the file and its reading
         return False
     return stat.rpartition(")")[2].split()[0] != "Z"
 
@@ -141,6 +144,34 @@ def test_no_trainer_outlives_its_owner(tmp_path: Path) -> None:
     p.stdout.close()
 
 
+def test_a_log_that_nobody_can_write_any_more_ends_the_run(tmp_path: Path) -> None:
+    p = _start(tmp_path, "noisy", "waits")
+    assert p.stdout is not None
+    for _ in range(200):
+        p.stdout.readline()
+    p.stdout.close()            # as `| head` does
+    assert p.wait(timeout=30) == 1
+    assert not _alive(tmp_path, "noisy")
+    assert not _alive(tmp_path, "waits")
+
+
+def test_a_line_of_the_log_is_one_write_of_one_thread(monkeypatch: pytest.MonkeyPatch) -> None:
+    written: list[str] = []
+
+    def write(text: str) -> None:
+        assert sbs.ONE_LINE.locked()
+        written.append(text)
+
+    monkeypatch.setattr(sbs.sys, "stdout", SimpleNamespace(write=write, flush=lambda: None))
+    sbs.say(event="started", net="a")
+    trainer = sbs.Trainer.__new__(sbs.Trainer)
+    trainer.net, trainer.process = "a", SimpleNamespace(stdout=[b"one\n", b"two \xff"])      # pyright: ignore[reportAttributeAccessIssue]
+    trainer._pass_on()
+    assert json.loads(written[0])["net"] == "a"
+    assert written[0].endswith("}\n")
+    assert written[1:] == ["a| one\n", "a| two \ufffd\n"]
+
+
 def _content(checkpoint: Path) -> str:
     """sha256 over all that torch.save wrote but the folder's name inside the archive, which holds the writer's pid."""
     digest = hashlib.sha256()
@@ -159,9 +190,9 @@ def test_nets_trained_beside_each_other_end_on_the_bytes_of_a_run_alone(tmp_path
         return [x.replace("@where@", where).replace("{net}", net) for x in tool]
 
     for net in ("5", "6"):
-        subprocess.run([sys.executable, *command("alone", net)], env=ENV, check=True, capture_output=True, timeout=300)
+        subprocess.run([sys.executable, *command("alone", net)], env=gpu_free_env(ENV), check=True, capture_output=True, timeout=300)
     subprocess.run([sys.executable, str(REPO / "scripts" / "side_by_side.py"), "--net", "5=1000", "--net", "6=1000", "--device", "cpu", "--",
-                    *command("beside", "{net}")], env=ENV, check=True, capture_output=True, timeout=300)
+                    *command("beside", "{net}")], env=gpu_free_env(ENV), check=True, capture_output=True, timeout=300)
     sha = {(where, net, name): _content(tmp_path / where / net / name)
            for where in ("alone", "beside") for net in ("5", "6") for name in ("model.pt", "model_avg.pt")}
     for net in ("5", "6"):
@@ -215,6 +246,25 @@ def test_a_forced_shared_or_inherited_pass_starts_nothing(monkeypatch: pytest.Mo
     started = _owner_on_a_card(monkeypatch, status, 32000)
     assert sbs.own(LIMITS, 500, "cuda", ["tool"]) == 8
     assert not started
+
+
+@pytest.mark.parametrize(("device", "hidden"), [("cpu", True), ("cuda", False)])
+def test_without_gate_and_limit_a_trainer_sees_no_card(monkeypatch: pytest.MonkeyPatch, device: str, hidden: bool) -> None:
+    given: list[dict[str, str] | None] = []
+
+    def start(*_a: Any, env: dict[str, str] | None, **_k: Any) -> SimpleNamespace:
+        given.append(env)
+        return SimpleNamespace(stdout=[])
+
+    monkeypatch.setattr(sbs.subprocess, "Popen", start)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    sbs.Trainer("a", 7000, device, ["tool"])
+    (env,) = given
+    if hidden:
+        assert env is not None
+        assert env.items() >= GPU_FREE.items()
+    else:
+        assert env is None      # it needs the owner's mark in the environment to pass the gate
 
 
 def _trainer_on_a_card(monkeypatch: pytest.MonkeyPatch, status: str, keeps: bool = True) -> list[Any]:
@@ -271,7 +321,7 @@ def test_a_trainer_without_an_owner_or_without_its_limit_does_not_run(monkeypatc
 
 def test_a_trainer_whose_owner_is_gone_already_does_not_run() -> None:
     code = f"import sys; sys.path.insert(0, {str(REPO)!r}); from scripts import side_by_side as s; s.die_with(s.os.getpid()); print('ran')"
-    done = subprocess.run([sys.executable, "-c", code], env=ENV, capture_output=True, text=True, timeout=60, check=False)
+    done = subprocess.run([sys.executable, "-c", code], env=gpu_free_env(ENV), capture_output=True, text=True, timeout=60, check=False)
     assert (done.returncode, done.stdout) == (1, "")
     assert "is gone" in done.stderr
 

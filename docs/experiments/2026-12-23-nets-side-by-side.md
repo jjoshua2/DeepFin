@@ -43,7 +43,7 @@ banked generations 421 and 422 with BN's settings: about 266 updates of 512 rows
 | 1 | `ours1` | 6,000 MiB |
 | 2 | `ours2`, `ours3`, `links2` and `starved`, together | 6,000 / 6,000 / 9,000 / **1,200** MiB |
 | 3 | `links1` | 9,000 MiB |
-| 4, only if weights differ in step 2 | `ours4`: does the card repeat `ours` at all? | 6,000 MiB |
+| 4 and 5, only if weights differ in step 2 | `ours4`, then `links3`: does the card repeat these trainings at all? | 6,000 / 9,000 MiB |
 
 `starved` is `ours` with too little memory. It must fail by itself.
 
@@ -56,14 +56,20 @@ bash "$BANK/cell.sh" run
 
 **The rule, fixed before the start:**
 
-- **USE IT:** `ours2`, `ours3` and `links2` equal `ours1` and `links1` in every value; `starved` failed by torch's own refusal and no other net failed; the card's memory
-  stayed within what the program allowed; and the three nets took at least 1.5 times less time together than one after another.
+- **USE IT:** `ours2`, `ours3` and `links2` ended as `ours1` and `links1` (below); `starved` failed by torch's refusal of more than its limit and no other net
+  failed; in every step the card gave the trainers no more than torch reserved plus 1,024 MiB a process, on which the program's memory budget rests; and
+  the training windows of the three nets took at least 1.5 times less time together than one after another. **This covers three nets that train beside each
+  other,** not the four that the program accepts: the fourth one here ends at once.
 - **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
-- **DO NOT USE IT:** anything else. If `ours4` differs from `ours1` too, the card does not repeat a training, and this comparison of bits says nothing. Then the
-  rule is amended before anybody reads the size of the differences.
+- **DO NOT USE IT:** anything else.
 
-**Confounds.** The machine's load is not controlled. It is recorded every second. The gain counts whole trainings, with the
-start of each process and the readings after a generation.
+**"Ended as":** equal in every value. If a net differs, its control decides. If the control, trained alone, equals the first net alone, the card repeats this
+training exactly, and the company changed the net: not as alone. If the control differs as well, the card repeats no training of this net. Then the net
+may lie at most twice as far from the first one alone (L2 over all weights) as the control does. Older records suspect such differences between two
+trainings on this card, but none measured them.
+
+**Confounds.** The machine's load is not controlled. It is recorded every second. The gain counts the training windows with the readings after each,
+and not the start of a process, which weighs far more in a training of a minute than in one of an hour.
 
 **Recovery.** The cell writes only into its own bank and reads two sealed generations. Nothing has to be put back.
 
