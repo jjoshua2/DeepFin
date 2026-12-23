@@ -26,7 +26,9 @@ from tests.test_simple_rl_replay import HOLDOUT, _argv, _sources_file
 
 PARTS = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, edge_channels=4,
                    edge_sites=(0,), edge_hidden=8, output_gate=True, gated_ffn=True, pre_norm=True)
-MIXED = replace(PARTS, edge_channels=0, edge_sites=(), edge_hidden=0, mixed_only=True, raw_by_constants=True)
+# Both forms without the policy link, so that only the links in the attention can make the games differ.
+IN_ATTENTION = replace(PARTS, policy_link=False)
+MIXED = replace(IN_ATTENTION, edge_channels=0, edge_sites=(), edge_hidden=0, mixed_only=True, raw_by_constants=True)
 
 
 def _shared_collect(run: Path, checkpoint: Path, openings: Path) -> dict[str, Any]:
@@ -45,7 +47,7 @@ def _blank_twin(checkpoint: Path, target: Path) -> Path:
     return target
 
 
-@pytest.mark.parametrize("parts", [PARTS, MIXED], ids=["E6", "mixed+raw"])
+@pytest.mark.parametrize("parts", [PARTS, IN_ATTENTION, MIXED], ids=["E6", "E6 without the policy link", "mixed+raw"])
 def test_links_work_in_the_shared_collect_and_in_replay(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, parts: TrunkParts) -> None:
     monkeypatch.setattr(collect, "_open_stockfish", quiet_stockfish)
     openings = _openings(tmp_path)
@@ -58,7 +60,8 @@ def test_links_work_in_the_shared_collect_and_in_replay(tmp_path: Path, monkeypa
                                     arch_from=None, seed=4)
     fresh = torch.load(first, map_location="cpu", weights_only=True)
     assert fresh["arch"]["_schema_version"] == 22
-    tables = ("const", "query", "key", "policy", *(("raw",) if parts.raw_by_constants else ("sites.0.read.weight", "sites.0.down.weight")))
+    tables = ("const", "query", "key", *(("policy",) if parts.policy_link else ()),
+              *(("raw",) if parts.raw_by_constants else ("sites.0.read.weight", "sites.0.down.weight")))
     assert not any(fresh["model"][f"pair_links.{t}"].any() for t in tables)
 
     # New net: the links are there and still say nothing, so the blank twin plays the same games.
