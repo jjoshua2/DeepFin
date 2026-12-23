@@ -1,0 +1,49 @@
+"""CPU only: give a network the number formats that autocast gives it on the card, so that a rehearsal on the CPU shows the card's kind of rounding.
+
+A CPU build of torch turns CUDA autocast off. These are its rules by hand (torch 2.10, amp page): linear, matrix products and attention in the low
+format; layer_norm, softmax, softplus, rsqrt, exp and sum in fp32; everything else in the type of its inputs. A weight is cast once a forward."""
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from torch.overrides import TorchFunctionMode
+
+LOW = {F.linear, torch.matmul, torch.Tensor.matmul, torch.bmm, torch.mm, F.scaled_dot_product_attention}
+HIGH = {F.layer_norm, torch.layer_norm, torch.rsqrt, torch.Tensor.rsqrt, F.softplus, torch.exp, torch.Tensor.exp, torch.softmax, F.softmax,
+        torch.Tensor.softmax, torch.sum, torch.Tensor.sum}
+
+
+class CardRules(TorchFunctionMode):
+    def __init__(self, low: torch.dtype) -> None:
+        super().__init__()
+        self.low, self.weights = low, {}
+
+    def cast(self, t: Any, dtype: torch.dtype) -> Any:
+        if not isinstance(t, torch.Tensor) or not t.is_floating_point() or t.dtype == dtype:
+            return t
+        if isinstance(t, torch.nn.Parameter) and dtype == self.low:
+            if id(t) not in self.weights:
+                self.weights[id(t)] = t.to(dtype)
+            return self.weights[id(t)]
+        return t.to(dtype)
+
+    def __torch_function__(self, func: Any, types_: Any, args: Any = (), kwargs: Any = None) -> Any:
+        kwargs = kwargs or {}
+        want = self.low if func in LOW else torch.float32 if func in HIGH else None
+        if want is not None:
+            args = tuple(self.cast(a, want) for a in args)
+            kwargs = {k: self.cast(v, want) for k, v in kwargs.items()}
+        return func(*args, **kwargs)
+
+
+def as_on_card(model: Any, low: torch.dtype) -> Any:
+    inner, rules = model.forward, CardRules(low)
+
+    def forward(_self: Any, *a: Any, **k: Any) -> Any:
+        with rules:
+            return inner(*a, **k)
+    model.forward = types.MethodType(forward, model)
+    return model

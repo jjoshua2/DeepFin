@@ -1,0 +1,346 @@
+"""The measuring parts of the forward-speed test, taken from the test prepared on 2026-12-22 (FORWARD-SPEED-20261222) without the variants that this one
+does not have. Imported by the child processes of fwdtest.py only: it imports torch. Works on the CPU too, for the rehearsal (then the numbers mean
+nothing; the code paths are the same except CUDA graphs and events)."""
+from __future__ import annotations
+
+import contextlib
+import importlib
+import json
+import math
+import os
+import time
+import types
+from collections import defaultdict
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+import chess_anti_engine.model.transformer as T
+from chess_anti_engine.inference import _forward_no_grad, _policy_output_full
+from chess_anti_engine.uci.model_loader import enable_search_heads_only, load_model_from_checkpoint
+
+BANK = Path(__file__).resolve().parents[1]
+CODE = str(Path(T.__file__).resolve())
+if "FWD_PIN" in os.environ and not CODE.startswith(os.environ["FWD_PIN"] + "/"):
+    raise SystemExit(f"the network's code is {CODE}, not below the pinned {os.environ['FWD_PIN']}")
+MIB = 1024.0 * 1024.0
+CHUNK, MAX_ROWS = 512, 4096
+Pair = tuple[torch.Tensor, torch.Tensor]
+
+
+def on_card(device: str) -> bool:
+    """One place, so that fake_card.py can run the CUDA-only lines against stand-ins."""
+    return device.startswith("cuda")
+
+
+class Inputs:
+    """Stored root positions of the banked generation, as the collect's encoder made them (stored in half precision)."""
+
+    def __init__(self, device: str, rows: int) -> None:
+        z = np.load(BANK / "inputs/positions.npz")
+        x = z["x"][:rows].astype(np.float32)
+        bits = np.unpackbits(z["legal_bits"][:rows], axis=1)[:, :int(z["legal_width"])].astype(bool)
+        self.rows, self.device = len(x), device
+        self.host = x
+        self.x = torch.from_numpy(x).to(device)
+        self.stored_wdl, self.stored_top1 = z["root_net_wdl"][:rows], z["prior_top1_index"][:rows]
+        # legal moves as 4,672 action ids, the ids the search reads
+        from chess_anti_engine.moves.torch_maps import compact_to_full_index
+        full = compact_to_full_index(torch.device("cpu")).numpy()
+        self.legal_rows, compact = np.nonzero(bits)
+        self.legal_ids = full[compact]
+
+    def take(self, n: int) -> np.ndarray:
+        return np.concatenate([self.host] * -(-n // self.rows))[:n]
+
+
+def load_model(device: str) -> Any:
+    """The banked weights, with only the outputs that a search reads."""
+    model = load_model_from_checkpoint(BANK / "inputs/model_avg.pt", device=device).eval()
+    enable_search_heads_only(model, volatility=False)
+    assert model._inference_only is True
+    return model
+
+
+def random_net(device: str, **changes: Any) -> Any:
+    """The line's network with other sizes and random weights: for its speed only."""
+    from chess_anti_engine.model import build_model
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+    arch = {**json.loads((BANK / "inputs/SOURCE.json").read_text())["arch"], **changes}
+    model = build_model(model_config_from_arch(arch)).to(device).eval()
+    enable_search_heads_only(model, volatility=False)
+    return model
+
+
+def forward_fn(model: Any, x: torch.Tensor, device: str, *, weights: str = "autocast") -> Callable[[], Pair]:
+    """What one captured graph of the collect computes: the network, its 1,858 logits spread to 4,672, both outputs in fp32. ``autocast``: under bf16
+    autocast, today's path. ``fp32``: no autocast around it; the network's own number formats."""
+    amp = weights == "autocast"
+
+    def run() -> Pair:
+        # Off CUDA the repository's helper switches autocast off; the rehearsal wants low-format products as on the card.
+        with torch.autocast("cpu", dtype=torch.bfloat16) if amp and device == "cpu" else contextlib.nullcontext():
+            out = _forward_no_grad(model, x, device=device, use_amp=amp, amp_dtype="bfloat16")
+        return _policy_output_full(out).detach().float(), out["wdl"].detach().float()
+    return run
+
+
+class Variant:
+    """name = engine/weights, e.g. ``graph/autocast`` (today).
+
+    engine: graph (a captured CUDA graph of the eager forward) | default, reduce-overhead (torch.compile, one program a batch size)."""
+
+    def __init__(self, name: str, device: str, model: Any = None) -> None:
+        self.name, self.device = name, device
+        self.engine, self.weights = name.split("/")
+        self.cuda = on_card(device)
+        self.model = model if model is not None else load_model(device)
+        self.stream = torch.cuda.Stream(device=device) if self.cuda else None
+        self.pool = torch.cuda.graph_pool_handle() if self.cuda and self.engine == "graph" else None
+        self.net, self.graphs = self.model, []
+        if self.engine != "graph":
+            # Its thread-local store must be made by a thread that never ends: this is the main thread.
+            importlib.import_module("torch._inductor.cudagraph_trees")
+            self.net = torch.compile(self.model, mode=self.engine, dynamic=False)
+
+    @contextlib.contextmanager
+    def scope(self) -> Any:
+        if self.stream is None:
+            yield
+        else:
+            with torch.cuda.device(self.stream.device), torch.cuda.stream(self.stream):
+                yield
+
+    def sync(self) -> None:
+        if self.stream is not None:
+            self.stream.synchronize()
+
+    def fn(self, x: torch.Tensor) -> Callable[[], Pair]:
+        """A callable that runs the forward of the static device rows ``x`` once, asynchronously. Call it inside ``scope()``."""
+        run = forward_fn(self.net, x, self.device, weights=self.weights)
+        if self.net is not self.model:
+            def step() -> Pair:
+                torch.compiler.cudagraph_mark_step_begin()
+                return run()
+            return step
+        if not self.cuda:
+            return run
+        run()
+        self.sync()
+        graph = torch.cuda.CUDAGraph()
+        with torch.cuda.graph(graph, pool=self.pool, stream=self.stream):
+            out = run()
+        self.graphs.append(graph)
+
+        def replay() -> Pair:
+            graph.replay()
+            return out
+        return replay
+
+
+def time_forward(v: Variant, fn: Callable[[], Any], rows: int, *, seconds: float, repeats: int) -> dict[str, Any]:
+    """Back-to-back forwards of one static batch: wall time from the first launch to the end of the last, ``repeats`` times."""
+    for _ in range(3):
+        fn()
+    v.sync()
+    t0 = time.perf_counter()
+    fn()
+    v.sync()
+    k = max(3, math.ceil(seconds / max(time.perf_counter() - t0, 1e-5)))
+    reps = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        for _ in range(k):
+            fn()
+        t1 = time.perf_counter()
+        v.sync()
+        reps.append({"forwards": k, "launch_s": t1 - t0, "wall_s": time.perf_counter() - t0})
+    rate = float(np.median([rows * r["forwards"] / r["wall_s"] for r in reps]))
+    return {"rows": rows, "repeats": reps, "positions_per_s": rate, "ms": 1e3 * rows / rate,
+            "launch_ms": float(np.median([1e3 * r["launch_s"] / r["forwards"] for r in reps]))}
+
+
+def time_calls(call: Callable[[], tuple[float, float]], rows: int, *, seconds: float, repeats: int) -> dict[str, Any]:
+    """Whole leaf batches, one after another, each waited for: launch time, waiting time, positions a second."""
+    for _ in range(4):
+        call()
+    k = max(4, math.ceil(seconds / max(sum(call()), 1e-5)))
+    reps = []
+    for _ in range(repeats):
+        t0 = time.perf_counter()
+        steps = [call() for _ in range(k)]
+        reps.append({"calls": k, "wall_s": time.perf_counter() - t0, "launch_s": sum(a for a, _ in steps), "wait_s": sum(b for _, b in steps)})
+    rate = float(np.median([rows * r["calls"] / r["wall_s"] for r in reps]))
+    return {"rows": rows, "repeats": reps, "positions_per_s": rate, "ms": 1e3 * rows / rate,
+            "launch_ms": float(np.median([1e3 * r["launch_s"] / r["calls"] for r in reps])),
+            "wait_ms": float(np.median([1e3 * r["wait_s"] / r["calls"] for r in reps]))}
+
+
+class Marks:
+    """Closes the interval since the previous mark under a name. On CUDA: events on the current stream (GPU time); else a clock."""
+
+    def __init__(self, cuda: bool) -> None:
+        self.cuda, self.items = cuda, []
+
+    def __call__(self, name: str) -> None:
+        if self.cuda:
+            e = torch.cuda.Event(enable_timing=True)
+            e.record()
+            self.items.append((name, e))
+        else:
+            self.items.append((name, time.perf_counter()))
+
+    def intervals(self) -> dict[str, float]:
+        out: dict[str, float] = defaultdict(float)
+        for (_, a), (name, b) in zip(self.items, self.items[1:]):
+            out[name] += a.elapsed_time(b) if self.cuda else 1e3 * (b - a)
+        return dict(out)
+
+
+# True: the part's size does not depend on the trunk's width (it is 8 heads x 64 x 64, or the input, or the move list).
+PARTS = {"input embedding": False, "smolgen: squeeze": False, "smolgen: weights to 8x64x64": True, "smolgen: relations": True,
+         "bias: centre, rms, scale": True, "attention: q k v": False, "attention: scores, softmax, sum": True,
+         "attention: out": False, "add + norm 1": False, "feed-forward": False, "add + norm 2": False,
+         "policy head": True, "value head": True, "policy to 4,672 + fp32": True}
+
+
+def hook_parts(model: Any, mark: Callable[[str], None]) -> list[Any]:
+    hs: list[Any] = []
+
+    def pre(m: Any, name: str) -> None:
+        hs.append(m.register_forward_pre_hook(lambda *_: mark(name)))
+
+    def post(m: Any, name: str) -> None:
+        hs.append(m.register_forward_hook(lambda *_: mark(name)))
+    pre(model.layer_smolgens[0], "input embedding")
+    for s, b in zip(model.layer_smolgens, model.blocks):
+        pre(s.gen_weight, "smolgen: squeeze")
+        post(s.gen_weight, "smolgen: weights to 8x64x64")
+        post(s, "smolgen: relations")
+        pre(b, "bias: centre, rms, scale")
+        post(b.v_proj, "attention: q k v")
+        pre(b.out_proj, "attention: scores, softmax, sum")
+        post(b.out_proj, "attention: out")
+        pre(b.ffn, "add + norm 1")
+        post(b.ffn, "feed-forward")
+        post(b, "add + norm 2")
+    post(model.policy_own, "policy head")
+    post(model.value_wdl, "value head")
+    return hs
+
+
+def plug(device: str) -> Callable[[], None]:
+    """Some 60 ms of GPU work in front of a profiled forward, so that its kernels queue up and run without gaps."""
+    n = 8192
+    a = torch.randn((n, n), device=device, dtype=torch.bfloat16)
+    b = torch.empty_like(a)
+
+    def run() -> None:
+        for _ in range(6):
+            torch.mm(a, a, out=b)
+    return run
+
+
+def profile_parts(model: Any, x: torch.Tensor, device: str, *, repeats: int) -> dict[str, Any]:
+    """GPU milliseconds of every part of the eager forward, its kernels back to back behind a plug."""
+    cuda = on_card(device)
+    blocker = plug(device) if cuda else (lambda: None)
+    run = forward_fn(model, x, device)
+    run()
+    rows: list[dict[str, Any]] = []
+    marks = Marks(cuda)
+    hs = hook_parts(model, lambda name: marks(name))
+    try:
+        for _ in range(repeats):
+            marks.items = []
+            start = torch.cuda.Event(enable_timing=True) if cuda else None
+            if start is not None:
+                torch.cuda.synchronize()
+                start.record()
+            t0 = time.perf_counter()
+            blocker()
+            marks("start")
+            run()
+            marks("policy to 4,672 + fp32")
+            launch = time.perf_counter() - t0
+            if cuda:
+                torch.cuda.synchronize()
+            rows.append({"launch_ms": 1e3 * launch, "plug_ms": start.elapsed_time(marks.items[0][1]) if start is not None else None,
+                         "parts_ms": marks.intervals()})
+    finally:
+        for h in hs:
+            h.remove()
+    med = {p: float(np.median([r["parts_ms"][p] for r in rows])) for p in PARTS}
+    # The CPU must have launched everything before the plug ended; else the card waited for launches inside the parts.
+    gapless = all(r["plug_ms"] is None or r["launch_ms"] < r["plug_ms"] for r in rows)
+    total = sum(med.values())
+    return {"rows": int(x.shape[0]), "gapless": gapless, "parts_ms": med, "total_ms": total,
+            "share_that_does_not_depend_on_width": sum(v for k, v in med.items() if PARTS[k]) / total, "repeats": rows}
+
+
+def collect_evaluator(model: Any, device: str) -> Any:
+    from chess_anti_engine.inference import DirectGPUEvaluator
+    if not on_card(device):
+        return DirectGPUEvaluator(model, device=device, max_batch=MAX_ROWS, use_amp=False, n_slots=1, input_bf16=False,
+                                  legal_bf16=False, pad_to_compiled_buckets=False, cuda_graphs=False, forward_chunk_rows=CHUNK)
+    from chess_anti_engine.simple_rl import collect as C
+    src = json.loads((BANK / "inputs/SOURCE.json").read_text())["collect_settings"]
+    names = C.CollectSettings.__dataclass_fields__
+    ev = C._evaluator(model, C.CollectSettings(**{k: tuple(v) if isinstance(v, list) else v for k, v in src.items() if k in names}))
+    assert ev.cuda_graphs and ev._forward_chunk_rows == CHUNK and ev._max_batch == MAX_ROWS and ev._n_slots == 1
+    return ev
+
+
+def evaluator_call(ev: Any, rows: int) -> tuple[float, float]:
+    """One leaf batch as the search submits it (in place, slot 0): (seconds to launch, seconds waiting)."""
+    t0 = time.perf_counter()
+    _, _, event = ev.evaluate_inplace_async(rows, slot=0)
+    t1 = time.perf_counter()
+    if event is not None:
+        event.synchronize()
+    return t1 - t0, time.perf_counter() - t1
+
+
+def split_call(ev: Any, rows: int, *, calls: int) -> dict[str, float]:
+    """GPU milliseconds of one call: input copy, forward, output copies. Events around every graph replay on the evaluator's
+    stream. In a chunked call "input copy" also holds the previous chunk's copy into the device output."""
+    graphs = ev._eager_graphs
+    original = graphs._replay
+    seen: list[tuple[str, Any]] = []
+
+    def event(name: str) -> None:
+        e = torch.cuda.Event(enable_timing=True)
+        e.record(ev._stream)
+        seen.append((name, e))
+
+    def wrapped(_self: Any, xt: torch.Tensor, dtype: torch.dtype) -> Any:
+        event("input copy")
+        r = original(xt, dtype)
+        event("forward")
+        return r
+    out: dict[str, list[float]] = defaultdict(list)
+    graphs._replay = types.MethodType(wrapped, graphs)
+    try:
+        for _ in range(calls):
+            seen.clear()
+            event("start")
+            evaluator_call(ev, rows)
+            event("output copy")
+            ev._stream.synchronize()
+            total: dict[str, float] = defaultdict(float)
+            for (_, a), (name, b) in zip(seen, seen[1:]):
+                total[name] += a.elapsed_time(b)
+            for n, ms in total.items():
+                out[n].append(ms)
+    finally:
+        del graphs._replay
+    return {n: float(np.median(v)) for n, v in out.items()}
+
+
+def memory(device: str) -> dict[str, float] | None:
+    if not on_card(device):
+        return None
+    return {"peak_allocated_mib": torch.cuda.max_memory_allocated() / MIB, "peak_reserved_mib": torch.cuda.max_memory_reserved() / MIB}
