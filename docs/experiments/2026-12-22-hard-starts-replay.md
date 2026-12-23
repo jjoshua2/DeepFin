@@ -1,8 +1,21 @@
 # 2026-12-22 · HS · Does self-play from Stockfish's move at our own mistakes teach a correction that carries over?
 
-**Registration, before any training. Not launched.** A coordinator who did not write this record reviews it, merges it and
-starts it. It changes no setting of any run. It plays short games with nets that already exist and trains copies of one of
-them. Nothing it makes enters the main line.
+**[Verdict on 2026-12-23](#verdict-on-2026-12-23): DOES NOT.** No gain is shown, and one of +0.010 is ruled out at this precision. S − P of the margin is +0.0009 [−0.0015,
++0.0033]. No arm.
+
+Written with the result known: S hardly took up the lesson even at the starts of its own training games, about 4% of the way from P to Stockfish. So "does not carry over" is only
+half of the finding ([additions](#additions-written-with-the-result-known)).
+
+**[Extra readings on 2026-12-23](#extra-readings-on-2026-12-23): nothing beyond plain self-play.** S − O of the margin is −0.0001 [−0.0026, +0.0024], P − O −0.0010 [−0.0034,
++0.0014]. The move that S chooses with 256 searches is not shown to be better either (−0.0013 [−0.0060, +0.0034]). The word stays.
+
+**Launched 2026-12-22 21:03, read 2026-12-23 02:00.** The registration below is unchanged apart from its "Not launched" status and one dated correction in [the second
+addendum](#second-addendum-mistakes-made-at-256-searches-2026-12-22-2104). Where it says that nothing is launched or made yet, it speaks of the time before the launch.
+
+**Registration.** A coordinator who did not write this record reviewed it, merged it and
+started it. It changes no setting of any run. It plays short games with nets that already exist and trains copies of one of
+them. Nothing it makes enters the main line. An [addendum](#addendum-two-extra-readings-registered-before-the-launch-2026-12-22) registers two extra
+readings. They leave the rule and the outcome word alone, and add one condition before a live arm is recommended.
 
 ## Why
 
@@ -321,3 +334,380 @@ training beyond those that run GR allows.
 
 **Not proven.** Nothing ran on a GPU: speed, memory and mixed precision are taken from line F, whose collection and training these are. The GPU's
 Python 3.10 has only compiled the tool. The scatter of real runs is unknown.
+
+## Addendum: two extra readings, registered before the launch (2026-12-22)
+
+The owner asked for them. **Both are reports: the rule, the guards and the outcome word above stay as they are.** When this was written no start game had been played and nothing
+had been trained.
+
+**One consequence is added.** After CARRIES OVER the rule leads to a live arm if the lists cost a running collector at most 10%. From now on that arm is recommended only if
+S − O is clearly above zero too (below). Otherwise it goes to the owner with this result.
+
+Both begin after the ten registered runs, once `run/decision.json` is written. They get a tool and a folder of their own. The registered tool,
+plan and lists are not touched. After INVALID neither is read until the run has been repaired.
+
+### Group O: the main line's own games
+
+**Why.** P teaches part of the same correction (Limits). So DOES NOT can mean that neither group learned anything, or that both did. O tells
+these two apart.
+
+**What.** Five more runs, O_1 to O_5, with the same starting net, seeds, 12 windows and settings. Their sixth shard is F's own, the one that the
+start games replaced in S and P.
+
+**The same places.** O's sixth shard holds that shard's training rows in stored order, as many as the start games gave S and P (`new_rows`), and none of its held-out rows. S and P have none there
+either. So rows, updates and order are equal in all three groups at each seed. If the start games fill the whole shard (`new_rows` equals `places`), O trains on every training row of F's
+shard. That is expected in each generation, since S's lists reach 108% to 122% of the places. If they fall short, O loses the same number of rows as S and P. The reading applies the registered checks to S
+and O and to P and O, among them the order of the places, and gives no S − O and no P − O if one fails.
+
+**Reported:** S − O and P − O of the margin after window 12 at the 596 mistakes, each with the interval of D. Beside them the two values
+apart, "order right", the distance at the sound moves, and the policy and value loss of O.
+
+**O differs from S in more than the mistakes.** S's sixth shard begins in the middle of a game, after a move by Stockfish. Its games are shorter, so it has more rows from the middle and the end of
+games, and they weigh more in the value loss (about 21% against 17%). F's shard, like the lists, is one draw that serves all five seeds. The interval leaves that luck out.
+
+#### What S − O can mean
+
+**"Clearly above zero"** asks for three things: the interval of the margin lies above zero, the difference is at least +0.010, and the interval of "order right" lies above zero too. If only the
+last is missing, the gain is named a change of calibration and does not count as clearly above zero. The first row that fits counts.
+
+| Word | S − O | P − O | Reading |
+|---|---|---|---|
+| any but INVALID | interval below zero | any | At these positions the start games teach less than plain self-play. This is said first, right beside the word. |
+| HARM | any other | any | The broken guard decides. P − O and O's losses only show whether P has the same fault. |
+| CARRIES OVER | clearly above zero | any | S beats the placebo and plain self-play. The live arm to which the rule leads is recommended. |
+| CARRIES OVER | not clearly above zero | any | S beats P, but is not shown to beat what the main line does anyway. The rule's next step stays, the cost measurement. The live arm goes to the owner and is not recommended. |
+| **DOES NOT** | **clearly above zero** | **clearly above zero** | **Both kinds of start games teach something that plain self-play does not, and choosing mistakes adds less than 0.010 to it.** See below. |
+| DOES NOT | clearly above zero | not clearly above zero | The two stand on different sides of a line, but D says that they are close. No claim. |
+| DOES NOT | not clearly above zero | any | S is not shown to teach more than plain self-play. No arm, as the word says. |
+| UNRESOLVED | clearly above zero | clearly above zero | To the owner, as registered. This speaks for start games. Whether they have to follow mistakes stays open. |
+| UNRESOLVED | clearly above zero | not clearly above zero | To the owner, as registered. This speaks for a live arm. |
+| UNRESOLVED | not clearly above zero | any | To the owner, as registered. Nothing here speaks for a live arm. |
+
+If the interval of P − O lies below zero, D is partly P's loss and not S's gain. That is said beside every word, and S − O is then the number to quote for S.
+
+**The case in bold.** The word stays DOES NOT, and there is no arm of S's kind on the strength of this run. What it would justify is a new test of starts after sound moves, with its own
+registration. Such starts need no mistake, but they still need Stockfish, to find its move and to show that the move played was sound. Three things would stay open, and the report has to name them:
+
+- P is not free of S's correction, since 34% of its starts are underrated too. So it could be these starts that teach.
+- Both groups see more positions right after a Stockfish move than O does, and the deciding positions are of that kind.
+- Both have more rows from the middle and the end of games, and a larger weight in the value loss. That alone could raise the margin, without any move by Stockfish.
+
+D is S − O minus P − O, so the three numbers are not independent evidence.
+
+### The searched move
+
+**Why.** The margin is read without search. This reading asks whether the engine also chooses better moves.
+
+- **Nets:** the weight averages after window 12 of S, P and O (15 nets), and F-435 and F-447.
+- **Search:** the main line's own, with 100 and with 256 searches and without root noise. One search a net, position and budget, at the 596 mistakes and the 494 sound
+  moves.
+- **Loss of the chosen move:** Stockfish's value of the better move minus its value of the chosen one, in expected score for the side that moves. Each move is searched
+  alone, by a Stockfish in a process of its own, with an empty hash and a million nodes, as for the deciding positions.
+- **The first number** is S − O of the mean loss at 256 searches over the 596 mistakes. Below zero means that S's moves lose less.
+- **Beside it:** S − P, the same at 100 searches, the sound moves, and the mistakes split by how the banked game had chosen the move: 508 were fast
+  moves (16 searches), 88 were moves with 100 searches. All with the interval of D, over the same five seeds.
+
+**Only S − O and S − P count.** The losses of F-435 and F-447 are printed for scale and are no evidence. The mistakes are F's own, and any net that has moved away from F repeats fewer of them. In the
+first study's searches at such mistakes the mean loss was 0.146 for the net that had made them, 0.150 for the same net with another seed, 0.119 for F-447, and 0.118 for a net
+15 generations *older*.
+
+**S − O is not free of this effect either.** If S has moved further from F-435 than O has, its loss falls for that reason alone. Two things are therefore reported beside the first number:
+
+- how often the move of S, P and O differs from F-435's at the same number of searches;
+- the loss at the sound moves. "S chooses better moves" is said only if the interval of the first number lies below zero and S's mean loss at the sound moves is not higher than O's.
+
+This reading has no limit and gets no word. How small a difference it resolves is not known beforehand. With many numbers side by side, one interval that misses zero proves
+little, so the first number is named here.
+
+### Cost of both
+
+| Part | Where | Expected |
+|---|---|---|
+| O's five runs | GPU | about 56 min |
+| Scoring O, and the searches of 17 nets | GPU | about 10 min |
+| Stockfish on the chosen moves | one CPU core | 1 to 2 hours |
+
+The tool is written while the registered runs are on the GPU, proven on the CPU with the tiny net, and reviewed before it runs.
+
+## Second addendum: mistakes made at 256 searches (2026-12-22, 21:04)
+
+A report. It decides nothing and changes nothing above. The set was confirmed before run HS started, and this text was written down before the run had trained its first net. Its
+review added two things while the start games were still being played: when the last sentence may be used, and that there is one opponent.
+
+**Why.** 508 of the 596 deciding mistakes were fast moves with 16 searches. In matches the engine moves with 256. There it makes clear mistakes less than half as often: the finder
+names 1.17 a hundred moves in matches at 256 searches, and 2.68 among the fast moves of self-play. (Other positions and another opponent play a part in that too, not only the
+searches.) 85% of S's starts follow a fast move too. Does a correction learned from them reach the mistakes that cost points in matches?
+
+**The set.** HS's own finder went through 643 banked match games that F-438 to F-441 and F-444 to F-447 played with 256 searches, all against one opponent, Stockfish (dev-20260420)
+with 1,024 nodes a move, and named 360 mistakes by F's side. One was left out because an earlier game had given the same position. No start of a list and no deciding position
+equals one of them, before the move, after the better move or after the wrong one, and none of them lies on the way to one of the 35,220 starts of both groups. One random mistake a
+game was drawn, 257 in all. Each was confirmed like the deciding positions: a million nodes for a free search and for each of the two moves alone, and Stockfish 14.1 for their
+order.
+
+(Corrected on 2026-12-23, when HS was read: the first version called the opponent lc0, after the name of a field in the games' settings. So Stockfish was the opponent and, in
+separate and deeper searches, also the judge. The set, its hash and what may be said are unchanged.)
+
+| Of the 257 drawn | |
+|---|---:|
+| confirmed, and used | 192 (75%) |
+| the move played loses less than 0.10 | 49 (19%) |
+| Stockfish's first choice turns out more than 0.03 below the best | 16 (6%) |
+
+The 192 mistakes come from as many games and from 178 openings: a match plays each opening with both colours, and several nets played the same ones. So the interval resamples whole
+openings, and games of one opening stay together. The confirmed set, with the number of the opening at each mistake, has the sha256
+`10782cf5bf18595b591eef67535869815e2e14511c47abb99bbcec1b0408743f`.
+
+**Reported** for S, P and O after window 12, as S − P and S − O with the interval of D:
+
+- the margin and the share of mistakes at which the order of the two moves is right;
+- the loss of the move that each net chooses with 256 searches, without root noise, by the same million-node search as in the first addendum.
+
+**S − P is the cleaner contrast here.** The nets that made these mistakes had trained on all six of F's own shards, as O does. So O resembles them more than S and P do, and may
+repeat more of their mistakes for that reason alone. S and P are equally unlike them.
+
+**What may be said.** After CARRIES OVER: "the correction reaches these mistakes", but only if the intervals of S − P lie above zero for the margin and for the right order.
+Otherwise it is not shown. That would not mean that it stops short of them: the set has 192 mistakes instead of 596, so its sampling error is about 1.8 times as large. After any
+other word the numbers are given without this sentence, since the run has then shown no correction that could reach anything.
+
+This adds less than a minute of GPU time to the searches, and about 20 minutes of Stockfish on one core.
+
+## Verdict on 2026-12-23
+
+**DOES NOT:** no gain is shown, and one of +0.010 is ruled out at this precision. S − P of the margin is +0.0009 [−0.0015, +0.0033]. No arm.
+
+The sentences of this section were written before the result existed. A script chose them by the registered word and filled in the numbers. Two things are later: the
+[additions](#additions-written-with-the-result-known) at the end, and the two counts of games under "The run", which the script had tripled because the log held the mixing step
+three times.
+
+**Evidence.** [`decision.json`](source/2026-12-22-hard-starts-replay/decision.json) is the registered reading as the tool wrote it: every contrast after windows 4, 8 and 12, with
+the mean of each of the ten runs. [`identity.json`](source/2026-12-22-hard-starts-replay/identity.json) names what it rests on:
+
+- the bank `HARD-REPLAY-20261222`, outside the repository, with the played games, the nets, the driver's log and the values of every scored net position by position;
+- the sha256 of the plan, the deciding set, the twelve lists, the last seal and net of each of the ten runs, and all score files;
+- the start games, rows and replaced shard of every generation in both groups, and the scorer's readings beside the loop's own;
+- the numbers of the additions that `decision.json` does not hold.
+
+### The deciding reading
+
+The margin is the raw value after the better move minus the raw value after the wrong one, in expected score.
+
+| Margin after window 12 | Value |
+|---|---:|
+| **D = S − P, at 596 mistakes** | **+0.0009 [−0.0015, +0.0033]** |
+| S, mean of five runs | −0.0482 |
+| P, mean of five runs | −0.0491 |
+| F-435, where all runs began | −0.0516 |
+| F-447, the main line | −0.0484 |
+| Stockfish | +0.2157 |
+
+D is 0% of the distance that is left between P and Stockfish. The sampling error is 0.0011, and two runs of one group scatter by 0.0008, below my guess of 0.003 to 0.006.
+
+| Seed | 1 | 2 | 3 | 4 | 5 |
+|---|---:|---:|---:|---:|---:|
+| S | −0.0491 | −0.0474 | −0.0489 | −0.0484 | −0.0472 |
+| P | −0.0499 | −0.0483 | −0.0498 | −0.0482 | −0.0491 |
+| S − P | +0.0008 | +0.0009 | +0.0009 | −0.0002 | +0.0019 |
+
+### The guards, read before D
+
+| Guard | Difference | Limit | |
+|---|---:|---:|---|
+| Policy loss, S − P | +0.0009 [−0.0008, +0.0027] | +0.0075 | held |
+| Value loss, S − P | −0.0018 [−0.0051, +0.0015] | +0.0075 | held |
+| Mean raw value, S − P | −0.0001 [−0.0009, +0.0006] | ±0.005 | held |
+| Distance from Stockfish at sound moves, S − F-435 | −0.0013 | +0.005 | held |
+
+At the sound moves the distance from Stockfish's margin is 0.0519 for S, 0.0522 for P and 0.0532 for F-435.
+
+### Reported beside it
+
+| S − P after window 12 | Difference |
+|---|---:|
+| value after the better move | +0.0023 [−0.0001, +0.0048] |
+| value after the wrong move | +0.0015 [−0.0009, +0.0038] |
+| mistakes with the right order | −0.7 [−2.7, +1.2] percentage points |
+| margin at the sound moves | −0.0002 [−0.0018, +0.0014] |
+| value at 480 S starts from the training | +0.0082 [+0.0052, +0.0112] |
+| value at 480 P starts from the training | +0.0005 [−0.0015, +0.0024] |
+
+| Margin, S − P after window | Difference |
+|---|---:|
+| 4 | +0.0013 [−0.0003, +0.0029] |
+| 8 | +0.0013 [−0.0008, +0.0033] |
+| 12 | +0.0009 [−0.0015, +0.0033] |
+
+- **Order:** It is not shown that S has the right order more often than P.
+- **S learned at its own starts.** At 480 starts whose games were in S's training, S rates the side that made the better move higher than P does, by +0.0082 [+0.0052, +0.0112]. So
+  the lesson was taken up where it was taught; the question is only how far it reaches.
+- **Where D comes from:** D is the change after the better move (+0.0023) minus the change after the wrong one (+0.0015). Two changes of the same sign and size would be optimism
+  for the side that has just moved, and no better judgement of the moves.
+
+### What follows
+
+- **No arm.** The interval's upper end is below +0.010.
+- **This "no" is weaker than a "yes" would have been.** P teaches part of the same correction, since 34% of its starts are also rated too low. So the word can mean that neither
+  group learned to separate the moves, or that both did. Group O tells these apart, and that is what it was registered for.
+- **What it does not refute:** starts at both sides of a mistake, a larger share, or more generations. None of them was tested, and none is supported by this run.
+- **The recipe is still the main line's.** Run VP adopted neither of its changes, so this reading holds for the recipe that goes on.
+
+### The run
+
+- **Launched 2026-12-22 21:03**, read 2026-12-23 02:00, at the pin `53784920c`. 4.5 hours on the GPU; about 2.5 were expected.
+- **Start games:** 38 minutes for twelve generations; about 30 were expected.
+- **Places:** every place of the replaced shards was filled in all twelve generations, with 12,930 games in S and 11,066 in P. Start games were 16.0% of the rows and 20.2% (S) and
+  19.1% (P) of the value loss.
+- **A window took 100 s** (median of 120).
+- **Stages that waited or were started again:** 1; ended with an error: S_2 rc=8, S_4 rc=124, P_4 rc=124.
+- **All registered checks passed.** Every run made 3,058 updates.
+- **`plan.json`** was made on 2026-12-22 at 14:55 by `finish.sh`, after run VP had ended its training, with the hashes of [the table](#the-frozen-inputs).
+
+**Not read yet:** group O, the searched move and the second set of positions. They can start now and follow as a dated addition. They cannot change the word.
+
+### Additions, written with the result known
+
+2026-12-23, 02:04. They change neither the word nor what follows from it.
+
+**1. The net hardly took up the lesson even where it had seen it.** "Does not carry over" is only half of the finding.
+
+| Raw value for the side that has just moved, after window 12 | At 480 S starts from the training | After the better move, at the 596 mistakes |
+|---|---:|---:|
+| F-435, where all runs began | 0.3228 | 0.4175 |
+| P | 0.3188 | 0.4141 |
+| S | 0.3271 | 0.4165 |
+| **S − P** | **+0.0082 [+0.0052, +0.0112]** | **+0.0023 [−0.0001, +0.0048]** |
+| Stockfish | 0.5251 | 0.5306 |
+| S − P as a share of the gap between P and Stockfish | 4% | 2% |
+
+- **The games did hold the lesson.** Over all 17,610 games played from S's starts, of which 12,930 gave S its rows, the side that had made the better move scored 0.499 ± 0.007.
+  Stockfish had said 0.500 there, and the net 0.292. At the 480 starts of the table the score was 0.552 ± 0.041.
+- **The sentence above, that the lesson was taken up where it was taught, was too generous.** S did learn something there, since the interval lies above zero, but very little. With
+  so little learned, this run says little about how far a well learned correction would reach.
+- **It agrees with the study before this run:** training on the banked games had moved the value at their own mistakes by 2.7% [0.3, 6.0] of the way to the result.
+- **Whether more windows would teach more is open.** The number at the 480 starts was +0.0025 after window 4, +0.0055 after window 8 and +0.0082 after window 12. New starts are
+  enough to explain that rise: each window adds those of one generation, so after window 4 only a third of them had been trained on. The 160 starts of generations 436 to 439 alone
+  went from +0.0037 to +0.0086 between windows 4 and 12, by +0.0049 [−0.0019, +0.0117], which neither shows nor rules out that the same starts go on rising. D itself did not rise
+  (+0.0013, +0.0013, +0.0009).
+- **Why so little was learned is not known.** The net saw each row only twice, in its own window and in the next one (those of generation 447 once), as in the main line. That, the
+  share of start games, the number of windows and the weight of the value loss were all fixed here.
+- "From the training" means that their games were played for it. The start position itself is often not among the rows, as registered.
+
+**2. The run was slow and was interrupted three times.** Other jobs filled the machine. A full window took 47 to 223 seconds, where 55 had been expected.
+
+- **S_2** was refused by the GPU gate at 22:18, before it had trained anything, and started ten minutes later.
+- **S_4** reached its limit of 1,800 seconds at 00:25 in window 11, and **P_4** at 01:05 in window 12. Both stops ended the drive, as registered. The same launch command went on
+  from the last sealed window: S_4 trained window 11 again and then window 12, and P_4 trained window 12 again.
+- **The two resumed runs count like the others.** The unfinished window was thrown away and trained afresh from the sealed weights and optimizer. All registered checks hold for
+  them: the planned updates, an optimizer that was carried on, and at seed 4 the same places in the same order in S and P. So the window 11 that S_4 trained again served the same
+  order as that of P_4, which was not interrupted. Time plays no part in the training itself, which is a fixed number of updates.
+- **Their numbers do not stand out in a way that matters.** At seed 4, S − P of the margin is the lowest of the five, −0.0002 against +0.0008 to +0.0019, and at S's own starts it
+  is +0.0084 against +0.0074 to +0.0090. P_4 has the highest value loss of its group, by 0.0007. Without seed 4 the mean of D would be +0.0011, still far below +0.010.
+- **Not shown:** that a resumed run ends bit for bit where an uninterrupted one would. That was shown on the CPU with a tiny net, not on the GPU.
+
+**3. No live arm, as registered.** The extra readings were started at 02:01. S − O and P − O follow from them, and the word stays whatever they say.
+
+## Extra readings on 2026-12-23
+
+**Neither kind of start games is shown to teach more than plain self-play. The word stays DOES NOT, and there is no arm.** These are the reports that both addenda registered. The
+rules used here are theirs; the text was written with the results known (2026-12-23, 06:03; the points of its review were added at 06:11).
+
+**Evidence.** [`extra.json`](source/2026-12-22-hard-starts-replay/extra.json) is the report as the tool wrote it.
+[`identity_extra.json`](source/2026-12-22-hard-starts-replay/identity_extra.json) names what it rests on in the bank `HS-EXTRA-20261222`: O's rows and nets, the scores, the
+searches of all 17 nets, and Stockfish's judgements. It also holds the counts of the [last table](#how-many-of-the-mistakes-are-still-made).
+
+### Group O: plain self-play
+
+| After window 12 | S − O | P − O |
+|---|---:|---:|
+| **margin at the 596 mistakes** | **−0.0001 [−0.0026, +0.0024]** | **−0.0010 [−0.0034, +0.0014]** |
+| mistakes with the right order | −0.2 [−2.1, +1.8] percentage points | +0.6 [−1.2, +2.3] percentage points |
+| value after the better move | +0.0032 [+0.0008, +0.0056] | +0.0009 [−0.0015, +0.0032] |
+| value after the wrong move | +0.0033 [+0.0008, +0.0059] | +0.0019 [−0.0008, +0.0046] |
+| margin at the sound moves | +0.0016 [−0.0002, +0.0034] | +0.0017 [−0.0000, +0.0035] |
+| value at 480 S starts from the training | +0.0095 [+0.0065, +0.0125] | +0.0012 [−0.0015, +0.0040] |
+| policy loss | +0.0018 [−0.0000, +0.0035] | +0.0008 [−0.0008, +0.0024] |
+| value loss | −0.0022 [−0.0053, +0.0008] | −0.0004 [−0.0029, +0.0020] |
+| mean raw value | −0.0005 [−0.0014, +0.0003] | −0.0004 [−0.0013, +0.0005] |
+
+| Margin | F-435 | S | P | O | F-447 | Stockfish |
+|---|---:|---:|---:|---:|---:|---:|
+| at the 596 mistakes | −0.0516 | −0.0482 | −0.0491 | −0.0480 | −0.0484 | +0.2157 |
+
+- **The registered reading:** S − O and P − O are both not clearly above zero. "S is not shown to teach more than plain self-play. No arm, as the word says."
+- **This answers the question that DOES NOT had left open.** S and P are alike because neither is shown to gain anything over the main line's own games, and not because both did.
+  Gains over O of more than +0.0024 for S and +0.0014 for P are ruled out at this precision, so it is also ruled out that both had learned the +0.010 that was asked for. All three
+  groups moved up from F-435 by a similar amount: S by +0.0035, P by +0.0026, O by +0.0036.
+- **No separate test of starts after sound moves.** It would have needed S − O and P − O both clearly above zero.
+- **S rates both moves higher than O does, by the same amount** (+0.0032 and +0.0033, both intervals above zero). That is a little more optimism for the side that has just moved,
+  and no better judgement between the moves.
+- **At its own training starts S learned as little against O as against P:** +0.0095 [+0.0065, +0.0125], or 5% of the way from O to Stockfish.
+- **There are signs of a small price on ordinary rows.** The policy loss of S is above O's by +0.0034 [+0.0017, +0.0051] after window 8 and by +0.0018 [−0.0000, +0.0035] after
+  window 12. P − O is +0.0013 [+0.0002, +0.0025] after window 4, +0.0022 [+0.0006, +0.0039] after window 8 and +0.0008 [−0.0008, +0.0024] after window 12. All of this lies below
+  the guard's 0.0075, but the guard compared S with P, so it could not show a price that both pay.
+- The distance from Stockfish at the sound moves is 0.0519 for S, 0.0524 for O and 0.0532 for F-435.
+
+### The searched move
+
+Loss of the chosen move in expected score. Below zero means that S's moves lose less.
+
+| Searches | Positions | S − O | S − P | Mean loss S / P / O | Moves other than F-435's, S / P / O |
+|---:|---|---:|---:|---:|---:|
+| 256 | 596 mistakes | **−0.0013 [−0.0060, +0.0034]** | −0.0014 [−0.0055, +0.0026] | 0.0602 / 0.0616 / 0.0615 | 34% / 36% / 35% |
+| 256 | 508 fast moves among them | −0.0023 [−0.0070, +0.0024] | −0.0022 [−0.0060, +0.0016] | 0.0553 / 0.0575 / 0.0576 | 34% / 35% / 34% |
+| 256 | 88 with 100 searches | +0.0045 [−0.0120, +0.0210] | +0.0030 [−0.0136, +0.0197] | 0.0885 / 0.0854 / 0.0839 | 39% / 40% / 44% |
+| 256 | 494 sound moves | −0.0010 [−0.0024, +0.0004] | −0.0004 [−0.0018, +0.0010] | 0.0044 / 0.0048 / 0.0054 | 37% / 38% / 37% |
+| 100 | 596 mistakes | −0.0012 [−0.0057, +0.0032] | −0.0030 [−0.0079, +0.0019] | 0.0784 / 0.0815 / 0.0797 | 36% / 37% / 37% |
+| 100 | 508 fast moves among them | −0.0003 [−0.0047, +0.0041] | −0.0040 [−0.0087, +0.0007] | 0.0721 / 0.0761 / 0.0724 | 35% / 36% / 35% |
+| 100 | 88 with 100 searches | −0.0067 [−0.0198, +0.0064] | +0.0023 [−0.0117, +0.0164] | 0.1149 / 0.1125 / 0.1216 | 43% / 39% / 45% |
+| 100 | 494 sound moves | −0.0003 [−0.0014, +0.0007] | −0.0006 [−0.0015, +0.0003] | 0.0041 / 0.0048 / 0.0045 | 31% / 31% / 32% |
+
+**It is not shown that S chooses better moves than O.** The first number, in bold, is −0.0013 [−0.0060, +0.0034]. No interval of the table misses zero. Even the lower end of the
+first number, −0.0060, would be only 10% of O's mean loss.
+
+### The second set: mistakes made in matches at 256 searches
+
+| At the 192 mistakes, from 178 openings | S − P | S − O |
+|---|---:|---:|
+| margin | +0.0024 [−0.0016, +0.0064] | +0.0021 [−0.0019, +0.0061] |
+| mistakes with the right order | +4.8 [+1.8, +7.8] percentage points | +1.7 [−1.5, +4.8] percentage points |
+| loss of the chosen move, 256 searches | −0.0044 [−0.0156, +0.0068] | −0.0074 [−0.0190, +0.0041] |
+
+**The right order in S − P, +4.8 [+1.8, +7.8] percentage points, is no finding**, although its interval lies clear of zero and S − P is the contrast that the addendum calls the
+cleaner one here.
+
+- The addendum allows a claim only after CARRIES OVER, and only if the margin lies above zero too. The word is DOES NOT, and the margin's interval includes zero.
+- The report holds 82 intervals, and 9 of them miss zero. Chance alone would give about 4, though they are not independent. Among the other 8 are S's values at its own training
+  starts after windows 8 and 12, where a difference was to be expected. This interval lies further out than most, 3.1 standard errors from zero. Chance gives one that far out in
+  about one of six reports of this size. At the 596 mistakes, three times as many, S has the right order no more often than P.
+- Against O the difference is +1.7 [−1.5, +4.8] percentage points. The right order is found at 48.0% of the mistakes by S, 46.4% by O, 45.8% by F-435 and 43.2% by P. So part of the
+  difference is a low P.
+
+### How many of the mistakes are still made?
+
+The owner asked this first: how many of the 596 are still wrong at 256 searches? "Still wrong" means here that the move chosen by the net's search loses 0.10 or more, the limit by
+which the mistakes were confirmed. The table was made after the readings, from the same banked searches and judgements. It is a report and decides nothing. 10 of the 596 and 4 of
+the 192 lose slightly less than 0.10 by this measure even if they are repeated, because they were confirmed against the best of three searches. So the shares may be low by one or
+two points at most.
+
+| Positions | F-435, 100 searches | F-447, 100 searches | F-435, 256 searches | F-447, 256 searches |
+|---|---:|---:|---:|---:|
+| 596 mistakes of self-play | 217 (36% ± 4) | 218 (37% ± 4) | 169 (28% ± 4) | 166 (28% ± 4) |
+| 508 of them, fast moves | 166 (33% ± 4) | 168 (33% ± 4) | 131 (26% ± 4) | 130 (26% ± 4) |
+| 88 of them, 100 searches | 51 (58% ± 10) | 50 (57% ± 10) | 38 (43% ± 10) | 36 (41% ± 10) |
+| 192 mistakes from matches | not searched | not searched | 103 (54% ± 7) | 109 (57% ± 7) |
+
+- **At 256 searches somewhat more than a quarter of the 596 are still wrong,** and about a quarter of those that were fast moves with 16 searches. At 100 searches it is more than a
+  third, and a third.
+- **Of the mistakes from matches more than half are still wrong** at the 256 searches with which they were made. At this set only 256 searches were registered and run. F-447 made
+  28 of these mistakes itself, and it shares 7 more with F-441.
+- **The two nets agree although they are twelve generations apart.** But neither made the 596 mistakes, which come from generations 428 to 433. A net repeats fewer of another net's
+  mistakes than of its own, so the shares are probably low for a net's own mistakes.
+- The searches ran without root noise and without a tree from earlier moves, one for each position.
+
+### The run of the extra readings
+
+- **Started 2026-12-23 at 02:01, read at 05:52.** The GPU stages took 2.2 hours, until 04:21; about 1.1 had been expected. The five O runs took 19 to 28 minutes each. Nothing was
+  stopped or started again.
+- **All registered checks passed** for S against O and for P against O. O's sixth shard is F's own, with every training row of it in all twelve generations, since the start games
+  had filled all places.
+- **Stockfish judged 1,333 chosen moves anew,** a million nodes each, in 1.5 hours on one core.
+- **GPU memory was no problem in the search:** 0.39 GiB stayed reserved after the last of the 17 nets.

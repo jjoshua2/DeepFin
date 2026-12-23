@@ -11,6 +11,9 @@ fork from the same boundary, so elapsed job time is counted from it and no earli
 
 What changed against F is set at run level for every line alike (``RUN_COLLECT``) or is one line's own change; each must be
 seen to have acted in the sealed files of every generation (scripts/vp_proofs.py, scripts/vo_search.py). CPU only.
+
+A later run (scripts/run_checks.py) shares what is general here. Such a function takes ``this``, the later run's own names in
+place of this module's, or the one thing it needs of them.
 """
 
 from __future__ import annotations
@@ -35,6 +38,8 @@ RUN_PREFIX = "VP"
 PARENT_KIND = "VO"
 PARENT_LINE = "F"  # the VO line every line of this run continues
 CONTROL = "A"
+LIMITS = v  # the run's registered limits, for the code that a later run shares (scripts/run_checks.py)
+VP: Any = sys.modules[__name__]
 
 __all__ = ["CARRY_GAMES", "SKIP_RESUME_FILES", "SMOKE_WAIVED", "boundary_carry", "lineage_bytes", "rate", "unused_draws"]
 boundary_carry = vo_checks.boundary_carry
@@ -57,16 +62,17 @@ _NO_MEMORY = re.compile(
     r"|\bValueError: --collect-procs .* of GPU memory .* GiB is usable\b")
 
 
-def memory_taken(log_text: str) -> bool:
+def memory_taken(log_text: str, tag: str = RUN_PREFIX) -> bool:
     """The log of a child that started beside a foreign GPU process, and said after its admission that the card had too
-    little memory. The gate's lines come before the admission, and with them every foreign command line."""
-    state, said = gpu_state(log_text), log_text.partition("\nVP_ADMITTED\n")[2]
+    little memory. The gate's lines come before the admission, and with them every foreign command line. ``tag``: the word
+    before the child's own markers."""
+    state, said = gpu_state(log_text, tag), log_text.partition(f"\n{tag}_ADMITTED\n")[2]
     return state is not None and state["status"] == "OK shared" and _NO_MEMORY.search(said) is not None
 
 
-def gpu_state(log_text: str) -> dict | None:
+def gpu_state(log_text: str, tag: str = RUN_PREFIX) -> dict | None:
     """What the gate saw when the job of this log started: its child's one ``VP_GPU`` line (scripts/rl_vp_phase.py)."""
-    said = [x for x in log_text.splitlines() if x.startswith("VP_GPU ")]
+    said = [x for x in log_text.splitlines() if x.startswith(f"{tag}_GPU ")]
     return json.loads(said[0].partition(" ")[2]) if len(said) == 1 else None
 
 
@@ -170,18 +176,28 @@ def mix(line: dict, train: dict) -> float:
     return own["value_search_weight"] / (own["value_outcome_weight"] + own["value_search_weight"])
 
 
-def line_settings(line: dict, collect: dict, train: dict) -> tuple[dict, dict]:
+def mix_wanted(_line: str, row_: dict) -> float:
+    """The registered share of the search's value in a line's value target."""
+    return v.B_MIX if row_["train"] else 0.0
+
+
+def line_settings(line: dict, collect: dict, train: dict, this: Any = None) -> tuple[dict, dict]:
     """(collect, train) settings every generation of a line records: its fork boundary's, the run's, then the row's."""
-    own = {k: x for k, x in {**collect, **v.RUN_COLLECT, **line["collect"]}.items()
+    own = {k: x for k, x in {**collect, **(this or VP).LIMITS.RUN_COLLECT, **line["collect"]}.items()
            if k != "carry_games" and (k not in OFF or x != OFF[k])}
     return own, {**train, **line["train"]}
 
 
-def expected_dataclasses(line: dict, parent: dict) -> dict:
+def expected_dataclasses(line: dict, parent: dict, this: Any = None) -> dict:
     """The collect manifest's recorded dataclasses for a line: the fork boundary's with the run's and the row's changes,
-    written out here and not rebuilt from the settings object the child checks against them."""
+    written out here and not rebuilt from the settings object the child checks against them. A setting that the run brings to
+    its off value is not recorded."""
     out = json.loads(json.dumps(parent))
-    changed = {k: x for k, x in v.RUN_COLLECT.items() if k in RECORDED and (k not in OFF or x != OFF[k])}
+    run_level = {k: x for k, x in (this or VP).LIMITS.RUN_COLLECT.items() if k in RECORDED}
+    for section, fields in recorded({k: x for k, x in run_level.items() if k in OFF and x == OFF[k]}).items():
+        for field in fields:
+            out[section].pop(field, None)
+    changed = {k: x for k, x in run_level.items() if k not in OFF or x != OFF[k]}
     for section, fields in (*recorded(changed).items(), *line["recorded"].items()):
         out[section].update(fields)
     return out
@@ -197,28 +213,50 @@ def schedule(table: dict[str, dict], bases: dict[str, int]) -> list[tuple[str, i
 # ── The parent ─────────────────────────────────────────────────────────────
 
 
-def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str) -> dict:
-    """VO's decision, recounted from the cells of its deciding panel (the files beside it) against the parent run."""
-    from scripts import vo_panel
+def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, panel: Any = None) -> dict:
+    """VO's decision, recounted from the cells of its deciding panel (the files beside it) against the parent run.
+    ``panel``: the panel of a later run's parent."""
+    if panel is None:
+        from scripts import vo_panel as panel
 
-    check(decision.parent.name == vo_panel.DECIDES, f"the decision must be the {vo_panel.DECIDES} panel's own")
+    check(decision.parent.name == panel.DECIDES, f"the decision must be the {panel.DECIDES} panel's own")
     d = read(decision)
     rungs = {s: d["pilot"][s]["chosen"] for s in ("100", "256")}
-    recount = json.loads(json.dumps(vo_panel.decide(run, bank, decision.parent, rungs, end_sha)))
+    recount = json.loads(json.dumps(panel.decide(run, bank, decision.parent, rungs, end_sha)))
     check(vm_checks.same_decision(recount, d), "decision does not recount")
     return d
 
 
-def line_boundary(run: Path, pst: dict, end: dict) -> dict:
+def _made(run: Path, pst: dict, end: dict, line: str) -> tuple[dict, dict]:
+    """``vo_checks.sealed_generations`` of a parent's whole line. A VP run that went on in a second directory is asked once for
+    each part: the first one's generations where they were made, with that part's start record and revision, and the second
+    one's from the seam on, whose origin is the copy of the first one's last. Their cursors make one chain."""
+    b0, n = pst["bases"][line], pst["n"][line]
+    if "predecessor" not in pst:
+        return vo_checks.sealed_generations(run, pst, end, line, b0, n)
+    p, rows, last = pst["predecessor"], end["generations"][line], vn_checks.seam(pst, line)
+    first = Path(p["run"])
+    check(sha(first / "start.json") == p["start_sha256"], "the parent's first part")
+
+    def part(start_sha: str, mine: list[dict]) -> dict:
+        return {"start": start_sha, "generations": {line: mine}}
+
+    vo_checks.sealed_generations(first, read(first / "start.json"), part(p["start_sha256"], [r for r in rows if r["generation"] <= last]),
+                                 line, b0, last - b0)
+    return vo_checks.sealed_generations(run, {**pst, "parent": p}, part(end["start"], [r for r in rows if r["generation"] > last]),
+                                        line, last, b0 + n - last)
+
+
+def line_boundary(run: Path, pst: dict, end: dict, line: str = PARENT_LINE, checks: Any = vo_checks) -> dict:
     """The parent line's last generation: every generation's seal and producer and the opening cursor's chain, then VO's
-    own audit of the last one (its registered settings, its live proofs, its rates, its outputs' digests)."""
-    line = PARENT_LINE
+    own audit of the last one (its registered settings, its live proofs, its rates, its outputs' digests). ``line`` and
+    ``checks``: the line a later run continues, and the audit of its parent."""
     check(line in pst["lines"] and line not in end["stopped"], f"parent line {line}")
     b0, n = pst["bases"][line], pst["n"][line]
     b, loop = b0 + n, run / line / "loop"
-    c, t = vo_checks.sealed_generations(run, pst, end, line, b0, n)
+    c, t = _made(run, pst, end, line)
     try:
-        vo_checks.check_generation(run, line, b)
+        checks.check_generation(run, line, b)
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError(f"VTP fork: parent line {line}: not live at the boundary ({exc})") from exc
     gen, o, opening = loop / f"gen_{b:04d}", t["outputs"], c["inputs"]["train_openings"]
@@ -248,7 +286,7 @@ def parent_boundary(p: dict, bank: Path, table: dict[str, dict], recount=recount
             "syzygy": bound["syzygy"], "lines": {line: dict(bound) for line in table}}
 
 
-def settings_round_trip(parent: dict, table: dict[str, dict]) -> None:
+def settings_round_trip(parent: dict, table: dict[str, dict], this: Any = None) -> None:
     """At the claim: this revision's settings classes record the boundary's settings unchanged (VM's check), and every
     line's settings validate, record themselves unchanged, hold no lever of an earlier run, realise the registered value
     target and build the expected dataclasses."""
@@ -256,15 +294,16 @@ def settings_round_trip(parent: dict, table: dict[str, dict]) -> None:
 
     from chess_anti_engine.simple_rl import collect, learn
 
+    this = this or VP
     check(all(collect.COLLECT_OFF_SETTINGS[k] == x for k, x in OFF.items()), "the collect's off values")
     for line, p in parent["lines"].items():
         gen = Path(p["loop"]) / f"gen_{p['base']:04d}"
         c, t = read(gen / "collect/manifest.json"), read(gen / "train/manifest.json")
         vm_checks.settings_round_trip(c, t)
-        cs, ts = line_settings(table[line], c["config"]["settings"], t["config"]["settings"])
+        cs, ts = this.line_settings(table[line], c["config"]["settings"], t["config"]["settings"])
         built = learn.TrainSettings(**ts)
         built.validate()
-        want = v.B_MIX if table[line]["train"] else 0.0
+        want = this.mix_wanted(line, table[line])
         check(learn.recorded_settings(built) == ts and built.lr == rate(table[line]) == LR
               and {k: asdict(built)[k] for k in learn.LEVER_OFF_SETTINGS} == vn_checks.lever_values(line, p["vk_source"])
               and built.search_wdl_frac() == mix(table[line], t["config"]["settings"]) == want,
@@ -274,22 +313,29 @@ def settings_round_trip(parent: dict, table: dict[str, dict]) -> None:
         check(cbuilt.recorded_settings() == cs, f"collect settings of line {line} do not round-trip")
         configs = collect.build_configs(cbuilt, t["config"]["arch"], gen / "collect/starts.txt")
         check(json.loads(json.dumps(collect.recorded_dataclasses(configs)))
-              == expected_dataclasses(table[line], c["config"]["dataclasses"]), f"recorded dataclasses of line {line}")
+              == this.expected_dataclasses(table[line], c["config"]["dataclasses"]), f"recorded dataclasses of line {line}")
+
+
+def drift_limits(si: dict) -> dict[str, float | None]:
+    """The lines whose value drift is read, each with the most it may move in a generation; None: read, and stops nothing."""
+    blended = [x for x in si["lines"] if si["table"][x]["train"]]
+    return {x: v.DRIFT_MAX if x in blended else None for x in si["lines"] if x == CONTROL or x in blended}
 
 
 # ── Preparation ────────────────────────────────────────────────────────────
 
 
-def registered(si: dict) -> bool:
+def registered(si: dict, this: Any = None) -> bool:
     """The start record carries exactly the registered table and run-level settings over its parent's boundary."""
-    table, p = roster(), si["parent"]
-    return (admissible(table) and si["table"] == table and si["lines"] == list(table)
+    this = this or VP
+    table, p = this.roster(), si["parent"]
+    return (this.admissible(table) and si["table"] == table and si["lines"] == list(table)
             and si["n"] == {k: x["n"] for k, x in table.items()} and si["source"] == {k: x["source"] for k, x in table.items()}
             and si["lr"] == {k: rate(x) for k, x in table.items()}
-            and si["run_collect"] == v.RUN_COLLECT and si["disk_floor"] == v.DISK_FLOOR_GIB * 2**30
+            and si["run_collect"] == this.LIMITS.RUN_COLLECT and si["disk_floor"] == this.LIMITS.DISK_FLOOR_GIB * 2**30
             and si["bases"] == {k: p["lines"][k]["base"] for k in table} == dict.fromkeys(table, p["origin"])
             and si["origin"] == p["origin"] and "carry_games" not in si and si.get("skip_resume_files", False) is SKIP_RESUME_FILES
-            and set(p["lines"]) == set(table) and all(x["source"] == PARENT_LINE for x in p["lines"].values())
+            and set(p["lines"]) == set(table) and all(x["source"] == this.PARENT_LINE for x in p["lines"].values())
             and vp_continue.registered(si))
 
 
@@ -310,7 +356,7 @@ class VpPhase(VoPhase):
     SCHEMA = "VP_PHASE_V1"
 
     def checks(self) -> Any:
-        return sys.modules[__name__]
+        return VP
 
     def __init__(self, run: Path, line: str, generation: int) -> None:
         super().__init__(run, line, generation)
@@ -320,8 +366,13 @@ class VpPhase(VoPhase):
         self.shape = {k: self.collect[k] for k in DEEP}
         self.RESIGN_AT = self.collect["resign_threshold"]
         self.deeper = bool(own["collect"])
-        self.mix = v.B_MIX if own["train"] else 0.0
+        self.mix = mix_wanted(line, own)
         self.value_target: dict = {}
+        # What the proofs judge by: a later run's phase sets its line's own limits, its band of evaluator calls, and whether the
+        # line must train on another value target than the control.
+        self.limits: Any = v
+        self.band: tuple[float, float] | None = None
+        self.apart = bool(self.mix)
 
     def revision_of(self, s: dict, generation: int) -> str:
         first_part = vn_checks.fork(s, self.line) < generation <= vn_checks.seam(s, self.line)
@@ -341,19 +392,19 @@ class VpPhase(VoPhase):
 
     def search_shown(self, stats: dict, fork_stats: dict, topk: int) -> dict:
         d = self.d / "collect"
-        visits = vp_proofs.visits_shown(self.line, d, self.collect["sims"])  # first: the calls' refusal quotes it
+        visits = vp_proofs.visits_shown(self.line, d, self.collect["sims"], self.limits)  # first: the calls' refusal quotes it
         return {"visits": visits, "scale": vo_search.scale_shown(self.line, d, self.collect["q_spread_floor"]),
                 "width": vo_search.width_shown(self.line, d, topk),
-                "calls": vp_proofs.calls_shown(self.line, stats, fork_stats, visits, deeper=self.deeper),
+                "calls": vp_proofs.calls_shown(self.line, stats, fork_stats, visits, deeper=self.deeper, band=self.band),
                 "cache": vp_proofs.cache_shown(self.line, stats, self.collect.get("gumbel_leaf_cache_entries", 0))}
 
     def check_train_extra(self, s: dict) -> None:
         super().check_train_extra(s)
         self.value_target = vp_proofs.value_mix_shown(
-            self.line, self.mix, s, [x / "collect" for x in (self.prev, self.d)], self.train["holdout_frac"])
-        if self.mix and self.g == vn_checks.fork(self.start, self.line) + 1:
-            control = self.run / CONTROL / f"loop/gen_{self.g:04d}"  # A's comes first in the order
-            self.value_target.update(vp_proofs.differs_from_control(self.line, self.d, control))
+            self.line, self.mix, s, [x / "collect" for x in (self.prev, self.d)], self.train["holdout_frac"], self.limits)
+        if self.apart and self.g == vn_checks.fork(self.start, self.line) + 1:
+            control = self.run / self.checks().CONTROL / f"loop/gen_{self.g:04d}"  # the control's comes first in the order
+            self.value_target.update(vp_proofs.differs_from_control(self.line, self.d, control, self.limits))
 
     def train_check(self, games: dict) -> dict:
         out = super().train_check(games)

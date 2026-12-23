@@ -1,6 +1,16 @@
 # 2026-12-21 · VP · Does a blended value target, or a deeper search, clearly help the corrected main line?
 
-**Registration. Not launched.** This record must be merged before the run starts. The code is a separate pull request and
+**[Verdict on 2026-12-22](#verdict-on-2026-12-22): neither change is adopted, and the main line stays A.**
+
+- **At 256 simulations and equal elapsed time** (deciding, with the registered bound of about ±21 Elo per contrast): B − A −6.00 [−27.09, +15.09] Elo, NO CLEAR GAIN. H − A −11.47 [−32.33, +9.40] Elo, NO CLEAR GAIN.
+- **At 100 simulations** (reported): B − A +0.13 [−20.77, +21.03] Elo, NO CLEAR GAIN. H − A −13.39 [−34.28, +7.50] Elo, NO CLEAR GAIN.
+- **A generation of H costs 1.70 times one of A.** A reading at equal time charges only a small part of what that costs in the long run.
+
+**Launched 2026-12-21 19:45 as run `VP-20261221`, continued from 2026-12-22 06:15 as `VP-20261222`; training ended 2026-12-22 14:55, 125 generations; panel read 2026-12-22 21:00.** The registration below is
+unchanged apart from its "Not launched" status and [the amendment of 2026-12-22](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222). Where it says that nothing is launched, it speaks of the time
+before the launch.
+
+**Registration.** This record must be merged before the run starts. The code is a separate pull request and
 follows this record; [its conditions](#before-the-launch) are below. A coordinator who did not write this record reviews,
 merges and starts the run.
 
@@ -762,3 +772,247 @@ labels=$(plan panel "$RUNGS")
 for label in $labels; do cell "$label" "$RUNGS"; done
 P decide --rungs "$RUNGS" --decision-out "$O/decision.json"  # exit 1 = an arm is UNREAD, still written
 ```
+
+## Verdict on 2026-12-22
+
+**The main line stays A. Neither change qualifies.**
+
+No question about H goes to the owner ([why](#the-owners-question-on-h)).
+
+**What has to stand beside every result of H.** A generation of H took 1.70 times as long as one of A. If gains keep following the logarithm of
+the generation count, that costs H about 85 Elo in the long run. This reading at equal time charges only about 7 of them. So no word on H
+below is a word about the long run.
+
+**What the [registered table](#what-each-outcome-leads-to) gave**, from the decision file: `next_main_line` A, `basis` "no arm ahead", `test_on_top` nothing,
+`owner_decides` nothing.
+
+| Contrast | Generations | 256 simulations, against 1,024 nodes | Word | 100 simulations, against 768 nodes | Word |
+|---|---|---:|---|---:|---|
+| **B − A at equal elapsed time (256 decides)** | 490–493 / 492–495 | **−6.00 [−27.09, +15.09]** | **NO CLEAR GAIN** | +0.13 [−20.77, +21.03] | NO CLEAR GAIN |
+| **H − A at equal elapsed time (256 decides)** | 472–475 / 492–495 | **−11.47 [−32.33, +9.40]** | **NO CLEAR GAIN** | −13.39 [−34.28, +7.50] | NO CLEAR GAIN |
+| A − F, the main line's progress (reported) | 492–495 / 444–447 | +37.97 [+17.16, +58.78] | CLEAR GAIN | +33.28 [+12.13, +54.42] | CLEAR GAIN |
+| H pooled with VN's H (reported) | – | +2.1 [−12.7, +16.9] | none | – | – |
+
+The intervals are the registered bound, 1.96 · √(SE² + 50), about ±21 Elo per contrast. Every reading has 1,600 opening pairs a side. The four blocks each compare one net with one net:
+
+| Contrast | Differences of the four blocks | SD of the blocks | SE | Plain ±1.96·SE | First half of the openings | Second half |
+|---|---|---:|---:|---|---:|---:|
+| B − A, 256 | −14.4 / +18.1 / −10.5 / −17.3 | 16.3 | 8.11 | [−21.90, +9.90] | −18.1 | +6.3 |
+| B − A, 100 | −17.2 / +14.1 / −10.1 / +13.7 | 16.2 | 7.98 | [−15.51, +15.78] | −3.9 | +4.3 |
+| H − A, 256 | −22.6 / +2.2 / −5.0 / −20.5 | 12.0 | 7.96 | [−27.07, +4.14] | −21.0 | −1.9 |
+| H − A, 100 | −26.5 / −11.2 / −22.5 / +6.6 | 14.8 | 7.98 | [−29.03, +2.25] | −10.7 | −16.3 |
+| A − F, 256 | +55.6 / +29.2 / +23.9 / +43.1 | 14.3 | 7.92 | [+22.45, +53.49] | +50.6 | +25.3 |
+| A − F, 100 | +42.8 / +27.5 / +36.4 / +26.5 | 7.7 | 8.15 | [+17.31, +49.24] | +27.6 | +38.9 |
+
+| Line, generations | Scores of the four at 256 | Score at 256 | Scores of the four at 100 | Score at 100 |
+|---|---|---:|---|---:|
+| A, 492–495 | 0.6356 / 0.5875 / 0.6131 / 0.6431 | 0.6198 | 0.4525 / 0.4244 / 0.4556 / 0.4294 | 0.4405 |
+| B, 490–493 | 0.6162 / 0.6125 / 0.5988 / 0.6200 | 0.6119 | 0.4281 / 0.4444 / 0.4412 / 0.4487 | 0.4406 |
+| H, 472–475 | 0.6050 / 0.5906 / 0.6062 / 0.6156 | 0.6044 | 0.4150 / 0.4088 / 0.4238 / 0.4387 | 0.4216 |
+| F, 444–447 | 0.5587 / 0.5463 / 0.5800 / 0.5844 | 0.5673 | 0.3925 / 0.3862 / 0.4044 / 0.3925 | 0.3939 |
+
+### The time match
+
+- **B − A is matched.** The smaller total, t\*, is 4.85 hours of job time from the fork. B is read at B-493 (4.79 h) and A at A-495
+  (4.85 h). The gap is −1.06% of t\*, and the limit is 10%.
+- **H − A is matched.** t\* is 4.85 hours. H is read at H-475 (4.80 h) and A at A-495 (4.85 h). The gap is −1.01% of t\*.
+- **What a generation cost:** 355 s for A, 365 s for B and 604 s for H (medians). So B took 1.03 times and H 1.70 times A's time. The
+  registration planned 1 and 1.69.
+- **At the undisturbed pace** (every generation at its line's median time) the rule would name B's 491–494 and A's 492–495 for B − A. The real times
+  decide.
+- **At the undisturbed pace** the rule would name the same nets for H − A.
+- **With every lost attempt charged** to its line, the rule would name B's 491–494 and A's 492–495 for B − A and H's 473–476 and A's 492–495 for H − A. The lost attempts are 317 s on A. By the registration such time is in no total.
+
+### The opponent and the validity bands
+
+- **Pilot at 100 simulations** (openings 1600–1799, 400 games a net): against 768 nodes A / B / H scored 0.445 / 0.475 / 0.394. Every net scored inside 0.30 to 0.70 at 768 nodes, so
+  that opponent was taken.
+- **Pilot at 256 simulations:** against 1,024 nodes A / B / H scored 0.574 / 0.626 / 0.578. Every net scored inside the band at 1,024 nodes, so that opponent was taken.
+- **Every planned cell of the panel is sealed.**
+- **Every score that was read lies inside the bands:** each line's between 0.25 and 0.75, each block's between 0.10 and 0.90.
+
+### B, the blended value target
+
+**256 simulations, deciding: NO CLEAR GAIN, with a point at or below 0.** B − A is −6.00 [−27.09, +15.09] Elo. B is not shown to be weaker, and there is no
+sign that it is stronger.
+
+**100 simulations, reported: NO CLEAR GAIN**, +0.13 [−20.77, +21.03] Elo. It changes nothing.
+
+**B does not qualify**, because its point is not above 0.
+
+### H, the deeper search
+
+**256 simulations, deciding: NO CLEAR GAIN, with a point at or below 0.** H − A is −11.47 [−32.33, +9.40] Elo. H is not shown to be weaker, and there is no
+sign that it is stronger.
+
+**100 simulations, reported: NO CLEAR GAIN**, −13.39 [−34.28, +7.50] Elo. It changes nothing.
+
+**H does not qualify**, because its point is not above 0.
+
+**Pooled with VN's H** (reported): +2.1 [−12.7, +16.9] Elo, an interval that includes 0. It changes no word. VN's reading was followed up because it was positive, so the
+pooled number is on average too high.
+
+### Which line goes on
+
+**The main line stays A, continued from A-495.** Neither arm is ahead in a way that counts by its rule (`basis` "no arm ahead").
+
+### The owner's question on H
+
+There is none: H's point is not above 0.
+
+### Line A against F
+
+A's last four nets against F 444–447, the nets it started from. This decides nothing. By the logarithm of the generation count, 48 generations are worth about +16 Elo, and this
+bound would call a true +16 a CLEAR GAIN only about one time in three.
+
+**256 simulations: CLEAR GAIN**, +37.97 [+17.16, +58.78] Elo. A's last four nets are clearly stronger than the nets it started from. That compares the end with the start and says nothing about the way between.
+
+**Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is +37.97 [+17.16, +58.78]. That is
++22.4 ± 21.1 more, just at the edge of what chance gives. The ±3.5 covers only the slope of the logarithm. With the shape of the curve left free as well, the same readings forecast about +17 [+10, +25]. This does not show that growth has sped up:
+it is one reading over one stretch, and single stretches scatter widely. **Nobody should plan on faster growth because of it.** Line M, with the old search,
+read −0.4 [−21.2, +20.3] over the 48 generations before ([VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)). A also differs from F in the resignation at −0.93, the missing Stockfish labels and newer code.
+
+**100 simulations: CLEAR GAIN**, +33.28 [+12.13, +54.42] Elo.
+
+### Dated notes: pauses, refusals and slow generations
+
+**What the time match counts.** It adds up the job times of the sealed generations, whatever slowed them. Waiting at the GPU gate, pauses, the audit after a resume and failed
+attempts are in no total. A second on A gives both arms more time and leans towards them. A second on an arm leans against it.
+
+| When | What happened | Job time it cost | Leans | In the match? |
+|---|---|---|---|---|
+| 12-21, 19:46–20:09 | **A foreign job held the GPU** when the run started (work of the owner's, not of this project). About 23 min lost, with 23 refusals before the identity collect | none: no generation had begun | – | no |
+| 12-21, 20:15 to about 22:50 | **The first eight rounds ran slow, A above all.** All eight of A's generations (374 to 430 s) took longer than its slowest later one of the first part (371 s). B was slow mainly in B-448 and B-449 (179 s of its excess), H in its first three (708, 712 and 676 s). Other CPU work of this project ran beside them, with tens of GB of passing test data on the same disk. It was noted that evening: A made 6.8% fewer rows a second than VO's undisturbed F. The files do not prove the cause | A 448–455 +398 s (14%), B 448–455 +244 s (8%), H 448–451 +280 s (12%), against the median of the line's later generations in the first part | towards the arms: A was slowed most | **yes** |
+| 12-21, 20:48–20:50 | Refusals before H-448, by the owner's job: 5 | none | – | no |
+| 12-21, 23:41 | The owner's job was seen with 26.5 GB of the card's memory, before H-453. Refusals before H-453: 5 | none that can be seen: H-453 took 592 s, and the line's later median in the first part is 606 s | not known | **yes**, whatever it cost |
+| 12-22, 02:51–02:55 | Refusals before H-459, by the owner's job: 6 | none | – | no |
+| 12-21 to 12-22, overnight | Single slow generations: B-457 (407 s), B-467 (416 s), H-456 (655 s), H-459 (656 s). Cause unknown | 36, 45, 49 and 50 s above the line's later median | against the arms | **yes** |
+| 12-22, 04:20 | **A-472 failed after its collect** ([a false alarm](#amendment-of-2026-12-22-the-run-goes-on-as-vp-20261222)). The run paused | 317 s of a lost attempt, on A | charged, it would lean towards the arms | no; the panel prints what charging it would change |
+| 12-22, 04:20–06:41 | **The seam.** The correction, its review, the claim of the second part and its audit. A training job of this project used the GPU meanwhile. It ended at 06:33, 18 min after the second part's claim, while only the audit ran | none | – | no |
+| 12-22, 06:41–07:20 | The first generations after the seam ran slow. An archive check of this project (until 07:29) and its tests ran beside them. The files do not prove that they were the cause | A 472 and 473 +88 s, B 472 and 473 +28 s, H-462 +33 s, against the median of the later ones | towards the arms, a little | **yes** |
+| 12-22, about 07:20–07:28 | **A-474 was slowed by our own disk work** (audits timed on files that were not in memory) | 452 s, against 384–392 s before it and a median of 344 s after it: 59 to 107 s too long | towards the arms | **yes** |
+| 12-22, about 07:28–07:37 | **B-474 was slowed by our own disk work** (the same, and tens of GB of small test files written and deleted) | 544 s, against 367–379 s before it and a median of 359 s after it: 165 to 185 s too long, nearly all of it in the collect (459 s instead of about 287) | against B | **yes** |
+| 12-22, from about 07:08 | **A CPU job of the owner's on about seven cores.** With our own work that is more than the registered six | none that can be seen: from 475 on A took 344 s (median), and 346 s in its last eight before the seam | not known. The registration expects other work to hit the lines unequally: collecting is about 85% of H's generation and 74% of A's | **yes**, whatever it cost |
+| 12-22, about 09:57–10:45 | **Refusals before H-468**, by the owner's job: 30. Pause at 10:28. The automatic resume at 10:29 was refused as well, because a monitoring command of the coordinator's named the run's folder. The cause was removed with the owner's consent. Resumed at 10:31, then 14 min of audit | none | – | no |
+| 12-22, 12:36–12:43 | **A-489** ran beside a text search of this project over many files (about 2 min, around 12:41) | 356 s, 10 s above the median of A's second part | towards the arms | **yes** |
+| 12-22, 13:11–13:34 | **A-491, B-491 and H-473** ran beside CPU work of this project (five jobs of one core each) and the owner's CPU job. The files do not prove that this was the cause | A-491 375 s (+28), B-491 369 s (+10), H-473 620 s (+24), each against the median of its line's second part | A-491 towards the arms, the other two against them | **yes** |
+| 12-22, 14:02–14:22 | **B-493, A-494 and B-494** ran beside CPU work of this project (five cores). Not proven as the cause either | B-493 367 s (+8), A-494 369 s (+22), B-494 387 s (+28) | A-494 towards the arms, the other two against them | **yes** |
+| 12-22, 14:21–14:55 | **H-475 and H-476** ran beside CPU work and test runs of this project. Not proven as the cause either | H-475 655 s (+58), H-476 616 s (+20) | against H | **yes** |
+
+- **Refusals in all:** 88 starts were refused, 77 minutes with the waits after them. By job: the identity collect of part 1 23, H-448 5, B-450 2, A-452 6, B-454 2, A-456 4, H-453 5, H-459 6, the identity collect of part 2 5, H-468 30. No generation was played twice for one, and none is in a total.
+- **Breaches of [the rule for other work](#other-work-while-the-run-is-live):** the disk work beside A-474 and B-474 and on the first evening, the archive check, the CPU work beyond six cores,
+  the foreign GPU jobs, and the 18 min in which our own training job still held the GPU after the second claim. By the registration a breach is written down and changes no rule.
+
+**The pace across the seam.** Median job times of the generations next to it:
+
+| Seconds | A | B | H |
+|---|---:|---:|---:|
+| Last eight of the first part | 346 | 367 | 609 |
+| All of the second part | 347 | 359 | 597 |
+| Change | +0.2% | −2.1% | −2.1% |
+
+The new revision differs from the old one only in the corrected check and the continuation, so a change of pace should come from the machine. The match counts it.
+
+**What the slow generations changed.** The same rule was applied again with other job times (computed for this verdict, deciding nothing):
+
+| Job times | B − A would read | H − A would read |
+|---|---|---|
+| As they were | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
+| A-474 and B-474 at their lines' medians | B 491–494 against A 492–495 | H 472–475 against A 492–495 |
+| The first eight rounds and the first generations after the seam at their lines' medians too | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
+| Those from A-489 on (A-489, 491, 494, B-491, 493, 494, H-473, 475, 476) at their lines' medians too | B 490–493 against A 492–495 | H 472–475 against A 492–495 |
+
+**Only B's four nets depend on this.** With A-474 and B-474 at their medians, B 491–494 would have been read. With the earlier slow generations at their medians too, the rule names the real nets again, and the last ones change nothing. A's and
+H's nets are the same in every row. [The undisturbed pace](#the-time-match) takes every generation at its median. The expected effect is small: by the logarithm of the generation count, one generation of any line is worth about a third of an Elo point here. The number
+itself can still differ by several Elo, because other nets give another number. The 50 in the bound is there for that.
+
+### Written down after rounds 2, 12, 24 and 36
+
+| After round | Job time A / B / H, s | Wrong resignations A / B / H | Drift of A / B | Mean of v, A / B |
+|---:|---|---|---|---|
+| 2 | 815 / 921 / 708 | 1.88% / 1.22% / 0.76% | 0.013 / 0.011 | 0.109 / 0.111 |
+| 12 | 4,674 / 4,732 / 4,509 | 0.94% / 0.55% / 1.12% | 0.010 / 0.010 | 0.112 / 0.108 |
+| 24 | 8,908 / 9,196 / 8,846 | 0.99% / 0.58% / 1.14% | 0.010 / 0.009 | 0.122 / 0.113 |
+| 36 | 13,214 / 13,650 / 13,017 | 0.96% / 0.53% / 1.03% | 0.011 / 0.010 | 0.112 / 0.117 |
+| 48, the end | 17,442 / 18,007 / 17,882 | 1.04% / 0.52% / 1.07% | 0.010 / 0.009 | 0.114 / 0.112 |
+
+No number here called for a change, and none was made.
+
+The largest drift was 0.015 (A-448) for A and 0.012 (B-460) for B; the stop is at 0.3. The largest lower 95% limit of the wrong resignations was
+0.99% (after A-449); the stop is above 2.5%.
+
+### The live proofs
+
+Every sealed generation passed all of its [live proofs](#live-proofs), in its own job and again in the supervisor. Over all generations of each line:
+
+| | Required | A | B | H |
+|---|---|---:|---:|---:|
+| Stored targets equal at the floor of 2.0 | at least 99% | 100.0% | 100.0% | 100.0% |
+| Rows that tell the two searches apart | at least 10% | 47–54% | 50–55% | 43–50% |
+| Full rows with exactly the line's count of visits | at least 95% | 99.85–99.92% | 99.85–99.90% | 99.80–99.86% |
+| Evaluator calls a move, over F-447's | A, B 0.8 to 1.25; H above 1.25 | 0.98–1.01 | 0.98–1.01 | 1.69–1.72 |
+| Value mix | 0 / 0.5 / 0 | 0 | 0.5 | 0 |
+| Rows with the kept move's value | at least 98% | – | 98.90–99.01% | – |
+| Rows on the stored search value instead | at most 2% | – | 0.81–0.95% | – |
+| Rows whose target moved by more than 0.05 | at least 50% | – | 85.1–86.0% | – |
+| Rows on which the loss saw a search value | at least 98% | – | 100.0% | – |
+
+- **A-448 and B-448 played the same games**, as expected (sha256 `fa3f70d6…4aa33` for both). Their value losses were 0.7702 and 0.7822, so the blend reached the loss.
+- **The seam holds.** The second part's A-472 played the same games as the discarded one, byte for byte (sha256 `d7690121…3f893f0`).
+- **H's 32 fast searches are set, not proven**, as registered. It made 1.69–1.72 times F-447's evaluator calls, at the lower end of the expected 1.7 to 2.1.
+
+### Losses, targets and resignation (deciding nothing)
+
+| Mean over the line's generations | A | B | H |
+|---|---:|---:|---:|
+| Entropy of the policy target | 0.484 | 0.493 | 0.450 |
+| Held-out policy loss, averaged weights | 1.236 | 1.196 | 1.365 |
+| Held-out value loss against the result, averaged weights | 0.798 | 0.789 | 0.795 |
+| Training value loss, against the line's own target | 0.762 | 0.780 | 0.763 |
+| Rows a generation | 73,436 | 75,286 | 73,149 |
+| Drawn games | 13.7% | 14.2% | 14.5% |
+| Games resigned | 57.9% | 55.8% | 58.8% |
+| Resigning would have been wrong | 124 of 11,922, 1.04% | 59 of 11,451, 0.52% | 79 of 7,366, 1.07% |
+
+**The losses do not compare the nets.** Each is measured on the line's own new games and against its own targets.
+
+### Validity
+
+- **Run.** `VP-20261221` from 2026-12-21 19:45 (62 generations, main commit `2a10aef1f28848d73898d1c4953716d6c1fed13a`), continued from 2026-12-22 06:15 as `VP-20261222` (63 generations,
+  `1f181c72b7689e9b968dbaf4420ddde9c9f69447`). 125 generations of 3,840 games. The supervisor ended 2026-12-22 14:55 with exit 0. Job time 14.8 h (planned 15.3 to 16.1). Failed jobs: A-472 of the first
+  part. Start seals sha256 `b7251780b038a7612bd5007e54219a1ee331b73d4c18605387af218a360c2e11` and `7837cf6015aa4d54145487b5b319e512bc5a589d6581c8933e0f7c684ca48a97`, end seal `90e8082224b43733f97620c4e59635bd9dbffcc550e1f386eece6d57fb5b76f1`.
+- **`verify`** over both parts exited 0 (output sha256 `eaaf4e93604ef9f039d8d05dc6406e80baaa03e5b5f9a3b8cc8373ae1d9cea26`), before the panel started. Both identity collects show no difference.
+- **Panel.** The operator's block is byte-identical to the [amended one](#the-panel-with-two-worktrees). It ran from 15:32 to 21:00 on 2026-12-22, 5.5 h. The GPU gate refused five cell starts, which were made again. The games were played at the run's own revision (`played_at`
+  `1f181c72b7689e9b968dbaf4420ddde9c9f69447`), and the panel's code was main's `b613c4074e63d96bed16ff16e704b67394e076fb`. Decision sha256 `95f3c12be7869676cd80d4a79a056bbdfbba0f75af1f5e210597e8b647aa6606`. 128 panel cells and 12 pilot cells are sealed, 200 games each.
+- **Recount.** `check` recounts the decision file. The author of this verdict also recounted it from the 25,600 game lines, with a separate script that imports no code of the project: the same points, errors, words and matched nets.
+- **How the text was made.** The wording for every possible outcome was drafted and reviewed before any game of the panel was played. A script then picked the words that belong to the sealed decision and filled in the numbers. Written after the result was
+  known: the comparison with the forecast, the last row of the table on the slow generations and the paragraph below it, the line on the next run and what it needs, the last four rows of dated notes, and the refused cell starts of the panel. Three waits after the restart were recomputed with the final medians.
+- **Free disk** after each generation was between 145 and 203 GiB. The run pauses below 40.
+
+### What this does not show
+
+- **That H wins or loses in the long run.** See the cost above.
+- **Which part of a change helped or hurt**, or whether another mix or another number of searches would do better. In B the target changes in what it says and in how noisy it is. In H the searches,
+  the process count and the sharpness of the targets change together.
+- **Whether the two changes add up.** No line has both.
+- **How this compares with VO's scores.** The openings are new and the opponent at 100 simulations is another one. Only F 444–447, played again here, links the two.
+- **That another run would give the same.** One run, one seed, one fork a line.
+- **Strength against other engines.** Stockfish at two node counts is the only opponent.
+
+### What it means for the next run
+
+| What VP says | Next main line, and the next run's control | What this changes for every line of it | What can be asked on top |
+|---|---|---|---|
+| **Neither arm qualifies** | A's recipe, from A-495 | nothing | hard starts, if [HS](2026-12-22-hard-starts-replay.md) says CARRIES OVER |
+
+- **The next run is planned as one long line from A-495**, with A's recipe unchanged and without an arm. It gets its own record before it starts.
+- **[HS](2026-12-22-hard-starts-replay.md) asks** whether self-play from Stockfish's better move at our own mistakes teaches a correction that carries over to other games. It is a test of its own, and VP's words do not depend
+  on it. CARRIES OVER leads to a live arm, but only when making the start lists slows a running collector by at most 10%. After HARM or DOES NOT there is no such arm. UNRESOLVED goes to the owner. After INVALID the
+  fault is repaired and HS runs again. Such an arm needs its own limits for evaluator calls and for false resignations, because games from a list are shorter and reach more endgames.
+- **What the next run needs in any case:** its own registration, and a supervisor that accepts this run, with its two directories, as the parent. That code is on main since #2114. Before its
+  merge it reproduced this run's start record, end seal and decision. The settings file that each line carries still names the old search, so the next run has to state the floor of 2.0 and the target batch of 64 itself. The openings
+  of its panel exist already: `panel_2400.jsonl`, 2,400 lines that no earlier panel used (sha256 `6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4`).
+
+Evidence: `operations/VP-20261221/` and `operations/VP-20261222/` (`start.json`, `end.json`, `jobs/`, each generation's manifests, statistics and games), `operations/VP-20261222-panel/fixed/`
+(`decision.json`, `cells/`, `pilot/`, the cell logs), `operations/VP-job/` and `operations/VP-CONT-20261222/` (the drivers' logs, `first.json`, `verified.json`, `panel_block.sh`),
+`operations/VP-VERDICT-20261222/` (the script that filled in this verdict, and `own_recount.py`).

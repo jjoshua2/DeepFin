@@ -13,6 +13,7 @@ the lever checks of VK to VO, this run's proofs, the parent, seal and receipt ch
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import os
 import sys
@@ -28,12 +29,15 @@ import pytest
 from scripts import rl_vn_phase, tied_phase_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search
 from scripts import vp_checks, vp_continue, vp_control
 from scripts import vp_values as v
-from scripts.tied_prepare import files, read, sha, write
+from scripts.tied_prepare import files, read, sha, tree, write
 
 REVISION = {"sha": "d" * 40, "dirty": False}
+SECOND = "e" * 40  # the revision of a run's second part
 BASE, GAMES = 2, 12  # 12 games: in one process as the parent's (A and B), in four (H)
 N = {"A": 2, "B": 2, "H": 1}
+EVEN = {"A": 2, "B": 2, "H": 2}  # of a run in two parts
 LOG = "gpu_gate: rl_vp_phase: OK\nVP_ADMITTED\n"
+FAILED = LOG + "Traceback (most recent call last):\nGameTableRefused: 1 game id(s) appear in more than one collect\n"
 # F's recorded recipe, at the tiny net's sizes: what the registered lines change is applied to these by the module's own code.
 RECIPE = ["--games", str(GAMES), "--concurrency", "2", "--sims", "100", "--fast-sims", "16", "--full-prob", "0.5",
           "--topk", "16", "--c-scale", "1.0", "--q-spread-floor", "2.0", "--gumbel-target-batch", "64", "--max-plies", "30",
@@ -159,6 +163,8 @@ class Walk:
     jobs in which the supervisor dies while the child is at work; ``first``: the stopped run that this one continues, whose
     directory, bank and evidence it shares, as run ``name`` at ``revision``."""
 
+    LOG = LOG
+
     def __init__(self, tmp: Path, bound: dict, lost: tuple[str, ...] = (), child: Any = None, *, first: Path | None = None,
                  name: str = "VP-20261221", revision: str = "d" * 40) -> None:
         tmp = tmp.resolve()
@@ -221,10 +227,10 @@ class Walk:
             if label in self.lost:
                 self.lost.discard(label)
                 (self.run / line / f"loop/gen_{int(g):04d}/collect").mkdir(parents=True)
-                log.write_text(LOG)
+                log.write_text(self.LOG)
                 raise SupervisorLost
             code, said = self.child(self.run, line, int(g))
-        log.write_text(said if LOG in said else LOG + said)  # a real child's log holds its gate's lines already
+        log.write_text(said if self.LOG in said else self.LOG + said)  # a real child's log holds its gate's lines already
         (self.run / "active.json").unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(), "done": time.time_ns(),
                 "code": code, "log": sha(log), "interrupted": None, "attempt": request["attempt"]}
@@ -242,19 +248,66 @@ class Walk:
         return vp_control.recount(self.a, sha(self.run / "end.json"))
 
 
-def command(run: Path, line: str, g: int) -> list[str]:
+@contextlib.contextmanager
+def continues(first: Path, sealed: dict[str, int], failed: str) -> Generator[None]:
+    """The registered continuation, of this stopped run."""
+    value: dict[str, Any] = {"run": first.name, "start_sha256": sha(first / "start.json"), "sealed": sealed, "failed": failed,
+                             "as": "VP-20261222"}
+    with patch.object(v, "CONTINUES", value):
+        value["records_sha256"] = tree(vp_continue.records(first))
+        yield
+
+
+@contextlib.contextmanager
+def two_parts(root: Path, mp: pytest.MonkeyPatch) -> Generator[SimpleNamespace]:
+    """A sealed VP run over two directories and two revisions, inside ``replaced(EVEN)``: the first part stops in the learn step
+    of A-4, the second goes on from there. The registered continuation is this one until the block ends."""
+    from chess_anti_engine.simple_rl.game_weighting import GameTableRefused
+
+    def refuses(run: Path, line: str, g: int) -> tuple[int, str]:
+        if (line, g) != ("A", 4):
+            return produce(run, line, g)
+        with patch("chess_anti_engine.simple_rl.learn.train_generation", side_effect=GameTableRefused("one game twice")), \
+                pytest.raises(GameTableRefused):
+            produce(run, line, g)
+        return 1, FAILED
+
+    bound = boundary(*parent(root, mp))
+    with Walk(root / "walk", bound, child=refuses) as one:
+        assert one.start() == vm_control.EXIT_PAUSED
+        assert one.launched == ["I", "A-3", "B-3", "H-3", "A-4"]
+    gc.collect()  # the refusal's traceback holds the first supervisor's lock file open: here both live in one process
+    before = {str(q): sha(q) for q in sorted(one.run.rglob("*")) if q.is_file()}
+    with continues(one.run, {"A": 3, "B": 3, "H": 3}, "A-4"), \
+            patch("chess_anti_engine.simple_rl.common.git_identity", lambda: {"sha": SECOND, "dirty": False}):
+        two = Walk(one.run.parent, bound, first=one.run, name="VP-20261222", revision=SECOND)
+        carried: list[str] = []
+        real = rl_vn_phase.check_carried_diagnostics
+        with two, patch.object(rl_vn_phase, "check_carried_diagnostics", lambda run, line: carried.append(line) or real(run, line)):
+            code = two.start()
+            assert code == 0, (two.run / "stopped.json").read_text() if (two.run / "stopped.json").exists() else code
+            yield SimpleNamespace(one=one, two=two, bound=bound, end=read(two.run / "end.json"), recount=two.recount(), carried=carried,
+                                  unchanged=before == {str(q): sha(q) for q in sorted(one.run.rglob("*")) if q.is_file()})
+
+
+def command(run: Path, line: str, g: int, phase: Path = vp_control.PHASE) -> list[str]:
     """The arguments the supervisor gave the child of this generation: of the open request, else of its last job record."""
     label = f"{line}-{g}"
     if (run / "active.json").exists():
         argv = read(run / "active.json")["argv"]
     else:
         argv = read(sorted((run / "jobs").glob(f"{label}_a*.json"))[-1])["request"]["argv"]
-    return argv[argv.index(str(vp_control.PHASE)):]
+    return argv[argv.index(str(phase)):]
 
 
-def produce(run: Path, line: str, g: int) -> tuple[int, str]:
-    """The real child's command (scripts/rl_vp_phase.py: rl_vn_phase.main with VP's checks and audit) in this process: (exit
-    code, its log, with what its collect processes wrote). Replaced: the interpreter's name and the GPU gate."""
+def _vps_child() -> int:
+    """scripts/rl_vp_phase.py's command: rl_vn_phase.main with VP's checks and audit."""
+    return rl_vn_phase.main(vp_checks, vp_checks.VpPhase, lambda: print(LOG, end="", flush=True))
+
+
+def produce(run: Path, line: str, g: int, child: Any = _vps_child, phase: Path = vp_control.PHASE) -> tuple[int, str]:
+    """The real child's command in this process: (exit code, its log, with what its collect processes wrote). Replaced: the
+    interpreter's name and the GPU gate."""
     log = run.parent / f"{line}-{g}.child.log"
     log.unlink(missing_ok=True)
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})
@@ -263,8 +316,8 @@ def produce(run: Path, line: str, g: int) -> tuple[int, str]:
         try:
             for x in (1, 2):  # the collect processes inherit these
                 os.dup2(f.fileno(), x)
-            with patch.object(sys, "argv", command(run, line, g)), patch.object(rl_vn_phase, "sys", host):
-                code = rl_vn_phase.main(vp_checks, vp_checks.VpPhase, lambda: print(LOG, end="", flush=True))
+            with patch.object(sys, "argv", command(run, line, g, phase)), patch.object(rl_vn_phase, "sys", host):
+                code = child()
         except SystemExit as exc:
             code = int(exc.code or 0)
         finally:

@@ -5,7 +5,6 @@ over synthetic generations: every stop, cap, total and record across the seam, a
 from __future__ import annotations
 
 import fcntl
-import gc
 import json
 import shutil
 from collections.abc import Generator, Iterator
@@ -17,24 +16,13 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import rl_vn_phase, vm_control, vn_control, vp_checks, vp_continue, vp_control, vp_operator
+from scripts import vm_control, vn_control, vp_checks, vp_continue, vp_control, vp_operator
 from scripts import vp_values as v
 from scripts.tied_prepare import read, sha, tree
 from tests import vp_tiny
 from tests.test_vp import Synthetic
 
-SECOND = "e" * 40  # the second part's revision
-FAILED = vp_tiny.LOG + "Traceback (most recent call last):\nGameTableRefused: 1 game id(s) appear in more than one collect\n"
-
-
-@contextmanager
-def continues(first: Path, sealed: dict[str, int], failed: str) -> Generator[None]:
-    """The registered continuation, of this stopped run."""
-    value: dict[str, Any] = {"run": first.name, "start_sha256": sha(first / "start.json"), "sealed": sealed, "failed": failed,
-                             "as": "VP-20261222"}
-    with patch.object(v, "CONTINUES", value):
-        value["records_sha256"] = tree(vp_continue.records(first))
-        yield
+SECOND, FAILED, continues = vp_tiny.SECOND, vp_tiny.FAILED, vp_tiny.continues
 
 
 @contextmanager
@@ -63,35 +51,9 @@ def test_the_registered_seam_is_the_plans():
 @pytest.fixture(scope="module")
 def parts(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """Two generations a line; the first part stops in the learn step of A-4, the second goes on from there."""
-    from chess_anti_engine.simple_rl.game_weighting import GameTableRefused
-
-    def refuses(run: Path, line: str, g: int) -> tuple[int, str]:
-        if (line, g) != ("A", 4):
-            return vp_tiny.produce(run, line, g)
-        with patch("chess_anti_engine.simple_rl.learn.train_generation", side_effect=GameTableRefused("one game twice")), \
-                pytest.raises(GameTableRefused):
-            vp_tiny.produce(run, line, g)
-        return 1, FAILED
-
     root = tmp_path_factory.mktemp("vpc")
-    with vp_tiny.opened({"A": 2, "B": 2, "H": 2}) as mp:
-        loop, train_jsonl = vp_tiny.parent(root, mp)
-        bound = vp_tiny.boundary(loop, train_jsonl)
-        with vp_tiny.Walk(root / "walk", bound, child=refuses) as one:
-            assert one.start() == vm_control.EXIT_PAUSED
-            assert one.launched == ["I", "A-3", "B-3", "H-3", "A-4"]
-        gc.collect()  # the refusal's traceback holds the first supervisor's lock file open: here both live in one process
-        before = {str(q): sha(q) for q in sorted(one.run.rglob("*")) if q.is_file()}
-        with continues(one.run, {"A": 3, "B": 3, "H": 3}, "A-4"), \
-                patch("chess_anti_engine.simple_rl.common.git_identity", lambda: {"sha": SECOND, "dirty": False}):
-            two = vp_tiny.Walk(one.run.parent, bound, first=one.run, name="VP-20261222", revision=SECOND)
-            carried: list[str] = []
-            real = rl_vn_phase.check_carried_diagnostics
-            with two, patch.object(rl_vn_phase, "check_carried_diagnostics", lambda run, line: carried.append(line) or real(run, line)):
-                code = two.start()
-                assert code == 0, (two.run / "stopped.json").read_text() if (two.run / "stopped.json").exists() else code
-                yield SimpleNamespace(one=one, two=two, bound=bound, end=read(two.run / "end.json"), recount=two.recount(), carried=carried,
-                                      unchanged=before == {str(q): sha(q) for q in sorted(one.run.rglob("*")) if q.is_file()})
+    with vp_tiny.opened(vp_tiny.EVEN) as mp, vp_tiny.two_parts(root, mp) as made:
+        yield made
 
 
 def test_the_second_part_goes_on_with_the_real_phase_code(parts):

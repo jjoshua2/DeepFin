@@ -17,6 +17,9 @@ The searches (``visits_shown``). A collect stores its full rows only, each with 
 to its end put exactly the line's full count there, and none can hold more; a solved root holds fewer. The fast searches
 leave no row and are not proven here: the record says so. What H's deeper searches must also show is more evaluator calls
 a ply than the fork's (``calls_shown``); A and B, which search as the fork did, must show the same.
+
+``limits``: the registered limits a proof is judged by, under the names of scripts/vp_values.py, which are the default. A later
+run passes its own (scripts/run_checks.py).
 """
 
 from __future__ import annotations
@@ -84,7 +87,7 @@ def rebuilt_target(rows: dict, mix: float) -> tuple[dict[str, int], object, obje
     return counts, np.where(has[:, None], (1.0 - mix) * outcome + mix * search, outcome), outcome
 
 
-def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], holdout_frac: float) -> dict:
+def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], holdout_frac: float, limits: Any = v) -> dict:
     """Prove from one sealed train summary and its window's sealed rows that ``line`` trained its value head on ``mix`` of
     the search's value and the rest of the outcome (``mix`` 0: on the outcome alone)."""
     import numpy as np
@@ -96,7 +99,7 @@ def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], 
         require(not set(COUNTS) & set(targets), f"{line}: proof of the value mix: a target built from the search: {targets}")
         return {"mix": realised}
     effective = summary.get("realised_search_wdl_effective_frac", 0.0)
-    require(isinstance(effective, float) and v.SEARCH_SEEN_MIN <= effective <= 1 + 1e-6,
+    require(isinstance(effective, float) and limits.SEARCH_SEEN_MIN <= effective <= 1 + 1e-6,
             f"{line}: proof of the value mix: by the loss's own count {effective} of its rows had the search's value")
     rows = training_rows(collects, holdout_frac)
     counts, target, outcome = rebuilt_target(rows, mix)
@@ -104,47 +107,51 @@ def value_mix_shown(line: str, mix: float, summary: dict, collects: list[Path], 
     require(n > 0 and targets.get("rows") == n and {k: targets.get(k) for k in COUNTS} == counts,
             f"{line}: proof of the value target's sources: the learn step counted {targets}, the sealed rows give {n} rows "
             f"and {counts}")
-    apart = float(np.mean(np.abs(np.asarray(target) - np.asarray(outcome)).max(axis=1) > v.TARGET_APART))
+    apart = float(np.mean(np.abs(np.asarray(target) - np.asarray(outcome)).max(axis=1) > limits.TARGET_APART))
     out = {"mix": realised, "effective": effective, "rows": n, "survivor_share": counts[COUNTS[0]] / n, "fallback_share": counts[COUNTS[2]] / n,
            "proven_draws": counts[COUNTS[1]], "apart_from_outcome": apart}
-    require(out["survivor_share"] >= v.SURVIVOR_MIN and out["fallback_share"] <= v.FALLBACK_MAX and counts[COUNTS[3]] == 0,
+    require(out["survivor_share"] >= limits.SURVIVOR_MIN and out["fallback_share"] <= limits.FALLBACK_MAX and counts[COUNTS[3]] == 0,
             f"{line}: proof of the value target's sources: too few rows carry the survivor's value: {out}, {counts}")
-    require(apart >= v.TARGET_APART_MIN, f"{line}: proof that the target moved: it is the outcome's on too many rows: {out}")
+    require(apart >= limits.TARGET_APART_MIN, f"{line}: proof that the target moved: it is the outcome's on too many rows: {out}")
     return out
 
 
-def differs_from_control(line: str, gen: Path, control: Path) -> dict:
+def differs_from_control(line: str, gen: Path, control: Path, limits: Any = v) -> dict:
     """In the first generation the line and the control train the same net, on the same games when their two collects gave
     the same ones: then another target is another value loss. With other games there is nothing to compare."""
     if sha(gen / "collect/games.jsonl") != sha(control / "collect/games.jsonl"):
         return {"control_value_loss": "not compared: the two collects differ"}
     own, other = (float(read(x / "train/manifest.json")["summary"]["losses"]["wdl_loss"]) for x in (gen, control))
-    require(abs(own - other) > v.LOSS_APART, f"{line}: proof that the target moved: its value loss {own} is the control's {other}, "
-            f"within {v.LOSS_APART}, on the same games")
+    require(abs(own - other) > limits.LOSS_APART, f"{line}: proof that the target moved: its value loss {own} is the control's {other}, "
+            f"within {limits.LOSS_APART}, on the same games")
     return {"value_loss": own, "control_value_loss": other}
 
 
 # ── The searches ───────────────────────────────────────────────────────────
 
 
-def visits_shown(line: str, collect: Path, sims: int) -> dict:
+def visits_shown(line: str, collect: Path, sims: int, limits: Any = v) -> dict:
     """Prove from every stored root that ``line``'s full searches had ``sims`` visits."""
     import numpy as np
 
     totals = np.concatenate([np.where((x := vo_search._visits(shard)) > 0, x, 0).sum(axis=1) for shard in _shards(collect)])
     require(len(totals) > 0, f"{line}: no full row to read the visits from")
     out = {"searches": sims, "rows_read": len(totals), "exactly": float(np.mean(totals == sims)), "most": int(totals.max())}
-    require(out["most"] <= sims and out["exactly"] >= v.FULL_VISITS_MIN,
+    require(out["most"] <= sims and out["exactly"] >= limits.FULL_VISITS_MIN,
             f"{line}: proof of the visits, full searches of {sims}: {out}")
     return out
 
 
-def calls_shown(line: str, stats: dict, fork_stats: dict, visits: dict, *, deeper: bool) -> dict:
+def calls_shown(line: str, stats: dict, fork_stats: dict, visits: dict, *, deeper: bool, band: tuple[float, float] | None = None) -> dict:
     """The evaluator's calls a ply against the fork generation's, which searched as A and B do. ``visits``: what
-    ``visits_shown`` found, kept in the refusal: a miss of this bound alone, with the visits right, is another fault."""
+    ``visits_shown`` found, kept in the refusal: a miss of this bound alone, with the visits right, is another fault.
+    ``band``: the least and the most of the ratio for this line, both ends included, in place of VP's two rules."""
     now, fork = vo_search.calls_a_ply(stats), vo_search.calls_a_ply(fork_stats)
-    out = {"calls_a_ply": now, "at_the_fork": fork, "ratio": now / fork, "deeper": deeper}
-    require(out["ratio"] > v.CALLS_MORE if deeper else v.CALLS_SAME[0] <= out["ratio"] <= v.CALLS_SAME[1],
+    out: dict = {"calls_a_ply": now, "at_the_fork": fork, "ratio": now / fork, "deeper": deeper}
+    low, high = band or v.CALLS_SAME
+    if band is not None:
+        out["band"] = [low, high]
+    require(out["ratio"] > v.CALLS_MORE if deeper and band is None else low <= out["ratio"] <= high,
             f"{line}: proof of the evaluator's calls a ply: {out}; proof of the visits passed: {visits}")
     return out
 
@@ -162,7 +169,7 @@ def cache_shown(line: str, stats: dict, entries: int) -> dict:
 # ── The drift reading ──────────────────────────────────────────────────────
 
 
-def values(net: Path, probe: Path) -> Any:
+def values(net: Path, probe: Path, limits: Any = v) -> Any:
     """P(win) - P(loss), for the side to move, of the net at ``net`` on each of the probe's first positions."""
     import numpy as np
     import torch
@@ -171,10 +178,10 @@ def values(net: Path, probe: Path) -> Any:
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     require(torch.version.cuda is None and torch.version.hip is None, "the drift reading needs a CPU build of PyTorch")
-    require(sha(probe) == v.DRIFT_PROBE, "the probe is not the registered file")
+    require(sha(probe) == limits.DRIFT_PROBE, "the probe is not the registered file")
     with np.load(probe) as z:
-        x = z["x"][:v.DRIFT_POSITIONS]
-    require(len(x) == v.DRIFT_POSITIONS, "the probe has too few positions")
+        x = z["x"][:limits.DRIFT_POSITIONS]
+    require(len(x) == limits.DRIFT_POSITIONS, "the probe has too few positions")
     logits = _forward(load_model_from_checkpoint(net, device="cpu"), x, "cpu")[1].astype(np.float64)
     p = np.exp(logits - logits.max(axis=1, keepdims=True))
     p /= p.sum(axis=1, keepdims=True)

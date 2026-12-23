@@ -1,0 +1,567 @@
+"""hs_extra.py: run HS's two extra readings (the addendum of docs/experiments/2026-12-22-hard-starts-replay.md). Reports only:
+they cannot change the registered word, and they begin only when run/decision.json of the registered run is written.
+
+Group O: five runs like S and P, but with line F's own sixth shard: plain self-play. S - O and P - O tell "neither group learned"
+from "both did". The searched move: which move the final nets of S, P and O choose with 100 and 256 searches at the deciding
+positions, and what Stockfish says it loses. A second set of positions: mistakes that line F made at 256 searches in matches.
+
+    prepare   O's rows and the inputs (CPU)
+    setup     one O run's directory (CPU)
+    train     one O run (GPU)
+    score     O's nets, with the registered scorer (GPU)
+    search    the moves that 17 nets choose (GPU)
+    judge     Stockfish on every chosen move, a million nodes each (CPU, resumable)
+    read      the report (numpy only)
+
+--hs is run HS's own bank and is only read. --bank is this tool's bank. Everything that run HS registered (training, scoring, the
+interval, the checks) is called from its hs_tool.py, which lies beside this file with run GR's gr_tool.py, both pinned by hash. Exit codes as there: 8 the GPU gate refused, 9 HOLD or STOP.
+"""
+from __future__ import annotations
+
+import argparse
+import gc
+import importlib.util
+import json
+import math
+import os
+import shutil
+import sys
+from dataclasses import replace
+from functools import partial
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+HS_SHA256 = "07230d265c555c46e02a52e1b3e1822aa258de5977b006f928a209d1a6e73bff"
+REPEATS = ("1", "2", "3", "4", "5")
+ARMS = tuple(f"O_{r}" for r in REPEATS)
+#: The two sets of positions: the file in inputs/, and the numbers of searches with which the nets choose a move there.
+SETS = {"deciding": ("deciding.jsonl", (100, 256)), "match": ("match.jsonl", (256,))}
+MATCH_SHA256 = "10782cf5bf18595b591eef67535869815e2e14511c47abb99bbcec1b0408743f"      # match.jsonl: registered before run HS had a result
+FAST = {"mistake": (508, 88), "sound": (367, 127)}      # deciding positions whose move was fast (16 searches), and with 100
+
+
+def load() -> Any:
+    """Run HS's tool as a module, from the copy beside this file: the bytes that its run used, or nothing."""
+    if "hs_tool" not in sys.modules:
+        path = Path(__file__).resolve().with_name("hs_tool.py")
+        spec = importlib.util.spec_from_file_location("hs_tool", path)
+        assert spec is not None and spec.loader is not None
+        module = importlib.util.module_from_spec(spec)
+        sys.modules["hs_tool"] = module
+        spec.loader.exec_module(module)
+        if module.sha(path) != HS_SHA256:
+            raise SystemExit(f"{path} is not the tool that this one was written for")
+    return sys.modules["hs_tool"]
+
+
+def decided(h: Any, hs_bank: Path) -> dict[str, Any]:
+    """The registered reading, which has to exist before anything here begins."""
+    path = hs_bank / "run" / "decision.json"
+    if not path.exists():
+        raise SystemExit(f"{path} is missing: the registered runs come first")
+    out = json.loads(path.read_text())
+    if out["verdict"] == "INVALID":
+        raise SystemExit("run HS is INVALID: neither extra reading is made before it is repaired")
+    if out["registered_plan"] != h.registered(h.load_plan(hs_bank)):
+        raise SystemExit("decision.json was not read from the plan in the bank")
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# prepare: O's rows
+# ---------------------------------------------------------------------------------------------------------------------
+
+def tie(source: Path, target: Path) -> None:
+    target.parent.mkdir(parents=True, exist_ok=True)
+    if not target.exists():
+        os.link(source, target)
+
+
+def own_store(h: Any, source: Path, final: Path, out: int, need: int, frac: float) -> None:
+    """A generation of line F whose shard ``out`` keeps its first ``need`` training rows, in stored order, and no held-out row:
+    the places that the start games fill in S and P. The other shards are F's own files."""
+    from chess_anti_engine.replay.shard import load_shard_arrays, save_local_shard_arrays
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+    from chess_anti_engine.simple_rl.common import input_ref, write_manifest
+    from chess_anti_engine.simple_rl.learn import holdout_mask
+
+    shutil.rmtree(final, ignore_errors=True)
+    (final / "shards").mkdir(parents=True)
+    shards = generation_shards(source)
+    rows_of_game: dict[int, int] = {}
+    for k, shard in enumerate(shards):
+        sidecar, sidecar_name = shard_row_meta(shard), shard.name.replace(".zarr", ".meta.npz")
+        if k == out:
+            keep = np.flatnonzero(~holdout_mask(sidecar, frac))[:need]
+            if keep.size != need:
+                raise SystemExit(f"{shard} has {keep.size} training rows, not the {need} that S and P have")
+            arrays, meta = load_shard_arrays(shard, lazy=False, validate=True)
+            kept = {key: v if (v := np.asarray(value)).ndim == 0 else v[keep] for key, value in arrays.items()}
+            save_local_shard_arrays(final / "shards" / shard.name, arrs=kept, meta={**dict(meta), "positions": need})
+            sidecar = {key: np.asarray(v)[keep] for key, v in sidecar.items()}
+            np.savez(final / "shards" / sidecar_name, **sidecar)
+        else:
+            for name in (shard.name, sidecar_name):
+                h.link_tree(shard.with_name(name), final / "shards" / name)
+        for game, n in zip(*np.unique(np.asarray(sidecar["game_id"]).astype(np.int64), return_counts=True), strict=True):
+            rows_of_game[int(game)] = int(n)
+    games = [{**r, "rows": rows_of_game[int(r["game_id"])]} for r in h.rows_of(source / "games.jsonl") if int(r["game_id"]) in rows_of_game]
+    h.write_rows(final / "games.jsonl", games)
+    m = json.loads((source / "manifest.json").read_text())
+    write_manifest(final, stage="collect", config=m["config"], seeds=m["seeds"],
+                   inputs={"checkpoint": m["inputs"]["checkpoint"], "source_collect_manifest": input_ref(source / "manifest.json")},
+                   outputs={"shards": input_ref(final / "shards"), "games": input_ref(final / "games.jsonl")},
+                   counts={"games": len(games), "rows": sum(rows_of_game.values()), "shards": len(shards)},
+                   extra={"generation": m["generation"], "stats": {k: v for k, v in m["stats"].items() if k == "eval_max_batch_realised"},
+                          "own_shard": {"shard": out, "training_rows": need}})
+
+
+def fast_moves(positions: list[dict[str, Any]], loop: Path) -> list[bool]:
+    """Whether each deciding position's move was a fast one: self-play stores a row only for a move with the full search."""
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+
+    stored = set()
+    for g in sorted({int(p["gen"]) for p in positions}):
+        for shard in generation_shards(loop / f"gen_{g:04d}" / "collect"):
+            m = shard_row_meta(shard)
+            stored |= set(zip(np.asarray(m["game_id"]).astype(np.int64).tolist(), np.asarray(m["ply_index"]).tolist(), strict=True))
+    return [(int(p["game"]), int(p["ply"])) not in stored for p in positions]
+
+
+def cmd_prepare(a: argparse.Namespace) -> int:
+    main, bank = Path(a.hs).resolve(), Path(a.bank).resolve()
+    h = load()
+    decided(h, main)
+    plan = h.load_plan(main)
+    sys.path.insert(0, a.pin)
+    if h.registered(plan) and h.sha(Path(a.match)) != MATCH_SHA256:      # before the link, which stays once it is made
+        raise SystemExit(f"{a.match} is not the registered set")
+    for f in (*h.FILES, "plan.json"):
+        tie(main / "inputs" / f, bank / "inputs" / f)
+    tie(Path(a.match), bank / "inputs" / "match.jsonl")
+    if h.sha(bank / "inputs" / "match.jsonl") != h.sha(Path(a.match)):
+        raise SystemExit(f"{bank / 'inputs' / 'match.jsonl'} is another file than {a.match}")
+    for g in plan["generations"]:
+        tie(main / "lists" / f"starts_{g}.jsonl", bank / "lists" / f"starts_{g}.jsonl")
+    if bad := [f for f, want in plan["files"].items() if h.sha(bank / "inputs" / f) != want]:
+        raise SystemExit(f"not the inputs of run HS: {bad}")
+    s, p = (json.loads((main / "mixed" / group / "sources.json").read_text()) for group in h.GROUPS)
+    root, frac = bank / "mixed" / "O", float(plan["holdout_frac"])
+    h.write_json(root / "run_config.json", {"settings": {"holdout_frac": frac}})
+    records = []
+    for g, x, y in zip(plan["generations"], s, p, strict=True):
+        if any(x[k] != y[k] for k in ("replaced_shard", "places", "new_rows", "rows")):
+            raise SystemExit(f"generation {g}: S and P do not hold the same places")
+        source, final = plan["sources"][str(g)], root / f"gen_{g:04d}" / "collect"
+        if h.sha(Path(source["path"]) / "manifest.json") != source["manifest_sha256"]:
+            raise SystemExit(f"generation {g}: F's manifest is not the one that the plan pinned")
+        if not (final / "manifest.json").exists():
+            if h.stopped(bank):
+                h.say(stage="prepare", stopped=f"before {g}: HOLD or STOP present")
+                return 9
+            own_store(h, Path(source["path"]), final, x["replaced_shard"], x["new_rows"], frac)
+        records.append({**h.gr().source_record(final), **{k: x[k] for k in ("replaced_shard", "places", "new_rows")}})
+        if records[-1]["rows"] != x["rows"]:
+            raise SystemExit(f"generation {g}: O has {records[-1]['rows']} rows, S and P have {x['rows']}")
+        h.say(stage="prepare", **records[-1])
+    h.write_json(root / "sources.json", records)
+    (root / "sources.txt").write_text("".join(f"{r['path']}\n" for r in records))
+    positions = h.rows_of(bank / "inputs" / "deciding.jsonl")
+    fast = fast_moves(positions, Path(a.loop))
+    count = {kind: tuple(sum(p["kind"] == kind and f is want for p, f in zip(positions, fast, strict=True)) for want in (True, False))
+             for kind in FAST}
+    if h.registered(plan) and count != FAST:
+        raise SystemExit(f"fast moves and full searches among the deciding positions: {count}, the record says {FAST}")
+    h.write_json(bank / "inputs" / "fast.json", fast)
+    h.say(stage="prepare", complete=True, short_generations=[r["generation"] for r in records if r["new_rows"] < r["places"]], fast_and_full=count)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# setup, train and score: run HS's own stages on this bank
+# ---------------------------------------------------------------------------------------------------------------------
+
+def registered_stage(a: argparse.Namespace) -> int:
+    main = Path(a.hs).resolve()
+    h = load()
+    decided(h, main)
+    if a.command == "score":
+        h.ARMS = ARMS      # the nets that cmd_score goes through; "start" and "F447" are scored again, which checks this process
+        return h.cmd_score(a)
+    sys.path.insert(0, a.pin)
+    return h.cmd_setup(a) if a.command == "setup" else h.cmd_train(a)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# search and judge: the moves that the nets choose
+# ---------------------------------------------------------------------------------------------------------------------
+
+def final_nets(h: Any, main: Path, bank: Path, plan: dict[str, Any]) -> dict[str, tuple[Path, str]]:
+    """The 15 nets after the last window, F-435 and F-447: name -> (file, the sha256 it must have)."""
+    last, own = f"_w{plan['score_windows'][-1]:02d}", h.ARMS
+    every = h.nets(main, plan)
+    h.ARMS = ARMS
+    every |= h.nets(bank, plan)
+    h.ARMS = own
+    return {name.removesuffix(last): v[:2] for name, v in every.items() if name.endswith(last) or name in ("start", "F447")}
+
+
+def positions_of(h: Any, bank: Path) -> dict[str, list[dict[str, Any]]]:
+    return {name: h.rows_of(bank / "inputs" / file) for name, (file, _) in SETS.items()}
+
+
+def in_parts(run: Any, new_tree: Any, boards: list[Any], most: int, kwargs: dict[str, Any]) -> list[int]:
+    """The chosen action at each board, searched as self-play does: at most ``most`` boards at once and all of them in one tree.
+    The search fills its batches of 64 leaves over the boards of a tree. With few boards, or without a given tree (then 64 boards or
+    more are split into two groups), a board gets more leaves in a batch and may choose another move. So the parts are equal."""
+    out: list[int] = []
+    for part in np.array_split(np.arange(len(boards)), math.ceil(len(boards) / most)):
+        some = [boards[i] for i in part.tolist()]
+        got = run(cboards=some, tree=new_tree(), rng=np.random.default_rng(0), per_game_add_noise=[False] * len(some), **kwargs)
+        out += [int(x) for x in got[1]]
+    return out
+
+
+def searcher(h: Any, plan: dict[str, Any], model: Any, arch: dict[str, Any], device: str) -> Any:
+    """The main line's own search with this net, without root noise: a function (boards, searches) -> the chosen moves.
+    Every setting comes from what line F recorded for its newest generation, by the mapping that self-play uses."""
+    from chess_anti_engine.encoding import rep_fix
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.mcts._mcts_tree import MCTSTree
+    from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+    from chess_anti_engine.moves import index_to_move_strict
+    from chess_anti_engine.selfplay.network_turn import build_selfplay_search_shape
+    from chess_anti_engine.selfplay.strict_tb import StrictSelfplayTablebase
+    from chess_anti_engine.simple_rl.collect import _evaluator, build_configs
+    from chess_anti_engine.tablebase import SyzygyProbe
+    from chess_anti_engine.uci.model_loader import enable_search_heads_only
+
+    newest = plan["sources"][str(plan["generations"][-1])]["path"]
+    recorded = json.loads((Path(newest) / "manifest.json").read_text())["config"]["settings"]
+    settings = h.play_settings(recorded, plan, 1, device)
+    model.eval()
+    enable_search_heads_only(model, volatility=False)
+    evaluator, configs = _evaluator(model, settings), build_configs(settings, arch, Path("unused"))
+    game, chunk = configs["game"], int(settings.concurrency)
+    probe = SyzygyProbe(game.syzygy_path, max_pieces=6, cursed_as_draw=True, rule50_aware=True,
+                        tablebase=StrictSelfplayTablebase(game.syzygy_path).tablebase, draw_rule=game.draw_rule)
+    rep_fix.apply(bool(arch.get("history_rep_fix", False)), boards_discarded=True)
+
+    def moves(boards: list[Any], searches: int) -> list[str]:
+        shape = build_selfplay_search_shape(search=configs["search"], game=game, simulations=searches)
+        shape = replace(shape, cfg=replace(shape.cfg, add_noise=False))
+        kwargs = {"device": device, "evaluator": evaluator, "tb_probe": probe, "allow_terminal_root_shortcuts": True, **shape.runner_kwargs()}
+        chosen = in_parts(partial(run_gumbel_root_many_c, model, None), MCTSTree, [CBoard.from_board(b) for b in boards], chunk, kwargs)
+        return [index_to_move_strict(int(x), b).uci() for x, b in zip(chosen, boards, strict=True)]
+
+    return moves
+
+
+def cmd_search(a: argparse.Namespace) -> int:
+    main, bank = Path(a.hs).resolve(), Path(a.bank).resolve()
+    h = load()
+    decided(h, main)
+    plan = h.load_plan(bank)
+    sys.path.insert(0, a.pin)
+    import chess
+    import torch
+
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    if a.threads:
+        torch.set_num_threads(a.threads)
+    require_gpu_idle("simple_rl_" + "loop", device=a.device)
+    sets = positions_of(h, bank)
+    boards = {name: [h.replayed(chess, p["line"]) for p in positions] for name, positions in sets.items()}
+    after = [f"{p['line']} {p[move]}" for positions in sets.values() for move in ("better", "other") for p in positions]
+    ends, x = np.cumsum([2 * len(positions) for positions in sets.values()])[:-1], None
+    for name, (path, want) in final_nets(h, main, bank, plan).items():
+        target = bank / "run" / "searched" / f"{name}.json"
+        if target.exists():
+            if json.loads(target.read_text())["net_sha256"] != want:
+                raise SystemExit(f"{target} was made with another net")
+            continue
+        if h.stopped(bank):
+            h.say(stage="search", stopped=f"before {name}: HOLD or STOP present")
+            return 9
+        if h.sha(path) != want:
+            raise SystemExit(f"{path} is not the net its manifest sealed")
+        model, arch = h.load_net(path, a.device)
+        if x is None:
+            x = h.inputs_after(after, arch)
+        raw = [v.reshape(2, -1).round(6).tolist() for v in np.split(h.value_of_mover(model, x, a.device), ends)]
+        choose, got = searcher(h, plan, model, arch, a.device), {}
+        for (of, (_, budgets)), (better, other) in zip(SETS.items(), raw, strict=True):
+            got[of] = {"better": better, "other": other, "moves": {str(n): choose(boards[of], n) for n in budgets}}
+            if any(chess.Move.from_uci(m) not in b.legal_moves for moves in got[of]["moves"].values() for m, b in zip(moves, boards[of], strict=True)):
+                raise SystemExit(f"{name}: a chosen move is not legal")
+        h.write_json(target, {"net_sha256": want, "sets": got})
+        del choose, model      # an evaluator and its graphs hold each other: only the collector gives their GPU memory back
+        gc.collect()
+        if a.device != "cpu":
+            torch.cuda.empty_cache()
+        h.say(stage="searched", net=name, gpu_gib_kept=None if a.device == "cpu" else round(torch.cuda.memory_reserved() / 2**30, 2))
+    h.say(stage="search", complete=True)
+    return 0
+
+
+def values(h: Any, bank: Path) -> dict[tuple[str, int, str], float]:
+    """(set, position, move) -> Stockfish's value of that move alone, for the side that moves."""
+    out = {}
+    for of, positions in positions_of(h, bank).items():
+        for i, p in enumerate(positions):
+            out |= {(of, i, p["better"]): float(p["sf_better"]), (of, i, p["other"]): float(p["sf_other"])}
+    return out | {(r["set"], r["position"], r["move"]): float(r["value"]) for r in h.rows_of(bank / "run" / "judged.jsonl")}
+
+
+def cmd_judge(a: argparse.Namespace) -> int:
+    """As the deciding positions were judged: a process of its own, a cleared hash, a million nodes, the one move alone."""
+    main, bank = Path(a.hs).resolve(), Path(a.bank).resolve()
+    h = load()
+    plan = h.load_plan(bank)
+    d, sets = plan["deciding"], positions_of(h, bank)
+    files = [bank / "run" / "searched" / f"{name}.json" for name in final_nets(h, main, bank, plan)]
+    chosen = {(of, i, m) for f in files for of, got in json.loads(f.read_text())["sets"].items() for moves in got["moves"].values()
+              for i, m in enumerate(moves)}
+    left = sorted(chosen - set(values(h, bank)))
+    h.say(stage="judge", moves=len(chosen), to_search=len(left))
+    judge = h.Finder(a, plan["find"], a.stockfish, d["hash_mb"])
+    try:
+        with (bank / "run" / "judged.jsonl").open("a") as fh:
+            for of, i, m in left:
+                if h.stopped(bank, ("STOP",)):
+                    h.say(stage="judge", stopped="STOP present")
+                    return 9
+                value = judge.search(h.replayed(judge.chess, sets[of][i]["line"]), d["nodes"], object(), m)[0]
+                fh.write(json.dumps({"set": of, "position": i, "move": m, "value": round(value, 5)}) + "\n")
+                fh.flush()
+    finally:
+        judge.close()
+    h.say(stage="judge", complete=True)
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# read: the report
+# ---------------------------------------------------------------------------------------------------------------------
+
+def view(h: Any, main: Path, bank: Path, first: str) -> tuple[Path, list[str]]:
+    """A folder in which group ``first`` stands as S and group O as P, so that run HS's own checks and contrasts read the pair.
+    A net whose scores were never held against the loop's own reading leaves no key in checks.json, so the windows are compared."""
+    out, plan = bank / "views" / f"{first}_O", h.load_plan(bank)
+    shutil.rmtree(out, ignore_errors=True)
+    (out / "run" / "scores").mkdir(parents=True)
+    (out / "inputs").symlink_to(bank / "inputs")
+    checks, windows = {}, []
+    for home, group, name in ((main, first, "S"), (bank, "O", "P")):
+        own = json.loads((home / "run" / "scores" / "checks.json").read_text())
+        windows.append([[k for k in plan["score_windows"] if f"{group}_{r}_w{k:02d}" in own] for r in REPEATS])
+        for r in REPEATS:
+            (out / "run" / f"{name}_{r}").symlink_to(home / "run" / f"{group}_{r}")
+            for k in plan["score_windows"]:
+                (out / "run" / "scores" / f"{name}_{r}_w{k:02d}.npz").symlink_to(home / "run" / "scores" / f"{group}_{r}_w{k:02d}.npz")
+                if (key := f"{group}_{r}_w{k:02d}") in own:
+                    checks[f"{name}_{r}_w{k:02d}"] = own[key]
+    for f in ("rows.npz", "visited.npz", "start.npz", "F447.npz"):
+        (out / "run" / "scores" / f).symlink_to(main / "run" / "scores" / f)
+    h.write_json(out / "run" / "scores" / "checks.json", checks)
+    return out, [] if windows[0] == windows[1] and all(windows[0]) else ["the scorer was not checked at the same windows of every run"]
+
+
+def sealed(h: Any, main: Path, bank: Path, plan: dict[str, Any]) -> list[str]:
+    """Every run is the one that its folder names, trained on its group's rows, and its scores come from the nets that it sealed."""
+    bad = []
+    for home, group in ((main, "S"), (main, "P"), (bank, "O")):
+        sources = h.sha(home / "mixed" / group / "sources.json")
+        for arm in (f"{group}_{r}" for r in REPEATS):
+            have = json.loads((home / "run" / arm / "arm.json").read_text())
+            if (have["arm"], have["sources_sha256"]) != (arm, sources):
+                bad.append(f"{arm}: arm.json names another run or other rows")
+            for k in plan["score_windows"]:
+                m = json.loads((home / "run" / arm / "run" / f"gen_{k:04d}" / "train" / "manifest.json").read_text())
+                with np.load(home / "run" / "scores" / f"{arm}_w{k:02d}.npz") as z:
+                    if str(z["net_sha256"]) != m["outputs"]["model_avg"]["sha256"]:
+                        bad.append(f"{arm}: the scores after window {k} come from another net")
+    return bad
+
+
+def same_scorer(main: Path, bank: Path) -> list[str]:
+    """The nets that both processes scored got the same numbers on the same rows."""
+    bad = []
+    for name in ("rows", "visited", "start", "F447"):
+        with np.load(main / "run" / "scores" / f"{name}.npz") as x, np.load(bank / "run" / "scores" / f"{name}.npz") as y:
+            if set(x.files) != set(y.files) or any(x[k].shape != y[k].shape for k in x.files):
+                bad.append(f"{name}: scored on other rows than run HS")
+            elif any(np.abs(x[k] - y[k]).max() > 1e-3 if x[k].dtype.kind == "f" else (x[k] != y[k]).any() for k in x.files):
+                bad.append(f"{name}: this scoring and run HS's differ")
+    return bad
+
+
+def above(r: dict[str, Any], point: float) -> tuple[bool, bool]:
+    """(clearly above zero, only a change of calibration): the interval of the margin above zero, at least ``point``, and the
+    order of the two moves better too. Without the last it is a change of calibration and not clearly above zero."""
+    gain = r["margin"]["low"] > 0 and r["margin"]["difference"] >= point
+    order = r["order_right"]["low"] > 0
+    return gain and order, gain and not order
+
+
+def meaning(word: str, only_calibration: bool, s_o: dict[str, Any], p_o: dict[str, Any], point: float) -> list[str]:
+    """The addendum's table, the first row that fits, and what is said beside every word. ``only_calibration`` is the registered
+    reading's: a CARRIES OVER whose S - P does not show a better order sends the arm to the owner, and S - O cannot change that."""
+    s, p = above(s_o, point)[0], above(p_o, point)[0]
+    if s_o["margin"]["high"] < 0:
+        text = "At these positions the start games teach less than plain self-play."
+    elif word == "HARM":
+        text = "The broken guard decides. P - O and O's losses only show whether P has the same fault."
+    elif word == "CARRIES OVER":
+        text = ("S beats the placebo and plain self-play." + ("" if only_calibration else " The live arm to which the rule leads is recommended.") if s else
+                "S beats P, but is not shown to beat what the main line does anyway. The rule's next step stays, the cost measurement. The "
+                "live arm goes to the owner and is not recommended.")
+    elif word == "DOES NOT":
+        text = (f"Both kinds of start games teach something that plain self-play does not, and choosing mistakes adds less than {point:.3f} to it. "
+                "No arm from this run; it would justify a new test of starts after sound moves. Open: P's own underrated starts, the positions "
+                "right after a Stockfish move, and the rows from the middle and the end of games." if s and p else
+                "S - O and P - O stand on different sides of a line, but D says that they are close. No claim." if s else
+                "S is not shown to teach more than plain self-play. No arm, as the word says.")
+    else:
+        text = "To the owner, as registered. " + ("This speaks for start games. Whether they have to follow mistakes stays open." if s and p else
+                                                  "This speaks for a live arm." if s else "Nothing here speaks for a live arm.")
+    beside = []
+    if only_calibration:
+        beside.append("S - P shows only a change of calibration. As registered, the live arm goes to the owner, whatever S - O shows.")
+    if p_o["margin"]["high"] < 0:
+        beside.append("P - O lies below zero: D is partly P's loss and not S's gain. S - O is the number to quote for S.")
+    return [text, *beside]
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    main, bank = Path(a.hs).resolve(), Path(a.bank).resolve()
+    h = load()
+    decision, plan = decided(h, main), h.load_plan(bank)
+    out: dict[str, Any] = {"registered_plan": h.registered(plan), "registered_word": decision["verdict"], "report_only": True}
+    print(f"registered word: {decision['verdict']} (nothing below changes it)")
+    last, point = str(plan["score_windows"][-1]), plan["point"]
+    bad = same_scorer(main, bank) + sealed(h, main, bank, plan) + ([] if h.load_plan(main) == plan else ["this bank's plan is not run HS's"])
+    pairs = {}
+    for first in h.GROUPS:
+        pairs[first], missing = view(h, main, bank, first)
+        found = missing + h.run_checks(pairs[first], plan)[0] + h.learned_check(pairs[first], plan)
+        bad += [f"{first} against O (S stands for {first}, P and the placebo for O): {x}" for x in found]
+    if bad:
+        out["group_O"] = {"problems": bad}
+        print("S - O and P - O: not given")
+        for problem in bad:
+            print("  problem:", problem)
+    else:
+        got = {f"{first} - O": {str(k): h.readings(folder, plan, k) for k in plan["score_windows"]} for first, folder in pairs.items()}
+        away = h.sound_distance(pairs["S"], plan, h.rows_of(bank / "inputs" / "deciding.jsonl"))
+        text = meaning(decision["verdict"], decision["only_calibration_shown"], got["S - O"][last], got["P - O"][last], point)
+        out["group_O"] = {"problems": [], "meaning": text, "by_window": got, "sound_distance": {"S": away["S"], "O": away["P"], "start": away["start"]}}
+        for name, by_window in got.items():
+            r = by_window[last]
+            clear, calibration = above(r, point)
+            out["group_O"][name] = {"clearly_above_zero": clear, "only_calibration_shown": calibration}
+            print(f"{name}: " + ("clearly above zero" if clear else "a change of calibration, not clearly above zero" if calibration else "not clearly above zero"))
+            for key in ("margin", "better_move", "wrong_move", "order_right", "sound_margin", "policy_loss", "value_loss", "mean_value"):
+                d = r[key]
+                print(f"  {key}: {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}]")
+        print(f"sound_distance from Stockfish: S {away['S']:.4f}, O {away['P']:.4f}, F-435 {away['start']:.4f}")
+        print("meaning:", *text)
+    nets = chosen_moves(bank)
+    out["searched_move"] = searched(h, bank, nets)
+    out["match_mistakes"] = match_mistakes(h, bank, nets, decision["verdict"])
+    if not out["registered_plan"]:
+        print("not the registered plan: a proof run")
+    h.write_json(bank / "run" / "extra.json", out)
+    return 0
+
+
+def chosen_moves(bank: Path) -> dict[str, Any]:
+    return {n: json.loads((bank / "run" / "searched" / f"{n}.json").read_text())["sets"]
+            for n in (*(f"{g}_{r}" for g in "SPO" for r in REPEATS), "start", "F447")}
+
+
+def searched(h: Any, bank: Path, nets: dict[str, Any]) -> dict[str, Any]:
+    """The loss of the chosen move, S - O and S - P with the interval of D, and how far each group's moves are from F-435's."""
+    positions, known = h.rows_of(bank / "inputs" / "deciding.jsonl"), values(h, bank)
+    best, game = np.asarray([p["sf_better"] for p in positions]), np.asarray([int(p["game"]) for p in positions])
+    mistake, fast = np.asarray([p["kind"] == "mistake" for p in positions]), np.asarray(json.loads((bank / "inputs" / "fast.json").read_text()))
+    where = {"mistakes": mistake, "mistakes, fast moves": mistake & fast, "mistakes, 100 searches": mistake & ~fast, "sound moves": ~mistake}
+    out: dict[str, Any] = {}
+    print("loss of the chosen move (below zero: S's moves lose less)")
+    for budget in sorted(SETS["deciding"][1], reverse=True):
+        moves = {n: v["deciding"]["moves"][str(budget)] for n, v in nets.items()}
+        loss = {n: best - np.asarray([known["deciding", i, m] for i, m in enumerate(v)]) for n, v in moves.items()}
+        moved = {n: np.asarray([x != y for x, y in zip(v, moves["start"], strict=True)]) for n, v in moves.items()}
+
+        def level(of: dict[str, np.ndarray], group: str, sel: np.ndarray) -> float:
+            return float(np.mean([of[f"{group}_{r}"][sel].mean() for r in REPEATS]))
+
+        for label, sel in where.items():
+            row: dict[str, Any] = {"mean_loss": {g: level(loss, g, sel) for g in "SPO"}, "move_differs_from_F435": {g: level(moved, g, sel) for g in "SPO"},
+                                   "for_scale_no_evidence": {n: float(loss[n][sel].mean()) for n in ("start", "F447")}}
+            for other in "OP":
+                d = row[f"S - {other}"] = against(h, {n: v[sel] for n, v in loss.items()}, other, game[sel])
+                head = "FIRST NUMBER " if (budget, label, other) == (256, "mistakes", "O") else ""
+                print(f"  {head}{budget} searches, {label} ({d['n']}): S - {other} {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}]")
+            print("    mean loss " + ", ".join(f"{g} {v:.4f}" for g, v in row["mean_loss"].items()) + "; move differs from F-435's: "
+                  + ", ".join(f"{g} {v:.0%}" for g, v in row["move_differs_from_F435"].items()) + "; for scale only, no evidence: "
+                  + ", ".join(f"{n} {v:.4f}" for n, v in row["for_scale_no_evidence"].items()))
+            out[f"{budget} searches, {label}"] = row
+    first, sound = out["256 searches, mistakes"], out["256 searches, sound moves"]["mean_loss"]
+    out["S_chooses_better_moves"] = better = first["S - O"]["high"] < 0 and sound["S"] <= sound["O"]
+    print("  S chooses better moves than O" if better else "  not shown: that S chooses better moves than O")
+    return out
+
+
+def against(h: Any, of: dict[str, np.ndarray], other: str, cluster: np.ndarray) -> dict[str, Any]:
+    """S minus ``other`` with the registered interval, which run HS's tool computes for groups named S and P."""
+    return h.contrast({f"{x}_{r}": of[f"{g}_{r}"] for x, g in (("S", "S"), ("P", other)) for r in REPEATS}, cluster)
+
+
+def match_mistakes(h: Any, bank: Path, nets: dict[str, Any], word: str) -> dict[str, Any]:
+    """The second set: mistakes at 256 searches. S - P is the cleaner contrast, since O resembles the nets that made them. The
+    interval resamples whole openings: a match plays each one with both colours, and several nets played the same ones.
+    Only after CARRIES OVER is there a correction that could reach them; after any other ``word`` the numbers stand alone."""
+    positions, known = positions_of(h, bank)["match"], values(h, bank)
+    best, opening = np.asarray([p["sf_better"] for p in positions]), np.asarray([int(p["opening"]) for p in positions])
+    raw = {n: (np.asarray(v["match"]["better"]), np.asarray(v["match"]["other"])) for n, v in nets.items()}
+    table = {"margin": {n: b - w for n, (b, w) in raw.items()}, "order_right": {n: (b > w).astype(np.float64) for n, (b, w) in raw.items()},
+             "loss_at_256": {n: best - np.asarray([known["match", i, m] for i, m in enumerate(v["match"]["moves"]["256"])]) for n, v in nets.items()}}
+    out: dict[str, Any] = {}
+    print(f"{len(positions)} mistakes that line F made at 256 searches, from {len(np.unique(opening))} openings (a report, S - P is the cleaner contrast)")
+    for key, of in table.items():
+        out[key] = {"mean": {**{g: float(np.mean([of[f"{g}_{r}"].mean() for r in REPEATS])) for g in "SPO"}, **{n: float(of[n].mean()) for n in ("start", "F447")}},
+                    **{f"S - {other}": against(h, of, other, opening) for other in "PO"}}
+        for other in "PO":
+            d = out[key][f"S - {other}"]
+            print(f"  {key}: S - {other} {d['difference']:+.4f} [{d['low']:+.4f}, {d['high']:+.4f}]")
+        print("    mean " + ", ".join(f"{n} {v:+.4f}" for n, v in out[key]["mean"].items()))
+    reaches = out["margin"]["S - P"]["low"] > 0 and out["order_right"]["S - P"]["low"] > 0 if word == "CARRIES OVER" else None
+    out["reaches_match_mistakes"] = reaches
+    print(f"  after {word} these numbers are given without a sentence" if reaches is None else
+          "  the correction reaches these mistakes" if reaches else "  not shown: that the correction reaches these mistakes")
+    return out
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    needs = {"prepare": ("pin", "loop", "match"), "setup": ("pin", "arm", "device"), "train": ("pin", "arm", "device"), "score": ("pin", "device"),
+             "search": ("pin", "device"), "judge": ("pin", "stockfish", "syzygy"), "read": ()}
+    for name, flags in needs.items():
+        s = sub.add_parser(name)
+        for flag in ("hs", "bank", *flags):
+            s.add_argument(f"--{flag}", required=True, **({"choices": ARMS} if flag == "arm" else {}))
+        s.add_argument("--quiet-file", default=None, help="judge: pause while this file exists")
+        s.add_argument("--threads", type=int, default=0)
+        s.add_argument("--stop-after", type=int, default=0, help="proof only: train exits 9 after this window")
+    a = p.parse_args()
+    return {"prepare": cmd_prepare, "setup": registered_stage, "train": registered_stage, "score": registered_stage, "search": cmd_search,
+            "judge": cmd_judge, "read": cmd_read}[a.command](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -512,6 +512,11 @@ def test_the_forks_nets_are_read_from_the_sealed_vo_run(tmp_path, monkeypatch):
         write_(gen / "phase.json", bad)
         with pytest.raises(ValueError, match="parent generation seal"):
             op._inputs(run, tmp_path, start, row)
+    write_(gen / "phase.json", good)
+    op._inputs(run, tmp_path, start, row)
+    write_(gen / "train/manifest.json", {"x": 2})  # another manifest than the one that the sealed receipt names
+    with pytest.raises(ValueError, match="parent generation seal"):
+        op._inputs(run, tmp_path, start, row)
     start["parent"]["end_sha256"] = "0" * 64
     with pytest.raises(ValueError, match="parent end seal"):
         op._inputs(run, tmp_path, start, row)

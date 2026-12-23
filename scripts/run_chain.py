@@ -1,0 +1,182 @@
+"""A line that goes on for days: a chain of ordinary runs of one table, its links, each continued from the sealed end of an earlier one.
+
+A table with a ``chain`` describes one line and nothing beside it. Every link is claimed, supervised, sealed and verified as any run
+with a table (scripts/run_control.py). A link's directory is ``<NAME>-<number>-<date>``, and the line keeps the letter and the
+numbering of the line it was forked from. Here is what one link knows of the ones before it:
+
+  - ``parent.chain`` in its start record: the fork, every link so far with its end seal, and every reading held. It is read from the
+    parent link's sealed start record and grows by one entry, so that the last end seal vouches for all of it.
+  - The permit of the line, one file for all links: the table, the pin, the folder in which the links lie, how many links, how many
+    days since the first claim. Each link's own permit names it by its digest, so a change of it is a new file, never a change of the
+    old one. A file ``<NAME>-REVOKED`` beside the links stops every later claim under any permit, and nothing that runs.
+  - The readings: a panel of the newest four nets against the four of the last reading (of the fork at first) is due at the first
+    change of link after so many generations, and its decision file must say that the line goes on. A reading that could not be
+    read (``goes_on`` null) stops nothing and is due again at the next change; the second one in a row needs the line's permit.
+  - A closed link (scripts/run_close.py) ends at its last sound generation, and the next one counts its false resignations on. It
+    runs at the pin that the close's permit named, or the line's permit names the closed link in ``repinned``.
+  - A link that made no generation is skipped: the next one continues the same parent, and the line's permit names the skipped one,
+    which must be closed too, unless it ended in its claim. No other directory of the line may stand beside a claim, so two links
+    cannot continue one parent.
+
+CPU only.
+"""
+
+from __future__ import annotations
+
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+from scripts import run_table
+from scripts.run_table import Table
+from scripts.tied_prepare import check, read, sha
+
+NAME = re.compile(r"(?P<table>[A-Z]{2})-(?P<link>\d{2})-\d{8}")
+CLOSED = "closed.json"  # a closed link's record of it (scripts/run_close.py)
+DAY_NS = 86400 * 10**9
+PERMIT = {"line", "table", "revision", "folder", "links", "days", "skipped", "repinned", "goes_on_unread"}
+
+
+def named(run: str) -> tuple[str, int | None]:
+    """(the table's name, the link's number or None) in the name of a run's directory, or in the front part of one."""
+    m = NAME.fullmatch(run) or NAME.fullmatch(run + "-00000000")
+    return (m["table"], int(m["link"])) if m else (run.partition("-")[0], None)
+
+
+def counted(si: dict, run: Path) -> dict:
+    """The start record with the count of the generations that a closed link was sealed with; of any other run as it is."""
+    if not os.path.lexists(run / CLOSED):
+        return si
+    c = read(run / CLOSED)
+    return {**si, "n": {x: c["last"] - si["bases"][x] for x in si["n"]}}
+
+
+# ── What a link knows of the line ──────────────────────────────────────────
+
+
+def begun(run: Path, end_sha: str, line: str, base: int, revision: str, decision: dict) -> dict:
+    """The chain of a first link: its fork, the sealed run and line that the table names, with its panel's decision."""
+    return {"fork": {"run": str(run), "end_sha256": end_sha, "line": line, "base": base, "revision": revision, "decision": decision},
+            "links": [], "readings": []}
+
+
+def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:
+    """The chain with the sealed link ``run`` added. ``pst``: its start record, ``counted``."""
+    chain = pst["parent"]["chain"]
+    entry = {"run": str(run), "end_sha256": end_sha, "revision": pst["revision"], "claimed": pst["wall"], "base": pst["bases"][line],
+             "n": pst["n"][line], "closed": None, "resignations": None}
+    if "closed" in end:
+        rows, before = end["generations"][line], carried(chain)
+        entry["closed"] = {k: end["closed"][k] for k in ("cause", "last", "amendment", "revision", "rejected")}
+        entry["resignations"] = {k: sum(r[k] for r in [*before, *rows]) for k in ("played_out", "wrong")}
+    return {**chain, "links": [*chain["links"], entry]}
+
+
+def carried(chain: dict) -> list[dict]:
+    """The false resignations that the link after ``chain`` counts on from: a closed link's, and none after a full one. A close
+    would otherwise give the stop's count a new start."""
+    last = chain["links"][-1:]
+    return [x["resignations"] for x in last if x["resignations"] is not None]
+
+
+def generation(chain: dict) -> int:
+    """The line's last sealed generation."""
+    return chain["links"][-1]["base"] + chain["links"][-1]["n"] if chain["links"] else chain["fork"]["base"]
+
+
+def held(chain: dict) -> list[dict]:
+    return [r for r in chain["readings"] if r["goes_on"] is not None]
+
+
+def due(chain: dict, t: Table) -> int | None:
+    """The index of the reading that is due at the end of the newest link, or None. The newest link must have made the four nets."""
+    assert t.chain is not None
+    done = held(chain)
+    if len(done) == len(t.chain.readings) or not chain["links"] or chain["links"][-1]["n"] < run_table.N_MIN:
+        return None
+    since = done[-1]["generation"] if done else chain["fork"]["base"]
+    return len(done) if generation(chain) - since >= t.chain.readings[len(done)]["generations"] else None
+
+
+def with_reading(chain: dict, d: dict, decision: dict) -> dict:
+    """The chain with the reading that its last link's end called for. ``d``: the recounted decision, in the file ``decision``."""
+    check((d["run"], d["generation"]) == (chain["links"][-1]["run"], generation(chain)), "the reading is of another generation")
+    check(d["goes_on"] is not False, f"the reading at generation {d['generation']} ends the line: {d['point']} at 256 searches is below "
+                                     f"{d['least']}")
+    return {**chain, "readings": [*chain["readings"], {"reading": d["reading"], "generation": d["generation"], "goes_on": d["goes_on"],
+                                                      "opponents": d["opponents"], "decision": decision}]}
+
+
+def unread_in_a_row(chain: dict) -> list[int]:
+    """The generations of the readings since the last one that could be read."""
+    out: list[int] = []
+    for r in chain["readings"]:
+        out = [] if r["goes_on"] is not None else [*out, r["generation"]]
+    return out
+
+
+# ── The line's permit ──────────────────────────────────────────────────────
+
+
+def permitted(entry: Any, revision: str, t: Table, definition: dict, link: int) -> dict:
+    """The line's permit that a link's names, as far as it says the same on every day."""
+    check(isinstance(entry, dict) and set(entry) == {"file", "sha256"}, "line_permit fields")
+    path = Path(str(entry["file"]))
+    check(path.is_absolute() and sha(path) == entry["sha256"], "the line's permit digest")
+    p = read(path)
+    check(set(p) == PERMIT and type(p["links"]) is int and type(p["days"]) is int
+          and all(isinstance(p[k], list) for k in ("skipped", "repinned", "goes_on_unread")), "the line's permit fields")
+    check((p["line"], p["table"], p["revision"]) == (t.name, definition["sha256"], revision),
+          "the line's permit is for another table or another pin")
+    assert t.chain is not None
+    check(1 <= p["links"] <= t.chain.links and 1 <= p["days"] <= t.chain.days, f"the line's permit goes beyond the table's {t.chain.links} "
+                                                                             f"links and {t.chain.days} days")
+    check(1 <= link <= p["links"], f"link {link}: the line's permit is for {p['links']}")
+    return p
+
+
+def may_claim(a: dict, t: Table, now: int) -> None:
+    """What only a claim asks: the time, the revocation, the links beside this one, and a second unread reading. A link that runs
+    asks none of it again."""
+    file, run, chain = Path(a["line_permit"]["file"]), Path(a["run"]), a["parent"]["chain"]
+    p = read(file)
+    check(not os.path.lexists(run.parent / f"{t.name}-REVOKED"), "the line's permit is revoked")
+    check(p["folder"] == str(run.parent), f"the line's permit is for links in {p['folder']}")
+    closes = closes_before(run, chain, p["skipped"])
+    for name, closed, _ in closes[-1:]:
+        check(a["revision"] == closed["revision"] or name in p["repinned"], f"{name} was closed for the pin {closed['revision']}, and this is {a['revision']}")
+    check(all(not closed["rejected"] or a["revision"] != pin for _, closed, pin in closes), "a rejected generation is not played again at the same pin")
+    starts = [run.parent / x / "start.json" for x in p["skipped"]]
+    since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
+    check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
+    mine = {Path(x["run"]).name for x in chain["links"]}
+    check(all(Path(x["run"]).parent == run.parent for x in chain["links"]), "the links of a line lie side by side")
+    beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
+    check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
+                                              f"skips {sorted(p['skipped'])}")
+    for x in p["skipped"]:
+        check(not own_generations(run.parent / x), f"{x} sealed generations of its own: it is continued, and not skipped")
+    numbers = [named(x)[1] for x in (*sorted(beside), run.name)]
+    check(numbers == list(range(1, len(numbers) + 1)), f"the links' numbers {numbers} do not follow on")
+    unread = unread_in_a_row(chain)
+    check(len(unread) < 2 or unread[-1] in p["goes_on_unread"], f"the readings at generations {unread} could not be read: the line's permit "
+                                                                "must name the last one to go on")
+
+
+def closes_before(run: Path, chain: dict, skipped: list[str]) -> list[tuple[str, dict, str]]:
+    """(link, its close, the pin it ran at) of the closed links whose place this one takes or whose end it continues, the newest last."""
+    last = chain["links"][-1:]
+    out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x["closed"] is not None]
+    after = max((named(Path(x["run"]).name)[1] or 0 for x in last), default=0)
+    return out + [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")["revision"]) for x in sorted(skipped)
+                  if (named(x)[1] or 0) > after and os.path.lexists(run.parent / x / CLOSED)]
+
+
+def own_generations(run: Path) -> list[str]:
+    """The generations that this link sealed itself; none when it ended before its start record or its copy was made."""
+    if not os.path.lexists(run / "start.json"):
+        return []
+    si = read(run / "start.json")
+    return [f"{x}-{int(p.parent.name[4:])}" for x in si["lines"] for p in sorted((run / x / "loop").glob("gen_*/phase.json"))
+            if int(p.parent.name[4:]) > si["bases"][x]]
