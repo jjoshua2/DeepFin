@@ -1752,9 +1752,15 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
 - A net that fails does not stop the others (exit code 1 at the end); STOP or HOLD of the tool gives 9. TERM ends all of them. No trainer
   outlives the program.
 - **The tool's nets must not write to a common file.** Setup before it and scoring after it stay steps of their own.
-- Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) says what is shown so far.
+- Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) shows three nets at once: the same bits as alone, in
+  2.18 times less time. Four at once are not shown, nor are nets of more than 16M numbers.
 - **Hold every run whose checkout is older than this program while it is used.** An older gate does not know the program's name, and
   would let a launch pass until the first trainer has opened the card.
+
+**`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
+(`train/pass_graph.py`). It is off by default until [its record](experiments/2026-12-23-recorded-training-pass.md) reads USE IT. The train
+summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly.
+A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 

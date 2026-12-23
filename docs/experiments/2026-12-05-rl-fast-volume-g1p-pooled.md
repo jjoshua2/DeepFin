@@ -464,7 +464,7 @@ accepted.
      `G1P/smoke/dry6/check_union.json` [`b2145ded`],
      `G1P/smoke/dry6/smoke_mem.json` [`291ba22f`],
      `G1P/smoke/dry6/check_train.json` [`7f33a14c`],
-     `G1P/smoke/dry6/G1p_dry_baked.pt.verify.json` [`0ab7a65b`];
+     `G1P/smoke/dry6/G1p_dry_baked.pt.verify.json` [`0ab7a65b`] (the four files in `dry6/` are archived);
    - the first rehearsal
      `G1P/rehearsal/rehearse_g1p.sh` [`75a7c97a`],
      `G1P/rehearsal/stages.tsv` [`43ef0515`]:
@@ -564,14 +564,14 @@ accepted.
    - mini sources;
    - G1c-pilot retarget;
    - union;
-   - `g1p_check.py union`, ok: `G1P/smoke/dry5/check_union.json` [`b2145ded`];
+   - `g1p_check.py union`, ok: `G1P/smoke/dry5/check_union.json` [`b2145ded`] (archived);
    - plan;
-   - CPU smoke through `train_smoke_g1p.py`, 3 updates on the packed window: `G1P/smoke/dry5/smoke_mem.json` [`38c80124`];
+   - CPU smoke through `train_smoke_g1p.py`, 3 updates on the packed window: `G1P/smoke/dry5/smoke_mem.json` [`38c80124`] (archived);
    - packed train, 28 updates;
    - plan check;
    - `g1p_check.py train`, ok, including `window_packed` true and the union record carried into the arm's manifest:
-     `G1P/smoke/dry5/check_train.json` [`7f33a14c`];
-   - fits, bounds, bake and verify, ok: `G1P/smoke/dry5/G1p_dry_baked.pt.verify.json` [`1657f506`].
+     `G1P/smoke/dry5/check_train.json` [`7f33a14c`] (archived);
+   - fits, bounds, bake and verify, ok: `G1P/smoke/dry5/G1p_dry_baked.pt.verify.json` [`1657f506`] (archived).
 
    The run used 960 real rows: 320 from each of the two pilot shards and 320 from G1's shard 00125. It ran at batch 32,
    peak RSS 4.2 GB, 19 min wall. It was re-run at the pin as dry6 (above): same rows, exit 0, peak RSS 4.1 GB,
@@ -705,3 +705,12 @@ added (401 → 463 lines). The launchers did not get shorter: the lock, reconcil
 reuse are gone, and receipt validation, the digest plumbing of the binding, the validated cap-stop and decision
 files and the refusal messages took their place.
 
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-12-05-rl-fast-volume-g1p-pooled.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar` | `a2092933` | the path from `smoke/` on, below `G1P/` |

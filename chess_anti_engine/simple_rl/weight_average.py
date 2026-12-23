@@ -29,10 +29,14 @@ Nothing in this module imports torch at module level: ``simple_rl.lineage`` read
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from chess_anti_engine.simple_rl.common import read_manifest
+
+if TYPE_CHECKING:
+    from chess_anti_engine.train.pass_graph import Record
 
 MODES = ("off", "tail", "ema")
 DEFAULT_TAIL_START = 0.0
@@ -175,6 +179,10 @@ class WeightAverage:
         self.first_included: int | None = None
         self.last_included: int | None = None
         self._handle: Any = None
+        self._record: Record | None = None
+        self._replay: Callable[[], None] | None = None
+        self._where: list[int] = []
+        self.replays = {"recorded": 0, "replayed": 0}
 
     # -- per update ------------------------------------------------------------------------------------------
     def attach(self, optimizer: Any) -> WeightAverage:
@@ -193,17 +201,36 @@ class WeightAverage:
         if self.steps < self.first:
             return
         with torch.no_grad():
-            if self.mode == "tail":
-                for a, t in zip(self.acc, self.live, strict=True):
-                    a.add_(t.detach())
+            if self._record is None:
+                self._accumulate()
             else:
-                for a, t in zip(self.acc, self.live, strict=True):
-                    a.mul_(self.decay).add_(t.detach(), alpha=1.0 - self.decay)
-                self.total += 1
+                where = [t.data_ptr() for t in (*self.acc, *self.live)]
+                if self._replay is None or where != self._where:
+                    _, self._replay = self._record(self._accumulate)
+                    self._where = where
+                    self.replays["recorded"] += 1
+                self._replay()
+                self.replays["replayed"] += 1
+        if self.mode == "ema":
+            self.total += 1
         self.points += 1
         if self.first_included is None:
             self.first_included = self.steps
         self.last_included = self.steps
+
+    def _accumulate(self) -> None:
+        """The update's kernels, two a tensor. Nothing else belongs here: a recorded update repeats the kernels only."""
+        if self.mode == "tail":
+            for a, t in zip(self.acc, self.live, strict=True):
+                a.add_(t.detach())
+        else:
+            for a, t in zip(self.acc, self.live, strict=True):
+                a.mul_(self.decay).add_(t.detach(), alpha=1.0 - self.decay)
+
+    def replay_updates(self, record: Record) -> None:
+        """From the next update on, launch the update's kernels as one recorded graph (``train/pass_graph.py``), and record it again
+        when a tensor that it reads or writes has moved."""
+        self._record = record
 
     def remove(self) -> None:
         if self._handle is not None:

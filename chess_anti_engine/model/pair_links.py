@@ -22,6 +22,10 @@ K stacks three groups of channels: the 34 board channels E (0 or 1), the pair st
 
 const, query, key, policy, read and down start at zero, so a new net starts as the same net without links.
 
+A CHEAPER FORM, not in BT6: with ``mixed_only`` K holds only Z, no edge state. A block's two products then have as many
+channels as Z and not 34 more; they are thousands of small ones, which a GPU runs far below its speed for large ones.
+``raw_by_constants`` adds sum_c raw[h, c] E[c, i, j], for all blocks in one product (raw starts at zero).
+
 THE BOARD CHANNELS (``BoardLinks``). Seventeen "i acts on j", each followed later by its transpose:
 
      0  1   our / their piece on i attacks j; sliders up to and including the first piece
@@ -196,6 +200,7 @@ class LinkState:
     fixed: tuple[torch.Tensor, ...]    # the channels an edge update leaves alone, each [B, 64, channels, 64]
     pair: torch.Tensor | None          # Z, [B, pair_channels, 64, 64]
     edge: torch.Tensor | None          # e, [B, 64, 64, edge_channels]
+    raw: torch.Tensor | None = None    # what the 34 channels add by constants, [B, blocks, heads, 64, 64]
 
 
 class LayerLinks:
@@ -246,11 +251,11 @@ class PairLinks(nn.Module):
             raise ValueError(f"trunk_parts.edge_sites {parts.edge_sites}: the last useful one of {layers} blocks is "
                              f"{layers - 2}; after the last block nothing reads the edge state")
         self.pair_channels, self.edge_channels = parts.pair_channels, parts.edge_channels
-        self.blank_board = parts.blank_board
+        self.blank_board, self.mixed_only = parts.blank_board, parts.mixed_only
         self.board = BoardLinks()
         self.offset_index = _fixed(self, "offset_index", _square_tables()["offset"])
         learned = parts.pair_channels + parts.edge_channels
-        channels = BOARD_CHANNELS + learned
+        channels = learned if parts.mixed_only else BOARD_CHANNELS + learned
         self.const = nn.Parameter(torch.zeros(layers, heads, channels))
         self.query: nn.Parameter | None = None
         self.key: nn.Parameter | None = None
@@ -263,6 +268,7 @@ class PairLinks(nn.Module):
             self.mix = nn.Parameter(torch.randn(learned, BOARD_CHANNELS) * 0.5)
             self.offset = nn.Parameter(torch.randn(learned, _OFFSETS) * 0.5)
         self.policy = nn.Parameter(torch.zeros(parts.pair_channels)) if parts.policy_link else None
+        self.raw = nn.Parameter(torch.zeros(layers, heads, BOARD_CHANNELS)) if parts.raw_by_constants else None
         self.sites_after = {layer: n for n, layer in enumerate(parts.edge_sites)}
         self.sites = nn.ModuleList(EdgeSite(heads, parts.edge_channels, parts.edge_hidden) for _ in parts.edge_sites)
 
@@ -272,6 +278,8 @@ class PairLinks(nn.Module):
         board = self.board(planes).to(dtype)
         if self.blank_board:
             board = torch.zeros_like(board)
+        if self.mixed_only:
+            return self._start_mixed(board)
         fixed = [board.transpose(1, 2)]
         pair = edge = None
         if self.mix is not None and self.offset is not None:
@@ -284,6 +292,17 @@ class PairLinks(nn.Module):
                 edge = edge.permute(0, 2, 3, 1).contiguous()
         return LinkState(self._rows(fixed, edge), tuple(fixed), pair, edge)
 
+    def _start_mixed(self, board: torch.Tensor) -> LinkState:
+        assert self.mix is not None
+        assert self.offset is not None
+        b, dtype = board.shape[0], board.dtype
+        channels = board.view(b, BOARD_CHANNELS, 64 * 64)
+        pair = _rms(self.mix @ channels + self.offset[:, self.offset_index], 1).to(dtype).view(b, -1, 64, 64)
+        raw = None
+        if self.raw is not None:
+            raw = (self.raw.to(dtype).flatten(0, 1) @ channels).view(b, *self.raw.shape[:2], 64, 64)
+        return LinkState(pair.transpose(1, 2).reshape(b * 64, -1, 64), (), pair, None, raw)
+
     @staticmethod
     def _rows(fixed: list[torch.Tensor] | tuple[torch.Tensor, ...], edge: torch.Tensor | None) -> torch.Tensor:
         parts = [*fixed] if edge is None else [*fixed, edge.transpose(2, 3)]
@@ -294,6 +313,8 @@ class PairLinks(nn.Module):
 
     def bias(self, layer: int, q: torch.Tensor, k: torch.Tensor, state: LinkState) -> torch.Tensor:
         """The formula in the module's head, both sums in one product per block."""
+        if self.mixed_only:
+            return self._bias_mixed(layer, q, k, state)
         b, h, t, d = q.shape
         const = self.const[layer].to(q.dtype)
         channels = const.shape[-1]
@@ -305,6 +326,21 @@ class PairLinks(nn.Module):
         weights = torch.bmm(vectors, tables).transpose(0, 1) + F.pad(const, (0, 0, 0, h))  # [B * t, 2h, channels]
         by_query, by_key = torch.bmm(weights, state.rows).view(b, t, 2 * h, t).split(h, 2)
         return by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
+
+    def _bias_mixed(self, layer: int, q: torch.Tensor, k: torch.Tensor, state: LinkState) -> torch.Tensor:
+        """The same formula over the pair stream alone, with one copy of q and k and the constants inside the product."""
+        assert state.pair is not None
+        b, h, t, d = q.shape
+        const = self.const[layer].to(q.dtype)
+        if self.query is None or self.key is None:
+            out = (const @ state.pair.view(b, -1, t * t)).view(b, h, t, t)
+        else:
+            tables = torch.cat((self.query[layer], self.key[layer])).to(q.dtype)         # [2h, d, channels]
+            vectors = torch.cat((q.transpose(0, 1), k.transpose(0, 1))).view(2 * h, b * t, d)
+            weights = torch.baddbmm(F.pad(const, (0, 0, 0, h)).unsqueeze(1), vectors, tables)  # [2h, B * t, channels]
+            by_query, by_key = torch.bmm(weights.transpose(0, 1), state.rows).view(b, t, 2 * h, t).split(h, 2)
+            out = by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
+        return out if state.raw is None else out + state.raw[:, layer]
 
     def finish_layer(self, layer: int, scores: torch.Tensor | None, state: LinkState) -> LinkState:
         """After a block: at a site, the updated edge state for the blocks that follow."""

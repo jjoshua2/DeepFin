@@ -172,6 +172,18 @@ def test_a_line_of_the_log_is_one_write_of_one_thread(monkeypatch: pytest.Monkey
     assert written[1:] == ["a| one\n", "a| two \ufffd\n"]
 
 
+def test_under_the_documented_flags_a_tool_finds_no_path_of_this_program(tmp_path: Path) -> None:
+    """``-I`` puts no folder of the script on the path, so this program adds its checkout, and has to take it away again."""
+    tool = tmp_path / "tool.py"
+    tool.write_text("import sys\nprint(sys.argv[1], sys.flags.isolated, sys.path, flush=True)\n")
+    program = REPO / "scripts" / "side_by_side.py"
+    done = subprocess.run([sys.executable, "-IBu", str(program), "--net", "a=1000", "--device", "cpu", "--", str(tool), "{net}"],
+                          env=gpu_free_env(ENV), capture_output=True, text=True, timeout=60, check=True)
+    (line,) = [x for x in done.stdout.splitlines() if x.startswith("a| ")]
+    assert line.startswith("a| a 1 ")
+    assert repr(str(REPO)) not in line
+
+
 def _content(checkpoint: Path) -> str:
     """sha256 over all that torch.save wrote but the folder's name inside the archive, which holds the writer's pid."""
     digest = hashlib.sha256()
@@ -251,15 +263,18 @@ def test_a_forced_shared_or_inherited_pass_starts_nothing(monkeypatch: pytest.Mo
 @pytest.mark.parametrize(("device", "hidden"), [("cpu", True), ("cuda", False)])
 def test_without_gate_and_limit_a_trainer_sees_no_card(monkeypatch: pytest.MonkeyPatch, device: str, hidden: bool) -> None:
     given: list[dict[str, str] | None] = []
+    argv: list[str] = []
 
-    def start(*_a: Any, env: dict[str, str] | None, **_k: Any) -> SimpleNamespace:
+    def start(command: list[str], env: dict[str, str] | None, **_k: Any) -> SimpleNamespace:
         given.append(env)
+        argv.extend(command)
         return SimpleNamespace(stdout=[])
 
     monkeypatch.setattr(sbs.subprocess, "Popen", start)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
     sbs.Trainer("a", 7000, device, ["tool"])
     (env,) = given
+    assert argv[argv.index("--child"):] == ["--child", str(os.getpid()), "--net", "a=7000", "--device", device, "--", "tool"]
     if hidden:
         assert env is not None
         assert env.items() >= GPU_FREE.items()

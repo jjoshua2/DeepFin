@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 import warnings
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, NamedTuple
 
@@ -2069,9 +2069,13 @@ def _assert_blend_labels_finite(
     present = [(name, c) for name, c in counts if c is not None]
     if not present:
         return
-    bad = torch.stack([c for _, c in present]).tolist()
+    refuse_bad_value_labels([name for name, _ in present], torch.stack([c for _, c in present]).tolist())
+
+
+def refuse_bad_value_labels(names: Sequence[str], bad: Sequence[float]) -> None:
+    """The host's half of ``_assert_blend_labels_finite``: ``bad[i]`` rows of field ``names[i]`` claim a label that is not finite."""
     offenders = [
-        f"{name}: {int(n)} row(s)" for (name, _), n in zip(present, bad, strict=True) if n > 0
+        f"{name}: {int(n)} row(s)" for name, n in zip(names, bad, strict=True) if n > 0
     ]
     if offenders:
         raise ValueError(
@@ -2557,8 +2561,13 @@ def compute_loss(
     report_exact_masked_sums: bool = False,
     exact_corpus_rows: int | None = None,
     exact_objective_mask_weights: Mapping[str, float] | None = None,
+    unread_label_counts: list[tuple[str, torch.Tensor]] | None = None,
 ) -> dict[str, torch.Tensor]:
     """Compute multi-head training loss.
+
+    ``unread_label_counts``: for a pass that is being recorded as a CUDA graph, in which the host may read nothing. A list
+    given here receives the counts of value labels that claim to be real and are not finite, unread; the caller then OWES
+    them to ``refuse_bad_value_labels`` before it uses the gradients. Without it this function reads them and raises.
 
     ``soft_policy_min_tv`` masks the soft-policy loss to zero on samples
     whose soft target is within that total-variation distance of the hard
@@ -3076,9 +3085,11 @@ def compute_loss(
   # label and is NaN gets `fallback` from the sanitiser too, so without this
   # check the value head would train on the game outcome while the shard
   # asserts an SF opinion -- silently, which is worse than the NaN was.
-    _assert_blend_labels_finite(
-        (("sf_wdl", sf_bad_rows), ("search_wdl", search_bad_rows)),
-    )
+    claimed_bad = (("sf_wdl", sf_bad_rows), ("search_wdl", search_bad_rows))
+    if unread_label_counts is None:
+        _assert_blend_labels_finite(claimed_bad)
+    else:
+        unread_label_counts.extend((name, n) for name, n in claimed_bad if n is not None)
   # ⚑ THE TWO FALLBACKS, COUNTED — the denominators of the outcome-borne share.
   # BOTH components fall back to `blend_fallback_target` (the raw one-hot), and
   # until 2026-08-16 only the SF side had a count, so `search_wdl_frac` — 0.70

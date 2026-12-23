@@ -30,7 +30,7 @@ REGISTERED = {
     "S": {"policy_surprise_mix": 0.5},
 }
 ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
-           "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8}
+           "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8, "cuda_graphs": False}
 
 
 class Usage(NamedTuple):

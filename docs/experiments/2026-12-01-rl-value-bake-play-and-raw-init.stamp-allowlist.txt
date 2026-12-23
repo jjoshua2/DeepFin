@@ -1,0 +1,4 @@
+# MISSING citations that are no loss. Read by scripts/verify_evidence_stamps.py: <token> | <reason>
+~/chess-artifacts/operations/rl-fast-volume/run/FV_DONE | marker that a later step would wait for; never written: the proof stopped before generation 2 was trained (HOLD_RETARGET_G2, 2026-12-03)
+FV/run/FV_DONE | the same marker
+FV/run/G2_baked.pt | control net of the unlaunched step 2; never made: the proof stopped before generation 2 was trained (HOLD_RETARGET_G2, 2026-12-03)

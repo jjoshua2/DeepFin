@@ -3,8 +3,8 @@
 **Status: diagnostic.** These are report-only CPU readings. No rule was pre-committed and nothing is decided by them.
 Bank: `~/chess-artifacts/operations/rl-lineage-mechanism-20261201/`. `SHA256SUMS` [`5ab6bb7b`] covers `nets.tsv`, `inputs/`, `scripts/`, `out/`
 and `logs/` after reading 2, its kC-raw settling test, the child-encoding probe, reading 2b and reading 2c. Earlier manifests are
-kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`], `.20261203` [`50acec05`], `.20261203b` [`62e08801`] and
-`.20261203c` [`abc43612`] and `.20261203d` [`b3abda6d`]. No per-row or output file listed in an earlier manifest has changed. Only the append-only
+kept unchanged: `SHA256SUMS.20261201` [`3b8aff76`], `SHA256SUMS.20261203` [`50acec05`], `SHA256SUMS.20261203b` [`62e08801`] and
+`SHA256SUMS.20261203c` [`abc43612`] and `SHA256SUMS.20261203d` [`b3abda6d`]. No per-row or output file listed in an earlier manifest has changed. Only the append-only
 `logs/run_all.log` gained lines.
 
 ## Question

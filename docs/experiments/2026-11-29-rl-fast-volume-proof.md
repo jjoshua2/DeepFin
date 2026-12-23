@@ -285,10 +285,11 @@ registered "about 0.4 h per generation" because Stage 0 chose 317,000 games rath
 
 **State.** G1 was read on 12-03: step-1 bar met, continue ([G1 verdict](2026-12-03-rl-fast-volume-g1-verdict.md)).
 - `collect_2` ran 00:26:39 → 15:07:03 EST on 12-03 and exited 0 (`run/collect_2.exit`).
-- `ckcollect_2` then exited 1 at 15:07:05 and wrote `run/HOLD_COLLECT_G2` [`87c968ba`]: "the collect is not the
+- `ckcollect_2` then exited 1 at 15:07:05 and wrote `run/HOLD_COLLECT_G2` (moved aside when the hold was disposed of, now
+  `FV/run/aborted_20261203T203138Z/HOLD_COLLECT_G2` [`87c968ba`]): "the collect is not the
   registered one (collect_check_G2.json); the owner decides". The launcher exited 1 (`run/exit`).
 
-`run/collect_check_G2.json` [`fa03bf77`]:
+`FV/run/collect_check_G2.json` [`fa03bf77`]:
 
 | | G2 (actor `G1_baked.pt`) | G1 (actor the SL base) | Registered check |
 |---|---:|---:|---|
@@ -313,7 +314,7 @@ met exactly. The rows/game rose by 5.06 % because G1 plays longer games than the
 - slightly fewer decisive games (0.641 against 0.663).
 
 A fixed p = 0.08 stores a fixed share of plies, so longer games store more rows. Stage 0 sized N from the SL base's
-benched rows/game: B8 had 7.8655 rows/game, projecting 2,493,363 rows (`run/choice.json` [`7f93c9cd`]). The formula
+benched rows/game: B8 had 7.8655 rows/game, projecting 2,493,363 rows (`FV/run/choice.json` [`7f93c9cd`]). The formula
 N = 1000 · floor(min(16 · G, 2,500,000 / r) / 1000) assumed the actor's game length would not change between
 generations.
 
@@ -475,7 +476,7 @@ Then rtcheck_2, rtfid_2 and plan_2 follow, and `smoke_G2` behind the 86 GiB floo
 
 **Dry run (12-03, on a scratch COPY, nothing in the bank touched).**
 - **Setup:**
-  - the run's small state files were copied into a scratch `fv/run/`: `HOLD_COLLECT_G2`, every `*.exit`, `exit`,
+  - the run's small state files were copied into `<scratch>/fv/run/`: `HOLD_COLLECT_G2`, every `*.exit`, `exit`,
     `fv.pid`, `resume.log`, `inputs.txt`; also `GPU_RELEASED_BY_OPERATOR` and `launch_fv.sh` (the latter for the sha
     check only);
   - the pool was not copied;
@@ -513,7 +514,7 @@ A fast generation therefore has to beat what any recipe so far has reached, and 
 - *Fast/full selfplay already exists at the pin.* Every net turn is a fast ply at F sims, except that a random fraction
   p gets the stock 64-sim search, and only those plies are stored (`--sims 64 --topk 16 --full-prob p --fast-sims F`;
   fast plies carry no root noise, use the same move temperature and are not stored).
-- *The 11-21 bench, from the SL base at 3×128* (`RC/collect-throughput/playout-cap/logs/bench.txt` [`88dbc362`];
+- *The 11-21 bench, from the SL base at 3×128* (`RC/collect-throughput/playout-cap/logs/bench.txt` [`88dbc362`], archived;
   evidence log Table 3):
 
   | p | Whole-run games/h | Steady games/h | Stored rows/game | Decisive share |
@@ -658,7 +659,7 @@ The LR re-raise ([record](2026-11-29-rl-lr-reraise-banked-union.md)) is live and
   - the flat branch passes every check on G3's real train dir (`FV/prelaunch/lrchk_fv_on_G3.json` [`6508fb6a`]);
   - the cosine branch passes every check, at relative 1e-12, on the LR run's real phase L3p1 (cosine 9e-6 →
     8.1102e-6 over 4,284 updates, init the SL base): `FV/prelaunch/lrchk_fv_on_L3p1.json` [`dea21712`], from
-    `~/chess-artifacts/operations/rl-lr-reraise/run/arm_L3p1/gen_0001/train/metrics.json` [`a5fb2be0`];
+    `~/chess-artifacts/operations/rl-lr-reraise/run/arm_L3p1/gen_0001/train/metrics.json` [`a5fb2be0`] (archived);
   - the harness runs the mutant, a trainer that records `--lr 9e-06 cosine-phase` but runs the flat 3e-6, and gets
     `HOLD_LR_G1`.
 
@@ -936,3 +937,14 @@ Covered:
 - Whether a re-raised generation passes its recal gate (Confound 4); a hold stops the run and the owner decides.
 - Whether `LR_ARM`'s PR is merged. The launcher checks the arm against the banked reads; the PR number is the owner's
   statement.
+
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-11-29-rl-fast-volume-proof.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar` | `01db86b8` | `rl-claude-20261119/` and the path below `RC/` |
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-lr-reraise__run__arm_L3p1.tar` | `de7a2cdc` | the path from `arm_L3p1/` on |

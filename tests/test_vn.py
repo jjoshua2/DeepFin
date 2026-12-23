@@ -35,7 +35,7 @@ T_WEIGHT, N_H, COVERAGE_FLOOR, SMOKE_CONFIRMED = 0.25, 13, 0.99, True
 HORIZONS = "4,8,16,32"
 VK = {"M": {}, "A": {"w_soft": 1.0, "soft_policy_temp": 4.0}, "U": {"w_future": 0.15}, "S": {"policy_surprise_mix": 0.5}}
 ALL_OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 2.0, "policy_surprise_mix": 0.0,
-           "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8}
+           "policy_surprise_cap": 0.0, "w_short_value": 0.0, "short_value_horizon": 8, "cuda_graphs": False}
 SHORT = {"w_short_value": T_WEIGHT}
 DEEP = {"sims": 200, "fast_sims": 32, "collect_procs": 4}
 SHALLOW = {"sims": 100, "fast_sims": 16, "collect_procs": 6}
