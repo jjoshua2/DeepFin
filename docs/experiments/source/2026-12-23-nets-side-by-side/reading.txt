@@ -1,0 +1,28 @@
+ends: [{'ours1': 0}, {'ours2': 0, 'ours3': 0, 'links2': 0, 'starved': 1}, {'links1': 0}]
+the starved net failed by torch's own refusal, and no other net failed: True
+ours2 against ours1 alone: 2434 values, 0 different []
+ours3 against ours1 alone: 2434 values, 0 different []
+links2 against links1 alone: 1416 values, 0 different []
+torch reserved at the most, MiB: {'ours1': 4376, 'starved': 1200, 'ours3': 4376, 'links2': 5764, 'ours2': 4376, 'links1': 5764}
+ours1: 5020 MiB of the card, 5400 by what torch reserved and 1024 a process, 7024 allowed
+links2, ours2, ours3, starved: 17821 MiB of the card, 19812 by what torch reserved and 1024 a process, 26296 allowed
+links1: 6409 MiB of the card, 6788 by what torch reserved and 1024 a process, 10024 allowed
+the memory was kept: True
+ours1: 168 s in all, windows [85.0, 75.1] s, updates a second [3.27, 3.51]
+ours2: 226 s in all, windows [109.3, 107.7] s, updates a second [2.8, 3.18]
+ours3: 218 s in all, windows [106.7, 102.6] s, updates a second [2.84, 3.07]
+links2: 219 s in all, windows [108.7, 101.6] s, updates a second [2.77, 3.83]
+links1: 162 s in all, windows [82.6, 70.9] s, updates a second [3.82, 3.99]
+ours alone: card busy 8 %, load 21.2
+three together: card busy 25 %, load 24.4
+links alone: card busy 11 %, load 24.9
+the windows of three nets together took 2.18 times less time than one after another; whole processes 2.21 times
+VERDICT: USE IT
+
+rows.py, after the reading:
+links1 ['fbc8e82bafecec1e', 'aaec7b227cd04811']
+links2 ['fbc8e82bafecec1e', 'aaec7b227cd04811']
+ours1 ['fbc8e82bafecec1e', 'aaec7b227cd04811']
+ours2 ['fbc8e82bafecec1e', 'aaec7b227cd04811']
+ours3 ['fbc8e82bafecec1e', 'aaec7b227cd04811']
+the same rows in the same order: True (5 nets)

@@ -309,7 +309,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         sibling_order_min_dq=a.sibling_order_min_dq, sibling_dir=a.sibling_dir,
         w_soft=a.w_soft, w_future=a.w_future, w_moves_left=a.w_moves_left, soft_policy_temp=a.soft_policy_temp,
         policy_surprise_mix=a.policy_surprise_mix, policy_surprise_cap=a.policy_surprise_cap,
-        trunk_grad_probe=a.trunk_grad_probe,
+        trunk_grad_probe=a.trunk_grad_probe, cuda_graphs=a.cuda_graphs,
         w_short_value=a.w_short_value, short_value_horizon=a.short_value_horizon,
     )
     settings.validate()
@@ -497,6 +497,7 @@ def do_train(a: argparse.Namespace, run_dir: Path, g: int, ahead: ReadAhead | No
                           "presented": summary["policy_surprise"]["presented"]}}),
                       **({} if "trunk_grad_probe" not in summary else {
                           "trunk_grad_probe": summary["trunk_grad_probe"]}),
+                      **({} if "cuda_graphs" not in summary else {"cuda_graphs": summary["cuda_graphs"]}),
                       # The weights this generation plays (the next collect, the arena): the path launchers read.
                       **({} if average is None else {
                           "playing_weights": str(playing_model(run_dir, g)),
@@ -616,6 +617,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --short-value-horizons stored no short-term value target, and every run
                        # before --w-short-value trained none.
                        "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
+                       # Every run before --cuda-graphs launched its training kernel by kernel.
+                       "cuda_graphs": False,
                        # Every run before --gumbel-target-batch searched with the C default batch.
                        "gumbel_target_batch": 0,
                        # Every run before --interior-raw-value / --interior-puct descended by the Gumbel rule from
@@ -1574,6 +1577,10 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                    help="observation only: before and after each phase record every weighted loss term's gradient "
                         "norm on the parameters all active terms share (the trunk), on the phase's first batch "
                         "(train summary trunk_grad_probe). Not pinned: the training is bit-identical with it on")
+    t.add_argument("--cuda-graphs", action="store_true",
+                   help="launch each training pass and each update of the weight average as one recorded CUDA graph instead "
+                        "of kernel by kernel (chess_anti_engine/train/pass_graph.py; train summary cuda_graphs counts the "
+                        "updates replayed). Pinned like the settings that change the training")
     t.add_argument("--value-outcome-weight", type=float, default=1.0)
     t.add_argument("--value-search-weight", type=float, default=0.0)
     t.add_argument("--value-search-source", choices=("survivor_q", "stored_search_wdl"), default="survivor_q",
