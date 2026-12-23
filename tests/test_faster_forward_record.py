@@ -18,6 +18,7 @@ from chess_anti_engine.uci.model_loader import enable_search_heads_only
 SOURCE = Path(__file__).resolve().parents[1] / "docs/experiments/source/2026-12-23-faster-self-play-forward"
 POSITIONS, MOVES = 400, 10
 STATS = {"replays": 9, "captures": 7, "eager_over_max_rows": 0, "eager_over_max_graphs": 0}
+CARD_MS = {"64": 1.6, "96": 1.9, "128": 2.3, "256": 3.975, "512": 8.601}      # today's graphs on the card, by rows
 WEIGHTS = {"today": "float32", "lean": "bfloat16", "lean16": "float16"}
 
 
@@ -131,11 +132,15 @@ def test_a_shape_is_what_the_record_says(monkeypatch: pytest.MonkeyPatch, name: 
 
 # ---------------------------------------------------------------- the rule
 
+def _replay(faster: float) -> dict[str, Any]:
+    return {"replay_ms_and_share_waiting": {n: [[x / faster, 0.9]] * 3 for n, x in CARD_MS.items()}}
+
+
 class Run:
     """A finished run, written and not measured. ``rate`` maps an arm to its rows a second against today's; ``off`` to its distance from the fp32 network."""
 
     def __init__(self, fwd: Any, root: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-        self.fwd, self.out = fwd, root / "run"
+        self.fwd, self.out, self.fwd_moves = fwd, root / "run", torch.empty(0)
         (root / "inputs").mkdir(parents=True)
         self.out.mkdir()
         (root / "inputs/mix.json").write_text(json.dumps({"sequence": [[128, 1536, 96]], "live_share_of_rows_sent": 0.85}))
@@ -145,6 +150,9 @@ class Run:
         self.move = {"fp32": 1.0, "today": 0.96, "lean": 0.96, "lean16": 0.99}
         self.target = {"fp32": 0.0, "today": 0.02, "lean": 0.02, "lean16": 0.004}
         self.base, self.known, self.stored = 60000.0, 1.0, 0.0005
+        self.alone: dict[str, float] = {}       # an arm's speed by the card's time alone, where it is not that of six processes
+        self.not_finite: dict[str, int] = {}
+        self.odd = 0                            # positions at which lean16's prior is upside down
         self.facts = {a: {"form": a, "weights": w, "graphs": True, "stats": dict(STATS)} for a, w in WEIGHTS.items()}
 
     def write(self, cells: int = 1) -> Any:
@@ -153,20 +161,25 @@ class Run:
         policy, wdl = np.tile(np.linspace(3, 0, MOVES), POSITIONS).astype(np.float32), rng.normal(size=(POSITIONS, 3)).astype(np.float32)
         refs: dict[str, Any] = {"fp32|policy": policy, "fp32|wdl": wdl, "today16|policy": policy, "today16|wdl": wdl, "legal_rows": rows}
         np.savez(self.out / "refs.npz", **refs)
+        self.put("refs", {"finished": True})
         for arm, off in self.off.items():
             noise = np.random.default_rng(4)
-            np.savez(self.out / f"one_{arm}.npz", policy=policy + off * noise.normal(size=policy.shape), wdl=wdl + 0.3 * off * noise.normal(size=wdl.shape))
+            mine = policy + off * noise.normal(size=policy.shape)
+            if arm == "lean16":
+                mine[:self.odd * MOVES] = np.tile(np.linspace(0, 3, MOVES), self.odd)
+            np.savez(self.out / f"one_{arm}.npz", policy=mine, wdl=wdl + 0.3 * off * noise.normal(size=wdl.shape))
             self.put(f"one_{arm}", {"finished": True, "device": "cuda", "stored": {"mean": self.stored},
-                                    "replay_ms_and_share_waiting": {n: [[ms * self.known, 0.9]] * 3 for n, ms in self.fwd.KNOWN_MS.items()}})
-        self.put("search", {"finished": True, "arms": {a: {"against fp32": {"same_move": m, "target_tv_mean": self.target[a]}} for a, m in self.move.items()}})
+                                    **_replay(self.alone.get(arm, self.rate[arm]) / (self.known if arm == "today" else 1.0))})
+        self.put("search", {"finished": True, "arms": {a: {"against fp32": {"same_move": m, "target_tv_mean": self.target[a]},
+                                                           "answers": {"rows": 9000, "not_finite": self.not_finite.get(a, 0)}} for a, m in self.move.items()}})
         for k in range(cells):
             runs = [{"arm": a, "ready_s": 9.0, "workers": [{"facts": self.facts[a]}],
                      "windows": [{"rows_per_s": self.base * self.rate[a], "workers": [{"facts": self.facts[a]}]}] * 2} for a in self.fwd.ORDER]
             self.put(f"mix{k + 1}", {"finished": True, "order": list(self.fwd.ORDER), "runs": runs})
         return self
 
-    def put(self, name: str, value: Any) -> None:
-        (self.out / f"{name}.json").write_text(json.dumps(value))
+    def put(self, name: str, value: dict[str, Any]) -> None:
+        (self.out / f"{name}.json").write_text(json.dumps({"cell": name, "made_by": self.fwd.made_by(self.out), **value}))
 
     def verdict(self) -> tuple[str, str]:
         r = self.fwd.decide(self.out)
@@ -201,6 +214,8 @@ def test_the_words(made: Run, lean16: float, lean: float, cells: int, want: tupl
     lambda r: r.off.update(lean16=float("nan")),
     lambda r: r.move.update(lean16=0.94),
     lambda r: r.target.update(lean16=0.03),
+    lambda r: vars(r).update(odd=4),                           # exact, but for 1 % of the positions
+    lambda r: r.not_finite.update(lean16=1),                   # seen only inside the searches
 ])
 def test_a_fast_arm_with_worse_answers_cannot_win(made: Run, break_it: Any) -> None:
     break_it(made)
@@ -222,10 +237,82 @@ def test_answers_that_were_never_compared_are_unread(made: Run) -> None:
     lambda r: vars(r).update(known=1.2),                                    # the control's time on the card is not the known one
     lambda r: vars(r).update(stored=0.01),                                  # not the net and the positions of the collect
     lambda r: vars(r).update(base=30000.0) or r.rate.update(lean16=1.4),    # the card gave less than play takes
+    lambda r: vars(r).update(base=30000.0),                                 # ... which can also make a gain, not only hide one
+    lambda r: r.alone.update(lean16=1.2, lean=1.2),                         # six processes gained more than the forward did
+    lambda r: r.alone.update(lean16=float("nan"), lean=float("nan")),
 ])
 def test_what_makes_a_run_unread(made: Run, break_it: Any) -> None:
     break_it(made)
     assert made.write().verdict()[0] == "UNREAD"
+
+
+def test_gross_errors_at_a_few_positions_hide_in_the_mean(made: Run) -> None:
+    made.odd = 4
+    r = made.write().fwd.distances(made.out)["lean16"]
+    assert r["prior"] < made.fwd.CAPS["prior"] < made.fwd.CAPS["prior_max"] < r["prior_max"]
+
+
+@pytest.mark.parametrize("cell", ["one_today", "one_lean16", "refs", "search", "mix1"])
+def test_a_cell_that_other_code_made_is_not_read(made: Run, cell: str) -> None:
+    assert made.write().verdict()[0] == "YES"
+    made.put(cell, {**json.loads((made.out / f"{cell}.json").read_text()), "made_by": {"scripts": "0", "pin": None}})
+    assert made.verdict()[0] != "YES"
+    made.write()
+    (made.out / "pin.json").write_text('{"pin": "another commit"}')
+    assert made.verdict()[0] == "UNREAD"
+
+
+def test_the_driver_sets_a_cell_of_other_code_aside(made: Run) -> None:
+    f = made.fwd
+    d = f.Driver.__new__(f.Driver)
+    d.out = made.write().out
+    assert d.kept("mix1")
+    made.put("mix1", {"finished": True, "made_by": None})
+    assert not d.kept("mix1")
+    assert not (made.out / "mix1.json").exists()
+    assert len(list(made.out.glob("set-aside/mix1-*/mix1.json"))) == 1
+
+
+def test_only_an_unread_part_is_played_anew(made: Run) -> None:
+    f = made.fwd
+    with pytest.raises(SystemExit):
+        f.redo(made.write().out, ["mix1"])
+    made.stored = 0.01
+    made.write()
+    with pytest.raises(SystemExit):
+        f.redo(made.out, ["flat"])                  # not there
+    f.redo(made.out, ["one_today"])
+    assert not (made.out / "one_today.json").exists()
+    assert len(list(made.out.glob("set-aside/one_today-*/one_today.*"))) == 2
+
+
+def test_no_says_whether_the_speed_or_the_answers_failed(made: Run) -> None:
+    f = made.fwd
+    made.rate.update(lean=1.1, lean16=1.1)
+    assert f.what_follows(made.write().fwd.decide(made.out)) == f.NEXT["NO"]
+    made.rate.update(lean16=1.7)
+    made.move.update(lean16=0.5)
+    assert f.what_follows(made.write().fwd.decide(made.out)) == f.NO_ANSWERS
+
+
+def test_an_answer_inside_a_search_that_is_not_a_number_is_counted(made: Run) -> None:
+    class Evaluator:
+        def evaluate_inplace_async(self, n: int, *, slot: int = 0) -> tuple[torch.Tensor, torch.Tensor, None]:
+            assert slot == 0
+            p, w = torch.full((8, 4672), float("-inf")), torch.zeros(8, 3)
+            p[:, made.fwd_moves] = 0.0              # what is no move is filled, and does not count
+            if n == 3:
+                p[1, made.fwd_moves[7]] = float("nan")
+                w[2, 0] = float("inf")
+                w[5, 0] = float("nan")              # a row that nobody asked for
+            return p, w, None
+    from chess_anti_engine.moves.torch_maps import compact_to_full_index
+    made.fwd_moves = compact_to_full_index(torch.device("cpu"))
+    ev = Evaluator()
+    seen = made.fwd.watch(ev)
+    for n in (2, 3, 4):
+        ev.evaluate_inplace_async(n, slot=0)
+    assert seen == {"rows": 9, "not_finite": 2}
 
 
 def test_an_unfinished_deciding_cell_is_never_read(made: Run) -> None:
@@ -251,7 +338,7 @@ def test_waiting_for_the_card_uses_up_the_time_of_a_cell(made: Run, monkeypatch:
         def poll(self) -> int:
             return 0
     d = f.Driver.__new__(f.Driver)
-    vars(d).update(out=made.out, dry=False, budget=100.0, started=f.time.monotonic(), python=["python"], env={}, device="cuda",
+    vars(d).update(out=made.out, dry=False, budget=100.0, started=f.time.monotonic(), python=["python"], env={}, device="cuda", made_by=f.made_by(made.out),
                    may_start=lambda: vars(d).update(budget=100.0 - wait))
     (made.out / "logs").mkdir()
     monkeypatch.setattr(f.subprocess, "Popen", Child)
@@ -277,14 +364,8 @@ def test_the_estimate_of_a_generation(made: Run) -> None:
 def _shapes(made: Run, speed: dict[str, float], *, copies: float = 0.0) -> dict[str, Any]:
     """Finished cells of the second part: ``speed`` maps a shape to its speed on the card against today's net; ``copies``: added to every forward of six processes."""
     f = made.write().fwd
-    times = {"64": 1.6, "96": 1.9, "128": 2.3, **f.KNOWN_MS}        # today's graphs on the card, by rows
-
-    def replay(faster: float) -> dict[str, Any]:
-        return {"replay_ms_and_share_waiting": {n: [[x / faster, 0.9]] * 3 for n, x in times.items()}}
-    for arm in f.ARMS:
-        made.put(f"one_{arm}", {**json.loads((made.out / f"one_{arm}.json").read_text()), **replay(made.rate[arm])})
     for k, v in speed.items():
-        made.put(f"shape_{k}", {"finished": True, "parameters": 7e6, "settings": {k: replay(v / 1.2), f"{k}:tuned": replay(v)}})
+        made.put(f"shape_{k}", {"finished": True, "parameters": 7e6, "settings": {k: _replay(v / 1.2), f"{k}:tuned": _replay(v)}})
     first = f.decide(made.out)
     form = f.best_form(first)
     able = [f"{k}:tuned" for k in speed if f.reach(made.out, f"{k}:tuned", form)[0]]
@@ -333,6 +414,9 @@ def test_without_a_rewritten_form_that_keeps_the_answers_only_todays_line_counts
     lambda c: c["runs"][-1].update(error="x"),
     lambda c: c["runs"][-1]["workers"][0]["facts"].update(form="today"),
     lambda c: c.update(runs=[r for r in c["runs"] if r["arm"] != "lean16"]),
+    lambda c: c.update(made_by=None),
+    lambda c: [w.update(rows_per_s=w["rows_per_s"] / 2) for r in c["runs"] for w in r["windows"]],                       # a starved card
+    lambda c: [w.update(rows_per_s=w["rows_per_s"] * 1.2) for r in c["runs"] if ":" in r["arm"] for w in r["windows"]],  # more than the forward gained
 ])
 def test_a_second_part_that_did_not_finish_is_unread(made: Run, change: Any) -> None:
     f = made.fwd

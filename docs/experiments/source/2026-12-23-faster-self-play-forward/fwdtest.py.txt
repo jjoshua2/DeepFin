@@ -2,6 +2,7 @@
 
     fwdtest.py run  --out <folder> --pin <worktree> [--minutes 30] [--again]    the driver (never imports torch); ends with the reading
                     [--shapes]                                                  and the second part: convolutional shapes with today's heads
+                    [--redo <cell> ...]                                         after UNREAD only: sets these finished cells aside and plays them anew
     fwdtest.py read --out <folder>                                              the reading alone: tables, and the verdict of the rule fixed beforehand
     fwdtest.py cell ... / worker ...                                            the driver's children (they import torch)
 
@@ -13,6 +14,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import functools
+import hashlib
 import json
 import math
 import os
@@ -46,10 +48,11 @@ KNOWN_MS = {"256": 3.975, "512": 8.601}   # one replay of today's graph on this 
 KNOWN_BAND = 0.10
 STORED = 0.003                         # mean difference of today's values from those the collect itself stored at these positions
 MARGIN = 1.25                          # an arm may be this many times as far from the fp32 network as today's path is
-CAPS = {"prior": 0.010, "value": 0.006, "value_max": 0.10}   # and never further than this
+CAPS = {"prior": 0.010, "value": 0.006, "prior_max": 0.10, "value_max": 0.10}   # and never further than this; _max: at any single position
 TOP_SLACK, MOVE_SLACK = 8, 0.015       # best prior moves of 4,096; share of moves chosen by a search of 100
 SHAPE_TODAY, SHAPE_BEST = 2.0, 2.0      # a shape goes on at this many times today's rows a second AND this many times those of the best rewritten form
 REACH = 0.95                           # it enters the cell of six processes if the card's time alone allows this share of both lines
+OVER = 1.10                            # six processes gain at most this many times what the card's time alone allows: copies and launches do not shrink with the net
 # ---- for the estimate of a generation; decides nothing
 #: Share of play that follows the card's time of a forward, read by the clock from nets that are slower than ours: 12 blocks against 8 on a quiet machine
 #: (card 1.46, play 1.21 and 1.26; run VGR), and on a full one 384 x 8 (1.50, 1.30), 256 x 16 (1.92, 1.53), 384 x 12 (2.19, 1.58 and 1.75; run BN).
@@ -71,6 +74,37 @@ def say(*a: Any) -> None:
 
 def load(path: Path) -> dict[str, Any]:
     return json.loads(path.read_text()) if path.exists() else {}
+
+
+PARTS_OF_THE_TEST = ("fastnet", "fwdlib", "fwdtest", "shapes", "cardtypes")
+
+
+def script_digest() -> str:
+    """Of the files that measure and read, which stand beside this one under its own ending."""
+    h = hashlib.sha256()
+    for name in PARTS_OF_THE_TEST:
+        h.update(HERE.with_name(name + HERE.name[len("fwdtest"):]).read_bytes())
+    return h.hexdigest()
+
+
+def made_by(out: Path) -> dict[str, Any]:
+    """The code whose cells count in this folder: these files, and the commit of the last start."""
+    return {"scripts": script_digest(), "pin": load(out / "pin.json").get("pin")}
+
+
+def cell_of(out: Path, name: str) -> dict[str, Any]:
+    """A cell's file, or nothing when other code made it: such a cell is neither kept nor read."""
+    r = load(out / f"{name}.json")
+    return r if r.get("made_by") == made_by(out) else {}
+
+
+def set_aside(out: Path, name: str, why: str) -> None:
+    to = out / "set-aside" / f"{name}-{time.strftime('%H%M%S')}"
+    to.mkdir(parents=True)
+    for f in (out / f"{name}.json", out / f"{name}.npz"):
+        if f.exists():
+            f.replace(to / f.name)
+    say(name, "set aside:", why)
 
 
 def forward_size(n: int) -> int:
@@ -189,7 +223,7 @@ def cell(a: argparse.Namespace) -> None:
     if dry:
         torch.set_num_threads(int(os.environ.get("OMP_NUM_THREADS", "1")))
     secs, reps = (0.02, 2) if dry else (0.4, 3)
-    out: dict[str, Any] = {"cell": a.name, "device": dev, "torch": torch.__version__, "code": L.CODE, "tf32": torch.backends.cuda.matmul.allow_tf32}
+    out: dict[str, Any] = {"cell": a.name, "made_by": json.loads(os.environ.get("FWD_MADE_BY", "null")), "device": dev, "torch": torch.__version__, "code": L.CODE, "tf32": torch.backends.cuda.matmul.allow_tf32}
     dump: dict[str, Any] = {}
 
     def save(finished: bool = False) -> None:
@@ -284,6 +318,25 @@ def cell(a: argparse.Namespace) -> None:
     save(True)
 
 
+def watch(ev: Any) -> dict[str, int]:
+    """Counts, from now on, the rows that a search gets from this evaluator, and those with an answer that is not a number."""
+    import torch
+
+    from chess_anti_engine.moves.torch_maps import compact_to_full_index
+    seen, ask, moves = {"rows": 0, "not_finite": 0}, ev.evaluate_inplace_async, compact_to_full_index(torch.device("cpu"))
+
+    def asked(n: int, **k: Any) -> Any:
+        p, w, e = ask(n, **k)
+        if e is not None:
+            e.synchronize()       # the search waits here anyway
+        good = torch.isfinite(p[:n].index_select(1, moves)).all(1) & torch.isfinite(w[:n]).all(1)
+        seen["rows"] += n
+        seen["not_finite"] += n - int(good.sum())
+        return p, w, e
+    ev.evaluate_inplace_async = asked
+    return seen
+
+
 def whole_searches(dev: str, roots: int, boards: int, *, save_to: Any) -> tuple[dict[str, Any], dict[str, Any]]:
     """A search of 100 from every banked root, by the function and the settings of self-play, each root with random numbers of its own that are the same for
     every arm. What it leaves out: tablebase probes at the leaves, and the tree carried by the caller. Both are the same for all arms."""
@@ -314,6 +367,7 @@ def whole_searches(dev: str, roots: int, boards: int, *, save_to: Any) -> tuple[
         ev, t0 = evaluator(arm.split(",")[0], dev), time.monotonic()
         seed = SEED + 1 if "other" in arm else SEED
         moves, values, targets = [], [], []
+        seen = watch(ev)
         for lo in range(0, len(start), boards):
             some = start[lo:lo + boards]
             res = run_gumbel_root_many_c(
@@ -325,7 +379,7 @@ def whole_searches(dev: str, roots: int, boards: int, *, save_to: Any) -> tuple[
             moves += [int(m) for m in res[1]]
             values += [float(v) for v in res[2]]
         got[arm] = np.asarray(moves), np.asarray(values), np.stack(targets)
-        out[arm] = {"roots": len(moves), "seconds": time.monotonic() - t0, "facts": facts(ev)}
+        out[arm] = {"roots": len(moves), "seconds": time.monotonic() - t0, "facts": facts(ev), "answers": seen}
         for name in ("fp32", "today"):
             if name in got:
                 m, v, t = got[name]
@@ -452,10 +506,13 @@ class Driver:
         self.out, self.device, self.dry = Path(a.out).resolve(), a.device, a.dry
         self.pin, self.budget, self.started = Path(a.pin).resolve(), 60.0 * a.minutes, time.monotonic()
         (self.out / "logs").mkdir(parents=True, exist_ok=True)
+        head = subprocess.run(["git", "--no-optional-locks", "-C", str(self.pin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
+        write(self.out / "pin.json", {"pin": head.stdout.strip()})
+        self.made_by = made_by(self.out)
         self.python, cache = [sys.executable, "-B"], self.out / "cache"
         (cache / "tmp").mkdir(parents=True, exist_ok=True)
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "PYTORCH_", "SIMPLE_RL"))}
-        self.env.update(PYTHONPATH=f"{self.pin}:{HERE.parent}", FWD_PIN=str(self.pin), FWD_DRIVER=str(os.getpid()), PYTHONDONTWRITEBYTECODE="1",
+        self.env.update(PYTHONPATH=f"{self.pin}:{HERE.parent}", FWD_PIN=str(self.pin), FWD_DRIVER=str(os.getpid()), FWD_MADE_BY=json.dumps(self.made_by), PYTHONDONTWRITEBYTECODE="1",
                         PYTHONNOUSERSITE="1", TORCHINDUCTOR_CACHE_DIR=str(cache / "inductor"), TRITON_CACHE_DIR=str(cache / "triton"),
                         CUDA_CACHE_PATH=str(cache / "cuda"), TMPDIR=str(cache / "tmp"))
         self.gate, self.procs = None, 2 if self.dry else PROCS
@@ -504,17 +561,25 @@ class Driver:
             say("the GPU gate refuses the next step: " + refused)
             raise SystemExit(8)
 
+    def kept(self, name: str) -> bool:
+        """A finished cell of this very code is kept. One of other code is set aside, finished or not."""
+        if (self.out / f"{name}.json").exists() and not cell_of(self.out, name):
+            set_aside(self.out, name, "other code made it")
+        if cell_of(self.out, name).get("finished"):
+            say(name, "kept")
+            return True
+        return False
+
     def child(self, name: str, kind: str, sizes: Sequence[int], *more: str, limit: float = 240, reserve: float = MIX_S) -> None:
         path = self.out / f"{name}.json"
-        if load(path).get("finished"):
-            say(name, "kept")
+        if self.kept(name):
             return
         if self.dry or self.left() - reserve >= 45:
             self.may_start()                 # this can wait for the card for a minute: the time left is read after it
         room = self.left() - reserve
         if not self.dry and room < 45:
             say(name, "not started: no time left")
-            write(path, {"cell": name, "finished": False, "skipped": "no time left"})
+            write(path, {"cell": name, "made_by": self.made_by, "finished": False, "skipped": "no time left"})
             return
         path.unlink(missing_ok=True)
         t0 = time.monotonic()
@@ -536,10 +601,9 @@ class Driver:
         """The deciding cell: six processes on each arm of ``order`` in turn, two windows each. Finished only if every crew has both windows, on a card that was
         ours alone. An unfinished cell is played anew as a whole, so that its order stays balanced."""
         path = self.out / f"{name}.json"
-        if load(path).get("finished"):
-            say(name, "kept")
+        if self.kept(name):
             return True
-        out: dict[str, Any] = {"cell": name, "order": list(order), "runs": [], "finished": False}
+        out: dict[str, Any] = {"cell": name, "made_by": self.made_by, "order": list(order), "runs": [], "finished": False}
         write(path, out)
         self.may_start()
         for arm in order:
@@ -575,6 +639,21 @@ class Driver:
         if not out["finished"]:
             say(name, "NOT finished: it will be played anew by the next launch with this folder")
         return bool(out["finished"])
+
+
+def redo(out: Path, names: Sequence[str]) -> None:
+    """Finished cells are played anew only while their part is unread: nobody plays a cell again because he dislikes its verdict."""
+    first = decide(out)
+    for name in names:
+        part = decide_shapes(out, first) if name.startswith("shape") else first
+        if not cell_of(out, name).get("finished"):
+            say("--redo:", name, "is not a finished cell of this code: the same command without it plays what is missing")
+        elif part["verdict"] != "UNREAD":
+            say(f"--redo: refused, {name} belongs to a part whose verdict is {part['verdict']}")
+        else:
+            set_aside(out, name, "--redo after UNREAD: " + part["because"][:400])
+            continue
+        raise SystemExit(2)
 
 
 def shapes_part(d: Driver, sizes: Sequence[int], plan: list[list[int]], seconds: float) -> None:
@@ -625,6 +704,8 @@ def run(a: argparse.Namespace) -> None:
     stop = threading.Event()
     if d.gate is not None:
         threading.Thread(target=sampler, args=(d.out / "card.csv", stop), daemon=True).start()
+    if a.redo:
+        redo(d.out, a.redo)
     sizes, plan, seconds = ((4, 8), [[4, 8], [4], [8]], 6.0) if d.dry else (MIX_SIZES, mix_plan(), 8.0)
     if a.again:
         k = len(mixes(d.out)) + 1
@@ -655,7 +736,7 @@ def run(a: argparse.Namespace) -> None:
 
 def mixes(out: Path) -> list[dict[str, Any]]:
     """The finished deciding cells, in order. An unfinished one is never read."""
-    got = [load(f) for f in sorted(out.glob("mix[0-9].json"))]
+    got = [cell_of(out, f.stem) for f in sorted(out.glob("mix[0-9].json"))]
     return [m for m in got if m.get("finished") and all(crew_complete(r) for r in m["runs"]) and [r["arm"] for r in m["runs"]] == m["order"]]
 
 
@@ -683,7 +764,7 @@ def generations(x: float, play_s: float, generation_s: float) -> tuple[float, fl
 def distances(out: Path) -> dict[str, dict[str, float]]:
     """How far every arm's answers on the banked positions are from the fp32 network's (``to fp32``) and from today's."""
     import numpy as np
-    if not (out / "refs.npz").exists():
+    if not (out / "refs.npz").exists() or not cell_of(out, "refs").get("finished"):
         return {}
     z = dict(np.load(out / "refs.npz"))
     rows = z["legal_rows"]
@@ -691,7 +772,7 @@ def distances(out: Path) -> dict[str, dict[str, float]]:
     nets = {k.split("|")[0]: (z[k], z[k.replace("|policy", "|wdl")]) for k in z if k.endswith("|policy")}
     for arm in ARMS:
         f = out / f"one_{arm}.npz"
-        if load(f.with_suffix(".json")).get("finished") and f.exists():
+        if cell_of(out, f"one_{arm}").get("finished") and f.exists():
             o = dict(np.load(f))
             nets[arm] = o["policy"], o["wdl"]
             if "policy@small" in o:
@@ -706,7 +787,8 @@ def distances(out: Path) -> dict[str, dict[str, float]]:
     table: dict[str, dict[str, float]] = {}
     for k, (p, top, v) in got.items():
         q, best, u = got["fp32"]
-        table[k] = {"positions": len(v), "prior": float(0.5 * np.add.reduceat(np.abs(p - q), start).mean()), "best_moves": int((top != best).sum()),
+        apart = 0.5 * np.add.reduceat(np.abs(p - q), start)
+        table[k] = {"positions": len(v), "prior": float(apart.mean()), "prior_max": float(apart.max()), "best_moves": int((top != best).sum()),
                     "prior_given_up": float((q[best] - q[top]).max()), "value": float(np.abs(v - u).mean()), "value_max": float(np.abs(v - u).max()),
                     "finite": bool(np.isfinite(p).all() and np.isfinite(v).all())}
         if "today" in got:
@@ -718,7 +800,7 @@ def distances(out: Path) -> dict[str, dict[str, float]]:
 def quality(arm: str, table: dict[str, dict[str, float]], search: dict[str, Any]) -> tuple[bool | None, str]:
     """(the arm's answers are as good as today's; None: not known, why). Every distance is from the fp32 network."""
     s = search.get("arms", {}) if search.get("finished") else {}
-    if any(k not in table for k in (arm, "today", "fp32")) or any(k not in s for k in (arm, "today", "fp32")):
+    if any(k not in table for k in (arm, "today", "fp32")) or any(k not in s for k in (arm, "today", "fp32")) or not s[arm].get("answers", {}).get("rows"):
         return None, "its answers or its searches were never compared"
     a, t, sa, st = table[arm], table["today"], s[arm]["against fp32"], s["today"]["against fp32"]
     bad = []
@@ -727,8 +809,11 @@ def quality(arm: str, table: dict[str, dict[str, float]], search: dict[str, Any]
     for k in ("prior", "value"):
         if not a[k] <= min(MARGIN * t[k], CAPS[k]):
             bad.append(f"{k} {a[k]:.4f}, today {t[k]:.4f}, at most {min(MARGIN * t[k], CAPS[k]):.4f}")
-    if not a["value_max"] <= CAPS["value_max"]:
-        bad.append(f"largest value error {a['value_max']:.3f}, at most {CAPS['value_max']}")
+    for k in ("prior_max", "value_max"):
+        if not a[k] <= CAPS[k]:
+            bad.append(f"{k} {a[k]:.3f}, at most {CAPS[k]}")
+    if s[arm]["answers"]["not_finite"]:
+        bad.append(f"{s[arm]['answers']['not_finite']} of {s[arm]['answers']['rows']} answers inside the searches are not numbers")
     if not a["best_moves"] <= MARGIN * t["best_moves"] + TOP_SLACK:
         bad.append(f"best prior move changed at {a['best_moves']} positions, today {t['best_moves']}")
     if not sa["same_move"] >= st["same_move"] - MOVE_SLACK:
@@ -751,14 +836,24 @@ def judge(lo: float, hi: float, cells: int) -> str:
     return "NO"
 
 
+REPAIR = ("no verdict: find the cause named above. A cell that is missing or did not finish: the same command plays it. "
+          "A finished cell at fault: REDO=\"<cell> ...\" bash launch.sh sets it aside and plays it anew (one_today for a wrong time or wrong stored values, "
+          "mix1 for a wrong process or a starved card, shapes_mix for the shapes)")
 NEXT = {
     "YES": "build the arm as a switch of the collect's evaluator, off by default; then four generations each way by the clock. "
            "The main line takes it up only with a record of its own: the long line's record allows no change that moves games, and other rounding moves them",
     "NOT RESOLVED at 1.5": "play the deciding cell once more: AGAIN=1 bash launch.sh",
     "SMALLER GAIN": "a switch, built the same way, only if nobody has to wait for it; no work on compiled graphs or TensorRT unless the cell `fused` shows 1.25 times more",
     "NOT RESOLVED at 1.25": "play the deciding cell once more: AGAIN=1 bash launch.sh",
-    "UNREAD": "no verdict: repair the cause; the same command does the missing cells",
+    "UNREAD": REPAIR,
     "NO": "today's forward stays. The time is elsewhere: the players' own work, and the other programs on this machine"}
+NO_ANSWERS = ("today's forward stays. The speed is there, but the answers fail: see above which reading, and at which positions. Another form that keeps them "
+              "(some parts in a finer format) would be a new test")
+
+
+def what_follows(res: dict[str, Any]) -> str:
+    fast = any(r["factor"][0] >= SMALLER and r["answers"].startswith("NOT") for r in res["arms"].values())
+    return NO_ANSWERS if res["verdict"] == "NO" and fast else NEXT[res["verdict"]]
 
 
 def wrong_runs(m: dict[str, Any], on_card: bool) -> list[str]:
@@ -779,7 +874,7 @@ def unread(out: Path, cells: list[dict[str, Any]]) -> list[str]:
     bad = []
     if not cells:
         bad.append("no finished deciding cell")
-    one = load(out / "one_today.json")
+    one = cell_of(out, "one_today")
     if not one.get("finished"):
         return [*bad, "the cell one_today did not finish"]
     if one["device"] != "cpu":
@@ -794,6 +889,19 @@ def unread(out: Path, cells: list[dict[str, Any]]) -> list[str]:
     return list(dict.fromkeys(bad))
 
 
+def card_gave(today: list[float]) -> tuple[float, str]:
+    """(real rows a second with today's path and six processes, why this makes the cell unreadable). On a card that waits for the processor the launches
+    count, which are fewer in a rewritten form: that can hide a gain and can also make one."""
+    capacity = load(BANK / "inputs/mix.json")["live_share_of_rows_sent"] * sum(today) / len(today)
+    return capacity, "" if capacity >= 0.95 * QUIET_ROWS else (
+        f"with today's path the card gave {capacity / 1e3:.1f} k real rows a second, less than play itself takes on a quiet machine ({QUIET_ROWS / 1e3:.1f} k)")
+
+
+def too_much(six: float, alone: float) -> str:
+    """Why a gain of six processes cannot come from the forward."""
+    return "" if six <= OVER * alone else f"six processes gained x{six:.2f}, and the card's time alone allows x{alone:.2f}: something else made the difference"
+
+
 def decide(out: Path) -> dict[str, Any]:
     cells = mixes(out)
     res: dict[str, Any] = {"cells": len(cells), "unread": unread(out, cells), "arms": {}}
@@ -802,21 +910,22 @@ def decide(out: Path) -> dict[str, Any]:
 
     def crews(arm: str) -> list[float]:
         return [sum(w["rows_per_s"] for w in r["windows"]) / 2 for m in cells for r in m["runs"] if r["arm"] == arm]
-    live, table, search = load(BANK / "inputs/mix.json")["live_share_of_rows_sent"], distances(out), load(out / "search.json")
-    capacity = live * sum(crews("today")) / len(crews("today"))
+    table, search, on_card = distances(out), cell_of(out, "search"), cell_of(out, "one_today")["device"] != "cpu"
+    capacity, starved = card_gave(crews("today"))
     res["capacity_real_rows_per_s"] = capacity
     for arm in ARMS[1:]:
         lo, mid, hi = interval(crews(arm), crews("today"))
         ok, why = quality(arm, table, search)
         word = judge(lo, hi, len(cells))
-        if capacity < 0.95 * QUIET_ROWS and word != "YES":    # a slow card or a starved processor hides a gain, it cannot make one
-            ok, why = None, f"with today's path the card gave {capacity / 1e3:.1f} k real rows a second, less than play itself takes on a quiet machine ({QUIET_ROWS / 1e3:.1f} k)"
-            word = "UNREAD"
+        alone = mean_ms(cell_of(out, "one_today")) / mean_ms(cell_of(out, f"one_{arm}")) if on_card else math.nan
+        doubt = starved or (too_much(mid, alone) if on_card else "")
+        if doubt:
+            ok, why, word = None, doubt, "UNREAD"
         elif ok is None and word != "NO":
             word = "UNREAD"
         elif ok is False:
             word = "NO"
-        res["arms"][arm] = {"factor": [lo, mid, hi], "word": word, "answers": {True: "as good as today's", False: "NOT as good as today's", None: "UNREAD"}[ok], "why": why,
+        res["arms"][arm] = {"factor": [lo, mid, hi], "card_alone": alone, "word": word, "answers": {True: "as good as today's", False: "NOT as good as today's", None: "UNREAD"}[ok], "why": why,
                             "generations_a_day": {k: generations(mid, *v) for k, v in PLAY.items()}}
     rank = ("YES", "NOT RESOLVED at 1.5", "SMALLER GAIN", "NOT RESOLVED at 1.25", "UNREAD", "NO")
     best = min(res["arms"], key=lambda a: (rank.index(res["arms"][a]["word"]), -res["arms"][a]["factor"][1]))
@@ -843,7 +952,7 @@ def mean_ms(r: dict[str, Any]) -> float:
 
 def shape_setting(out: Path, shape: str) -> str | None:
     """The faster of a shape's two settings, by the card's time over the line's batch sizes. None: it was not measured."""
-    one = load(out / f"shape_{shape}.json")
+    one = cell_of(out, f"shape_{shape}")
     got = {k: mean_ms(r) for k, r in one.get("settings", {}).items() if "error" not in r} if one.get("finished") else {}
     got = {k: x for k, x in got.items() if not math.isnan(x)}
     return min(got, key=lambda k: got[k]) if got else None
@@ -852,10 +961,10 @@ def shape_setting(out: Path, shape: str) -> str | None:
 def reach(out: Path, setting: str, form: str | None) -> tuple[bool, float, float | None]:
     """(may the shape enter the cell of six processes, the card's time of today's forward over the shape's, that of the rewritten form over the shape's).
     The copies around a forward are the same for every net, so whole calls cannot gain more than the forward does."""
-    mine = mean_ms(load(out / f"shape_{setting.partition(':')[0]}.json")["settings"][setting])
-    today = mean_ms(load(out / "one_today.json")) / mine
-    best = mean_ms(load(out / f"one_{form}.json")) / mine if form else None
-    rehearsal = load(out / "one_today.json").get("device") == "cpu"
+    mine = mean_ms(cell_of(out, f"shape_{setting.partition(':')[0]}")["settings"][setting])
+    today = mean_ms(cell_of(out, "one_today")) / mine
+    best = mean_ms(cell_of(out, f"one_{form}")) / mine if form else None
+    rehearsal = cell_of(out, "one_today").get("device") == "cpu"
     return rehearsal or (today >= REACH * SHAPE_TODAY and (best is None or best >= REACH * SHAPE_BEST)), today, best
 
 
@@ -867,18 +976,19 @@ def best_form(first: dict[str, Any]) -> str | None:
 
 def decide_shapes(out: Path, first: dict[str, Any]) -> dict[str, Any]:
     """The second part. Speed only: these nets are untrained."""
-    form, cell = best_form(first), load(out / "shapes_mix.json")
+    form, cell, on_card = best_form(first), cell_of(out, "shapes_mix"), cell_of(out, "one_today").get("device") != "cpu"
     res: dict[str, Any] = {"form": form, "shapes": {}}
     if first["verdict"] == "UNREAD":
         return {**res, "verdict": "UNREAD", "because": "the first part is unread"}
     crews: dict[str, list[float]] = {}
     broken = "" if cell.get("finished") and all(crew_complete(r) for r in cell["runs"]) else "the cell of six processes did not finish"
     if not broken:
-        broken = "; ".join(dict.fromkeys(wrong_runs(cell, load(out / "one_today.json")["device"] != "cpu")))
+        broken = "; ".join(dict.fromkeys(wrong_runs(cell, on_card)))
         for r in cell["runs"]:
             crews.setdefault(r["arm"], []).append(sum(w["rows_per_s"] for w in r["windows"]) / 2)
         if form and form not in crews:
             broken = broken or f"{form} is the best rewritten form now, and it did not play beside the shapes"
+        broken = broken or card_gave(crews["today"])[1]
     for shape in SHAPES:
         setting = shape_setting(out, shape)
         if setting is None:
@@ -893,6 +1003,10 @@ def decide_shapes(out: Path, first: dict[str, Any]) -> dict[str, Any]:
         else:
             a = r["factor_today"] = interval(crews[setting], crews["today"])
             b = r["factor_form"] = interval(crews[setting], crews[form]) if form else None
+            doubt = (too_much(a[1], today) or (too_much(b[1], best) if b and best else "")) if on_card else ""
+            if doubt:
+                r.update(word="UNREAD", why=doubt)
+                continue
             on = a[0] >= SHAPE_TODAY and (b is None or b[0] >= SHAPE_BEST)
             r.update(word="GO ON" if on else "STOP", why="both lines" if on else "a line is missed",
                      generations_against_today={k: generations(a[1], *v) for k, v in PLAY.items()},
@@ -905,15 +1019,18 @@ def decide_shapes(out: Path, first: dict[str, Any]) -> dict[str, Any]:
 NEXT_SHAPES = {
     "GO ON": "a record of its own: the shape and today's net learn the same banked rows of the line from new weights, then play each other at equal searches",
     "STOP": "no convolutional net: the line keeps its design",
-    "UNREAD": "no verdict: the same command does the missing cells"}
+    "UNREAD": REPAIR}
 
 
 def read(a: argparse.Namespace) -> None:
     out = Path(a.out).resolve()
     plan = [n for c in mix_plan() for n in c]
+    other = [f.stem for f in sorted(out.glob("*.json")) if "cell" in load(f) and load(f).get("made_by") != made_by(out)]
+    if other:
+        print("== NOT READ, because other code made them:", ", ".join(other))
     print("== one process: ms of a whole call (launch + wait) | ms of the replay on the card, by rows")
     for arm in ARMS:
-        o = load(out / f"one_{arm}.json")
+        o = cell_of(out, f"one_{arm}")
         if "calls" not in o:
             continue
         rep = {n: ms(r) for n, r in o.get("replay_ms_and_share_waiting", {}).items()}
@@ -923,30 +1040,30 @@ def read(a: argparse.Namespace) -> None:
     print("== answers on the banked positions, distance from the fp32 network")
     table = distances(out)
     for k, r in table.items():
-        print(f"  {k:22s} prior {r['prior']:.5f}  best move changed {r['best_moves']} of {r['positions']} (gives up at most {r['prior_given_up']:.3f})  value {r['value']:.5f}, largest {r['value_max']:.4f}")
+        print(f"  {k:22s} prior {r['prior']:.5f}, largest {r['prior_max']:.4f}  best move changed {r['best_moves']} of {r['positions']} (gives up at most {r['prior_given_up']:.3f})  value {r['value']:.5f}, largest {r['value_max']:.4f}")
     print("== whole searches of 100, the same random numbers for every arm")
-    for k, r in load(out / "search.json").get("arms", {}).items():
-        print(f"  {k:28s} {r['roots']} roots  " + "  ".join(f"{n}: same move {x['same_move']:.1%}, target {x['target_tv_mean']:.4f}, value {x['root_value_mean']:.4f}" for n, x in r.items() if n.startswith("against")))
-    for k, r in load(out / "flat.json").get("arms", {}).items():
+    for k, r in cell_of(out, "search").get("arms", {}).items():
+        print(f"  {k:28s} {r['roots']} roots, {r['answers']['not_finite']} of {r['answers']['rows']} answers not finite  " + "  ".join(f"{n}: same move {x['same_move']:.1%}, target {x['target_tv_mean']:.4f}, value {x['root_value_mean']:.4f}" for n, x in r.items() if n.startswith("against")))
+    for k, r in cell_of(out, "flat").get("arms", {}).items():
         print("== flat net,", k, {n: round(ms(x), 2) for n, x in r.get("replay_ms_and_share_waiting", {}).items()} or {n: round(x["ms"], 2) for n, x in r["calls"].items()})
-    for k, r in load(out / "fused.json").get("variants", {}).items():
+    for k, r in cell_of(out, "fused").get("variants", {}).items():
         print("== fused,", k, {n: f"{x['ms']:.2f} ms, ready in {x['ready_s']:.0f} s" for n, x in r["sizes"].items()}, r.get("error", "")[:200])
-    for n, p in load(out / "parts.json").get("parts", {}).items():
+    for n, p in cell_of(out, "parts").get("parts", {}).items():
         print(f"== parts of today's forward at {n} rows: {p['total_ms']:.2f} ms, no gaps: {p['gapless']}: " + ", ".join(f"{k} {100 * x / p['total_ms']:.0f}%" for k, x in sorted(p["parts_ms"].items(), key=lambda kv: -kv[1])[:8]))
     res = decide(out)
     for arm, r in res["arms"].items():
-        print(f"== {arm}: {r['factor'][1]:.2f} times today's rows a second [{r['factor'][0]:.2f}, {r['factor'][2]:.2f}]; answers {r['answers']}; generations a day, estimated: "
+        print(f"== {arm}: {r['factor'][1]:.2f} times today's rows a second [{r['factor'][0]:.2f}, {r['factor'][2]:.2f}], {r['card_alone']:.2f} by the card alone; answers {r['answers']}; generations a day, estimated: "
               + ", ".join(f"x{lo:.2f} to x{hi:.2f} on a {k}" for k, (lo, hi) in r["generations_a_day"].items()) + f"; {r['word']}")
-    if load(out / "one_today.json").get("device") == "cpu":
+    if cell_of(out, "one_today").get("device") == "cpu":
         res["rehearsal"] = True
         print("REHEARSAL ON THE CPU: its speeds mean nothing. The rule would have said:")
     print("VERDICT:", res["verdict"], "|", res["because"])
-    print("NEXT:", NEXT[res["verdict"]], flush=True)
+    print("NEXT:", what_follows(res), flush=True)
     if any(out.glob("shape_*.json")):
         res["second_part"] = second = decide_shapes(out, res)
         print(f"== second part: convolutional shapes, untrained, against today's net and {second['form'] or 'no rewritten form (none keeps the answers)'}")
         for k, r in second["shapes"].items():
-            one = load(out / f"shape_{k}.json")
+            one = cell_of(out, f"shape_{k}")
             for name, x in one.get("settings", {}).items():
                 card = {n: round(ms(v), 2) for n, v in x.get("replay_ms_and_share_waiting", {}).items()}
                 print(f"  {name:18s} {one.get('parameters', 0) / 1e6:.1f}M parameters, ready in {x.get('ready_s', math.nan):.0f} s, card {card}, the mix's rows: {mean_ms(x):.2f} ms a forward {x.get('error', '')[:200]}")
@@ -975,6 +1092,7 @@ def main() -> None:
     r.add_argument("--shapes", action="store_true", help="also the second part, between the deciding cell and the cells for information")
     r.add_argument("--again", action="store_true", help="play the deciding cell once more in a finished folder, nothing else")
     r.add_argument("--skip-fused", action="store_true")
+    r.add_argument("--redo", nargs="+", default=[], metavar="CELL", help="after UNREAD: set these finished cells aside and play them anew")
     for x in (r, c, w):
         x.add_argument("--device", default="cuda")
         x.add_argument("--dry", action="store_true", help="tiny sizes, two processes, HOLD not asked: for the CPU")

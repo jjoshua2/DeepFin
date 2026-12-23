@@ -78,8 +78,8 @@ python -B fwdtest.py read --out <bank>/run      # the driver runs it at its end;
 | **YES** | the whole range is at 1.5 or more, and the answers pass | a switch in the collect's evaluator, off by default; four generations of self-play each way by the clock. The main line takes it up only with a record of its own (below) |
 | **SMALLER GAIN** | the whole range is at 1.25 or more, and the answers pass | the same switch, when nobody has to wait for it. No work on compiled graphs, unless `fused` shows 1.25 times more than `lean16` |
 | **NOT RESOLVED** | the range crosses 1.5, or 1.25 | the deciding cell once more (8 minutes), at most twice; all are read together. Still open after the third: the lower word |
-| **NO** | the whole range is below 1.25, or the answers fail | today's forward stays |
-| **UNREAD** | a check below fails, or a cell is missing | no verdict; find the cause |
+| **NO** | the whole range is below 1.25, or the answers fail | today's forward stays. If only the answers failed, a form with some parts in a finer format would be a new test |
+| **UNREAD** | a check below fails, or a cell is missing | no verdict. Missing cells: the same command. A finished cell at fault: `REDO="<cell>"` sets it aside and plays it anew, and is refused after any other word |
 
 If both arms pass, the better word counts, then the faster arm.
 
@@ -93,12 +93,14 @@ Everything is measured against the exact network (fp32), because today's path is
 |---|---|---:|---:|
 | prior over the legal moves, mean total variation distance, 4,096 positions | 1.25 × today's, and 0.010 | 0.006 | 0.044 |
 | value (win minus loss), mean difference | 1.25 × today's, and 0.006 | 0.004 | 0.026 |
+| prior, largest distance at one position | 0.10 | 0.02 | |
 | value, largest difference | 0.10 | 0.02 | 0.16 |
 | positions where the best prior move changes | 1.25 × today's + 8 | 1.2% | 4.9% |
 | **moves chosen by a search of 100** that are the exact network's, 2,048 roots | today's share − 1.5 points | 24 of 24 | |
+| answers inside these searches that are not numbers | none | none | |
 | policy target of these searches, mean total variation distance | 1.25 × today's | 0.030 | |
 
-So the caps allow about a quarter of what one generation of training changes. The search also runs once with other random numbers: that shows how little a move means that flips here.
+The two caps on the largest difference are there for errors that are rare and gross: an arm that is exact except at 1% of the positions would pass every mean. The means' caps allow about a quarter of what one generation of training changes. The search also runs once with other random numbers: that shows how little a move means that flips here.
 
 ### When nothing may be read
 
@@ -106,11 +108,13 @@ So the caps allow about a quarter of what one generation of training changes. Th
 - Today's graph is more than 10% away from its known time on the card (3.975 ms for 256 rows, 8.601 ms for 512).
 - Today's values are more than 0.003 from those that the collect itself stored at these positions.
 - A process did not run what its arm says: other code, other number format, or batches outside the captured graphs. Every process reports it.
-- With today's path the card gives less than 95% of the 38,900 real rows a second that play itself takes from it on a quiet machine. A starved test hides a gain; only YES stands then.
+- With today's path the card gives less than 95% of the 38,900 real rows a second that play itself takes from it on a quiet machine. A card that waits for the processor can hide a gain, and it can also make one: then the launches count, and the rewritten form has fewer.
+- Six processes gain more than 1.10 times what the card's time alone allows (`one_today` over the arm's cell, over the line's batch sizes). Copies and launches do not shrink with the net, so something else made the difference.
+- A cell was made by other code. Every cell holds the digest of the test's files and the commit of the network's code. Another one is neither kept nor read.
 
 **Stops.** The GPU gate is asked before every cell and after every crew, without its override; a foreign process ends the run. A marker file or TERM stops it at the next cell or at once. Nothing new begins after the time limit.
 
-**Recovery.** The run writes only into its own bank and changes no code in use. The same command does the missing cells. An unfinished deciding cell is played anew as a whole.
+**Recovery.** The run writes only into its own bank and changes no code in use. The same command does the missing cells. An unfinished deciding cell is played anew as a whole. After a repair of the code all cells are played anew, and the old ones are set aside, not deleted.
 
 ## Second part, with its own switch: would a convolutional net be faster still?
 
@@ -126,7 +130,7 @@ of its channels back; then 64 tokens of 256, and today's policy and value heads.
 The multiply-adds are as many as in today's net, so the gain ends where the arithmetic begins. How fast this card convolves so small a board nobody has measured; that is the open number.
 
 1. **Each shape alone** (3 minutes): the card's time at the seven batch sizes, weighted by the line's own mix, once with cuDNN's own choice of algorithms and once with timed ones. The faster setting counts.
-2. **Six processes** (up to 11 minutes): today's net, the best rewritten form that keeps the answers, and the shapes that can still reach the lines. Copies do not shrink with the net, so whole calls gain less than the forward; a shape whose card time is below 95% of a line is out at once. Three crews an arm.
+2. **Six processes** (up to 11 minutes): today's net, the best rewritten form that keeps the answers, and the shapes that can still reach the lines. Copies do not shrink with the net, so whole calls gain less than the forward; a shape whose card time is below 95% of a line is out at once. Three crews an arm. The checks of the first part hold here too.
 
 **Rule.** A shape goes on only if its whole range is at **2.0 times today's net and at 2.0 times the best rewritten form**, both with six processes. If no rewritten form keeps the answers, the first line alone counts.
 
@@ -159,7 +163,7 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 
 - **The same network.** In fp32 the rewritten code gives the original's outputs (tests: a tiny net with every folded term switched on; and 128 real positions with the real weights). Each folded term is changed in turn, and the rewrite follows. Nets of another design are refused.
 - **The shapes** compute what this record says: a tiny one is worked out by hand in fp32 beside its bf16 code.
-- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Ten faults planted in the code are all noticed.
+- **Both rules** are tested on made-up runs: every word, and one planted failure for each check. Sixteen faults planted in the code are all noticed.
 - **Rounding, with the card's number formats by hand,** 128 real positions against fp32: today 0.0062 (prior) and 0.0042 (value); `lean` 0.0063 and 0.0043; **`lean16` 0.0014 and 0.0009.**
 - **The whole driver** ran through on the CPU with tiny sizes, both parts, down to the reading. It said UNREAD, as it must: the CPU's speed is not the card's.
 - **Whole searches** of 100 from 24 real positions, against the exact network: today's path and `lean16` chose its move all 24 times. The policy targets were 0.030 off with today's path and 0.012 with `lean16`. The exact network itself with other random numbers chose the same move 20 times, with targets 0.027 off.
