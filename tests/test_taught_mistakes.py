@@ -493,3 +493,60 @@ def test_the_record_states_the_tools_constants(teach: Any, tool: Any) -> None:
                   *(f"**{word}:**" for word in ("INVALID", "HARM", "CARRIES OVER", "DOES NOT", "UNRESOLVED"))):
         assert words in text, words
     assert text.count(f"higher by {guards['policy_loss']:.4f} or more") == 2
+
+
+# --- the verdict -----------------------------------------------------------------------------------------------------
+
+def _shown(r: dict[str, Any], digits: int = 4, scale: int = 1) -> str:
+    text = [f"{scale * r[k]:+.{digits}f}" for k in ("difference", "low", "high")]
+    return f"{text[0]} [{text[1]}, {text[2]}]".replace("-", "\N{MINUS SIGN}")
+
+
+def test_the_verdict_states_the_published_reading(teach: Any) -> None:
+    text = (RECORDS / f"{NAME}.md").read_text().split("## Verdict on 2026-12-23")[1].replace("**", "")
+    raw = (SOURCE / "decision.json").read_bytes()
+    got, files = json.loads(raw), json.loads((SOURCE / "identity.json").read_text())["files_sha256"]
+    assert files["run/decision.json"] == hashlib.sha256(raw).hexdigest()
+    assert files["scripts/hs_teach.py"] == hashlib.sha256((SOURCE / "hs_teach.py.txt").read_bytes()).hexdigest()
+    assert (got["verdict"], sorted(got["guards_broken"]), got["problems"], got["registered_plan"]) == ("HARM", ["mean_value", "policy_loss"], [], True)
+    assert text.lstrip().startswith("HARM.")
+    assert all(n == {str(teach.MOST_PRESENTATIONS): 164880} for n in got["taught_rows_by_presentations"].values())
+    last, beside = got["by_window"]["12"], got["reported_only"]
+    for name, row in {"policy_loss": "policy loss", "value_loss": "value loss", "mean_value": "mean value", "margin": "D = T \N{MINUS SIGN} O",
+                      "better_move": "value after the better move", "wrong_move": "value after the wrong move", "sound_margin": "margin at the sound moves",
+                      "beyond_sound_moves": "rise at the mistakes beyond the rise at the sound moves"}.items():
+        assert f"| {row} | {_shown(last[name])} |" in text, name
+    assert f"{_shown(last['order_right'], 1, 100)} percentage points" in text
+    assert f"| margin with all nets on one scale | {_shown(beside['margin_on_one_scale'])} |" in text
+    assert _shown(beside["second_set_margin"]) in text
+    assert _shown(beside["margin_at_taught_mistakes"]) in text
+    for name in ("taught", "deciding", "match"):
+        assert _shown(beside["policy_log_odds_of_the_better_move"][name], 2) in text, name
+    searched = beside["loss_of_the_chosen_move_at_256"]
+    assert _shown(searched["mistakes"]) in text
+    assert _shown(searched["sound moves"]) in text
+    assert _shown(searched["mistakes from matches"], 3) in text
+    own = got["lesson_at_its_own_positions"]
+    assert own["took"] is False
+    assert f"the margin went {own['share_of_the_way']:.0%} [{own['low']:.0%}, {own['high']:.0%}] of the way" in text
+
+
+# --- the exploratory reading of the policy loss ----------------------------------------------------------------------
+
+@pytest.mark.parametrize(("factor", "bonus"), [(1.2, 0.0), (1.0, 0.4), (0.8, 0.4)])
+def test_the_split_of_the_policy_loss_finds_a_planted_change(factor: float, bonus: float) -> None:
+    policy, rng = _load("hs_policy", SOURCE / "hs_policy.py.txt"), np.random.default_rng(0)
+    rows, width = 600, 12
+    legal = np.arange(width) < rng.integers(1, width + 1, rows)[:, None]
+    old = np.where(legal, 2 * rng.normal(size=(rows, width)), 0)
+    best = np.zeros((rows, width))
+    best[np.arange(rows), rng.integers(0, legal.sum(axis=1))] = 1
+    target = np.where(legal, np.exp(policy.log_softmax(1.3 * old + rng.normal(size=(rows, width)), legal)), 0)
+    got = policy.parts_of_the_rise(target, factor * old + bonus * best, old, best, legal)
+    assert got["both"] == pytest.approx([factor, bonus], abs=1e-6)
+    assert got["rise_both"] == pytest.approx(got["rise"], abs=1e-9)
+    if not bonus:
+        assert got["rise_factor"] == pytest.approx(got["rise"], abs=1e-9)
+    if factor == 1:
+        assert got["rise_bonus"] == pytest.approx(got["rise"], abs=1e-9)
+        assert got["rise"].mean() > 10 * abs(got["rise_factor"].mean())

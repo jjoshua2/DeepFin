@@ -1,7 +1,7 @@
 # 2026-12-23 · HT · If our mistakes are taught as strongly as this loop allows, does the correction reach mistakes that the net has not seen?
 
-**Registered, not launched.** Only tiny nets have been trained, for [the proof](#proven-before-launch-on-the-cpu). The run waits for the review of this record and for a slot on the GPU between two links of
-[the long line](2026-12-23-rl-scratch-long-line.md). It trains copies of one banked net. Nothing that it makes enters the main line.
+**HARM (2026-12-23): no match, no arm.** The policy loss on ordinary positions rose by 0.0175, where 0.0075 was allowed. The margin alone would read DOES NOT: +0.0054 [+0.0018, +0.0090], where +0.010 was asked for. Even on the boards that it was
+taught, the value head hardly learned to tell the better move from the wrong one. See [the verdict](#verdict-on-2026-12-23). It says nothing about a larger net or a larger dose. Everything from "Why" to "Limits" was written before the run.
 
 ## Why
 
@@ -222,6 +222,110 @@ Not proven here: the GPU stages at full size. They are HS's own commands with th
   `af7830a15e85a8f86a8deeb96a83b84fbe9a07247b6f7310e211dd420bc13b5c`. The launch checks them, and each run hashes every store again before it starts.
 - The plan was written again after the 25% line had been added to it. All twelve lists of positions came out the same, so the replies searched for the first plan are valid.
 
+## Limits
+
+- **One start and one draw of games and lists.** The interval holds the scatter between training seeds and between the judging games. It does not hold another draw of mistakes or another start net.
+- **The mistakes are F's, found by Stockfish,** from generations 434 to 446. T trains from generation 435, so it is also taught mistakes of later nets. A live arm could only teach what it has already played.
+- **The taught values come from the same engine that judges the 596** (there with a million nodes, and with an older Stockfish as second judge). Errors that both share would count as learning.
+- **Only one net size.** What a larger net would do with the same lesson is not tested.
+
+## Verdict on 2026-12-23
+
+**HARM. The lesson costs too much on ordinary positions. No match, no arm.** Two guards are broken, the policy loss and the mean value. The margin alone would read DOES NOT, and that answers the question of this test: the margin did rise at unseen mistakes, but by less than the 0.010 asked for.
+
+**Evidence.** [`decision.json`](source/2026-12-23-taught-mistakes/decision.json) is the registered reading as the tool wrote it. The tool is run HS's, so the file calls T "S" and O "P". [`identity.json`](source/2026-12-23-taught-mistakes/identity.json) names what
+it rests on. No check failed, and in all five runs every taught row was presented exactly four times.
+
+**How it ran.** A second driver trained the runs, three beside each other and then two, through [`side_by_side.py`](2026-12-23-nets-side-by-side.md). Three nets trained that way end on the same bits as alone. Commands, checks and rule stayed as registered. It took 93 minutes of GPU time.
+
+### The guards
+
+| T − O after window 12 | difference | limit | |
+|---|---:|---:|---|
+| **policy loss** | **+0.0175 [+0.0151, +0.0199]** | +0.0075 | **broken** |
+| value loss | −0.0045 [−0.0091, +0.0001] | +0.0075 | held |
+| **mean value** | **−0.0056 [−0.0068, −0.0044]** | ±0.005 | **broken** |
+| distance from Stockfish at sound moves, T − F-435 | −0.0015 | +0.005 | held |
+
+- **The policy loss decides.** It was over the limit after window 4 (+0.0078) and after window 8 (+0.0152) too. On these rows F-435 has 1.2889, O 1.2598 and T 1.2773. So T kept 40% of what twelve generations of self-play brought O.
+- **The mean value alone would not show damage.** Computed after the result: the side to move scored 0.511 ± 0.005 in these games. O says 0.518 and T 0.512, so T moved towards the results. The taught rows have a mean target of exactly 0.5, which probably explains the shift.
+
+### The deciding reading
+
+| Margin after window 12, at the 596 mistakes | value |
+|---|---:|
+| **D = T − O** | **+0.0054 [+0.0018, +0.0090]** |
+| T, five runs | −0.0422, −0.0426, −0.0427, −0.0429, −0.0428 |
+| O, five runs | −0.0486, −0.0476, −0.0490, −0.0465, −0.0486 |
+| F-435, where all runs began | −0.0516 |
+| Stockfish | +0.2157 |
+
+| T − O after window 12 | difference |
+|---|---:|
+| value after the better move | +0.0148 [+0.0114, +0.0183] |
+| value after the wrong move | +0.0094 [+0.0060, +0.0128] |
+| mistakes with the right order | +3.7 [+1.2, +6.1] percentage points, from 31.1% |
+| margin at the sound moves | +0.0023 [+0.0002, +0.0043] |
+| rise at the mistakes beyond the rise at the sound moves | +0.0031 [−0.0010, +0.0072] |
+| margin with all nets on one scale | +0.0048 [+0.0011, +0.0084] |
+| margin at the second set, 192 mistakes from matches | +0.0096 [+0.0016, +0.0176] |
+
+D was +0.0055 after window 4 and +0.0061 after window 8. So it did not grow with the dose, while the policy loss did.
+
+### What the value head took in
+
+**It did not take the lesson in, by the registered line:** at 480 of the mistakes that T was taught, the margin went 4% [3%, 5%] of the way to the taught one. 25% was asked for.
+
+| Raw value for the side that has just moved, at taught mistakes | O | T | T − O | taught |
+|---|---:|---:|---:|---:|
+| after the better move | 0.4104 | 0.4309 | +0.0205 [+0.0166, +0.0244] | 0.5256 |
+| after the move played | 0.4537 | 0.4623 | +0.0086 [+0.0051, +0.0121] | 0.2727 |
+| margin | −0.0433 | −0.0313 | +0.0119 [+0.0081, +0.0157] | +0.2529 |
+
+The two upper rows were computed after the result, from the banked scores.
+
+- **Plainly:** T had labels that are nearly exact, each four times, for both moves. It still rates the wrong move above the better one, on average even at these very boards.
+- **What it did learn is mostly common to both moves.** After the better move the value went 18% of the way. After the move played it should have fallen and rose as well. The net learned that the side that has just moved stands better at such positions, and only a little about
+  which move was right.
+- **So noisy labels were not all that held the lesson back in run HS.** With them gone, and with twice the presentations, the two moves are still not told apart.
+- **A comparison above has to be corrected.** The record puts HS's 4% beside the 25% line, but that 4% was read on the value after the better move and not on the margin. On HS's own measure, at its 480 starts (443 of them were taught to T too), S went 5% of the way from O to
+  Stockfish and T 14%. The stronger lesson did move that value about three times as far. T differs from S in labels, dose and number of positions at once, so this does not say which of them did it.
+
+**What is left as an explanation.** This run cannot tell these apart, and all may hold:
+
+1. **The pull on the value head is weak.** Its learning rate is half of the body's, and the value loss weighs a quarter of the policy loss.
+2. **One look may not be enough.** The two boards differ by one move, and many mistakes only show after some moves of calculation.
+3. **The ordinary rows pull the other way.** They are about 70% of the rows and carry results of F's own games, in which such a mistake often goes unpunished.
+
+**What does not follow.** Nothing about a larger net, a larger dose or many more mistakes. Nor that a value head cannot learn this. Labels on ordinary positions are another question too.
+
+### Reported only: the policy and the searched move
+
+**These decide nothing, and they do not weigh against the verdict.**
+
+| T − O after window 12 | taught mistakes | the 596 mistakes | 192 mistakes from matches | 494 sound moves |
+|---|---:|---:|---:|---:|
+| log odds of Stockfish's move against the move played, raw policy | +1.12 [+1.00, +1.23] | +0.22 [+0.17, +0.27] | +0.15 [+0.06, +0.24] | +0.13 [+0.08, +0.18] |
+| loss of the move chosen with 256 searches | not searched | −0.0088 [−0.0141, −0.0034] | −0.018 [−0.030, −0.006] | −0.0011 [−0.0023, +0.0001] |
+| the same loss for O | | 0.0615 | 0.1307 | 0.0054 |
+
+- **The policy did take the lesson in,** and some of it reached mistakes that T had not seen. At the taught mistakes the log odds rose from −1.35 to −0.23, so on average it still prefers the wrong move, but only just.
+- **The selection flatters T.** These positions were chosen because the move of F, or of our net in a match, was wrong there. Any net that merely moves away from F's choices gains at them.
+- **Part of it is just such a move away.** At the sound moves both moves are equally good, and there the policy shifted from F's move to Stockfish's too, by 0.13 against 0.22 at the mistakes. (This cell was computed after the result, from the banked scores.) The chosen move loses no
+  less there. What the shift costs on ordinary positions is the policy loss above.
+- So this is no sign of playing strength, and by the rule no match follows.
+
+### The guess and what came
+
+| | guess | result |
+|---|---|---|
+| word | CARRIES OVER 35%, DOES NOT 25%, HARM 25%, UNRESOLVED 15% | HARM |
+| why HARM, if it comes | the policy loss | the policy loss, and also the mean value |
+| D | about +0.009, likely +0.002 to +0.017 | +0.0054: inside the range, below its middle |
+| way gone at its own positions | 25 to 40% | 4%: far off |
+
+The guess took it for granted that a net learns what it is shown four times. For the value head that was wrong.
+
 ## Exploratory: what the rise of the policy loss is made of
 
 **This decides nothing and does not reopen the verdict.** The coordinator asked for it after the result was known: HARM, by a policy loss that is 0.0175 higher than O's. The plan below was written and committed before any of its numbers was computed.
@@ -240,10 +344,3 @@ Not proven here: the GPU stages at full size. They are HS's own commands with th
 Each difference is T − O with the interval of the deciding reading.
 
 **The guess.** T's policy is sharper, because a taught row names a single move. Factor and bonus together explain less than half of the rise.
-
-## Limits
-
-- **One start and one draw of games and lists.** The interval holds the scatter between training seeds and between the judging games. It does not hold another draw of mistakes or another start net.
-- **The mistakes are F's, found by Stockfish,** from generations 434 to 446. T trains from generation 435, so it is also taught mistakes of later nets. A live arm could only teach what it has already played.
-- **The taught values come from the same engine that judges the 596** (there with a million nodes, and with an older Stockfish as second judge). Errors that both share would count as learning.
-- **Only one net size.** What a larger net would do with the same lesson is not tested.
