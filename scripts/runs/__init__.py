@@ -1,0 +1,56 @@
+"""The tables of the runs after VP. One file a run, ``<name in lower case>.py``, with one dict ``TABLE`` of JSON values.
+
+The author of the run's record owns the values. Write the table and the record in the same commit, before the claim.
+``python scripts/run_table.py <NAME>`` prints the block that the record must hold. The code is scripts/run_table.py (what a table
+may say), scripts/run_checks.py, scripts/run_control.py, scripts/rl_run_phase.py and scripts/run_panel.py; for a chain also
+scripts/run_chain.py, scripts/run_close.py and, in place of run_panel, scripts/run_reading.py. No value has a default, and a
+value that nothing reads is refused, at every start of the code and so at the claim. The claim also refuses what a later step
+would: a line that does not fit on the GPU, a book that the match cannot read, limits that the base line's last generation fails.
+
+    name                two capitals; the run's directory is <NAME>-<date>, and its name chooses the table. A chain's links are
+                        <NAME>-01-<date>, <NAME>-02-<date> and so on
+    record              docs/experiments/<file>.md. The block stands in it once, between two blank lines, with no row more.
+    smoke_waived        true: the record waives the smoke run before the launch; the claim refuses otherwise
+    parent.kind         "VP", or the name of a table: the sealed run that this one continues. One that stopped for good has no
+                        end seal and is refused.
+    parent.line         the line of it that every line here continues, from its last generation
+    parent.chosen_by    "rule": the parent's decision names it as the next main line; "owner": the decision left it to the owner
+    base_settings       the six settings that a table can change, as that line's last generation recorded them
+    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing
+    chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
+                        ``lines`` holds the control alone, which keeps the letter parent.line, run_change is {} and panel.order []
+      links, days       the most links, and the most days from the first link's claim to the last one's. The permit of the
+                        line may give less
+      readings          a list: "generations" since the fork or the last reading that was held, and "least", the Elo at 256
+                        searches below which the line ends
+      band              least and most of the newest net's score at which the first reading's pilot takes an opponent
+    control             the first line, which changes nothing else
+    lines.<X>
+      generations       at most the control's; fewer are spread over its rounds. All lines together must fit in the supervisor's
+                        96 hours. The claim refuses what cannot fit, and prints the likely time beside it.
+      change            one lever: the searches (sims, fast_sims, collect_procs) or the value blend (value_search_weight)
+      limits
+        measured_at     fork and line: the six settings at which the limits below were measured. They must be what the fork's
+                        generation and this line realise.
+        calls           least and most of the evaluator's calls a ply against the fork's generation. A line that searches otherwise
+                        needs a band without 1 that its searches can reach, any other one a band around 1 (unless the run
+                        changes the cache). A band more than twice as wide as the searches explain is refused.
+        full_visits_min least share of the full rows whose root has exactly the line's visits; above one half
+        value           for a line that realises the value blend, its own or the base line's: search_seen_min, survivor_min, fallback_max,
+                        target_apart, target_apart_min (scripts/vp_values.py says what each one is)
+        loss_apart      for a line that changes the value blend: the least distance of its first value loss from the control's
+        value_drift_max for a line that the drift stop applies to: the most its net's values may move in a generation, at most 1
+      min_sealed        arms: the fewest sealed generations at which an arm that ended early is still read
+      qualifies         arms: "clear gain", or "point": it may become the main line on the better point estimate too
+    value_drift         null when no line realises the value blend, else
+      positions, probe  how many of the first positions of the base line's probe file are read, at most all, and the file's sha256
+      stops_control     whether the stop applies to the control as well. It ends the whole run there, so the record must
+                        say it either way. (An arm with the blend always has the stop, and ends alone.)
+    disk                floor_gib: below it the run pauses; claim_min_gib: the least that is free at the claim
+    panel
+      book              file (in the bank) and sha256 of the openings; none may end where another one or one of the parent's book does
+      ladder            Stockfish's node counts, rising, of those that the panel's match knows (scripts/tied_matches.py, NODES);
+                        start_rungs: the first one for the 100 and the 256 searches
+      pilot_chunks      the chunks of 100 openings of the pilot, from 16 on
+      order             all arms: the first one with a CLEAR GAIN is the next main line, else the first one ahead by its point
+"""

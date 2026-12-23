@@ -122,7 +122,10 @@ def test_too_little_free_memory_refuses(world, free, passes):
 
 
 @pytest.mark.parametrize("pid", [600, 800])  # the scan finds it before the foreign process, or after
-@pytest.mark.parametrize("argv", [["python3", "scripts/arena_standard.py"], ["python", "-m", "chess_anti_engine.run"]])
+@pytest.mark.parametrize("argv", [
+    ["python3", "scripts/arena_standard.py"], ["python", "-m", "chess_anti_engine.run"],
+    ["python", "-IBu", "/any/scripts/rl_run_phase.py", "generation", "--run", "/any/WA-20261231"],  # a run with a table: its child, its supervisor
+    ["python", "-IB", "/any/scripts/run_control.py", "run", "--permit", "/any/permit.json"]])
 def test_a_running_job_of_this_repository_refuses_whatever_the_policy(world, pid, argv):
     world.add(pid, argv=argv, gpu_fd=False)
     _refused(world, f"GPU work is running: pid {pid}")

@@ -416,3 +416,41 @@ little, so the first number is named here.
 | Stockfish on the chosen moves | one CPU core | 1 to 2 hours |
 
 The tool is written while the registered runs are on the GPU, proven on the CPU with the tiny net, and reviewed before it runs.
+
+## Second addendum: mistakes made at 256 searches (2026-12-22, 21:04)
+
+A report. It decides nothing and changes nothing above. The set was confirmed before run HS started, and this text was written down before the run had trained its first net. Its
+review added two things while the start games were still being played: when the last sentence may be used, and that there is one opponent.
+
+**Why.** 508 of the 596 deciding mistakes were fast moves with 16 searches. In matches the engine moves with 256. There it makes clear mistakes less than half as often: the finder
+names 1.17 a hundred moves in matches at 256 searches, and 2.68 among the fast moves of self-play. (Other positions and another opponent play a part in that too, not only the
+searches.) 85% of S's starts follow a fast move too. Does a correction learned from them reach the mistakes that cost points in matches?
+
+**The set.** HS's own finder went through 643 banked match games that F-438 to F-441 and F-444 to F-447 played with 256 searches, all against one opponent, lc0 with 1,024 nodes a
+move, and named 360 mistakes by F's side. One was left out because an earlier game had given the same position. No start of a list and no deciding position equals one of them,
+before the move, after the better move or after the wrong one, and none of them lies on the way to one of the 35,220 starts of both groups. One random mistake a game was drawn, 257
+in all. Each was confirmed like the deciding positions: a million nodes for a free search and for each of the two moves alone, and Stockfish 14.1 for their order.
+
+| Of the 257 drawn | |
+|---|---:|
+| confirmed, and used | 192 (75%) |
+| the move played loses less than 0.10 | 49 (19%) |
+| Stockfish's first choice turns out more than 0.03 below the best | 16 (6%) |
+
+The 192 mistakes come from as many games and from 178 openings: a match plays each opening with both colours, and several nets played the same ones. So the interval resamples whole
+openings, and games of one opening stay together. The confirmed set, with the number of the opening at each mistake, has the sha256
+`10782cf5bf18595b591eef67535869815e2e14511c47abb99bbcec1b0408743f`.
+
+**Reported** for S, P and O after window 12, as S − P and S − O with the interval of D:
+
+- the margin and the share of mistakes at which the order of the two moves is right;
+- the loss of the move that each net chooses with 256 searches, without root noise, by the same million-node search as in the first addendum.
+
+**S − P is the cleaner contrast here.** The nets that made these mistakes had trained on all six of F's own shards, as O does. So O resembles them more than S and P do, and may
+repeat more of their mistakes for that reason alone. S and P are equally unlike them.
+
+**What may be said.** After CARRIES OVER: "the correction reaches these mistakes", but only if the intervals of S − P lie above zero for the margin and for the right order.
+Otherwise it is not shown. That would not mean that it stops short of them: the set has 192 mistakes instead of 596, so its sampling error is about 1.8 times as large. After any
+other word the numbers are given without this sentence, since the run has then shown no correction that could reach anything.
+
+This adds less than a minute of GPU time to the searches, and about 20 minutes of Stockfish on one core.

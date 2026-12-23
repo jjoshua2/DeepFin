@@ -88,6 +88,7 @@ RECORD_TESTS = (
     "tests/test_grow_replay_record.py",
     "tests/test_hard_starts_replay_record.py",
     "tests/test_no_absolute_home_paths.py",
+    "tests/test_run_table_record.py",
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
     "tests/test_vn_record.py",
