@@ -182,6 +182,7 @@ class WeightAverage:
         self._record: Record | None = None
         self._replay: Callable[[], None] | None = None
         self._where: list[int] = []
+        self.replays = {"recorded": 0, "replayed": 0}
 
     # -- per update ------------------------------------------------------------------------------------------
     def attach(self, optimizer: Any) -> WeightAverage:
@@ -207,7 +208,9 @@ class WeightAverage:
                 if self._replay is None or where != self._where:
                     _, self._replay = self._record(self._accumulate)
                     self._where = where
+                    self.replays["recorded"] += 1
                 self._replay()
+                self.replays["replayed"] += 1
         if self.mode == "ema":
             self.total += 1
         self.points += 1

@@ -94,6 +94,9 @@ All five nets were given the same rows in the same order (`presented.npz` of bot
 | `links1`, alone | 82.6, 70.9 | 3.82, 3.99 | 5,764 MiB |
 | `links2`, beside two | 108.7, 101.6 | 2.77, 3.83 | 5,764 MiB |
 
+- **Files.** The [reader's whole output](source/2026-12-23-nets-side-by-side/reading.txt). The observations lie in the bank `~/chess-artifacts/operations/SIDE-BY-SIDE-20261223/`
+  (`$BANK` above): `run/cell.log` (sha256 `5bf32b14…1053a837`), `run/card.txt` (`6cffac8a…5dc1e4fc6`), the checkpoints of all nets, and the list of the cell's own files,
+  `SHA256SUMS` (`4122de9d…444f6927`).
 - **Where the time goes.** The updates took 4 to 38% longer beside two others. What a window does outside its updates (loading, copying, readings) took
   1.3 to 1.8 times as long.
 - **Scope.** One cell on a busy machine (load 21 to 25), with trainings of 267 updates. The card was 8 to 11% busy with one net and 25% with three.

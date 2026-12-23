@@ -5,6 +5,7 @@ writes, refuses a read by the host, leaves nothing computed, and replays the cal
 """
 from __future__ import annotations
 
+import argparse
 import dataclasses
 import json
 import logging
@@ -179,14 +180,17 @@ def _differ(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
 
 @pytest.mark.parametrize("settings", [{}, {"grad_clip": "zclip", "zclip_max_norm": 0.05}, {"grad_clip": "none"}, {"w_wdl": 0.3, "w_policy": 0.7},
                                       {"net": _links()}])
-def test_a_replayed_pass_leaves_the_same_net_optimizer_average_and_metrics(settings: dict[str, Any]) -> None:
+def test_a_replayed_pass_leaves_the_same_net_optimizer_average_and_metrics(monkeypatch: pytest.MonkeyPatch, settings: dict[str, Any]) -> None:
     recorder = _Recorder()
-    plain, _ = _trained(**settings)
+    plain, t = _trained(**settings)
+    norm, measured = type(t.zclip)._compute_grad_norm, []
+    monkeypatch.setattr(type(t.zclip), "_compute_grad_norm", lambda self, model: measured.append(1) or norm(self, model))
     recorded, t = _trained(recorder, **settings)
     assert _differ(plain, recorded) == []
     # Seven equal batches: one plain, six replayed. The short last one has another shape and another scale, and runs plainly.
     assert t._pass_graph is not None
     assert t._pass_graph.counts == {"recorded": 1, "replayed": 6, "plain": 2}
+    assert len(measured) == 2        # a replayed pass brings its norm along
     assert recorder.made == ["average", "pass"]
     assert recorder.random == []
     # All that it reads is in its key or in its own batch. A table that the code makes in the pass would come from the host's memory.
@@ -358,7 +362,9 @@ def test_the_settings_refuse_it_before_a_collect_is_spent(against: str, settings
         TrainSettings(**settings, cuda_graphs=True).validate()
 
 
-def test_the_loops_phase_uses_it_says_so_and_seals_the_same_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_the_loops_phase_uses_it_says_so_and_seals_the_same_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                  capsys: pytest.CaptureFixture[str]) -> None:
+    from scripts import simple_rl_loop
     from tests.test_simple_rl_aux_surprise import _same
     from tests.test_simple_rl_weight_average import _COMMON, _phase_run
 
@@ -380,11 +386,20 @@ def test_the_loops_phase_uses_it_says_so_and_seals_the_same_bytes(tmp_path: Path
     counts = records["on"]["cuda_graphs"]
     assert counts["replayed"] + counts["plain"] == updates
     assert counts["replayed"] >= updates - 2 > 0
+    assert counts["average"] == {"recorded": 1, "replayed": updates}
     assert recorder.made == ["average", "pass"]
     sealed = {k: json.loads((runs[k] / "gen_0001" / "train" / "manifest.json").read_text()) for k in runs}
     assert sealed["on"]["config"]["settings"]["cuda_graphs"] is True
     assert sealed["on"]["summary"]["cuda_graphs"] == counts
     assert "cuda_graphs" not in json.dumps(sealed["off"])
+    # The loop's own line says it too; the reader of the GPU cell reads it there.
+    monkeypatch.setattr(simple_rl_loop, "sealed_model", lambda *_: None)
+    monkeypatch.setattr(simple_rl_loop, "train_settings", lambda *_: None)
+    for name, run in runs.items():
+        monkeypatch.setattr(simple_rl_loop, "train_generation", lambda name=name, **_: records[name])
+        simple_rl_loop.do_train(argparse.Namespace(command="run"), run, 1)
+        line = json.loads(capsys.readouterr().out.splitlines()[-1])
+        assert (line["stage"], line.get("cuda_graphs")) == ("train", counts if name == "on" else None)
 
 
 def test_the_loops_flag_reaches_the_settings_and_is_pinned(tmp_path: Path) -> None:

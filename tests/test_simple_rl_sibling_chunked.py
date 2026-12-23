@@ -385,7 +385,7 @@ def test_the_new_sibling_settings_leave_the_resume_key_unchanged_at_their_defaul
                                                "value_game_weighting",
                                                # the auxiliary-target / policy-surprise levers, off
                                                "w_soft", "w_future", "w_moves_left", "soft_policy_temp",
-                                               "policy_surprise_mix", "policy_surprise_cap",
+                                               "policy_surprise_mix", "policy_surprise_cap", "cuda_graphs",
                                                # the short-term value target, off
                                                "w_short_value", "short_value_horizon"}
     # trunk_grad_probe only measures (tests/test_simple_rl_aux_surprise.py: training is bit-identical with it on)

@@ -387,7 +387,7 @@ class TrainSettings:
     trunk_grad_probe: bool = False
     # Launch each training pass, and each update of the weight average, as one recorded CUDA graph
     # (train/pass_graph.py) instead of kernel by kernel. The same kernels in the same order; the summary's
-    # ``cuda_graphs`` says how many updates were replayed.
+    # ``cuda_graphs`` says how many updates were replayed, of the pass and of the average.
     cuda_graphs: bool = False
     # Short-term value target (0 = off: nothing is loaded and the term is not in the loss; the default path is
     # unchanged). With w > 0: soft CE of the value_sf_eval head's 3 logits to the stored ``short_value_target`` of
@@ -3873,7 +3873,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if aux_record is None else {"aux_targets": aux_record}),
         **({} if surprise_info is None else {"policy_surprise": surprise_info}),
         **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
-        **({} if graphs is None else {"cuda_graphs": dict(graphs.counts)}),
+        **({} if graphs is None else {"cuda_graphs": {**graphs.counts, **({} if averager is None else {"average": dict(averager.replays)})}}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     stamp("post_train_readings", generation=generation)

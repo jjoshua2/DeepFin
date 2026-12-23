@@ -29,7 +29,8 @@ The scratch loop's trainer keeps the card about 20% busy. One update of the main
 - The update of the weight average is a recording of its own.
 - The memory of the recording is given back at the end of each training window.
 - **Refused:** gradient accumulation, a KL anchor, the sibling term, Muon and Aurora, dropout, a compiled model, a device other than CUDA.
-- The phase's summary counts the updates that were recorded, replayed and run plainly. The switch is pinned in a run's configuration.
+- The phase's summary counts the updates that were recorded, replayed and run plainly, and the average's own. The switch is pinned in a run's configuration.
+- A window is one call of the trainer. A phase with a snapshot in the middle has two, so four plain updates instead of two. The cell below has no snapshot.
 
 **A misleading message is gone with it.** Every training said "no graphs captured; running eager" after ten updates, although nobody had asked for `torch.compile`, whose probe it is. The probe now speaks only of a compiled model.
 
@@ -50,7 +51,7 @@ bash "$BANK/cell.sh" run       # about nine minutes on an otherwise unused card;
 
 **The rule, fixed before the start:**
 
-- **USE IT:** every net with graphs was given the plain one's rows in the same order and ended as the plain one; it replayed all updates but two a window; and alone, both nets made at least 1.5 times as many updates a second.
+- **USE IT:** every net with graphs was given the plain one's rows in the same order and ended as the plain one; it replayed all updates but two a window, and all of the average; and alone, both nets made at least 1.5 times as many updates a second.
 - **CORRECT, BUT TOO LITTLE GAIN:** all but the last.
 - **DO NOT USE IT:** anything else.
 

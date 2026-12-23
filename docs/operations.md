@@ -1760,6 +1760,7 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
 **`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
 (`train/pass_graph.py`). It is off by default until [its record](experiments/2026-12-23-recorded-training-pass.md) reads USE IT. The train
 summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly.
+A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
