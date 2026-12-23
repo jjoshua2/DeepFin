@@ -1131,6 +1131,10 @@ bound would call a true +16 a CLEAR GAIN only about one time in three.
 
 ⟦A 256 = CLEAR GAIN⟧ **256 simulations: CLEAR GAIN**, ⟨A 256⟩ Elo. A's last four nets are clearly stronger than the nets it started from. That compares the end with the start and says nothing about the way between.
 
+⟦A 256 = CLEAR GAIN⟧ **Compared with the forecast.** Fitted to the main line's earlier readings from generation 79 on, the logarithm forecasts +15.6 ± 3.5 Elo for these 48 generations. The reading is ⟨A 256⟩, so the forecast lies just
+below its interval. This does not show that growth has sped up: it is one reading over one stretch, and single stretches scatter widely. Line M, with the old search,
+read −0.4 [−21.2, +20.3] over the 48 generations before ([VO](2026-12-20-rl-scratch-vo-deeper-collection-second-look.md)). A also differs from F in the resignation at −0.93, the missing Stockfish labels and newer code.
+
 ⟦A 256 = NO CLEAR GAIN, point above 0⟧ **256 simulations: NO CLEAR GAIN**, ⟨A 256⟩ Elo. The point is above 0, but the progress of these 48 generations is not resolved.
 
 ⟦A 256 = NO CLEAR GAIN, point at or below 0⟧ **256 simulations: NO CLEAR GAIN**, ⟨A 256⟩ Elo. No progress is seen. That does not show that A has stopped: a true gain of +16 would read like this
@@ -1317,6 +1321,8 @@ Every sealed generation passed all of its [live proofs](#live-proofs), in its ow
 ⟦follow = look into A⟧ - **A reads HARM against F.** That is an observation for the coordinator and the owner. It changes no line and holds nothing back.
 
 ⟦follow = A kept⟧ - **A-495 stays on disk** until the next run has been read.
+
+⟦run = neither⟧ - **The next run is planned as one long line from A-495**, with A's recipe unchanged and without an arm. It gets its own record before it starts.
 
 - **[HS](2026-12-22-hard-starts-replay.md) asks** whether self-play from Stockfish's better move at our own mistakes teaches a correction that carries over to other games. It is a test of its own, and VP's words do not depend
   on it. CARRIES OVER leads to a live arm, but only when making the start lists slows a running collector by at most 10%. After HARM or DOES NOT there is no such arm. UNRESOLVED goes to the owner. After INVALID the
