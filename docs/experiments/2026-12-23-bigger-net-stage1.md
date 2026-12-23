@@ -237,8 +237,8 @@ Part A comes first, because part B would otherwise be paid twice.
 loss decides. The large net's is lower by +0.0365 [+0.0322, +0.0408] nats; the rule asks for 0.015. **With a lead under 0.015 the same match would have read STOP.**
 
 - **What is shown.** From the same rows and the same number of updates, each row seen once, the larger net plays better at equal searches. It is the first of our size tests on the
-  scratch line that shows this; [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md), [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15) and
-  [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23) did not.
+  scratch line that shows this. Only [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) had asked the same question in play, and saw no difference. [VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15)
+  compared at equal cost, with fewer updates for the larger net, and [GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23) read the loss only.
 - **What is not shown: that it pays.** By its measured speed a generation costs the large net 1.56 times as much, and the tool's need for that is +71. The whole interval lies below
   +71. With the 10 Elo that the registration allows for the luck of one training run it becomes [+9, +67], still below. On a quiet machine the need is probably higher.
 
@@ -253,7 +253,8 @@ repository. The sha256 of `identity.json` is `c9966fcf04c198b6486e252164c7fc6679
 - **The opponent.** The need comes from the growth law, which was measured in matches against Stockfish. This match was played directly between the two nets, and direct matches between our nets have shown about twice as much
   (slope 0.50 [0.26, 0.73]). So the need is about **+142 in direct Elo** (97 to 273 over that interval). Or the other way round: +37.9 is worth about +19 against Stockfish (10 to 28).
 - **The time.** The need is meant for a net that has caught up with the main line. This match came after one pass from new weights. The registration assumed, without proof, that a lead grows by a factor of 1.5 to 2.2 until
-  the end of stage 2. Then about **+64 to +95 in direct Elo** would be needed now. The upper end of the interval, +59.3, is below that too.
+  the end of stage 2. Then about **+64 to +95 in direct Elo** would be needed now, and +44 to +182 over the whole range of the slope.
+  The measured +37.9 is below even the +44. The upper end of its interval, +59.3, is not.
 - **What the need leaves out.** It only makes up for the lost generations. To play better in the same time, the net must also make up for about 1.6 times fewer searches.
 
 ### The speed was measured on a full machine
@@ -267,10 +268,10 @@ repository. The sha256 of `identity.json` is `c9966fcf04c198b6486e252164c7fc6679
 | **Cost of a generation, `c`** | | | **1.56** |
 
 - **The load stood between 29 and 61** and changed during the readings. Today's net made 25,444 searches a second; on a quiet machine it makes at least 33,000. So the tool used its floor of +50 and +30.
-- **The error makes the large net look too cheap.** Other work adds about the same seconds to both nets, so the true `t` is probably higher. Two signs: earlier quiet runs gave 1.84 by extrapolation, and the untrained nets below gave 1.75 for the same two
-  shapes on the same full machine. At the planned cost the need is +96 instead of +71.
+- **The error makes the large net look too cheap.** Other work adds about the same seconds to both nets, so the true `t` is probably higher. Two other readings are higher: 1.84, extrapolated from earlier quiet runs, and 1.75, from the untrained
+  nets below. The second was read on the same full machine and says nothing about the load. At the planned cost the need is +96 instead of +71.
 - **The floor made the rule stricter here.** The formula alone would have given +35 and +15, and the match alone would have read GO ON.
-- **A quiet reading could turn the word.** At the planned 1.84 it stays. From about `t` = 2.1 on, the formula gives +60 and +40, and this match would be a STOP. So the speed is read again in a quiet hour before any stage 2, as registered.
+- **A quiet reading could turn the word.** At the planned 1.84 it stays. From about `t` = 2.1 on (2.15 with the `u` measured here), the formula gives +60 and +40, and this match would be a STOP. So the speed is read again in a quiet hour before any stage 2, as registered.
 
 ### The losses
 
@@ -286,13 +287,12 @@ On 29,940 held-out rows of generations 488 to 495, weight averages:
 | **Lead of the large net, value** | +0.0037 [+0.0013, +0.0062] | +0.0040 [+0.0005, +0.0075] | −0.0026 [−0.0066, +0.0015] | **+0.0006 [−0.0035, +0.0046]** |
 
 - **The lead in policy did not fade.** VL2's had shrunk to 0.003 at its end. It is 26% of the small net's distance to A-495, which reads 1.2501.
-- **No gain in value is shown.** A small one is not ruled out: the upper end is 31% of the small net's distance to A-495 (0.7857).
+- **No gain in value is shown at the end.** After 18 and 36 generations the large net led in value too, by 0.004, with both intervals above zero. By generation 53 that lead was gone. A small one is not ruled out: the upper end is 31% of the small net's distance to A-495 (0.7857).
 - **The training losses say the same** (not registered, no interval). Each row is new to the net when it is trained on, so they are a second reading on far more rows, of the raw nets. Over the last 18 generations the large net
-  led by 0.0328 in policy and was behind by 0.0013 in value.
+  led by 0.0328 in policy and was behind by 0.0013 in value. The rows are new, but not all the games: a net has seen other rows of the same games. So the value reading is less clean than the held-out one.
 
-**An observation only, for a later choice of shape.** The two nets have nearly the same value heads (2.17M and 2.20M numbers) and very different trunks (3.4 times the blocks). The larger trunk helped the policy and not the value. So something other
-than the trunk may hold the value back: the heads, their halved step, or the noise in the results of games. This run cannot tell these apart. It suggests to ask about the value heads as a question of its own, and not to expect that the value loss will
-tell one trunk from another.
+**An observation only, for a later choice of shape.** The two nets have nearly the same value heads (2.17M and 2.20M numbers) and very different trunks (3.4 times the blocks). The larger trunk helped the policy all the way, and the value only in the first half. So something other
+than the trunk may hold the value back later on: the heads, their halved step, or the noise in the results of games. This run cannot tell these apart. It suggests to ask about the value heads as a question of its own.
 
 ### The five shapes, reported only
 

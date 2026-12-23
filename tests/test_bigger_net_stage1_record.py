@@ -372,7 +372,8 @@ def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
     assert lines(speed["time_per_search"], speed["time_per_update"]) == (35, 15)  # "The formula alone ..."
     assert bn.verdict(elo, 0.0, 35, 15) == "GO ON"
     assert bn.verdict(elo, by, *lines(1.84, 1.73)) == "GO ON"  # "At the planned 1.84 it stays."
-    assert lines(2.1, 1.73) == (60, 40)
+    assert lines(2.1, 1.73) == lines(2.15, speed["time_per_update"]) == (60, 40)
+    assert lines(2.09, 1.73) == lines(2.14, speed["time_per_update"]) == (55, 35)
     assert bn.verdict(elo, by, 60, 40) == "STOP"
 
     for sentence in (
@@ -380,7 +381,7 @@ def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
         f"the rule asks for {bn.RULE['between']}. **With a lead under {bn.RULE['between']} the same match would have read STOP.**",
         f"a generation costs the large net {speed['generation_cost']:.2f} times as much, and the tool's need for that is {need:+.0f}. The whole interval lies below\n  {need:+.0f}.",
         "The formula alone would have given +35 and +15, and the match alone would have read GO ON.",
-        "At the planned 1.84 it stays. From about `t` = 2.1 on, the formula gives +60 and +40, and this match would be a STOP.",
+        "At the planned 1.84 it stays. From about `t` = 2.1 on (2.15 with the `u` measured here), the formula gives +60 and +40, and this match would be a STOP.",
     ):
         assert sentence in text
     assert match["high"] < need
@@ -406,7 +407,10 @@ def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
     assert f"**{need / mid:+.0f} in direct Elo** ({need / high:.0f} to {need / low:.0f} over that interval)" in text
     assert f"{elo:+.1f} is worth about {elo * mid:+.0f} against Stockfish ({elo * low:.0f} to {elo * high:.0f})" in text
     assert f"**{need / mid / 2.2:+.0f} to {need / mid / 1.5:+.0f} in direct Elo** would be needed now" in text
-    assert match["high"] < need / mid / 2.2
+    least, most = need / high / 2.2, need / low / 1.5
+    assert f"{least:+.0f} to {most:+.0f} over the whole range of the slope" in text
+    assert f"The measured {elo:+.1f} is below even the {least:+.0f}. The upper end of its interval, {match['high']:+.1f}, is not." in text
+    assert elo < least < match["high"]
 
     # the speed
     (s1, s2), (l1, l2) = ([r["searches_per_second"] for r in x["readings"]] for x in (small, large))
@@ -425,7 +429,7 @@ def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
     assert "| Searches a second | " + " | ".join(f"{shapes[s]['searches_per_second']:,.0f}" for s in order) + " |" in text
     times = [shapes["256 × 8"]["searches_per_second"] / shapes[s]["searches_per_second"] for s in order]
     assert "| Time per search | 1 | " + " | ".join(f"{t:.2f}" for t in times[1:]) + " |" in text
-    assert f"the untrained nets below gave {times[-1]:.2f} for the same two" in text
+    assert f"Two other readings are higher: 1.84, extrapolated from earlier quiet runs, and {times[-1]:.2f}, from the untrained" in text
     assert f"768 short games each, load {min(s['load'] for s in shapes.values()):.0f} to {max(s['load'] for s in shapes.values()):.0f}." in text
     assert (shapes["256 × 8"]["parameters"]["all"], shapes["384 × 12"]["parameters"]["all"]) == (16_001_237, 32_800_677)
 
@@ -446,6 +450,7 @@ def test_the_verdict_agrees_with_the_published_evidence(bn: Any) -> None:
     assert f"It is {by / behind['small']:.0%} of the small net's distance to A-495, which reads {level['line']['policy']:.4f}." in text
     distance = level["small_w71"]["value"] - level["line"]["value"]
     assert f"the upper end is {value[-1]['high'] / distance:.0%} of the small net's distance to A-495 ({level['line']['value']:.4f})" in text
+    assert [r["low"] > 0 for r in value] == [True, True, False, False]  # "By generation 53 that lead was gone."
     trained = {kind: np.subtract(arms["small"][f"training_{kind}_loss"], arms["large"][f"training_{kind}_loss"])[-18:].mean() for kind in ("policy", "value")}
     assert f"led by {trained['policy']:.4f} in policy and was behind by {-trained['value']:.4f} in value" in text
 
