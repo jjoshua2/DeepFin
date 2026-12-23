@@ -329,6 +329,9 @@ def test_a_link_is_audited_by_the_processes_waits_without_them_and_keeps_the_ent
     """A link of a chain with A-5 and A-6 sealed: both resumes work these out in the processes. The first one meets the line's HOLD, and
     waits with none of them left. A-7 fails twice, the link is closed, and its end record says so."""
     root, seen, held = tmp_path.resolve(), tmp_path / "seen", []
+    own: list[str] = []  # what the walk audits itself
+    alone = vp_control.Run.audit
+    monkeypatch.setattr(vp_control.Run, "audit", lambda self, spec: own.append(spec["label"]) or alone(self, spec))
     told = _asks(root, vp, rt.a_chain(vp.probe, n=3), monkeypatch)
     monkeypatch.setattr(run_ahead, "audit", audit)
     monkeypatch.setattr(run_ahead, "values", values)
@@ -348,6 +351,7 @@ def test_a_link_is_audited_by_the_processes_waits_without_them_and_keeps_the_ent
         with pytest.raises(vp_tiny.SupervisorLost):
             w.start()
         gc.collect()  # the lost supervisor's lock file
+        assert own == ["A-5", "A-6"]  # as they were made
         assert not list(seen.iterdir())
         marker.touch()
         with patch.object(run_control.Run, "says", says):
@@ -358,6 +362,7 @@ def test_a_link_is_audited_by_the_processes_waits_without_them_and_keeps_the_ent
         assert str(os.getpid()) not in pids.values()
         assert w.resume() == vm_control.EXIT_STOPPED
         assert capsys.readouterr().out.count("auditing 2 sealed generations with 2 processes") == 2
+        assert own == ["A-5", "A-6"]  # and by neither resume
         permit, stop = root / "close.json", w.run / "stopped.json"
         write(permit, {"run": str(w.run), "cause": "failures", "stopped_sha256": sha(stop), "revision": "f" * 40, "amendment": None})
         assert run_close.close(w.a, sha(w.run / "start.json"), permit, sha(permit), w.command.Run) == 0
