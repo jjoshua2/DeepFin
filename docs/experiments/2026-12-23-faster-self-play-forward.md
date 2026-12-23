@@ -15,7 +15,7 @@ A second part with its own switch and its own rule measures three convolutional 
 
 ## What a faster forward can bring
 
-The time of a forward on the card and the time of play were both read for four nets that are slower than ours ([VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15) on a quiet machine, [BN](2026-12-23-bigger-net-stage1.md#the-five-shapes) on a full one).
+For four nets that are slower than ours, both times are known: that of a forward on the card ([the shapes' record](2026-12-23-cost-of-net-shapes.md)) and that of play by the clock ([run BN's record](2026-12-23-bigger-net-stage1.md#the-five-shapes): one reading from a quiet machine, the others from a full one).
 **Between 46% and 63% of the time of play follows the card.** With that share:
 
 | Forward | generations a day, quiet machine (284 of 360 s are play) | full machine, as on 2026-12-23 (416 of 616 s) |
@@ -150,7 +150,7 @@ the generations) that is 10 to 17 Elo in the long run, less than one of our matc
 ## What had to change in the test of 2026-12-22
 
 It could not have started. It took every lock of another bank for a GPU job, also those of the long line's driver, which stay held in a gap, and the common lock of the processor jobs. It did not ask whether the line was held. Its code was older than the attention links, and its two
-cells on other shapes have been answered meanwhile by [the shapes' record](https://github.com/jjoshua2/DeepFin/pull/2154). It had no fp16, no check of whole searches, and its rule went by a model of play that the slower nets do not bear out.
+cells on other shapes have been answered meanwhile by [the shapes' record](2026-12-23-cost-of-net-shapes.md). It had no fp16, no check of whole searches, and its rule went by a model of play that the slower nets do not bear out.
 
 ## Checked on the CPU
 
