@@ -5,6 +5,7 @@ records, and every replay computes from the same inputs into the same memory. Th
 """
 from __future__ import annotations
 
+import dataclasses
 import json
 import logging
 import math
@@ -16,10 +17,13 @@ import numpy as np
 import pytest
 import torch
 
+from chess_anti_engine.encoding.lc0 import LC0_HISTORY_ROOT_LEGACY_META
+from chess_anti_engine.model import with_trunk_parts
 from chess_anti_engine.simple_rl import weight_average as wavg
 from chess_anti_engine.simple_rl.learn import TrainSettings, attach_value_head_lr, build_trainer, train_generation
 from chess_anti_engine.train import pass_graph
 from chess_anti_engine.train.trainer import Trainer
+from chess_anti_engine.utils.architecture import TrunkParts
 from tests.simple_rl_helpers import tiny_model_config
 
 needs_cuda = pytest.mark.skipif(not torch.cuda.is_available(), reason="CUDA graphs need CUDA")
@@ -58,7 +62,15 @@ def _batches() -> list[np.ndarray]:
     return [np.arange(i, min(i + 8, ROWS)) for i in range(0, ROWS, 8)]
 
 
-def _trained(record: Any = None, *, device: str = "cpu", between: Callable[[Trainer, int], None] | None = None, windows: tuple[int, ...] = (8,),
+def _links() -> Any:
+    """The parts of the small net after lc0's BT6: attention links, edge state, gates, no smolgen."""
+    parts = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, edge_channels=4, edge_sites=(0,), edge_hidden=8,
+                       output_gate=True, gated_ffn=True, pre_norm=True)
+    return with_trunk_parts(dataclasses.replace(tiny_model_config(), num_layers=2, use_smolgen=False,
+                                                input_history_encoding=LC0_HISTORY_ROOT_LEGACY_META), parts)
+
+
+def _trained(record: Any = None, *, net: Any = None, device: str = "cpu", between: Callable[[Trainer, int], None] | None = None, windows: tuple[int, ...] = (8,),
              **settings: Any) -> tuple[dict[str, Any], Trainer]:
     """Eight updates with the loop's own parts (NAdam, the value head's step scale, the average): everything that they leave behind."""
     from tests.test_simple_rl_learn import _scheduled
@@ -66,13 +78,15 @@ def _trained(record: Any = None, *, device: str = "cpu", between: Callable[[Trai
     chosen: dict[str, Any] = {"device": device, "mirror_prob": 0.0, "lr": 1e-3, "optimizer": "nadamw", "value_head_lr_mult": 0.25, **settings}
     s = TrainSettings(**chosen)
     torch.manual_seed(0)
-    t = build_trainer(tiny_model_config(), s, log_dir=None)
+    t = build_trainer(tiny_model_config() if net is None else net, s, log_dir=None)
     attach_value_head_lr(t, s)
     average = wavg.WeightAverage(t.model, mode="ema", updates=8, decay=0.7).attach(t.opt)
     if record is not None:
         t.record_training_pass(None if record is pass_graph.record_on_card else record)
         average.replay_updates(record)
     sampler = _scheduled(ROWS, _batches())
+    if net is not None:         # its planes; what they show does not matter here
+        sampler.rows["x_lc0_root"], sampler.rows["has_x_lc0_root"] = sampler.rows["x"], np.ones(ROWS, dtype=np.uint8)
     if between is not None:
         serve = sampler.sample_batch_arrays
 
@@ -97,7 +111,8 @@ def _differ(a: dict[str, Any], b: dict[str, Any]) -> list[str]:
     return [k for k in a if not (torch.equal(a[k], b[k]) if torch.is_tensor(a[k]) else a[k] == b[k])]
 
 
-@pytest.mark.parametrize("settings", [{}, {"grad_clip": "zclip", "zclip_max_norm": 0.05}, {"grad_clip": "none"}, {"w_wdl": 0.3, "w_policy": 0.7}])
+@pytest.mark.parametrize("settings", [{}, {"grad_clip": "zclip", "zclip_max_norm": 0.05}, {"grad_clip": "none"}, {"w_wdl": 0.3, "w_policy": 0.7},
+                                      {"net": _links()}])
 def test_a_replayed_pass_leaves_the_same_net_optimizer_average_and_metrics(settings: dict[str, Any]) -> None:
     recorder = _Recorder()
     plain, _ = _trained(**settings)
@@ -223,10 +238,11 @@ def test_the_probe_of_torch_compile_speaks_only_of_a_compiled_model(monkeypatch:
 
 
 @needs_cuda
-def test_on_a_card_the_real_graph_leaves_the_same_net() -> None:
-    plain, _ = _trained(device="cuda")
-    again, _ = _trained(device="cuda")
-    recorded, t = _trained(pass_graph.record_on_card, device="cuda")
+@pytest.mark.parametrize("net", [None, _links()])
+def test_on_a_card_the_real_graph_leaves_the_same_net(net: Any) -> None:
+    plain, _ = _trained(device="cuda", net=net)
+    again, _ = _trained(device="cuda", net=net)
+    recorded, t = _trained(pass_graph.record_on_card, device="cuda", net=net)
     if _differ(plain, again):       # this card repeats no training exactly: the graph may not add to that
         def away(net: dict[str, Any]) -> float:
             return sum(float((net[k].double() - plain[k].double()).square().sum()) for k in plain if k.startswith("weight ")) ** 0.5
