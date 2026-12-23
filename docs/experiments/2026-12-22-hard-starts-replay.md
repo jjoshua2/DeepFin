@@ -572,9 +572,12 @@ At the sound moves the distance from Stockfish's margin is 0.0519 for S, 0.0522 
 - **The sentence above, that the lesson was taken up where it was taught, was too generous.** S did learn something there, since the interval lies above zero, but very little. With
   so little learned, this run says little about how far a well learned correction would reach.
 - **It agrees with the study before this run:** training on the banked games had moved the value at their own mistakes by 2.7% [0.3, 6.0] of the way to the result.
-- **The rise over the run is no sign that more windows would do it.** The number at the 480 starts was +0.0025 after window 4, +0.0055 after window 8 and +0.0082 after window 12.
-  But each window adds the starts of one generation, so after window 4 only a third of them had been trained on. D itself did not rise (+0.0013, +0.0013, +0.0009).
-- **Why so little was learned is not known.** The share of start games, the number of windows and the weight of the value loss were all fixed here.
+- **Whether more windows would teach more is open.** The number at the 480 starts was +0.0025 after window 4, +0.0055 after window 8 and +0.0082 after window 12. New starts are
+  enough to explain that rise: each window adds those of one generation, so after window 4 only a third of them had been trained on. The 160 starts of generations 436 to 439 alone
+  went from +0.0037 to +0.0086 between windows 4 and 12, by +0.0049 [−0.0019, +0.0117], which neither shows nor rules out that the same starts go on rising. D itself did not rise
+  (+0.0013, +0.0013, +0.0009).
+- **Why so little was learned is not known.** The net saw each row only twice, in its own window and in the next one (those of generation 447 once), as in the main line. That, the
+  share of start games, the number of windows and the weight of the value loss were all fixed here.
 - "From the training" means that their games were played for it. The start position itself is often not among the rows, as registered.
 
 **2. The run was slow and was interrupted three times.** Other jobs filled the machine. A full window took 47 to 223 seconds, where 55 had been expected.
@@ -583,8 +586,8 @@ At the sound moves the distance from Stockfish's margin is 0.0519 for S, 0.0522 
 - **S_4** reached its limit of 1,800 seconds at 00:25 in window 11, and **P_4** at 01:05 in window 12. Both stops ended the drive, as registered. The same launch command went on
   from the last sealed window: S_4 trained window 11 again and then window 12, and P_4 trained window 12 again.
 - **The two resumed runs count like the others.** The unfinished window was thrown away and trained afresh from the sealed weights and optimizer. All registered checks hold for
-  them: the planned updates, an optimizer that was carried on, and at seed 4 the same places in the same order in S and P. Time plays no part in the training itself, which is a
-  fixed number of updates.
+  them: the planned updates, an optimizer that was carried on, and at seed 4 the same places in the same order in S and P. So the window 11 that S_4 trained again served the same
+  order as that of P_4, which was not interrupted. Time plays no part in the training itself, which is a fixed number of updates.
 - **Their numbers do not stand out in a way that matters.** At seed 4, S − P of the margin is the lowest of the five, −0.0002 against +0.0008 to +0.0019, and at S's own starts it
   is +0.0084 against +0.0074 to +0.0090. P_4 has the highest value loss of its group, by 0.0007. Without seed 4 the mean of D would be +0.0011, still far below +0.010.
 - **Not shown:** that a resumed run ends bit for bit where an uninterrupted one would. That was shown on the CPU with a tiny net, not on the GPU.
