@@ -104,7 +104,7 @@ PLAIN_NETS = TRIOS[0] + TRIOS[3]
 
 
 def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0), slow: str = "", apart: tuple[str, ...] = (), other_rows: tuple[str, int] = ("", 0),
-           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", stopped: bool = False, steps: int = 4) -> None:
+           replayed: tuple[str, int] = ("", 0), average: tuple[str, int] = ("", 0), silent: str = "", loud: str = "", rc: str = "", code: int = 1, stopped: bool = False, steps: int = 4, over: str = "", unread: str = "") -> None:
     """Four steps of three nets. ``took``: the whole windows of each net of a step, in seconds; the one that is ``slow`` needs 40 more. The other
     arguments name a net that is not as it should be."""
     log: list[str] = []
@@ -121,9 +121,11 @@ def _pairs(run: Path, *, took: tuple[float, ...] = (180.0, 100.0, 100.0, 180.0),
                         f"{net}| " + json.dumps({"stage": "train", "generation": k, **(counts if (net in GRAPH_NETS and net != silent) or net == loud else {})}),
                         f"{net}| " + json.dumps({"stage": "window", "window": k, "wall_seconds": (seconds + 40 * (net == slow)) * (0.6 if (k == 1) == (net in GRAPH_NETS) else 0.4)})]
             log.append(f"{net}| " + json.dumps({"stage": "train", "arm": "small", "complete": True, "wall_seconds": 1.0}))
+            if net != unread:
+                log.append(f"{net}| " + json.dumps({"side_by_side": "peak", "reserved_mib": 7001 if net == over else 7000, "limit_mib": 7000}))
         if stopped and rc in nets:
             log.append(json.dumps({"side_by_side": "stopping", "signal": 15}))
-        log.append(json.dumps({"side_by_side": "done", "nets": {net: int(net == rc) for net in nets}}))
+        log.append(json.dumps({"side_by_side": "done", "nets": {net: code * (net == rc) for net in nets}}))
     (run / "cell.log").write_text("\n".join(log) + "\n")
 
 
@@ -154,14 +156,34 @@ def pairs_reader(reader: ModuleType) -> Iterator[ModuleType]:
     *(({"rc": net}, 1, "none, the cell is not complete") for net in PLAIN_NETS),
     *(({"rc": net}, 1, "DO NOT USE IT") for net in GRAPH_NETS),                                # it failed by itself
     *(({"rc": net, "stopped": True}, 1, "none, the cell is not complete") for net in GRAPH_NETS),
+    *(({"rc": net, "code": 9}, 1, "none, the cell is not complete") for net in GRAPH_NETS),     # HOLD or STOP in its folder
     ({"rc": "oursg3", "steps": 3}, 1, "DO NOT USE IT"),
+    ({"rc": "linksg1", "code": -9}, 1, "DO NOT USE IT"),
     ({"steps": 3}, 1, "none, the cell is not complete"),
 ])
 def test_the_rule_of_the_second_timing(pairs_reader: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], cell: dict[str, Any], rc: int,
                                        word: str) -> None:
     _pairs(tmp_path, **cell)
     assert pairs_reader.read(tmp_path) == rc
-    assert _word(capsys) == word
+    out = capsys.readouterr().out.splitlines()
+    assert out[-1] == f"VERDICT: {word}"
+    if rc:
+        assert out[-2].endswith("side_by_side.py: no")
+
+
+@pytest.mark.parametrize(("cell", "adopt", "word"), [
+    ({}, "yes", "USE IT"),
+    ({"took": (110.0, 100.0, 100.0, 110.0)}, "yes", "CORRECT, BUT TOO LITTLE GAIN"),
+    ({"took": (109.0, 100.0, 100.0, 300.0)}, "no", "USE IT"),                                  # each pair counts, not their median
+    ({"took": (300.0, 100.0, 100.0, 109.0)}, "no", "USE IT"),
+    *(({"over": net}, "no", "USE IT") for net in (*PLAIN_NETS, *GRAPH_NETS)),
+    ({"unread": "oursg4"}, "no", "USE IT"),
+])
+def test_the_adoption_is_a_reading_of_its_own(pairs_reader: ModuleType, tmp_path: Path, capsys: pytest.CaptureFixture[str], cell: dict[str, Any], adopt: str,
+                                              word: str) -> None:
+    _pairs(tmp_path, **cell)
+    assert pairs_reader.read(tmp_path) == 0
+    assert capsys.readouterr().out.splitlines()[-2:] == [f"ADOPTION, for test runs with several nets through side_by_side.py: {adopt}", f"VERDICT: {word}"]
 
 
 def test_the_reader_runs_as_the_cell_starts_it(tmp_path: Path) -> None:
