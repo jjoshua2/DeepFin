@@ -1,0 +1,4 @@
+# Files cited in 2026-11-22-rl-run1-generation2-zq-recal.md that left their bank for the external drive.
+# Read by scripts/verify_evidence_stamps.py (see "Archived files" there). One line a file:
+# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York>
+~/chess-artifacts/operations/rl-run1-root-full-width.opdiag/mem_20261122/RESULT.md | DeepFin-Archive-20261201/chess-artifacts__operations__rl-run1-root-full-width.opdiag.tar | rl-run1-root-full-width.opdiag/mem_20261122/RESULT.md | 0a0624427d7de50a74ff235d5645990a50d4acc9b34c338bdec16df471e81379 | 2026-11-22 10:54

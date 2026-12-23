@@ -125,7 +125,7 @@ These are part of what "deep/fast" means, so they are confounds of arm D, not re
 - D3 ≈ 1.1 × (0.25 × 199 + 12) / 0.25 ≈ 272 forwarded per row. That is ≈ 39 rows/s, ≈ 0.26×.
 - **Effective rows go the other way.** Within-game correlation (ICC 0.03) discounts 95 rows per game more than 24.
   At p = 0.25 the measured 64 / 16 cap gave 283k effective policy rows per 1.6 GPU-h, against 207k at p = 1 (11-21
-  playout-cap row, `RC/collect-throughput/playout-cap/README.md` [`5e0f2666`]). D's deeper plies cost more than
+  playout-cap row, `RC/collect-throughput/playout-cap/README.md` [`5e0f2666`], archived). D's deeper plies cost more than
   that cap's, so D's effective rate is expected near C's, not above it.
   - The decision is not taken on this arithmetic. It is the reason the comparison is at equal GPU-hours.
 
@@ -545,8 +545,10 @@ step refused, unfinished moved aside, rerun). Its result is posted on the PR: **
 Phase B reads only what phase A banked (its run dirs and sealed manifests, `stage2/cost.json`,
 `stage2/cost_scan.json`, the dose files) and runs arms C and D from `kC_baked.pt` to the registered readings. Bank:
 `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/`, listed in
-`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/SHA256SUMS` [`f4f722c9`], whose sha256 the launcher
-`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/launch_phase_b.sh` [`ca2db464`] pins.
+`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/SHA256SUMS`, whose sha256 the launcher
+`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/launch_phase_b.sh` pins. As described here they are kept as
+`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/SHA256SUMS.pre_p4rev2_f4f722c9` [`f4f722c9`] and
+`~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/launch_phase_b.sh.pre_p4rev2_ca2db464` [`ca2db464`] (replaced on 2026-11-27, see "Phase A readout and pool-tool revision").
 **Launcher change after the harness (2026-11-26).** The 13-of-13 harness pass below ran on `launch_phase_b.sh`
 `72647431`; after it, two lines were added and nothing else: a usage comment, and, right after the launch line in
 `resume.log` (past every refusal), `echo "$$" > $PB/phase_b.pid`, so the launcher records its own pid. Why: the
@@ -599,7 +601,8 @@ reads unread with its reason until D+O's own addendum.
 for both arms, a choice the record did not make; it keeps the calibration data identical between the arms.
 
 **Proofs (CPU).**
-- `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/test/pool_df_fixtures.py` [`e7a41e00`]: a C pool; a D pool from both run dirs with 3
+- `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/test/pool_df_fixtures.py.pre_p4rev2` [`e7a41e00`]
+  (then `pool_df_fixtures.py`; replaced on 2026-11-27, see "Phase A readout and pool-tool revision"): a C pool; a D pool from both run dirs with 3
   repeated openings kept and counted; a D pool from `run_D` alone when the top-up's dose is 0; refusals for a top-up
   step that did not exit 0, a missing top-up run dir, a game id in both sources, an opening repeated within a source,
   a settings difference, another actor, and a tampered shard. **11 of 11 pass.** `stage_checks_df.py`'s pool gate
@@ -685,9 +688,9 @@ kept.
   `rss <step> session_total=<MiB> <pid>:<comm>:<MiB> …` line to `phase_a.log`. The line covers the collect's process
   session (processes at or above 256 MiB are listed) and is the observation that proves the fix took effect.
 - Hashes: `~/chess-artifacts/operations/rl-deep-fast/stage2/SHA256SUMS` [`5bdcd64a`],
-  `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/SHA256SUMS` [`f4f722c9`], and
-  `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/launch_phase_b.sh` [`ca2db464`], which pins
-  `phaseb/SHA256SUMS`.
+  `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/SHA256SUMS.pre_p4rev2_f4f722c9` [`f4f722c9`], and
+  `~/chess-artifacts/operations/rl-deep-fast/stage2/phaseb/launch_phase_b.sh.pre_p4rev2_ca2db464` [`ca2db464`], which pins
+  `phaseb/SHA256SUMS` (both then without the suffix; replaced on 2026-11-27, see "Phase A readout and pool-tool revision").
 
 **`collect_C` restarts whole, under the new pin, with the same seed (2026112701) and the same dose (27,955 games, from
 the kept `collect_C.dose.json`).** The collect's `plan.json` code check refuses to resume a run dir written at another
@@ -836,3 +839,13 @@ disclosed in the previous section; both precede every number here.
   heads on kC's policy and was launched at 15:54:07 EST the same day.
 
 Readout A is closed (unread). Readout B stays open under the registered date rule; D3 and D+O are not registered.
+
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-11-26-rl-deep-fast-root-allocation.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar` | `01db86b8` | `rl-claude-20261119/` and the path below `RC/` |

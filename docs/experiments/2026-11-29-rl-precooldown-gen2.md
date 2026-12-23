@@ -320,8 +320,8 @@ present and consistent. `lr_check_pg.py` passes on its real train dir (below).
 ### The training recipe is the arm's own generation 1, at its own flat rate
 
 Both arms' realised records share one recipe apart from the rate:
-- C: `PC/stage1/banked/arm_C/gen_0001/train/metrics.json` [`5c0ed01e`], manifest [`0d0d7039`];
-- D: `PC/stage1/banked/arm_D/gen_0001/train/metrics.json` [`b58bcca9`], manifest [`a05cd1b4`].
+- C: `PC/stage1/banked/arm_C/gen_0001/train/metrics.json` [`5c0ed01e`], `manifest.json` [`0d0d7039`] (both archived);
+- D: `PC/stage1/banked/arm_D/gen_0001/train/metrics.json` [`b58bcca9`], `manifest.json` [`a05cd1b4`] (both archived).
 
 The shared recipe:
 - `--lr R --lr-floor R --lr-schedule flat --matrix-lr-multiplier 20` (explicit), so base lrs [20R, R, R, R]:
@@ -808,3 +808,14 @@ revision 2.
 - A scratch copy of the revised fast-volume launcher passes every real pin, guard included, and stops at 91 (no
   `LR_ARM`, because the LR run is unfinished).
 - The LR re-raise bank's own amendment is a separate change by another author and is not in this PR.
+
+## Archived files (note of 2026-12-23)
+
+What is marked "archived" above is no longer in its bank. It is unchanged on the external drive, in the tar named here.
+`2026-11-29-rl-precooldown-gen2.stamp-archive.txt` beside this record has the member, full sha256 and time of the
+files that `scripts/verify_evidence_stamps.py` looks up.
+
+| Tar on the external drive | Tar sha256 | Member name |
+|---|---|---|
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-precooldown-start__stage1__banked__arm_C.tar` | `8e124b4f` | the path from `arm_C/` on |
+| `DeepFin-Archive-20261201/chess-artifacts__operations__rl-precooldown-start__stage1__banked__arm_D.tar` | `0f3c76c9` | the path from `arm_D/` on |

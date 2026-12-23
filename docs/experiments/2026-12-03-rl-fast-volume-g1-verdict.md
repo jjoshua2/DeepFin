@@ -6,7 +6,7 @@ the readout. It covers generation 1 only. G2 is collecting, and nothing here con
 
 ## Verdict
 
-**By the pre-committed rule (`FV/rule_fv.py g1`): step-1 bar MET, and the run continues to generation 2.**
+**By the pre-committed rule (`FV/rule_fv.py`, sub-command `g1`): step-1 bar MET, and the run continues to generation 2.**
 
 | Read | Sims | Games | Seed | E (Elo) [95 %] | Source |
 |---|---:|---:|---|---|---|
@@ -56,16 +56,16 @@ against the 600-ply cap.
   field). Common settings:
   - matched sims 64 v 64, training search shape (`c_scale` 0.1, `topk` 16), temperature 0.1, no Gumbel noise, cold
     tree;
-  - `eval.pgn` [`067675c2`] with 16 opening plies;
+  - `RC/loop-smoke-gpu/openings/eval.pgn` [`067675c2`] with 16 opening plies;
   - max plies 600 with the draw rule;
   - production Syzygy pair (3–6-man WDL, 3–5 + 6-man DTZ), `rule50-aware-root-leaf-and-adjudication-v1`;
   - arena git `d08b03adb` (the pin worktree), `paused_seconds` 0, `resumed_pairs` 0, `truncated` false.
 
   Wall time does not enter a matched-sims game.
 - Nets:
-  - `G1_baked.pt` [`f14039d1f23cc9e716356d494e5214323b80341fc8de40dae635b6566fa19c4a`]: the raw G1 train `model.pt`
-    [`1139fc1d…`], baked with its own final fit T 0.5914, b +0.5100 (`fits_G1/recal_final.json` [`3c97807a`]);
-  - SL base `sl_base.pt` [`a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0`].
+  - `FV/run/G1_baked.pt` [`f14039d1f23cc9e716356d494e5214323b80341fc8de40dae635b6566fa19c4a`]: the raw G1 train `model.pt`
+    [`1139fc1d…`], baked with its own final fit T 0.5914, b +0.5100 (`FV/run/fits_G1/recal_final.json` [`3c97807a`]);
+  - SL base `~/chess-artifacts/operations/rl-run1-pilot/sl_base.pt` [`a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0`].
 - Re-derived for this record on CPU from the banked game logs. `contrast_fv.py` on the two `games.jsonl` files gives a
   JSON identical to the banked `contrast_G1_SL.json`. `rule_fv.py g1` on that gives a decision identical to the banked
   `decision_1.json` (apart from its own path field). Commands are under Reproduction.
@@ -123,7 +123,7 @@ generation and one collect.**
      PR #1669`. G1 was baked with its own final fit, exactly as the launcher would have.
    - So G1 is played through a bake whose fit failed the registered sanity box. The registered rule did not change.
 2. **G1's value labels come from 8-sim play** (registered Confound 6). The fast pool draws less often, and G1's raw
-   head learned that base rate. Readings from the mechanism bank (`out/draw_rates.json` [`10704b20`]):
+   head learned that base rate. Readings from the mechanism bank (`~/chess-artifacts/operations/rl-fast-volume-g1-mechanism-20261203/out/draw_rates.json` [`10704b20`]):
    - on stock rows (pool_G3 hold-out), G1 raw predicts P(draw) **0.419** against **0.499** realised;
    - on fast rows (pool_G1 hold-out), it predicts **0.351** against **0.354**;
    - with the decided recal (T 0.5914, b +0.51), G1's stock-row draw rate becomes 0.509, matching SL's 0.509.
@@ -176,7 +176,7 @@ generation and one collect.**
        135.5k, or 1.11×. The registration projected 0.68×. This is a model, not a measurement of information.
      - Wall clock differs from active time: G1's `collect_1` step ran 14.4 h (07:33 → 21:58).
    - 3, **replayed starts: measured 0.515, not the registered 33 %.** The 33 % was the start audit's projection at
-     230,000 games, and the realised generation is 317,000. `collect_check_G1.json` [`93e9f53a`] gives
+     230,000 games, and the realised generation is 317,000. `FV/run/collect_check_G1.json` [`93e9f53a`] gives
      `start_repeat_share` 0.5147, so 163,158 games replay a start already played in G1. Counted on CPU for this record
      from `pool_G1/gen_0001/collect/games.jsonl` (`opening_id` and `uci` per game):
      - **153,842 distinct starting positions.** That is every TRAIN line of the two books; 5,114 starts were played
