@@ -181,6 +181,10 @@ def normalize_phase_piece_thresholds(value: Any = None) -> tuple[int, int]:
     return (low, high)
 
 
+#: Options of TrunkParts that came after the first checkpoints with trunk parts. All are off by default.
+_LATER_PARTS = ("mixed_only", "raw_by_constants")
+
+
 @dataclass(frozen=True, kw_only=True)
 class TrunkParts:
     """The BT6-like parts of the trunk (model/pair_links.py). Every part is off by default.
@@ -209,6 +213,10 @@ class TrunkParts:
     gated_ffn: bool = False
     # Norm before attention and feed-forward and one after the last block, instead of after each sum.
     pre_norm: bool = False
+    # A cheaper form of the links: the blocks read only the pair stream, not the 34 channels themselves.
+    mixed_only: bool = False
+    # With mixed_only: the 34 channels count too, by one number a block, head and channel, never by query and key.
+    raw_by_constants: bool = False
 
     def __post_init__(self) -> None:
         for f in fields(self):
@@ -228,7 +236,7 @@ class TrunkParts:
             raise ValueError("trunk_parts turns every part off: that is an ordinary net, leave trunk_parts out")
         if not self.pair_links:
             idle = [k for k in ("pair_channels", "link_query_key", "policy_link", "blank_board", "edge_channels",
-                                "edge_sites", "edge_hidden") if getattr(self, k)]
+                                "edge_sites", "edge_hidden", *_LATER_PARTS) if getattr(self, k)]
             if idle:
                 raise ValueError(f"trunk_parts {idle} do nothing without pair_links")
         if self.policy_link and not self.pair_channels:
@@ -237,12 +245,19 @@ class TrunkParts:
             raise ValueError("trunk_parts.blank_board without pair_channels leaves the links nothing to read")
         if len({bool(self.edge_channels), bool(self.edge_sites), bool(self.edge_hidden)}) != 1:
             raise ValueError("trunk_parts.edge_channels, edge_sites and edge_hidden go together")
+        if self.mixed_only and not self.pair_channels:
+            raise ValueError("trunk_parts.mixed_only leaves the blocks only the pair stream: it needs pair_channels")
+        if self.mixed_only and self.edge_channels:
+            raise ValueError("trunk_parts.mixed_only has no form with an edge state")
+        if self.raw_by_constants and not self.mixed_only:
+            raise ValueError("trunk_parts.raw_by_constants belongs to mixed_only: without it the blocks read the 34 channels anyway")
 
     @classmethod
     def from_payload(cls, value: Any) -> TrunkParts | None:
         """The parts of a checkpoint, manifest, model file or run config. ``None``: an ordinary net.
 
-        Every option must be named, so no reader fills in a part that the writer did not state.
+        Every option must be named, so no reader fills in a part that the writer did not state. Only an option that
+        is younger than the format may be missing (``_LATER_PARTS``): the writer had only what is its default now.
         """
         if value is None or isinstance(value, cls):
             return value
@@ -250,11 +265,16 @@ class TrunkParts:
             raise ValueError(f"trunk_parts must be a mapping of options, got {value!r}")
         options: dict[str, Any] = {str(k): v for k, v in value.items()}
         names = {f.name for f in fields(cls)}
-        if set(options) != names:
-            raise ValueError(f"trunk_parts must name every option: missing {sorted(names - set(options))}, "
-                             f"unknown {sorted(set(options) - names)}")
+        missing, unknown = names - set(options) - set(_LATER_PARTS), set(options) - names
+        if missing or unknown:
+            raise ValueError(f"trunk_parts must name every option: missing {sorted(missing)}, unknown {sorted(unknown)}")
         return cls(**options)
 
     def payload(self) -> dict[str, Any]:
         """JSON-ready inverse of ``from_payload``."""
-        return {**asdict(self), "edge_sites": list(self.edge_sites)}
+        return {**self.named(), "edge_sites": list(self.edge_sites)}
+
+    def named(self) -> dict[str, Any]:
+        """The options as a checkpoint names them. A younger option appears only when it is on: so a net without it
+        keeps its payload, and older code reads it; with it, older code refuses the unknown name."""
+        return {k: v for k, v in asdict(self).items() if v or k not in _LATER_PARTS}
