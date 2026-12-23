@@ -175,7 +175,7 @@ def test_a_net_whose_scores_run_away_has_lost(bts: Any, tmp_path: Path, capsys: 
     assert bts.ran_away(r.run, "b7_1")
     (r.run / "k_1/windows.jsonl").write_text(json.dumps({"largest_scores": [100.0]}) + "\n")
     assert not bts.ran_away(r.run, "k_1")                       # today's kind of net is only watched
-    (r.run / "e6_1/windows.jsonl").write_text('{"largest_scores": [NaN]}\n')
+    (r.run / "e6_1/windows.jsonl").write_text('{"largest_scores": [3.0, NaN]}\n')
     assert bts.ran_away(r.run, "e6_1")
 
 
@@ -271,11 +271,12 @@ def test_a_failed_check_of_the_gpu_times_chooses_nothing(bts: Any, fault: Callab
 def test_a_few_readings_with_launch_gaps_are_named_and_not_used(bts: Any) -> None:
     times = _times(bts)
     _stretch(times, "b8", 1.5, rounds=(1, 4), sizes=(64,), share=0.1)
+    _stretch(times, "ours", 1.5, rounds=(4,), sizes=(64,), share=0.1)   # so round 5 counts for no net
     times["passes"]["b8"][1], times["control"][2] = (90.0, 0.2), (30.0, 0.0)
     got = bts.choose(**times)
     assert (got["nets"], got["problems"]) == (["b8", "e6", "k"], [])
     assert got["generation_cost"]["b8"] == pytest.approx(1.0)
-    assert got["readings_with_gaps"] == ["b8, round 2, 64 rows: 10% waited", "b8, round 5, 64 rows: 10% waited", "b8, training pass 2: 20% waited",
+    assert got["readings_with_gaps"] == ["ours, round 5, 64 rows: 10% waited", "b8, round 2, 64 rows: 10% waited", "b8, round 5, 64 rows: 10% waited", "b8, training pass 2: 20% waited",
                                          "ours with all heads, round 3: 0% waited"]
 
 
@@ -357,6 +358,8 @@ def test_the_control_must_be_the_net_that_bn_sealed(bts: Any, tmp_path: Path, mo
     sealed = {"arm.json": bts.sha(r.run / "ours_1/arm.json"), "model_avg.pt": last}
     monkeypatch.setattr(bts, "CONTROL", sealed if changed is None else {**sealed, changed: "another"})
     assert bts.check_arms(r.run, r.plan, ["ours_1"]) == bad
+    (r.run / "ours_1/windows.jsonl").write_text('{"window": 4}\n')   # as run BN logged it: no scores
+    assert bts.finished(r.run, r.plan, "ours_1") is link
 
 
 def test_reading_right_after_step_0_works(bts: Any, tmp_path: Path) -> None:

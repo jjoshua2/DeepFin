@@ -319,8 +319,8 @@ def ran_away(run: Path, arm: str) -> bool:
     log = run / arm / "windows.jsonl"
     if split_arm(arm)[0] in ("ours", "k") or not log.exists():
         return False
-    largest = [max(json.loads(x)["largest_scores"]) for x in log.read_text().splitlines()]
-    return any(not x <= RULE["largest_score"] for x in largest)   # also when it is not a number
+    scores = [x for line in log.read_text().splitlines() for x in json.loads(line)["largest_scores"]]
+    return any(not x <= RULE["largest_score"] for x in scores)   # also when one is not a number, which max() can lose
 
 
 def finished(run: Path, plan: dict[str, Any], arm: str) -> bool:
@@ -707,7 +707,7 @@ def wall_cost(res: dict[str, dict[str, list[float]]], quiet: dict[str, float]) -
 def cmd_rehearse(a: argparse.Namespace) -> int:
     """CPU, before a launch: self-play starts and plays with the recorded settings, so that the engine, the tablebases and the openings are
     opened as they will be on the GPU. A tiny ours and a tiny net with links play a few short games. The match's runner may not start on the
-    CPU while the long line runs; its rehearsal is `trial`, the first thing of step 0."""
+    CPU while the long line runs; its rehearsal is `trial`, right after step 0."""
     inputs, tiny = Path(a.inputs).resolve(), Path(a.tiny).resolve()
     sys.path.insert(0, a.pin)
     plan, small = bn.load_plan(inputs), bn.load_plan(tiny / "inputs")
