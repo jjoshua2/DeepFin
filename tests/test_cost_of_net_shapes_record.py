@@ -75,11 +75,20 @@ def test_the_findings_follow_from_the_table(tools: tuple[Any, Any]) -> None:
     for small, today in (("k", "ours"), ("384x8-k", "384x8"), ("384x12-k", "large")):
         assert round(1 - t[small] / t[today], 2) == 0.08  # "saves about 8% a search"
     assert f"a search takes {t['384x6-links'] / 1.093:.2f} times as long with links" in text
+    assert abs(t["384x6-links"] / t["384x8"] - 1) < 0.01  # "six blocks with links still take as long as eight with today's smolgen"
     assert round(t["384x8-k"] / t["k"], 2) == round(t["384x8"], 2) == 1.50  # "1.50 times with smolgen"
     assert f"takes {1 - t['b7-shared'] / t['b7']:.0%} of `b7`'s time" in text
     assert f"| 1.21 to 1.26 | {t['256x12-k'] / t['k']:.2f} (with the small smolgen) |" in text
-    assert f"| 1.30 | {t['384x8']:.2f} |" in text
-    assert text.count(f"| {t['large']:.2f} |") == 2
+    bn = SOURCE / "2026-12-23-bigger-net-stage1"
+    rate = {s["shape"]: s["searches_per_second"] for s in json.loads((bn / "identity.json").read_text())["shapes"]["shapes"]}
+    clock = {shape: rate["256x8"] / rate[shape] for shape in ("384x8", "256x16", "384x12")}
+    trained = json.loads((bn / "decision.json").read_text())["speed"]["time_per_search"]
+    for shape, state, by_clock, by_card in (("384 × 8", "untrained", clock["384x8"], f"{t['384x8']:.2f}"),
+                                            ("256 × 16", "untrained", clock["256x16"], f"{t['256x16-k'] / t['k']:.2f} (with the small smolgen)"),
+                                            ("384 × 12", "untrained", clock["384x12"], f"{t['large']:.2f}"), ("384 × 12", "trained", trained, f"{t['large']:.2f}")):
+        rows = [line for line in text.splitlines() if line.startswith(f"| {shape} against 256 × 8, {state} (")]
+        assert len(rows) == 1
+        assert rows[0].endswith(f"full machine) | {by_clock:.2f} | {by_card} |")
     for name, known in tool.KNOWN.items():
         assert abs(t[name] / known - 1) < tool.AGREE
 
@@ -91,7 +100,7 @@ def test_run_bn_quotes_the_bound_of_its_large_net(tools: tuple[Any, Any]) -> Non
     bound = nets["large"]["time_per_search"]
     text = (RECORDS / "2026-12-23-bigger-net-stage1.md").read_text()
     assert f"the card alone takes {bound:.2f} times as long** for a search with an untrained net of `large`'s shape" in text
-    assert f"the\n  true `t` lies between 1.58 and {bound:.2f}, and GO ON would have been a STOP from 2.15 on." in text
+    assert f"the\n  true `t` probably lies between about 1.58 and {bound:.2f}, and GO ON would have been a STOP from 2.15 on." in text
     decision = json.loads((SOURCE / "2026-12-23-bigger-net-stage1/decision.json").read_text())
 
     def word(searches: float) -> str:

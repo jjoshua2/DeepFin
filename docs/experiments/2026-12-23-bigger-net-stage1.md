@@ -273,7 +273,7 @@ repository. The sha256 of `identity.json` is `c9966fcf04c198b6486e252164c7fc6679
 - **The floor made the rule stricter here.** The formula alone would have given +35 and +15, and the match alone would have read GO ON.
 - **A quiet reading could turn the word.** At the planned 1.84 it stays. From about `t` = 2.1 on (2.15 with the `u` measured here), the formula gives +60 and +40, and this match would be a STOP. So the speed is read again in a quiet hour before any stage 2, as registered.
 - **Added later on 2026-12-23: the card alone takes 2.19 times as long** for a search with an untrained net of `large`'s shape ([measurement](2026-12-23-cost-of-net-shapes.md)). That is an upper bound, because it leaves out the players' work on the processor. So the
-  true `t` lies between 1.58 and 2.19, and GO ON would have been a STOP from 2.15 on. The word stands as read. The reading by the clock in a quiet hour is still to be made.
+  true `t` probably lies between about 1.58 and 2.19, and GO ON would have been a STOP from 2.15 on. The word stands as read. The reading by the clock in a quiet hour is still to be made.
 
 ### The losses
 

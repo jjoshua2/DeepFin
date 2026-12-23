@@ -3,9 +3,9 @@
 **Measured on 2026-12-23, 14:43 to 14:47.** Sixteen untrained nets against today's net, by the time of the card alone. No net was trained and no game was played. The run had no hypothesis and no rule of its own. It says
 nothing about strength.
 
-- **Width is cheaper than depth.** With the small smolgen, a generation costs 1.31 times ours at 384 × 8, and 1.74 times at 256 × 16. The wide net has more numbers in its blocks (8.3M against 7.4M).
+- **Width is cheaper than depth, at about 14M learned numbers.** One shape of each was measured. With the small smolgen, a generation costs 1.31 times ours at 384 × 8, and 1.74 times at 256 × 16. The wide net has more numbers in its blocks (8.3M against 7.4M).
 - **The small smolgen saves about 8% a search,** at both widths.
-- **Links instead of smolgen cost less in a wide net:** from 256 to 384 wide a search takes 1.37 times as long with links (`b6`; BTS read 1.093 at 256) and 1.50 times with smolgen.
+- **Links are dearer than smolgen at both widths, but less so in a wide net.** From 256 to 384 wide a search takes 1.37 times as long with links (`b6`; BTS read 1.093 at 256) and 1.50 times with smolgen. At 384 wide, six blocks with links still take as long as eight with today's smolgen.
 
 ## How to read the table
 
@@ -15,8 +15,9 @@ nothing about strength.
 
 | | By the clock | By the card, here |
 |---|---:|---:|
-| 12 blocks against 8 ([VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15), 256 wide, today's smolgen) | 1.21 to 1.26 | 1.46 (with the small smolgen) |
+| 12 blocks against 8 (run VGR, 256 wide, today's smolgen; both readings stand [in BN's record](2026-12-23-bigger-net-stage1.md)) | 1.21 to 1.26 | 1.46 (with the small smolgen) |
 | 384 × 8 against 256 × 8, untrained ([BN](2026-12-23-bigger-net-stage1.md#the-five-shapes-reported-only), full machine) | 1.30 | 1.50 |
+| 256 × 16 against 256 × 8, untrained (BN, full machine) | 1.53 | 1.92 (with the small smolgen) |
 | 384 × 12 against 256 × 8, untrained (BN, full machine) | 1.75 | 2.19 |
 | 384 × 12 against 256 × 8, trained (BN, full machine) | 1.58 | 2.19 |
 
