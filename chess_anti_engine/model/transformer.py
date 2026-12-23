@@ -733,6 +733,7 @@ class TransformerBlock(nn.Module):
             k = self.k_norm(k)
         scores: torch.Tensor | None = None
         if links is not None:
+            q = links.scaled(q)
             smolgen_bias = links.bias(q, k, smolgen_bias)
             scores = links.site_scores(q, k, smolgen_bias)
 
@@ -1306,6 +1307,7 @@ class ChessNet(nn.Module):
         self.sf_volatility = VolatilityHead(output_embed_dim)
         self.moves_left = ScalarHead(output_embed_dim)
         self.final_norm = nn.LayerNorm(output_embed_dim) if parts is not None and parts.pre_norm else None
+        self.input_norm = nn.LayerNorm(input_embed_dim) if parts is not None and parts.input_norm else None
         self.phase_output_adapter: PhaseTokenAdapter | None = None
         if self.phase_output_adapter_enabled:
             self.phase_output_adapter = PhaseTokenAdapter(
@@ -1490,6 +1492,8 @@ class ChessNet(nn.Module):
             pos_adapter = self.pos_adapter
             assert pos_adapter is not None
             t = t + pos_adapter(pos.expand(b, -1, -1))
+        if self.input_norm is not None:
+            t = self.input_norm(t)
         relations_f = self._relations_to_float(relations, dtype=t.dtype, device=t.device)
         shared_smolgen_bias = self.smolgen(t, phase_idx) if self.smolgen is not None else None
         balance_terms: list[torch.Tensor] = []

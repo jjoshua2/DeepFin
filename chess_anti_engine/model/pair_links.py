@@ -5,7 +5,10 @@ and #2519, its backend) and of the PyTorch description of it in github.com/lepne
 code was taken from either; this file is written from the formulas. Differences from BT6, for a net of 256 wide:
 
 * the 34 board channels are found by counting the pieces between two squares, in one product, not square by square;
-* a piece's query and key also weight the pair stream and the edge state, not only the board channels;
+* a piece's query and key also weight the pair stream and the edge state, not only the board channels. In run BTS's net
+  ``b6`` those terms were most of the links' size, and its attention became very sharp. ``weight_board_only`` is BT6's
+  form; whether a net trained with it stays less sharp is not known;
+* BT6's factor per head on the whole score is an option, ``head_scale``;
 * the edge update has no triplet attention, and nothing multiplies the attention scores or weights ("door" and
   post-softmax gate in BT6), so the attention stays PyTorch's fused kernel with one additive bias.
 
@@ -20,11 +23,14 @@ K stacks three groups of channels: the 34 board channels E (0 or 1), the pair st
   e = rms(e' + down(relu(up([n_ij, n_ji])))).
 * policy_link: the from-to logits of policy_own get policy . Z.
 
-const, query, key, policy, read and down start at zero, so a new net starts as the same net without links.
+const, query, key, policy, read and down start at zero (and scale at one), so a new net starts as the same net without links.
 
 A CHEAPER FORM, not in BT6: with ``mixed_only`` K holds only Z, no edge state. A block's two products then have as many
 channels as Z and not 34 more; they are thousands of small ones, which a GPU runs far below its speed for large ones.
 ``raw_by_constants`` adds sum_c raw[h, c] E[c, i, j], for all blocks in one product (raw starts at zero).
+
+BT6'S WEIGHTING, ``weight_board_only``: query and key have tables for E alone, and Z counts by ``const``, for all blocks
+in one product. ``head_scale`` multiplies a head's whole score, q_i.k_j / sqrt(d) + bias, by scale[h], which starts at 1.
 
 THE BOARD CHANNELS (``BoardLinks``). Seventeen "i acts on j", each followed later by its transpose:
 
@@ -82,7 +88,7 @@ def is_link_table(name: str) -> bool:
 def is_trunk_part_key(name: str) -> bool:
     """A state-dict key that only a net with trunk parts has."""
     name = name.removeprefix("_orig_mod.")
-    return name.startswith((_LINKS_PREFIX, "final_norm.")) or (
+    return name.startswith((_LINKS_PREFIX, "final_norm.", "input_norm.")) or (
         name.startswith("blocks.") and any(part in name for part in (".gate_proj.", ".ffn.up.", ".ffn.down.")))
 
 
@@ -200,7 +206,7 @@ class LinkState:
     fixed: tuple[torch.Tensor, ...]    # the channels an edge update leaves alone, each [B, 64, channels, 64]
     pair: torch.Tensor | None          # Z, [B, pair_channels, 64, 64]
     edge: torch.Tensor | None          # e, [B, 64, 64, edge_channels]
-    raw: torch.Tensor | None = None    # what the 34 channels add by constants, [B, blocks, heads, 64, 64]
+    by_constants: torch.Tensor | None = None  # what channels add that no query or key weights, [B, blocks, heads, 64, 64]
 
 
 class LayerLinks:
@@ -210,10 +216,18 @@ class LayerLinks:
     def __init__(self, links: PairLinks, layer: int, state: LinkState) -> None:
         self._links, self._layer, self._state = links, layer, state
 
+    def scaled(self, q: torch.Tensor) -> torch.Tensor:
+        """The queries times each head's factor. The attention and ``bias`` both take these."""
+        scale = self._links.scale
+        return q if scale is None else q * scale[self._layer].to(q.dtype).view(-1, 1, 1)
+
     def bias(self, q: torch.Tensor, k: torch.Tensor, other: torch.Tensor | None) -> torch.Tensor:
         """The block's whole additive bias ``[B, heads, 64, 64]``: the links plus ``other`` (smolgen, if any)."""
         out = self._links.bias(self._layer, q, k, self._state)
-        return out if other is None else out + other
+        if other is None:
+            return out
+        scale = self._links.scale  # it is a factor on the whole score, so on this part too
+        return out + (other if scale is None else other * scale[self._layer].to(other.dtype).view(-1, 1, 1))
 
     def site_scores(self, q: torch.Tensor, k: torch.Tensor, bias: torch.Tensor) -> torch.Tensor | None:
         """The attention scores before the softmax, for the edge update after this block; ``None`` without a site."""
@@ -252,16 +266,19 @@ class PairLinks(nn.Module):
                              f"{layers - 2}; after the last block nothing reads the edge state")
         self.pair_channels, self.edge_channels = parts.pair_channels, parts.edge_channels
         self.blank_board, self.mixed_only = parts.blank_board, parts.mixed_only
+        self.weight_board_only = parts.weight_board_only
         self.board = BoardLinks()
         self.offset_index = _fixed(self, "offset_index", _square_tables()["offset"])
         learned = parts.pair_channels + parts.edge_channels
         channels = learned if parts.mixed_only else BOARD_CHANNELS + learned
         self.const = nn.Parameter(torch.zeros(layers, heads, channels))
+        self.scale = nn.Parameter(torch.ones(layers, heads)) if parts.head_scale else None
+        self.weighted = BOARD_CHANNELS if parts.weight_board_only else channels      # the channels in a block's product
         self.query: nn.Parameter | None = None
         self.key: nn.Parameter | None = None
         if parts.link_query_key:
-            self.query = nn.Parameter(torch.zeros(layers, heads, head_dim, channels))
-            self.key = nn.Parameter(torch.zeros(layers, heads, head_dim, channels))
+            self.query = nn.Parameter(torch.zeros(layers, heads, head_dim, self.weighted))
+            self.key = nn.Parameter(torch.zeros(layers, heads, head_dim, self.weighted))
         self.mix: nn.Parameter | None = None
         self.offset: nn.Parameter | None = None
         if learned:
@@ -281,16 +298,33 @@ class PairLinks(nn.Module):
         if self.mixed_only:
             return self._start_mixed(board)
         fixed = [board.transpose(1, 2)]
-        pair = edge = None
+        pair = edge = by_constants = None
         if self.mix is not None and self.offset is not None:
             learned = self.mix @ board.view(b, BOARD_CHANNELS, 64 * 64) + self.offset[:, self.offset_index]
             if self.pair_channels:
                 pair = _rms(learned[:, :self.pair_channels], 1).to(dtype).view(b, -1, 64, 64)
-                fixed.append(pair.transpose(1, 2))
+                if self.weight_board_only:
+                    by_constants = self._by_constants(self.const[..., BOARD_CHANNELS:], pair)
+                else:
+                    fixed.append(pair.transpose(1, 2))
             if self.edge_channels:
                 edge = _rms(learned[:, self.pair_channels:], 1).to(dtype).view(b, -1, 64, 64)
                 edge = edge.permute(0, 2, 3, 1).contiguous()
-        return LinkState(self._rows(fixed, edge), tuple(fixed), pair, edge)
+        return LinkState(self._rows(fixed, edge), tuple(fixed), pair, edge, by_constants)
+
+    def _by_constants(self, table: torch.Tensor, channels: torch.Tensor) -> torch.Tensor:
+        """sum_c table[block, head, c] channels[c, i, j] for all blocks in one product."""
+        if self.scale is not None:
+            table = table * self.scale.unsqueeze(-1)
+        out = table.to(channels.dtype).flatten(0, 1) @ channels.flatten(2)
+        return out.view(-1, *table.shape[:2], 64, 64)
+
+    def _of_block(self, table: torch.Tensor, layer: int, dtype: torch.dtype) -> torch.Tensor:
+        """One block's part of ``const`` or ``key``, times its heads' factors. ``query`` meets them in the queries."""
+        part = table[layer]
+        if self.scale is not None:
+            part = part * self.scale[layer].view(-1, *(1 for _ in part.shape[1:]))
+        return part.to(dtype)
 
     def _start_mixed(self, board: torch.Tensor) -> LinkState:
         assert self.mix is not None
@@ -298,9 +332,7 @@ class PairLinks(nn.Module):
         b, dtype = board.shape[0], board.dtype
         channels = board.view(b, BOARD_CHANNELS, 64 * 64)
         pair = _rms(self.mix @ channels + self.offset[:, self.offset_index], 1).to(dtype).view(b, -1, 64, 64)
-        raw = None
-        if self.raw is not None:
-            raw = (self.raw.to(dtype).flatten(0, 1) @ channels).view(b, *self.raw.shape[:2], 64, 64)
+        raw = None if self.raw is None else self._by_constants(self.raw, board)
         return LinkState(pair.transpose(1, 2).reshape(b * 64, -1, 64), (), pair, None, raw)
 
     @staticmethod
@@ -316,31 +348,32 @@ class PairLinks(nn.Module):
         if self.mixed_only:
             return self._bias_mixed(layer, q, k, state)
         b, h, t, d = q.shape
-        const = self.const[layer].to(q.dtype)
+        const = self._of_block(self.const[..., :self.weighted], layer, q.dtype)
         channels = const.shape[-1]
         if self.query is None or self.key is None:
             weights = const.expand(b * t, h, channels)
             return torch.bmm(weights, state.rows).view(b, t, h, t).transpose(1, 2)
-        tables = torch.cat((self.query[layer], self.key[layer])).to(q.dtype)             # [2h, d, channels]
+        tables = torch.cat((self.query[layer].to(q.dtype), self._of_block(self.key, layer, q.dtype)))  # [2h, d, channels]
         vectors = torch.cat((q, k), 1).transpose(0, 1).reshape(2 * h, b * t, d)
         weights = torch.bmm(vectors, tables).transpose(0, 1) + F.pad(const, (0, 0, 0, h))  # [B * t, 2h, channels]
         by_query, by_key = torch.bmm(weights, state.rows).view(b, t, 2 * h, t).split(h, 2)
-        return by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
+        out = by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
+        return out if state.by_constants is None else out + state.by_constants[:, layer]
 
     def _bias_mixed(self, layer: int, q: torch.Tensor, k: torch.Tensor, state: LinkState) -> torch.Tensor:
         """The same formula over the pair stream alone, with one copy of q and k and the constants inside the product."""
         assert state.pair is not None
         b, h, t, d = q.shape
-        const = self.const[layer].to(q.dtype)
+        const = self._of_block(self.const, layer, q.dtype)
         if self.query is None or self.key is None:
             out = (const @ state.pair.view(b, -1, t * t)).view(b, h, t, t)
         else:
-            tables = torch.cat((self.query[layer], self.key[layer])).to(q.dtype)         # [2h, d, channels]
+            tables = torch.cat((self.query[layer].to(q.dtype), self._of_block(self.key, layer, q.dtype)))  # [2h, d, channels]
             vectors = torch.cat((q.transpose(0, 1), k.transpose(0, 1))).view(2 * h, b * t, d)
             weights = torch.baddbmm(F.pad(const, (0, 0, 0, h)).unsqueeze(1), vectors, tables)  # [2h, B * t, channels]
             by_query, by_key = torch.bmm(weights.transpose(0, 1), state.rows).view(b, t, 2 * h, t).split(h, 2)
             out = by_query.transpose(1, 2) + by_key.permute(0, 2, 3, 1)
-        return out if state.raw is None else out + state.raw[:, layer]
+        return out if state.by_constants is None else out + state.by_constants[:, layer]
 
     def finish_layer(self, layer: int, scores: torch.Tensor | None, state: LinkState) -> LinkState:
         """After a block: at a site, the updated edge state for the blocks that follow."""

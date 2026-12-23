@@ -38,6 +38,11 @@ def _model_with_mixed_links(device: str) -> torch.nn.Module:
     return _linked(device, mixed_only=True, raw_by_constants=True)
 
 
+def _model_with_bt6_links(device: str) -> torch.nn.Module:
+    """BT6's weighting: query and key for the 34 channels, the stream by constants, a factor per head."""
+    return _linked(device, weight_board_only=True, head_scale=True, input_norm=True)
+
+
 def _linked(device: str, **form: Any) -> torch.nn.Module:
     torch.manual_seed(0)
     parts = TrunkParts(pair_links=True, pair_channels=4, link_query_key=True, policy_link=True, output_gate=True, gated_ffn=True,
@@ -70,7 +75,7 @@ def test_refused_for_compiled_model() -> None:
 
 
 @needs_cuda
-@pytest.mark.parametrize("make", [_model, _model_with_links, _model_with_mixed_links])
+@pytest.mark.parametrize("make", [_model, _model_with_links, _model_with_mixed_links, _model_with_bt6_links])
 def test_graph_outputs_are_bitwise_eager_on_every_path(make: Callable[[str], torch.nn.Module]) -> None:
     model = make("cuda")
     eager = DirectGPUEvaluator(model, device="cuda", max_batch=64, n_slots=2, legal_bf16=False)
