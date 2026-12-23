@@ -1,7 +1,7 @@
 # 2026-12-23 · WF · Does a wide, flat net learn more than ours at the same cost?
 
 **Registration, before any training. Not launched.** Someone who did not write this record reviews it, and a coordinator starts it. It changes no run and plays no training games. It trains new nets on rows that are already
-banked. **The design of the nets depends on run BTS. The branch for each outcome was written down on 2026-12-23 at 15:05, before any loss of BTS's nets was read;** the first commit of this file holds it.
+banked. **The design of the nets depends on run BTS. The branch for each outcome was written down on 2026-12-23 at 14:56, before any loss of BTS's nets was read;** the first commit of this file holds it.
 
 ## Why
 
