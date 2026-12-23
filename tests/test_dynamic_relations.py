@@ -201,6 +201,21 @@ def test_nonzero_bias_changes_outputs_and_respects_absence():
     assert not torch.equal(o_off["wdl"], o_on["wdl"])
 
 
+@pytest.mark.parametrize("where", ["use_relations", "policy_relations"])
+def test_training_without_relations_is_refused(where: str) -> None:
+    """The offline tests of 2026-06-15 trained on rows that held no relations: every loss was that of the run without
+    the option, and the option was shelved for it."""
+    m = _model(**{"use_relations": False, "policy_relations": False, where: True})
+    x, rel = _board_inputs()
+    m.train()
+    with pytest.raises(ValueError, match="carries no relations"):
+        m(x)
+    m(x, relations=rel)["wdl"].sum().backward()
+    m.eval()
+    with torch.no_grad():
+        m(x)
+
+
 def test_shard_roundtrip_preserves_relations():
     from chess_anti_engine.replay.buffer import ReplaySample
     from chess_anti_engine.replay.shard import (
@@ -418,7 +433,7 @@ def test_optimizer_state_splices_fresh_relation_params(tmp_path):
     assert donor_state
     assert float(donor_state["exp_avg"].abs().sum()) > 0
     assert not t2.opt.state.get(named["dynamic_relation_weight"])  # fresh slot
-    out2 = dyn_model(x)
+    out2 = dyn_model(x, relations=torch.ones(1, RELATION_COUNT, 64, 64))
     torch.stack([v.float().sum() for v in out2.values()]).sum().backward()
     t2.opt.step()  # must not shape-crash
 

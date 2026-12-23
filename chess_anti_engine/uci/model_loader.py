@@ -20,9 +20,9 @@ from chess_anti_engine.encoding.lc0 import LC0_HISTORY_LEGACY, normalize_lc0_his
 from chess_anti_engine.model import (
     ARCH_SCHEMA_VERSION as ARCH_SCHEMA_VERSION,
     ModelConfig,
-    TiedPassModelConfig,
     arch_version,
     build_model,
+    check_arch_version,
     check_loop_arch,
     load_state_dict_tolerant,
     model_config_type,
@@ -122,8 +122,7 @@ def model_config_from_arch(arch: dict) -> ModelConfig:
     version = int(arch["_schema_version"])
     config_type = model_config_type(arch)
     supported = arch_version(config_type)
-    if config_type is TiedPassModelConfig and version < supported:
-        raise ValueError(f"tied passes require checkpoint arch schema v{supported}")
+    check_arch_version(version, config_type)
     if version > supported:
         raise ValueError(
             f"checkpoint arch schema v{version} is newer than this loader "

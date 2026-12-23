@@ -270,6 +270,8 @@ _MODEL_PASSTHROUGH = (
     "policy_embedding_mode",
     "enable_policy_sf_head",
     "aux_policy_head_dim",
+    # One mapping that names every option (utils.architecture.TrunkParts); absent or null = an ordinary trunk.
+    "trunk_parts",
 )
 
 # train section: all 1:1 passthrough.
