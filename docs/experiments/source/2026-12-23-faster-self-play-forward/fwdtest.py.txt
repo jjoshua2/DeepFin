@@ -48,7 +48,7 @@ STORED = 0.003                         # mean difference of today's values from 
 MARGIN = 1.25                          # an arm may be this many times as far from the fp32 network as today's path is
 CAPS = {"prior": 0.010, "value": 0.006, "value_max": 0.10}   # and never further than this
 TOP_SLACK, MOVE_SLACK = 8, 0.015       # best prior moves of 4,096; share of moves chosen by a search of 100
-SHAPE_TODAY, SHAPE_BEST = 2.0, 1.4      # a shape goes on at this many times today's rows a second AND this many times those of the best rewritten form
+SHAPE_TODAY, SHAPE_BEST = 2.0, 2.0      # a shape goes on at this many times today's rows a second AND this many times those of the best rewritten form
 REACH = 0.95                           # it enters the cell of six processes if the card's time alone allows this share of both lines
 # ---- for the estimate of a generation; decides nothing
 #: Share of play that follows the card's time of a forward, read by the clock from nets that are slower than ours: 12 blocks against 8 on a quiet machine

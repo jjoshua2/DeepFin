@@ -126,7 +126,7 @@ The multiply-adds are as many as in today's net, so the gain ends where the arit
 1. **Each shape alone** (3 minutes): the card's time at the seven batch sizes, weighted by the line's own mix, once with cuDNN's own choice of algorithms and once with timed ones. The faster setting counts.
 2. **Six processes** (up to 11 minutes): today's net, the best rewritten form that keeps the answers, and the shapes that can still reach the lines. Copies do not shrink with the net, so whole calls gain less than the forward; a shape whose card time is below 95% of a line is out at once. Three crews an arm.
 
-**Rule.** A shape goes on only if its whole range is at **2.0 times today's net and at 1.4 times the best rewritten form**, both with six processes. If no rewritten form keeps the answers, the first line alone counts.
+**Rule.** A shape goes on only if its whole range is at **2.0 times today's net and at 2.0 times the best rewritten form**, both with six processes. If no rewritten form keeps the answers, the first line alone counts.
 
 | Word | What follows |
 |---|---|
@@ -134,8 +134,9 @@ The multiply-adds are as many as in today's net, so the gain ends where the arit
 | **STOP** | no convolutional net |
 | **UNREAD** | the first part is unread, or a cell is missing: no verdict |
 
-**What the lines are worth.** 2.0 times today's net means × 1.22 to 1.33 generations a day on a quiet machine and × 1.18 to 1.27 on a full one. But the fair comparison is the rewritten form, which needs no training. If that form gives 1.75, then 1.4 times more means only × 1.08 to 1.12 and × 1.06 to 1.09. By the growth law (160 Elo × ln of
-the generations) that is 10 to 17 Elo in the long run, less than one of our matches can resolve, and a net half as large must first lose less than that. **A second line at 2.0 would mean 17 to 32 Elo.** So a GO ON that is close to 1.4 is a weak reason to train anything.
+**Why both lines stand at 2.0.** Twice today's net means × 1.22 to 1.33 generations a day on a quiet machine and × 1.18 to 1.27 on a full one. But the fair comparison is the rewritten form, which needs no training. The second line was first proposed at 1.4. If the rewritten form gives 1.75, that would add only
+× 1.08 to 1.12 (quiet) or × 1.06 to 1.09 (full). By the growth law (160 Elo × ln of the generations) this is 10 to 17 Elo in the long run, less than one of our matches can resolve, and a net half as large must first lose less than that. At 2.0 it is × 1.14 to 1.22 and × 1.11 to 1.17, **worth 17 to 32 Elo**.
+A shape then needs about 3.5 times today's speed, more than expected of any of the three; STOP is the likely result.
 
 ## Confounds and limits
 

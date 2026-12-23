@@ -273,7 +273,8 @@ def _shapes(made: Run, speed: dict[str, float], *, copies: float = 0.0) -> dict[
 
 
 def test_both_lines_must_be_passed(made: Run) -> None:
-    speed = dict(zip(made.fwd.SHAPES, (2.6, 2.3, 1.7), strict=True))   # the best rewritten form gives 1.70: its line is at 2.38
+    assert (made.fwd.SHAPE_TODAY, made.fwd.SHAPE_BEST) == (2.0, 2.0)
+    speed = dict(zip(made.fwd.SHAPES, (3.7, 3.3, 1.7), strict=True))   # the best rewritten form gives 1.70: its line is at 3.40
     r = _shapes(made, speed)
     words = {k: x["word"] for k, x in r["shapes"].items()}
     assert r["form"] == "lean16"
@@ -281,17 +282,18 @@ def test_both_lines_must_be_passed(made: Run) -> None:
     assert r["verdict"] == "GO ON"
     assert r["shapes"][made.fwd.SHAPES[0]]["setting"].endswith(":tuned")       # the faster of the two settings
     low, high = r["shapes"][made.fwd.SHAPES[0]]["generations_against_form"]["quiet machine"]
-    assert 1.0 < low < high < 1.2
+    assert 1.1 < low < high < 1.3
 
 
-def test_a_slow_rewritten_form_does_not_lower_the_line_against_today(made: Run) -> None:
-    made.rate.update(lean=1.2, lean16=1.3)
-    r = _shapes(made, dict.fromkeys(made.fwd.SHAPES, 1.95))      # 1.5 times the rewritten form, but not twice today's net
+def test_a_rewritten_form_slower_than_today_does_not_lower_the_line_against_today(made: Run) -> None:
+    made.rate.update(lean=0.90, lean16=0.93)
+    r = _shapes(made, dict.fromkeys(made.fwd.SHAPES, 1.95))      # 2.1 times the rewritten form, but not twice today's net
     assert all(x["factor_form"][0] > made.fwd.SHAPE_BEST and x["word"] == "STOP" for x in r["shapes"].values())
 
 
 def test_copies_that_do_not_shrink_can_cost_a_shape_its_place(made: Run) -> None:
-    assert _shapes(made, dict.fromkeys(made.fwd.SHAPES, 2.6), copies=1.0)["verdict"] == "STOP"
+    r = _shapes(made, dict.fromkeys(made.fwd.SHAPES, 3.7), copies=1.0)
+    assert {x["why"] for x in r["shapes"].values()} == {"a line is missed"}
 
 
 def test_without_a_rewritten_form_that_keeps_the_answers_only_todays_line_counts(made: Run) -> None:
@@ -309,7 +311,7 @@ def test_without_a_rewritten_form_that_keeps_the_answers_only_todays_line_counts
 ])
 def test_a_second_part_that_did_not_finish_is_unread(made: Run, change: Any) -> None:
     f = made.fwd
-    assert _shapes(made, dict.fromkeys(f.SHAPES, 2.8))["verdict"] == "GO ON"
+    assert _shapes(made, dict.fromkeys(f.SHAPES, 3.7))["verdict"] == "GO ON"
     cell = json.loads((made.out / "shapes_mix.json").read_text())
     change(cell)
     made.put("shapes_mix", cell)
