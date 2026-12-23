@@ -223,7 +223,8 @@ def arch_version(config_type: type[ModelConfig]) -> int:
 
 def checkpoint_arch(cfg: ModelConfig) -> dict:
     """The exact architecture payload shared by training and export."""
-    return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg)}
+    parts = trunk_parts_of(cfg)
+    return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg), **({} if parts is None else {"trunk_parts": parts.named()})}
 
 
 def check_arch_version(version: object, config_type: type[ModelConfig]) -> None:
@@ -1064,13 +1065,14 @@ def check_loop_gates(source: dict, target: dict) -> None:
     if gates(source) != gates(target):
         raise ValueError("loop_gates mismatch: a tied segment requires matching model and checkpoint topology")
 
-    def part_keys(state: dict) -> set[str]:
-        return {k.removeprefix("_orig_mod.") for k in state if is_trunk_part_key(k)}
+    def part_keys(state: dict) -> set[tuple[str, tuple[int, ...]]]:
+        # Two forms of the links have tables of the same names: there the shape tells them apart.
+        names = {k: k.removeprefix("_orig_mod.") for k in state if is_trunk_part_key(k)}
+        return {(name, tuple(state[k].shape) if name.startswith("pair_links.") else ()) for k, name in names.items()}
 
-    only_one = sorted(part_keys(source) ^ part_keys(target))
+    only_one = sorted({name for name, _ in part_keys(source) ^ part_keys(target)})
     if only_one:
-        raise ValueError(f"trunk_parts mismatch: only one of checkpoint and model has {only_one[:4]} "
-                         f"({len(only_one)} keys)")
+        raise ValueError(f"trunk_parts mismatch: checkpoint and model differ in {only_one[:4]} ({len(only_one)} keys)")
 
 
 def load_state_dict_tolerant(
