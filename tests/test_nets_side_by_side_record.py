@@ -38,7 +38,8 @@ def _train(run: Path, net: str, change: float = 0.0) -> None:
 
 
 def _cell(run: Path, *, beside: float = 200.0, codes: dict[str, int] | None = None, refusal: str = "CUDA out of memory. 1.17 GiB allowed; Of the",
-          context: int = 900, over: int | None = None, controls: float | None = None) -> None:
+          context: int = 900, over: int | None = None, controls: float | None = None,
+          slowest: float | None = None) -> None:
     """Two windows a net: 75 s each alone, ``beside`` in all beside the others. ``over``: the step whose processes take more than 1,024 MiB beside torch."""
     for net in NETS:
         _train(run, net)
@@ -65,7 +66,7 @@ def _cell(run: Path, *, beside: float = 200.0, codes: dict[str, int] | None = No
                 log.append(f"{n}| {refusal}")
                 continue
             log.extend([f"{n}| [trainer] window_timing steps=134 train_time_s=40.0 fwd_loss_s=1",
-                        f'{n}| {json.dumps({"at": "x", "stage": "window", "wall_seconds": seconds / 2})}'] * 2)
+                        f'{n}| {json.dumps({"at": "x", "stage": "window", "wall_seconds": (slowest if slowest and n == "ours3" else seconds) / 2})}'] * 2)
         log.extend(f'{n}| {json.dumps({"at": "x", "side_by_side": "peak", "reserved_mib": mib})}' for n, mib in reserved.items())
         taken = sum(reserved.values()) + (1025 if step == over else context) * len(nets)
         card += [f"{now + s:.0f} 40, {before + (1000 if s < 3 else taken)} 20.5" for s in range(int(seconds) + 30)]
@@ -86,6 +87,7 @@ def _word(capsys: pytest.CaptureFixture[str]) -> str:
     ({}, 0, "USE IT"),
     ({"beside": 300.0}, 0, "USE IT"),                                  # 450 s one after another: exactly 1.5 times
     ({"beside": 301.0}, 0, "CORRECT, BUT TOO LITTLE GAIN"),
+    ({"slowest": 301.0}, 0, "CORRECT, BUT TOO LITTLE GAIN"),           # they are done when the last one is
     ({"context": 1024}, 0, "USE IT"),
     *[({"over": step}, 1, "DO NOT USE IT") for step in range(3)],      # a process took more beside torch than the program allows for
     ({"codes": {"links2": 1}}, 1, "DO NOT USE IT"),                    # another net failed with the starved one
