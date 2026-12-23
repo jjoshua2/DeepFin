@@ -331,3 +331,39 @@ def test_the_record_states_the_tools_constants(tool: Any) -> None:
         assert str(seed) in text
     for word in ("INVALID", "HARM", "CARRIES OVER", "DOES NOT", "UNRESOLVED"):
         assert f"**{word}**" in text
+
+
+def test_the_verdict_agrees_with_the_published_evidence(tool: Any) -> None:
+    text = (RECORDS / f"{SLUG}.md").read_text()
+    raw = (RECORDS / "source" / SLUG / "decision.json").read_bytes()
+    decision, identity = json.loads(raw), json.loads((RECORDS / "source" / SLUG / "identity.json").read_text())
+    files = identity["files_sha256"]
+    assert files["run/decision.json"] == hashlib.sha256(raw).hexdigest()
+    assert files["scripts/hs_tool.py"] == hashlib.sha256((RECORDS / "source" / SLUG / "hs_tool.py.txt").read_bytes()).hexdigest()
+    for digest in (files["inputs/deciding.jsonl"], *identity["lists_sha256"].values()):
+        assert f"`{digest}`" in text  # the table of the frozen inputs, written before the run
+
+    got, d = decision["by_window"]["12"], decision["deciding"]
+    assert decision["registered_plan"] is True
+    assert decision["problems"] == decision["guards_broken"] == tool.guards_broken(got, tool.REGISTERED["guards"]) == []
+    assert decision["verdict"] == tool.verdict(d, [], tool.REGISTERED["point"]) == "DOES NOT"
+    assert f"**{decision['verdict']}:**" in text
+
+    def number(x: float, digits: int = 4) -> str:
+        return f"{x:+.{digits}f}".replace("-", "\N{MINUS SIGN}")
+
+    def interval(r: dict[str, Any], scale: int = 1, digits: int = 4) -> str:
+        return f"{number(scale * r['difference'], digits)} [{number(scale * r['low'], digits)}, {number(scale * r['high'], digits)}]"
+
+    readings = {name: r for name, r in got.items() if name not in ("sound_distance", "order_right")}
+    assert len(readings) == 9
+    for name, r in readings.items():
+        assert interval(r) in text, name
+    assert interval(got["order_right"], 100, 1) in text
+    assert f"S − F-435 | {number(got['sound_distance']['difference'])} |" in text
+    for group, runs in d["by_run"].items():
+        assert f"| {group} | " + " | ".join(number(x) for x in runs) + " |" in text
+    mixes = identity["mixes"]
+    assert f"{mixes['S']['start_games']:,} games in S and {mixes['P']['start_games']:,} in P" in text
+    assert mixes["S"]["start_rows"] == mixes["S"]["places"] == mixes["P"]["start_rows"] == mixes["P"]["places"]
+    assert {arm: run["updates"] for arm, run in identity["arms"].items()} == decision["updates_per_arm"]

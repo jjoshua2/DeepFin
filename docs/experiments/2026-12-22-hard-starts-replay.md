@@ -476,6 +476,14 @@ The sentences of this section were written before the result existed. A script c
 [additions](#additions-written-with-the-result-known) at the end, and the two counts of games under "The run", which the script had tripled because the log held the mixing step
 three times.
 
+**Evidence.** [`decision.json`](source/2026-12-22-hard-starts-replay/decision.json) is the registered reading as the tool wrote it: every contrast after windows 4, 8 and 12, with
+the mean of each of the ten runs. [`identity.json`](source/2026-12-22-hard-starts-replay/identity.json) names what it rests on:
+
+- the bank `HARD-REPLAY-20261222`, outside the repository, with the played games, the nets, the driver's log and the values of every scored net position by position;
+- the sha256 of the plan, the deciding set, the twelve lists, the last seal and net of each of the ten runs, and all score files;
+- the start games, rows and replaced shard of every generation in both groups, and the scorer's readings beside the loop's own;
+- the numbers of the additions that `decision.json` does not hold.
+
 ### The deciding reading
 
 The margin is the raw value after the better move minus the raw value after the wrong one, in expected score.
