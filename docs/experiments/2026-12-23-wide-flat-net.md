@@ -77,15 +77,15 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 | Second match, seed 2: **GO ON** when | both matches pooled (800 pairs) give **at least +24**, and their interval lies above zero | both pooled give **at least +50**, and their interval lies above zero |
 
 - The pooled result counts all 800 pairs. Both matches use the same 400 openings with other seeds, so the interval is taken over the openings: about ±15 Elo. It covers the games alone. At a pooled +24 or more it lies above zero almost by itself.
-- **`flat` gets no surcharge for its cost.** At the highest `c` that is allowed, 1.05, it needs a direct lead of about 7 to 10 Elo over `ours` after one pass. Against `k`, which is cheaper than ours, it needs 13 to 19 at the expected cost and 17 to 25 at 1.05. The line of +24 is a measured lead, not a true one.
+- **`flat` gets no surcharge for its cost.** At the highest `c` that is allowed, 1.05, it needs a direct lead of about 7 to 10 Elo over `ours` after one pass. Against `k`, which is cheaper than ours, it needs 13 to 19 at the expected cost and 17 to 25 at 1.05. So at 1.05 the line does not cover the need in every case, and the record for catching up has to look at the cost again. The line of +24 is a measured lead, not a true one.
 - **Why +50 for `big`.** By BN's conversion (160 ln `c`, twice that in direct matches, divided by 1.5 to 2.2 after one pass) it needs 40 to 58 Elo over `ours` at `c` = 1.31, 45 to 65 at 1.36 and 50 to 74 at 1.41, and about as much over a winner of BTS (41 to 73). +50 lies at the lower end of some of these. It is kept because `c` by the card is an upper bound.
 
 | Outcome of a net | Rule | What follows |
 |---|---|---|
 | **GO ON** | the rule above | a record of its own for catching up with the main line. If both nets go on, `flat` is taken, because it is cheaper; `big` may later play against `flat` |
-| **NOT SHOWN** | short of a line, but the interval of all its games lies above zero (pooled: from about +15) | it plays better, but the lead that was asked is not shown. The numbers are reported. The net is not used without a new record |
+| **NOT SHOWN IN PLAY** | short of a line, but the interval of all its games lies above zero (pooled: from about +15) | it plays better, but the lead that was asked is not shown. The numbers are reported. The net is not used without a new record |
 | **STOP** | short of a line, and the interval holds zero or lies below | the lead in loss did not carry over into play |
-| **NO WINNER** (the run) | no net has won in loss | no match. Our shape stays |
+| **NO WINNER** (the run) | no net has won in loss | no match. Our shape stays, or that of BTS's winner |
 | **INVALID** (the run) | a check fails | no reading; find the cause first |
 
 ### The chance of a false pass

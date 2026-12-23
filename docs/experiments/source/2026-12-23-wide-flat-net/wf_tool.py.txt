@@ -1,0 +1,406 @@
+"""wf_tool.py: run WF, a wide, flat net against ours at the same cost (docs/experiments/2026-12-23-wide-flat-net.md).
+
+It is run BTS's tool with other nets, another rule for the matches, and BTS's winner as the opponent if it has one. bts_tool.py, bn_tool.py, gr_tool.py and shape_cost.py must lie beside it; everything
+that is not named here is theirs and unchanged: set up, train, score, the interval of D, the match and its reader.
+
+    <python> -IBu wf_tool.py plan  --inputs I                                          # CPU: write plan.json over the inputs, once
+    <python> -IBu wf_tool.py shape --pin P --inputs I --run R --device cuda --branch D  # the card's time; D is run BTS's final decision.json
+    <python> -IBu wf_tool.py trial --pin P --inputs I --run R --device cuda --syzygy S --tiny T
+    <python> -IBu wf_tool.py next  --run R --inputs I                                   # which nets are owed now, one a line; exit 10 = none
+    <python> -IBu wf_tool.py setup --pin P --inputs I --run R --device cuda --arm k384x6_1
+    <python> -IBu wf_tool.py train --pin P --inputs I --run R --device cuda --arm k384x6_1
+    <python> -IBu wf_tool.py score --pin P --inputs I --run R --device cuda
+    <python> -IBu wf_tool.py match --pin P --inputs I --run R --device cuda --syzygy S   # one match that the rule asks for; exit 10 = none is owed
+    <python> -IBu wf_tool.py read  --run R --inputs I --out R/decision.json              # numpy: THE deciding command
+    <python> -IBu wf_tool.py wall | rehearse ...                                         # as in BTS
+
+A net is named by design, width and blocks: `k384x6` (ours with a small smolgen), `ours384x6` (today's smolgen), `links384x5` (as BTS's b nets). `k384x6_2`
+has the second seed. Exit codes are BTS's. A file recorded_pass in the inputs makes every net of this run train with the recorded pass.
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import math
+import re
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+
+def _beside(name: str) -> Any:
+    if name not in sys.modules:
+        spec = importlib.util.spec_from_file_location(name, Path(__file__).resolve().with_name(f"{name}.py"))
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
+bts = _beside("bts_tool")
+bn, sha, write_json, say, stopped = bts.bn, bts.sha, bts.write_json, bts.say, bts.stopped
+
+#: design -> (candidates for the flat net, most blocks first; the larger net).
+NETS = {"k": (("k384x6", "k384x5"), "k384x8"), "ours": (("ours384x6", "ours384x5"), "ours384x8"), "links": (("links384x5", "links384x4"), "links384x6")}
+#: Learned numbers, each tensor counted once.
+PARAMETERS = {"ours": 16001237, "k": 8318677, "k384x5": 9941969, "k384x6": 11216733, "k384x8": 13766261, "ours384x5": 16207121, "ours384x6": 18577629,
+              "ours384x8": 23318645, "links384x4": 8203957, "links384x5": 9427213, "links384x6": 10650469}
+#: Time per search against ours that must come out again: docs/experiments/2026-12-23-cost-of-net-shapes.md.
+KNOWN = {"k": 0.918, "k384x8": 1.381, "ours384x8": 1.504, "links384x6": 1.499}
+RULE = {"most": 1.05,                                      # a generation's cost of the flat net against ours
+        "behind": 0.020,                                   # nats that the larger net starts behind, because it costs more
+        "flat": {"first": 10.0, "both": 24.0},             # Elo: the first match, then both matches pooled
+        "big": {"first": 50.0, "both": 50.0}}
+REGISTERED: dict[str, Any] = {
+    **{k: bts.REGISTERED[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags",
+                                      "seeds", "half", "trained_rows", "quiet")},
+    "speed": {**bts.REGISTERED["speed"], "seed": 2026122334},
+    "match": {**bts.REGISTERED["match"], "seed": 2026122331}, "second_match_seed": 2026122332,
+    "shape": {"sizes": [64, 128, 185, 256, 512], "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "pass_rows": 512, "waiting": 0.25, "agree": 0.03},
+}
+
+
+def parts_of(net: str) -> tuple[str, int, int]:
+    """'k384x6' -> ('k', 384, 6)."""
+    m = re.fullmatch(r"(k|ours|links)(\d+)x(\d+)", net)
+    if m is None:
+        raise SystemExit(f"unknown net {net!r}")
+    return m[1], int(m[2]), int(m[3])
+
+
+def net_spec(ours: dict[str, Any], net: str) -> dict[str, Any]:
+    """The model file of a net, from ours. A head keeps its width."""
+    if net in ("ours", "k"):
+        return bts_net_spec(ours, net)
+    design, width, blocks = parts_of(net)
+    out = bts_net_spec(ours, "b6" if design == "links" else design)
+    return out | {"embed_dim": ours["embed_dim"] * width // 256, "num_heads": ours["num_heads"] * width // 256, "num_layers": blocks}
+
+
+def ran_away(run: Path, arm: str) -> bool:
+    """BTS's limit on attention scores. It holds for nets with links only, as there."""
+    return arm.startswith("links") and bts_ran_away(run, arm)
+
+
+def recorded(inputs: Path) -> bool:
+    return (inputs / "recorded_pass").exists()
+
+
+def arm_context(a: argparse.Namespace) -> dict[str, Any]:
+    """BTS's, whose checks see the plain settings. After them the recorded pass is switched on, if this run uses it."""
+    c = bts_arm_context(a)
+    if recorded(Path(a.inputs)):
+        from chess_anti_engine.simple_rl.learn import recorded_settings
+
+        for args in c["args"].values():
+            args.cuda_graphs = True
+        c["settings"] = {lr: c["loop"].train_settings(args, c["run_dir"]) for lr, args in c["args"].items()}
+        if not all(s.cuda_graphs for s in c["settings"].values()):
+            raise SystemExit("this code does not know the recorded pass")
+        c["identity"] |= json.loads(json.dumps({"flags": [*c["identity"]["flags"], "--cuda-graphs"],
+                                                "settings": {str(lr): recorded_settings(s) for lr, s in c["settings"].items()}}, default=str))
+    return c
+
+
+bts_net_spec, bts_arm_context, bts_ran_away = bts.net_spec, bts.arm_context, bts.ran_away
+bts.net_spec, bts.arm_context, bts.ran_away, bts.PARAMETERS, bts.REGISTERED = net_spec, arm_context, ran_away, PARAMETERS, REGISTERED
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# which design, and what the shapes cost
+# ---------------------------------------------------------------------------------------------------------------------
+
+def branch_of(decision: dict[str, Any]) -> tuple[str, str]:
+    """Design and opponent for an end of BTS: the table that was written down before its losses were read, from the top."""
+    verdict = decision["verdict"]
+    word, _, winner = verdict.partition(": ")
+    if not decision["registered_plan"] or word not in ("GO ON", "STOP", "NO WINNER"):
+        raise SystemExit(f"run BTS has no end ({verdict}): nothing of this run starts")
+    if word == "GO ON" and winner not in ("b6", "k"):
+        raise SystemExit(f"{verdict}: this run is amended first")
+    if word == "GO ON":
+        return ("k" if winner == "k" else "links"), winner
+    lost = decision["standing"]["words"]["k"] == "LOSES" or (word == "STOP" and winner == "k" and decision["match"]["high"] < 0)
+    return ("ours" if lost else "k"), "ours"
+
+
+def choose(table: dict[str, Any], design: str, opponent: str) -> dict[str, Any]:
+    """The nets to train from the costs. A reading with any problem does not count."""
+    flats, big = NETS[design]
+    costs = {n: x["generation_cost"] for n, x in table["nets"].items()}
+    bad = [x for x in table["notes"] if not x.endswith("with launch gaps are left out")]
+    bad += [f"{n}: no time" for n in ("ours", "k", *flats, big) if n not in costs]
+    flat = None if bad else next((n for n in flats if costs[n] <= RULE["most"]), None)
+    return {"design": design, "opponent": opponent, "flat": flat, "big": big, "nets": [] if bad else [n for n in (flat, big) if n], "generation_cost": costs, "problems": bad}
+
+
+def cmd_shape(a: argparse.Namespace) -> int:
+    """The card's time of the design's shapes, by the published shape tool, and the choice that follows. With --prepare only the untrained nets, on the CPU."""
+    run, inputs = Path(a.run).resolve(), Path(a.inputs).resolve()
+    plan, out = bn.load_plan(inputs), run / "depth"     # BTS's name: `wall` reads the nets from there
+    if (out / "depth.json").exists():
+        say(stage="shape", complete=True, already=True)
+        return 0
+    if stopped(run):
+        say(stage="shape", stopped="HOLD or STOP present")
+        return 9
+    decision = json.loads(Path(a.branch).read_text())
+    design, opponent = branch_of(decision)
+    flats, big = NETS[design]
+    names, work = ("ours", "k", *flats, big), out / "work"
+    sc = _beside("shape_cost")
+    sc.BANK, sc.PIN, sc.SHAPES, sc.AGREE = work, Path(a.pin).resolve(), dict.fromkeys(names), plan["shape"]["agree"]
+    sc.KNOWN, sc.bts_tool = {n: KNOWN[n] for n in ("k", big)}, lambda: bts
+    loop = bts.gr.loop_module(sc.PIN)
+    if not (work / "nets.json").exists():
+        import numpy as np
+
+        (work / "run" / "nets").mkdir(parents=True, exist_ok=True)
+        if not (work / "inputs").exists():
+            (work / "inputs").symlink_to(inputs)
+        newest = max(json.loads((inputs / "sources.json").read_text()), key=lambda s: s["generation"])
+        frac = float(plan["train_flags"][plan["train_flags"].index("--holdout-frac") + 1])
+        rows = bts.gr.heldout_rows(Path(newest["path"]), frac)[0]["x"][:600]
+        x = np.concatenate([rows] * (600 // len(rows) + 1))[:600]
+        np.save(work / "run" / "rows.npy", x)
+        made = {}
+        for n in names:
+            spec = work / "run" / "nets" / f"{n}.json"
+            write_json(spec, net_spec(json.loads((inputs / "ours.json").read_text()), n))
+            if not sc.model_file(n).exists():
+                loop.init_run(sc.model_file(n).parents[1], init_checkpoint=None, random_init=True, model_config=str(spec), arch_from=None, seed=sc.SEED)
+            made[n] = {"parameters": bn.split_of(sc.model_file(n)), "launches": bts.launches(sc.model_file(n), x)}
+            if bts.core(plan) == REGISTERED and made[n]["parameters"]["all"] != PARAMETERS[n]:
+                raise SystemExit(f"{n} has {made[n]['parameters']['all']} learned numbers, registered are {PARAMETERS[n]}")
+        write_json(work / "nets.json", made)
+        say(stage="shape", design=design, opponent=opponent, prepared=list(names))
+    made = json.loads((work / "nets.json").read_text())
+    if set(made) != set(names):
+        raise SystemExit(f"{work} holds the nets of another design: BTS's decision has changed")
+    if a.prepare:
+        return 0
+    turn = 1 + sum(not f.stem.endswith("_forward") for f in out.glob("cost_*.json"))
+    sc.measure(a.device, plan["shape"], out / f"cost_{turn}.json")
+    table = sc.table(json.loads((out / f"cost_{turn}.json").read_text()), made, bts)
+    chosen = choose(table, design, opponent) | {"at": time.strftime("%F %T"), "reading": f"cost_{turn}.json", "branch": {"verdict": decision["verdict"], "sha256": sha(Path(a.branch))},
+                                      "time_per_search": {n: x["time_per_search"] for n, x in table["nets"].items()},
+                                      "time_per_update": {n: x["time_per_update"] for n, x in table["nets"].items()}, "notes": table["notes"]}
+    write_json(out / (f"bad_{turn}.json" if chosen["problems"] else "depth.json"), chosen)
+    say(stage="shape", complete=not chosen["problems"], **chosen)
+    return 1 if chosen["problems"] else 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the rule (numpy only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def counted(x: dict[str, Any] | None, behind: float) -> dict[str, Any] | None:
+    """BTS's D of a net that starts ``behind``. Policy only."""
+    return x if x is None or not behind else x | {k: x[k] + behind for k in ("policy", "low", "high") if k in x}
+
+
+def owed(words: dict[str, str]) -> list[str]:
+    """The nets to train next with their control: all first seeds, then second, then third ones. Each net's seeds depend on its own word alone."""
+    for seed in (1, 2, 3):
+        if arms := [f"{n}_{seed}" for n in words if words[n] == f"owed {seed}"]:
+            return [f"ours_{seed}", *arms]
+    return []
+
+
+def standing(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    chosen = json.loads((run / "depth" / "depth.json").read_text())
+    scored, last = set(bts.scored_arms(run, plan)), len(plan["generations"])
+    compared: dict[str, Any] = {}
+    words: dict[str, str] = {}
+    for net in chosen["nets"]:
+        seeds = [s for s in plan["seeds"] if {f"{net}_{s}", f"ours_{s}"} <= scored]
+        compared[net] = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], last) if seeds else None
+        words[net] = bts.word(counted(compared[net], RULE["behind"] if net == chosen["big"] else 0.0), any(ran_away(run, f"{net}_{s}") for s in plan["seeds"]))
+    waiting = [arm for arm in owed(words) if arm not in scored]
+    return {"nets": chosen["nets"], "big": chosen["big"], "opponent": chosen["opponent"], "words": words, "compared": compared, "owed": waiting,
+            "winners": [] if waiting else [n for n in words if words[n] == "WINS"], "generation_cost": chosen["generation_cost"]}
+
+
+def by_opening(d: Path) -> dict[tuple[str, ...], float]:
+    """The new net's score with both colours from every opening of a match that BN's reader has checked."""
+    games: dict[tuple[str, ...], list[float]] = {}
+    for e in map(json.loads, filter(str.strip, (d / "games.jsonl").read_text().splitlines())):
+        if e.get("kind") == "game":
+            games.setdefault(tuple(e["opening_uci"]), []).append(e["score_candidate"])
+    return {k: sum(v) / len(v) for k, v in games.items()}
+
+
+def pooled(matches: list[dict[tuple[str, ...], float]]) -> dict[str, float]:
+    """All games of the matches together. They share their openings, so the interval is taken over the openings."""
+    if any(m.keys() != matches[0].keys() for m in matches):
+        raise SystemExit("the matches of a net were not played from the same openings")
+    x = [sum(m[k] for m in matches) / len(matches) for k in matches[0]]
+    p = sum(x) / len(x)
+    se = 400 / math.log(10) * math.sqrt(sum((v - p) ** 2 for v in x) / (len(x) - 1) / len(x)) / (p * (1 - p))
+    return {"elo": bn.elo(p), "low": bn.elo(p) - bn.Z * se, "high": bn.elo(p) + bn.Z * se, "pairs": len(x) * len(matches)}
+
+
+def match_word(matches: list[dict[str, Any]], both: dict[str, float] | None, lines: dict[str, float]) -> str:
+    """A winner's standing after its matches so far; ``both`` is the pooled result of two."""
+    if any(m["problems"] for m in matches):
+        return "INVALID"
+    if not matches:
+        return "owed 1"
+    if both is None and matches[0]["elo"] >= lines["first"]:
+        return "owed 2"
+    got = both or matches[0]
+    if both is not None and both["elo"] >= lines["both"] and both["low"] > 0:
+        return "GO ON"
+    return "NOT SHOWN IN PLAY" if got["low"] > 0 else "STOP"   # the word NOT SHOWN alone belongs to the loss
+
+
+def match_plan(plan: dict[str, Any], seed: str) -> dict[str, Any]:
+    return plan if seed == "1" else {**plan, "match": {**plan["match"], "seed": plan["second_match_seed"]}}
+
+
+def played(run: Path, inputs: Path, plan: dict[str, Any], net: str, opponent: str) -> tuple[list[dict[str, Any]], dict[str, float] | None]:
+    """The net's finished matches, the first seed's first, each recounted from its game log by BN's reader; and both pooled."""
+    out, openings = [], []
+    for seed in ("1", "2"):
+        done = [d for d in bn.tries(run / "matches" / f"{net}_{seed}") if (d / "match.jsonl").exists()]
+        if not done:
+            break
+        seats = (bn.final_net(run, plan, f"{net}_{seed}")[1], bn.final_net(run, plan, f"{opponent}_{seed}")[1])
+        out.append(bn.read_match(done[0], match_plan(plan, seed), seats, json.loads((inputs / "panel_settings.json").read_text())["ours"]))
+        openings.append(by_opening(done[0]))
+    return out, pooled(openings) if len(out) == 2 and not any(m["problems"] for m in out) else None
+
+
+def match_standing(run: Path, inputs: Path, plan: dict[str, Any], x: dict[str, Any]) -> tuple[dict[str, Any], str | None]:
+    """Every winner's matches and word, and the match that is owed now: all first matches come before a second one."""
+    out = {}
+    for n in x["winners"]:
+        each, both = played(run, inputs, plan, n, x["opponent"])
+        out[n] = {"each": each, "both": both, "word": match_word(each, both, RULE["big" if n == x["big"] else "flat"])}
+    waiting = [f"{n}_{seed}" for seed in ("1", "2") for n, m in out.items() if m["word"] == f"owed {seed}"]
+    return out, waiting[0] if waiting and not any(m["word"] == "INVALID" for m in out.values()) else None
+
+
+def check_arms(run: Path, inputs: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
+    """BTS's checks; and a net that was set up with the recorded pass replayed it in every window."""
+    bad = bts.check_arms(run, plan, arms)
+    for arm in arms:
+        have = json.loads((run / arm / "arm.json").read_text())
+        if not (run / arm).is_symlink() and ("--cuda-graphs" in have["flags"]) != recorded(inputs):
+            bad.append(f"{arm}: trained with another pass than this run chose")
+        if "--cuda-graphs" in have["flags"]:
+            bad += [f"{arm}: window {w['window']} did not replay the recorded pass" for w in have["windows"]
+                    if not bn.summary(run, arm, w["window"]).get("cuda_graphs", {}).get("replayed")]
+    return bad
+
+
+def cmd_next(a: argparse.Namespace) -> int:
+    run, inputs = Path(a.run), Path(a.inputs)
+    plan = bn.load_plan(inputs)
+    if bad := check_arms(run, inputs, plan, bts.scored_arms(run, plan)):
+        print("next: INVALID: " + "; ".join(bad), file=sys.stderr)
+        return 1
+    arms = standing(run, plan)["owed"]
+    print("\n".join(arms))
+    return 0 if arms else 10
+
+
+def cmd_match(a: argparse.Namespace) -> int:
+    """One match that the rule asks for now, whole, by BN's runner and settings; in its files `large` is the new net and `small` its opponent with the same
+    seed. A match that ended without its result is played again from nothing, once."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    plan = bn.load_plan(inputs)
+    if stopped(run):
+        say(stage="match", stopped="HOLD or STOP present")
+        return 9
+    x = standing(run, plan)
+    arm = None if check_arms(run, inputs, plan, bts.scored_arms(run, plan)) else match_standing(run, inputs, plan, x)[1]
+    if arm is None:
+        say(stage="match", owed=False)
+        return 10
+    seed, folder = arm.rpartition("_")[2], run / "matches" / arm
+    if len(bn.tries(folder)) >= 2:
+        raise SystemExit(f"{arm}: two tries ended without a result; not played again")
+    nets = {"large": bn.final_net(run, plan, arm)[0], "small": bn.final_net(run, plan, f"{x['opponent']}_{seed}")[0]}
+    d = folder / "match" / f"try_{len(bn.tries(folder)) + 1}"
+    d.mkdir(parents=True)
+    cmd = bn.match_command(match_plan(plan, seed), inputs, pin, d, nets, a.device, a.syzygy)
+    cmd[cmd.index("--label") + 1] = "wide-flat"
+    write_json(d / "command.json", {"command": cmd, "net": arm, "opponent": f"{x['opponent']}_{seed}"})
+    rc = bn.play_match(cmd, d, pin, f"match {arm}")
+    if rc == 8 and not (d / "games.jsonl").exists():   # the gate refused before any game: no try is used up
+        d.rename(folder / f"refused_{int(time.time())}")
+        return 8
+    return 0 if rc == 0 else 1
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    run, inputs = Path(a.run), Path(a.inputs)
+    plan = bn.load_plan(inputs)
+    arms = bts.scored_arms(run, plan)
+    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "rule_of_the_losses": bts.RULE, "arms": arms, "recorded_pass": recorded(inputs),
+                           "code": {arm: json.loads((run / arm / "arm.json").read_text()).get("git") for arm in arms}}
+    if bad := check_arms(run, inputs, plan, arms):
+        write_json(Path(a.out), {**out, "problems": bad, "verdict": "INVALID"})
+        print("INVALID: no reading\n" + "\n".join(f"  problem: {b}" for b in bad))
+        return 0
+    x = standing(run, plan)
+    out |= {"problems": [], "standing": x, "verdict": "NOT FINISHED"}
+    if not x["owed"]:
+        matches, waiting = match_standing(run, inputs, plan, x)
+        out |= {"matches": matches, "problems": [f"{n}: {p}" for n, m in matches.items() for one in m["each"] for p in one["problems"]]}
+        passed = sorted((n for n, m in matches.items() if m["word"] == "GO ON"), key=lambda n: n == x["big"])   # the flat net first: it is cheaper
+        out["verdict"] = ("INVALID" if out["problems"] else "NO WINNER" if not matches else f"MATCH OWED: {waiting}" if waiting
+                          else f"GO ON: {passed[0]}" if passed else "; ".join(f"{m['word']}: {n}" for n, m in matches.items()))
+    out["reported"] = bts.reported(run, plan, arms, None)
+    if x["opponent"] != "ours":
+        out["reported"]["minus_the_opponent"] = {n: bts.contrast(run, [f"{n}_{s}" for s in both], [f"{x['opponent']}_{s}" for s in both], len(plan["generations"]))
+                                                 for n in x["nets"] if (both := [s for s in plan["seeds"] if {f"{n}_{s}", f"{x['opponent']}_{s}"} <= set(arms)])}
+    if (run / "wall" / "wall.json").exists():
+        out["generation_cost_by_the_clock"] = json.loads((run / "wall" / "wall.json").read_text())["generation_cost"]
+    write_json(Path(a.out), out)
+    print(out["verdict"])
+    for net, c in x["compared"].items():
+        if c is not None:
+            span = f" [{c['low']:+.4f}, {c['high']:+.4f}]" if "low" in c else ""
+            late = f", counted {RULE['behind']:+.3f}" if net == x["big"] else ""
+            print(f"  {net} minus ours, {c['seeds']} seed(s): policy loss {c['policy']:+.4f}{span}{late}, value {c['value']:+.4f}: {x['words'][net]}")
+    for net, m in out.get("matches", {}).items():
+        both = f", pooled {m['both']['elo']:+.1f} [{m['both']['low']:+.1f}, {m['both']['high']:+.1f}]" if m["both"] else ""
+        print(f"  {net} against {x['opponent']}: matches {', '.join(format(one.get('elo', math.nan), '+.1f') for one in m['each']) or 'none'}{both}: {m['word']}")
+    for problem in out["problems"]:
+        print(f"  problem: {problem}")
+    if not out["registered_plan"]:
+        print("  not the registered plan: a proof run, no decision")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    device = ("pin", "inputs", "run", "device")
+    commands = {"plan": (bts.cmd_plan, ("inputs",)), "shape": (cmd_shape, (*device, "branch")), "trial": (bn.cmd_trial, (*device, "syzygy", "tiny")),
+                "next": (cmd_next, ("run", "inputs")), "setup": (bts.cmd_setup, (*device, "arm")), "train": (bts.cmd_train, (*device, "arm")),
+                "score": (bts.cmd_score, device), "match": (cmd_match, (*device, "syzygy")), "read": (cmd_read, ("run", "inputs", "out")),
+                "wall": (bts.cmd_wall, (*device, "openings")), "rehearse": (bts.cmd_rehearse, ("pin", "inputs", "openings", "tiny", "out"))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name == "plan":
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name == "train":
+            s.add_argument("--threads", type=int, default=0)
+        if name in ("shape", "wall"):
+            s.add_argument("--prepare", action="store_true", help="CPU only: make the nets, then stop")
+        if name == "wall":
+            s.add_argument("--listen", type=float, default=20.0, help="seconds to listen for other programs before the first reading")
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
