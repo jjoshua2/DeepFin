@@ -1,0 +1,563 @@
+"""cu_tool.py: run CU, the catch-up test of a larger net (docs/experiments/2026-12-24-catch-up-larger-net.md, with its amendment of 2026-12-24).
+
+A net of 384 x 8 starts from new weights and trains on the long line's generations G-399 to G, each row once, with the line's own training phase. Then its
+held-out policy loss is read against that of the line's own net after generation G, and, if it has caught up, the two play. In this order:
+
+    <python> -IBu cu_tool.py plan     --pin P --inputs I --links L --names LL,LM --last 975 --book B --skip 400 --panel S    # CPU, once, when G is sealed
+    <python> -IBu cu_tool.py settings --inputs I --pin P --syzygy T           # numpy: the match has the panel's settings on both sides
+    <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda        # CPU, opens no device: hashes every row; it can run beside the reading
+    <python> -IBu cu_tool.py due      --inputs I --run R --reading X [--costs C]      # numpy: is the test due, and the line of its match; exit 10 = NOT DUE
+    <python> -IBu cu_tool.py trial    --pin P --inputs I --run R --device cuda --syzygy T --tiny D     # a short match with a tiny net, before the training
+    <python> -IBu cu_tool.py train    --pin P --inputs I --run R --device cuda        # up to the look; exit 10 = hopeless, the test ends
+    <python> -IBu cu_tool.py train    --pin P --inputs I --run R --device cuda        # the same again: from the look to the end
+    <python> -IBu cu_tool.py score    --pin P --inputs I --run R --device cuda
+    <python> -IBu cu_tool.py match    --pin P --inputs I --run R --device cuda --syzygy T --part first        # exit 10 = not owed
+    <python> -IBu cu_tool.py match    --pin P --inputs I --run R --device cuda --syzygy T --part rest         # exit 10 = not owed
+    <python> -IBu cu_tool.py read     --run R --inputs I --out R/decision.json        # numpy: THE deciding command
+
+Every command can be given again: what is done stays done, and the training goes on at the first generation without a sealed manifest. HOLD or STOP in the
+bank ends it between two generations. Beside this file lie, with the bytes on main: bn_tool.py (run BN's, which trains, scores, plays and recounts), gr_tool.py
+(run GR's), costcell.py (the rule) and clocktest.py. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or STOP present, 10 the test needs no more of
+this (the word is printed), 1 anything else.
+"""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import importlib.util
+import json
+import math
+import shutil
+import sys
+from collections import Counter
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+TOOLS = {"clocktest": "a40285b2059793b13c8a35760ad024d92356ff322ae17b67ff31298fd9445773", "costcell": "b1505ee3d24747f1f38175833785f80a7ad44acc7b1ce8384f4b1dd54930a3ab",
+         "bn_tool": "8517a84f3fd537fb02f4a3c33ef96d799d7a3de2d0b88e026b6ea921d0a75733"}
+
+
+def _load(name: str) -> Any:
+    if name not in sys.modules:
+        path = Path(__file__).resolve().with_name(f"{name}.py")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != TOOLS[name]:
+            raise SystemExit(f"{name}.py beside this file is not the one on main")
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
+_load("clocktest")
+cc, bn = _load("costcell"), _load("bn_tool")
+gr, sha, write_json, say = bn.gr, bn.sha, bn.write_json, bn.say
+
+ARM = "large"                           # BN's name for the larger net: its folder in the run, and its seat in the match
+#: The registered plan: everything that decides what is trained, scored and played. ``read`` decides only for this plan. The rows follow from the last generation.
+REGISTERED: dict[str, Any] = {
+    "net": {"embed_dim": 384, "num_heads": 12, "num_layers": 8},      # everything else of the shape is the line's own net's
+    "windows": cc.TEST["generations"], "held_out": cc.TEST["held_out"],
+    "seed": 2026122401,                                  # of the new weights and of the order of the rows
+    "lr": 0.001, "lr_last": 0.00025, "last_windows": 100,
+    "train_flags": bn.REGISTERED["train_flags"],         # each row once; the rest is the line's
+    "look": {"window": 200, "mean_of": 10, "hopeless_above": 0.14},     # nats, see the amendment
+    "score_windows": [100, 200, 300, 400],
+    "match": {"first": cc.TEST["first_pairs"], "pairs": cc.TEST["pairs"], "sims": 256, "seed": 2026122402, "opening_plies": 16, "max_plies": 600, "concurrent": 128},
+}
+PARTS = ("first", "rest")
+#: The line of the match, by the amendment: twice what makes up for the cost at the growth of a reading of +55, in steps of 5, at least +20.
+MIDDLE, LEAST, UPPER_BOUND = 55.0, 20.0, 1.16
+SHARED = 3                              # games that two generations may both hold; a copied generation holds thousands
+_differences = bn.differences
+bn.ARMS, bn.REGISTERED = (ARM,), REGISTERED       # BN's functions, for one net and this plan
+bn.differences = lambda *a: [x.replace("generation 495", "the line's last generation") for x in _differences(*a)]
+
+
+def line_of_the_match(cost: float) -> float:
+    """The lead in the direct match from which on a switch may be registered."""
+    return max(LEAST, 5.0 * math.ceil(2 * cc.need(cost, MIDDLE / cc.SPAN) / 5 - 1e-9))
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# plan (CPU): which rows, which net, which openings
+# ---------------------------------------------------------------------------------------------------------------------
+
+def own_folder(links: Path, names: list[str], g: int) -> Path | None:
+    """The generation's folder in the link that played it. Later links hold copies of its small files, but not its rows."""
+    for link in sorted(p for p in links.iterdir() if p.name.split("-")[0] in names):
+        gen = link / "A" / "loop" / f"gen_{g:04d}"
+        manifest = gen / "collect" / "manifest.json"
+        if manifest.exists():
+            m = json.loads(manifest.read_text())
+            if Path(m["outputs"]["shards"]["path"]).resolve() == (gen / "collect" / "shards").resolve() and len(list((gen / "collect" / "shards").glob("*.zarr"))) == m["counts"]["shards"]:
+                return gen
+    return None
+
+
+def shared_games(gens: list[int], stores: list[Path]) -> dict[str, list[int]]:
+    """Every game that several generations hold (a line of the book that ends a move later, played again): its id and their numbers. Two generations with
+    more than SHARED of them are no accident, but one collect listed twice."""
+    holders: dict[int, list[int]] = {}
+    for g, store in zip(gens, stores, strict=True):
+        for i in np.unique(np.concatenate([np.load(p)["game_id"] for p in sorted((store / "shards").glob("*.meta.npz"))])).tolist():
+            holders.setdefault(int(i), []).append(g)
+    shared = {str(i): h for i, h in sorted(holders.items()) if len(h) > 1}
+    pairs = Counter((a, b) for h in shared.values() for k, a in enumerate(h) for b in h[k + 1:])
+    if pairs and max(pairs.values()) > SHARED:
+        raise SystemExit(f"generations {max(pairs, key=lambda p: pairs[p])} hold {max(pairs.values())} games in common: one is a copy of the other")
+    return shared
+
+
+def write_openings(book: Path, skip: int, plan: dict[str, Any], inputs: Path) -> None:
+    """The match's two books, from the lines of one after the first ``skip``."""
+    import chess
+    import chess.pgn
+
+    m = plan["match"]
+    lines = [json.loads(x)["line"] for x in book.read_text().splitlines()[skip:skip + m["pairs"]]]
+    seen = set()
+    for part, some in zip(PARTS, (lines[:m["first"]], lines[m["first"]:]), strict=True):
+        (inputs / part).mkdir(exist_ok=True)
+        with (inputs / part / "openings.pgn").open("w") as f:
+            for line in some:
+                fen, moves = (x.strip() for x in line.split("|"))
+                node: Any = chess.pgn.Game()
+                game, board = node, chess.Board(fen)
+                if fen != chess.STARTING_FEN or len(moves.split()) != m["opening_plies"]:
+                    raise SystemExit(f"not a line of {m['opening_plies']} plies from the start: {line}")
+                for uci in moves.split():
+                    node = node.add_variation(chess.Move.from_uci(uci))
+                    board.push(node.move)
+                seen.add(board.epd())
+                print(game, file=f, end="\n\n")
+    if len(seen) != m["pairs"]:
+        raise SystemExit(f"{len(seen)} different openings after the first {skip} lines of the book, not {m['pairs']}")
+
+
+def cmd_plan(a: argparse.Namespace) -> int:
+    """Write plan.json with every input's sha256, sources.json, sources.txt, the net's shape, the line's net and its readings, and the openings. Once."""
+    sys.path.insert(0, a.pin)
+    inputs, links = Path(a.inputs).resolve(), Path(a.links).resolve()
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
+    gens = list(range(a.last - plan["windows"] + 1, a.last + 1))
+    if plan == REGISTERED and (gens[0], gens[-1]) != cc.generations(a.last)["rows"]:
+        raise SystemExit("not the generations of the record")
+    folders = {g: own_folder(links, a.names.split(","), g) for g in gens}
+    if gone := [g for g, f in folders.items() if f is None]:
+        raise SystemExit(f"the rows of {len(gone)} generations are not here, so the test does not start: {gone[0]} to {gone[-1]}. Restore them from the archive")
+    own = [f for f in folders.values() if f is not None]
+    stores = [f / "collect" for f in own]
+    records, shared = [bn.sealed_record(s) for s in stores], shared_games(gens, stores)
+    line = {}
+    for g, f in zip(gens, own, strict=True):    # what the line's own averaged net read on the same held-out rows
+        line[str(g)] = json.loads((f / "train" / "manifest.json").read_text())["summary"]["weight_average"]["heldout_average"]
+    arch = json.loads((stores[-1] / "manifest.json").read_text())["config"]["arch"]
+    train = json.loads((own[-1] / "train" / "manifest.json").read_text())
+    inputs.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(own[-1] / "train" / "model_avg.pt", inputs / "line_avg.pt")
+    if sha(inputs / "line_avg.pt") != train["outputs"]["model_avg"]["sha256"]:
+        raise SystemExit(f"the net of generation {a.last} is not the one that its manifest sealed")
+    shutil.copyfile(own[-1] / "train" / "manifest.json", inputs / "line_train_manifest.json")
+    shutil.copyfile(a.panel, inputs / "panel_settings.json")
+    write_json(inputs / f"{ARM}.json", {**{k: v for k, v in arch.items() if k != "_schema_version"}, **plan["net"]})
+    write_json(inputs / "line_heldout.json", line)
+    write_json(inputs / "shared_games.json", shared)
+    write_json(inputs / "sources.json", records)
+    (inputs / "sources.txt").write_text("".join(f"{s}\n" for s in stores))
+    write_openings(Path(a.book), a.skip, plan, inputs)
+    files = (f"{ARM}.json", "line_avg.pt", "line_train_manifest.json", "panel_settings.json", "line_heldout.json", "shared_games.json", *(f"{p}/openings.pgn" for p in PARTS))
+    write_json(inputs / "plan.json", {**plan, "last": a.last, "generations": gens, "deciding_generations": gens[-plan["held_out"]:], "files": {f: sha(inputs / f) for f in files},
+                                      "book": {"sha256": sha(Path(a.book)), "skipped": a.skip}, "sources_sha256": sha(inputs / "sources.json")})
+    say(stage="plan", registered=plan == REGISTERED, generations=[gens[0], gens[-1]], rows=sum(r["rows"] for r in records), games_in_two_generations=len(shared))
+    return 0
+
+
+def load(a: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
+    """(inputs, run, plan); refused if a small input is not the one of the plan. The line's net is hashed where it is used."""
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    plan = bn.load_plan(inputs)
+    if changed := [f for f, h in plan["files"].items() if f != "line_avg.pt" and sha(inputs / f) != h]:
+        raise SystemExit(f"{changed} do not match plan.json")
+    return inputs, run, plan
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# due: the reading of the long line, and the line of the match, both fixed before anything trains
+# ---------------------------------------------------------------------------------------------------------------------
+
+def cmd_due(a: argparse.Namespace) -> int:
+    _, run, plan = load(a)
+    cost, source = UPPER_BOUND, "no costs were read: the study's upper bound"
+    if a.costs:
+        cell = json.loads(Path(a.costs).read_text())
+        if cell["verdict"] == "READ":
+            cost, source = cell["cost_of_a_generation"]["384x8"], f"the cost cell, sha256 {sha(Path(a.costs))}"
+    due, dear = cc.due(a.reading, plan["last"]), cc.switch_line(cost) > cc.MOST
+    got = {"reading": a.reading, "last": plan["last"], "threshold": cc.threshold(plan["last"]), "cost": cost, "cost_from": source, "line_of_the_match": line_of_the_match(cost),
+           "word": "NOT DUE" if not due else "NOT WITHOUT AN AMENDMENT" if dear else "DUE"}
+    path = run / "due.json"
+    if path.exists() and json.loads(path.read_text()) != got:
+        raise SystemExit(f"{path} was written with another reading or cost; it is written once")
+    run.mkdir(parents=True, exist_ok=True)
+    write_json(path, got)
+    say(stage="due", **got)
+    return 0 if got["word"] == "DUE" else 10
+
+
+def due_of(run: Path) -> dict[str, Any]:
+    if not (run / "due.json").exists():
+        raise SystemExit("give `due` first: the long line's reading decides whether anything trains")
+    return json.loads((run / "due.json").read_text())
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# setup and train
+# ---------------------------------------------------------------------------------------------------------------------
+
+@contextlib.contextmanager
+def known_games(inputs: Path) -> Iterator[None]:
+    """The replay's own planning refuses a game that two sources hold, because a copied collect would show rows again. The few that the plan names are taken
+    out of the later generations' ids before that guard sees them; it still refuses every other. The rows themselves stay: they are played games."""
+    from chess_anti_engine.simple_rl import replay as rp
+
+    shared, true = json.loads((inputs / "shared_games.json").read_text()), rp.check_source
+
+    def check_source(store: Path, **kw: Any) -> tuple[dict[str, Any], np.ndarray]:
+        record, ids = true(store, **kw)
+        g = int(record["source_generation"])
+        named = [int(i) for i, holders in shared.items() if g in holders]
+        if absent := set(named) - set(ids.tolist()):
+            raise SystemExit(f"generation {g} does not hold the games {sorted(absent)} of shared_games.json")
+        return record, ids[~np.isin(ids, [i for i in named if shared[str(i)][0] != g])]
+
+    rp.check_source = check_source
+    try:
+        yield
+    finally:
+        rp.check_source = true
+
+
+def cmd_setup(a: argparse.Namespace) -> int:
+    inputs, _, _ = load(a)
+    sys.path.insert(0, a.pin)
+    with known_games(inputs):
+        return bn.cmd_setup(argparse.Namespace(**vars(a), arm=ARM))
+
+
+def sealed(run: Path, window: int) -> bool:
+    return (run / ARM / "run" / f"gen_{window:04d}" / "train" / "manifest.json").exists()
+
+
+def look(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """How far the new net's averaged policy loss lies above that of the line's own net of the same generation, on the same held-out rows, over the last windows
+    before the look. Both numbers stand in manifests that the training phases sealed."""
+    last, line = plan["look"]["window"], json.loads((inputs / "line_heldout.json").read_text())
+    each = []
+    for k in range(last - plan["look"]["mean_of"] + 1, last + 1):
+        mine, theirs = bn.summary(run, ARM, k)["weight_average"]["heldout_average"], line[str(plan["generations"][k - 1])]
+        if (mine["rows"], mine["policy_rows"]) != (theirs["rows"], theirs["policy_rows"]):
+            raise SystemExit(f"window {k}: the two nets were not read on the same held-out rows")
+        each.append((mine["policy_rows"], mine["policy_ce"] - theirs["policy_ce"]))
+    behind = sum(n * d for n, d in each) / sum(n for n, _ in each)
+    if not math.isfinite(behind):
+        raise SystemExit("a held-out loss before the look is no number")
+    return {"window": last, "behind": behind, "by_window": [d for _, d in each], "limit": plan["look"]["hopeless_above"], "hopeless": behind > plan["look"]["hopeless_above"]}
+
+
+def cmd_train(a: argparse.Namespace) -> int:
+    """Up to the look, or from the look to the end. Two starts, because the GPU gate of the second would see the memory of the first."""
+    inputs, run, plan = load(a)
+    if (word := due_of(run)["word"]) != "DUE":
+        print(f"{word}: nothing trains")
+        return 10
+    at, before = plan["look"]["window"], sealed(run, plan["look"]["window"])
+    until = a.stop_after or (0 if before else at)
+
+    def train() -> int:
+        return bn.cmd_train(argparse.Namespace(**{**vars(a), "stop_after": until}, arm=ARM))
+    if not before:
+        rc = train()
+        if not sealed(run, at):
+            return rc
+    got = look(run, inputs, plan)
+    write_json(run / "look.json", got)
+    say(stage="look", **got)
+    if got["hopeless"]:
+        print("NOT CAUGHT UP: at the look the net lies too far behind to get there; the training ends")
+        return 10
+    if before:
+        return train()
+    say(stage="look", passed="start `train` again for the rest")
+    return 0
+
+
+def cmd_score(a: argparse.Namespace) -> int:
+    load(a)
+    return bn.cmd_score(a)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# what is known so far, and the word that follows (numpy only)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def training_faults(run: Path, plan: dict[str, Any], windows: int) -> list[str]:
+    """The planned updates at the planned rate, the optimizer carried, every trainable row of a generation once, and no held-out row."""
+    bad, done, arm = [], 0, json.loads((run / ARM / "arm.json").read_text())
+    if [w["window"] for w in arm["windows"]] != list(range(1, len(plan["generations"]) + 1)):
+        return ["the net was set up for other windows"]
+    for w in arm["windows"][:windows]:
+        k = w["window"]
+        if not sealed(run, k):
+            bad.append(f"window {k} is not sealed")
+            continue
+        s = bn.summary(run, ARM, k)
+        done += int(s["updates"])
+        if s["updates"] != w["updates"] or s["end_step"] != done:
+            bad.append(f"window {k} did not make the planned updates")
+        if s["optimizer_continued"] != (k > 1):
+            bad.append(f"window {k} did not carry the optimizer as planned")
+        want = bn.rate(plan, k) * min(1.0, done / bn.warmup(plan))
+        if any(abs(lr / want - 1) > 0.02 for lr in s["realised_lr_param_groups"]):
+            bad.append(f"window {k} ended at the rates {s['realised_lr_param_groups']}, not {want}")
+        with np.load(run / ARM / "run" / f"gen_{k:04d}" / "train" / "presented.npz") as z:
+            if set(z["gen"].tolist()) != {k} or not np.unique(z["row"]).size == z["row"].size == w["train_rows"]:
+                bad.append(f"window {k} did not show each of its {w['train_rows']} rows once")
+    ledger = json.loads((run / ARM / "run" / "presentation_ledger.json").read_text())["generations"]
+    if any(h["holdout_presented"] for h in ledger.values()):
+        bad.append("a held-out row was presented")
+    return bad
+
+
+def losses(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """Held-out losses on the deciding rows, and how far the new net's lie above the line's, with an interval over games."""
+    with np.load(run / "scores" / "rows.npz") as z:
+        has, game = z["has_policy"], z["game_id"]
+    net = {}
+    for name in ("line", *(f"{ARM}_w{k:02d}" for k in plan["score_windows"])):
+        with np.load(run / "scores" / f"{name}.npz") as z:
+            net[name] = {"ce": z["ce"], "nll": z["nll"], "sha256": str(z["net_sha256"])}
+    out: dict[str, Any] = {"level": {n: {"policy": float(v["ce"][has].mean()), "value": float(v["nll"].mean())} for n, v in net.items()},
+                           "nets": {n: v["sha256"] for n, v in net.items()}, "rows": int(has.size)}
+    for kind, use, label in (("ce", has, "policy_behind"), ("nll", np.ones(has.size, dtype=bool), "value_behind")):
+        _, inverse = np.unique(game[use], return_inverse=True)
+        d, se = gr.interval((net[f"{ARM}_w{plan['score_windows'][-1]:02d}"][kind] - net["line"][kind])[use], inverse, int(inverse.max()) + 1)
+        out[label] = {"behind": d, "low": d - bn.Z * se, "high": d + bn.Z * se}
+    return out
+
+
+def loss_faults(run: Path, plan: dict[str, Any], x: dict[str, Any]) -> list[str]:
+    first, last = (f"{ARM}_w{plan['score_windows'][i]:02d}" for i in (0, -1))
+    bad = [] if x["level"][last]["policy"] < x["level"][first]["policy"] else [f"the net did not learn between {first} and {last}"]
+    c = json.loads((run / "scores" / "checks.json").read_text())[ARM]
+    if abs(c["policy_ce"] - c["loop_policy_ce"]) > 1e-3 or abs(c["value_nll"] - c["loop_value_nll"]) > 1e-3:
+        bad.append("this scorer and the loop's own held-out reading differ")
+    if x["nets"]["line"] != plan["files"]["line_avg.pt"] or x["nets"][last] != bn.final_net(run, plan, ARM)[1]:
+        bad.append("the losses are those of other nets")
+    return bad
+
+
+def tries(run: Path, part: str) -> list[Path]:
+    return sorted((run / f"match_{part}").glob("try_*"))
+
+
+def of_part(plan: dict[str, Any], part: str) -> dict[str, Any]:
+    """The plan as BN's functions want it for one part of the match."""
+    m = plan["match"]
+    return {**plan, "match": {**m, "pairs": m["first"] if part == "first" else m["pairs"] - m["first"]}, "files": {**plan["files"], "openings.pgn": plan["files"][f"{part}/openings.pgn"]}}
+
+
+def pair_scores(d: Path) -> dict[tuple[str, ...], float]:
+    """The new net's share of the two points of every opening."""
+    out: dict[tuple[str, ...], float] = {}
+    for e in map(json.loads, filter(str.strip, (d / "games.jsonl").read_text().splitlines())):
+        if e.get("kind") == "game":
+            out[tuple(e["opening_uci"])] = out.get(tuple(e["opening_uci"]), 0.0) + e["score_candidate"] / 2
+    return out
+
+
+def pooled(parts: list[dict[tuple[str, ...], float]]) -> dict[str, float]:
+    """Elo of the new net over the line's, and its interval, from all pairs together."""
+    x = np.array([s for p in parts for s in p.values()])
+    p = float(x.mean())
+    se = 400 / math.log(10) * float(x.std(ddof=1)) / math.sqrt(x.size) / (p * (1 - p))
+    return {"pairs": int(x.size), "score": p, "elo": bn.elo(p), "elo_se": se, "low": bn.elo(p) - bn.Z * se, "high": bn.elo(p) + bn.Z * se}
+
+
+def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
+    """Everything known so far, checked, and its word: one of the record's, or MATCH OWED or MORE PAIRS OWED. INVALID comes without a result of the match."""
+    due = due_of(run)
+    out: dict[str, Any] = {"registered_plan": bn.core(plan) == REGISTERED, "last": plan["last"], "due": due}
+    if due["word"] != "DUE":
+        return {**out, "word": due["word"]}
+
+    def invalid(bad: list[str]) -> dict[str, Any]:
+        return {**out, "problems": bad, "word": "INVALID"}
+    if due["last"] != plan["last"] or not cc.due(due["reading"], plan["last"]) or due["line_of_the_match"] != line_of_the_match(due["cost"]):
+        return invalid(["due.json does not follow from its reading, its cost and this plan"])
+    at, end = plan["look"]["window"], len(plan["generations"])
+    if bad := training_faults(run, plan, at):
+        return invalid(bad)
+    out["look"] = look(run, inputs, plan)
+    if out["look"]["hopeless"]:
+        return {**out, "word": "NOT CAUGHT UP", "ended": f"at the look after {at} of {end} generations"}
+    if bad := training_faults(run, plan, end):
+        return invalid(bad)
+    out["losses"] = losses(run, plan)
+    if bad := loss_faults(run, plan, out["losses"]):
+        return invalid(bad)
+    panel, seats = json.loads((inputs / "panel_settings.json").read_text())["ours"], (bn.final_net(run, plan, ARM)[1], plan["files"]["line_avg.pt"])
+    played, scores = {}, []
+    for part in PARTS:
+        done = [d for d in tries(run, part) if (d / "match.jsonl").exists()]
+        if not done:
+            break
+        if len(done) > 1:
+            return invalid([f"{len(done)} matches with a result for the part `{part}`, not one"])
+        played[part], more = bn.read_match(done[0], of_part(plan, part), seats, panel), pair_scores(done[0])
+        if json.loads((done[0] / "command.json").read_text())["due_sha256"] != sha(run / "due.json"):
+            played[part]["problems"].append("the line of the match is not the one that stood before the first game")
+        if scores and set(scores[0]) & set(more):
+            played[part]["problems"].append("an opening of the first part was played again")
+        if played[part]["problems"]:
+            return invalid([f"{part}: {p}" for p in played[part]["problems"]])
+        scores.append(more)
+    out["match"] = played
+    whole = pooled(scores) if len(scores) == 2 else None
+    if whole is not None:
+        out["whole"] = whole
+    out["word"] = cc.word(out["losses"]["policy_behind"]["behind"], due["line_of_the_match"], played["first"]["elo"] if played else None, (whole["elo"], whole["low"]) if whole else None)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the match
+# ---------------------------------------------------------------------------------------------------------------------
+
+def match_command(plan: dict[str, Any], inputs: Path, pin: Path, d: Path, net: Path, device: str, syzygy: str, part: str) -> list[str]:
+    """BN's command: the new net against the line's own, with this part's openings."""
+    cmd = bn.match_command(of_part(plan, part), inputs / part, pin, d, {"large": net, "small": inputs / "line_avg.pt"}, device, syzygy)
+    cmd[cmd.index("--label") + 1] = "catch-up"
+    return cmd
+
+
+def cmd_settings(a: argparse.Namespace) -> int:
+    inputs = Path(a.inputs).resolve()
+    plan, panel = bn.load_plan(inputs), json.loads((inputs / "panel_settings.json").read_text())
+    bad = [f"{part}: {x}" for part in PARTS for x in bn.panel_differences(match_command(plan, inputs, Path(a.pin), Path("d"), Path("net"), "cuda", a.syzygy, part), panel)]
+    say(stage="settings", differences_from_the_panel=bad)
+    return 1 if bad else 0
+
+
+def cmd_trial(a: argparse.Namespace) -> int:
+    """The match's whole path before anything trains: the net of a proof run plays that run's few short games against its line's net, and the reader checks them."""
+    inputs, run, _ = load(a)
+    tiny, pin = Path(a.tiny).resolve(), Path(a.pin).resolve()
+    if bn.stopped(run):
+        say(stage="trial", stopped="HOLD or STOP present")
+        return 9
+    if (run / "trial" / "trial.json").exists():
+        say(stage="trial", complete=True, already=True)
+        return 0
+    plan = bn.load_plan(tiny / "inputs")
+    net, digest = bn.final_net(tiny / "run", plan, ARM)
+    d = run / "trial" / f"try_{len(list((run / 'trial').glob('try_*'))) + 1}"
+    d.mkdir(parents=True)
+    rc = bn.play_match(match_command(plan, tiny / "inputs", pin, d, net, a.device, a.syzygy, "first"), d, pin, "trial")
+    if rc != 0:
+        say(stage="trial", failed=f"the match runner ended with {rc}: see {d}/match.log")
+        return 8 if rc == 8 else 1
+    got = bn.read_match(d, of_part(plan, "first"), (digest, plan["files"]["line_avg.pt"]), json.loads((inputs / "panel_settings.json").read_text())["ours"])
+    if bad := [p for p in got["problems"] if p not in ("match: ply cap", "match: no Elo at this score")]:     # its games are cut early
+        say(stage="trial", failed=bad)
+        return 1
+    write_json(run / "trial" / "trial.json", {"pairs": got["pairs"], "wins_draws_losses": got["wins_draws_losses"]})
+    say(stage="trial", complete=True, pairs=got["pairs"])
+    return 0
+
+
+def cmd_match(a: argparse.Namespace) -> int:
+    """Play one part whole, if the word so far asks for it. One that ended without a result is played again from nothing, once; it is never resumed."""
+    inputs, run, plan = load(a)
+    pin = Path(a.pin).resolve()
+    if bn.stopped(run):
+        say(stage="match", stopped="HOLD or STOP present")
+        return 9
+    got = state(run, inputs, plan)
+    if got["word"] == "INVALID":
+        print("INVALID, no match:", "; ".join(got["problems"]))
+        return 1
+    if {"MATCH OWED": "first", "MORE PAIRS OWED": "rest"}.get(got["word"]) != a.part:
+        print(f"{got['word']}: the part `{a.part}` is not owed")
+        return 0 if a.part in got.get("match", {}) else 10
+    if len(tries(run, a.part)) >= 2:
+        raise SystemExit("two tries ended without a result; not played again")
+    if sha(inputs / "line_avg.pt") != plan["files"]["line_avg.pt"]:
+        raise SystemExit("line_avg.pt does not match plan.json")
+    d = run / f"match_{a.part}" / f"try_{len(tries(run, a.part)) + 1}"
+    d.mkdir(parents=True)
+    cmd = match_command(plan, inputs, pin, d, bn.final_net(run, plan, ARM)[0], a.device, a.syzygy, a.part)
+    write_json(d / "command.json", {"command": cmd, "due_sha256": sha(run / "due.json")})       # the line of the match, before a game
+    rc = bn.play_match(cmd, d, pin, f"match, {a.part}")
+    if rc == 8 and not (d / "games.jsonl").exists():        # the gate refused before any game: no try is used up
+        d.rename(run / f"match_{a.part}" / f"refused_{len(list((run / f'match_{a.part}').glob('refused_*'))) + 1}")
+        return 8
+    return 0 if rc == 0 else 1
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    inputs, run, plan = load(a)
+    got = state(run, inputs, plan)
+    write_json(Path(a.out), got)
+    print(f"{got['word']}" + (f" ({got['ended']})" if "ended" in got else ""))
+    for problem in got.get("problems", []):
+        print("  problem:", problem)
+    if "look" in got:
+        print(f"  after {got['look']['window']} generations {got['look']['behind']:+.4f} nats behind the line's nets (hopeless above {got['look']['limit']})")
+    if "losses" in got:
+        b = got["losses"]["policy_behind"]
+        print(f"  at the end {b['behind']:+.4f} [{b['low']:+.4f}, {b['high']:+.4f}] nats behind the net of generation {plan['last']} (caught up at {cc.TEST['behind']} or less)")
+    for name, m in {**got.get("match", {}), **({"all": got["whole"]} if "whole" in got else {})}.items():
+        print(f"  {name}: {m['elo']:+.1f} [{m['low']:+.1f}, {m['high']:+.1f}] Elo over {m['pairs']} pairs; the line of the match is {got['due']['line_of_the_match']:+.0f}")
+    if not got["registered_plan"]:
+        print("  not the registered plan: a proof run, no decision")
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    device = ("pin", "inputs", "run", "device")
+    commands = {"plan": (cmd_plan, ("pin", "inputs", "links", "names", "book", "panel")), "settings": (cmd_settings, ("pin", "inputs", "syzygy")), "setup": (cmd_setup, device),
+                "due": (cmd_due, ("inputs", "run")), "trial": (cmd_trial, (*device, "syzygy", "tiny")), "train": (cmd_train, device), "score": (cmd_score, device),
+                "match": (cmd_match, (*device, "syzygy")), "read": (cmd_read, ("run", "inputs", "out"))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name == "plan":
+            s.add_argument("--last", type=int, required=True, help="G, the last generation of the long line's reading")
+            s.add_argument("--skip", type=int, required=True, help="lines of the book that another match has used")
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name == "due":
+            s.add_argument("--reading", type=float, required=True, help="Elo that the long line gained up to generation G, as its record reads it")
+            s.add_argument("--costs", default=None, help="the cost cell's decision.json; without it, or if it is UNREAD, the study's upper bound counts")
+        if name == "match":
+            s.add_argument("--part", choices=PARTS, required=True)
+        if name in ("train", "score"):
+            s.add_argument("--threads", type=int, default=0)
+        if name == "train":
+            s.add_argument("--stop-after", type=int, default=0, help="proof only: exit 9 after this window")
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

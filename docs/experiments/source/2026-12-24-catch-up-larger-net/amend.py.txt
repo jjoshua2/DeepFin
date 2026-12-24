@@ -1,0 +1,158 @@
+"""The calculations behind the amendment of 2026-12-24 to docs/experiments/2026-12-24-catch-up-larger-net.md. Paper only: numpy, and what lies in this folder.
+
+    python amend.py.txt         prints every number
+
+It takes the growth law, the match and the costs from study.py, and the rule from costcell.py and cu_tool.py (the tests hold them together)."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import sys
+from functools import cache
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+HERE = Path(__file__).resolve().parent
+COUNT = 200_000
+SPAN = math.log(973.5 / 493.5)          # e-folds of generations between the two fours of the reading
+MIDDLE = 55.0                           # the middle of the readings that make the test due and let the line live, +40 to +70
+A_DAY = 290.0                           # generations: the line's 290 to 300 s each, on 2026-12-24
+HOURS = (5.8, 11.1)                     # the test, as registered
+COSTS = (1.08, 1.20)                    # of a generation with 384 x 8, guessed around the registered 1.10 to 1.16
+GAIN_SD, LUCK, ERROR_400 = 7.0, 10.0, 10.9
+#: The line's own two cuts of the rate, 1e-3 to 5e-4 and 5e-4 to 2.5e-4: how far the averaged net's own held-out policy loss fell (runs VL and VLR), nats
+CUTS = (0.031, 1.36591 - 1.33096)
+RATIO, FALL = (0.40, 0.65), (0.015, 0.060)      # see ``laws``: gap after 400 windows over that after 200 at the first rate; what the last 100 windows at the low rate take off
+LIMIT = 0.015                           # the registered limit of "caught up"
+SHARED, GAMES, SEEN = 48, 917_617, (400, 638)     # how often a game came back that an earlier generation holds; the line's game ids, 2026-12-24
+ONE_SHOWING_S, GENERATION_S = 41.0 / 2, 296.0     # seconds of a generation: half of the training; all, as in costcell.py
+
+
+@cache
+def study() -> Any:
+    loader = SourceFileLoader("catch_up_study", str(HERE / "study.py.txt"))
+    spec = importlib.util.spec_from_loader("catch_up_study", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault("catch_up_study", module)
+    loader.exec_module(module)
+    return module
+
+
+# ---------------------------------------------------------------- the line of the match
+
+def twice_the_need(cost: float, reading: float) -> float:
+    """The direct lead that makes up for the cost if the line goes on growing as it did up to this reading."""
+    return 2 * reading / SPAN * math.log(cost)
+
+
+@cache
+def _world(gain: float, costs: tuple[float, float], sd: float) -> tuple[np.ndarray, ...]:
+    draw = np.random.default_rng(3)
+    e, c, hours = draw.normal(gain, sd, COUNT), draw.uniform(*costs, COUNT), draw.uniform(*HOURS, COUNT) + 1
+    true = 2 * e + LUCK * draw.standard_normal(COUNT)
+    first = true + ERROR_400 * draw.standard_normal(COUNT)
+    whole = (first + 3 * (true + ERROR_400 / math.sqrt(3) * draw.standard_normal(COUNT))) / 4
+    n = A_DAY * (14 - hours / 24)
+    return e, np.log((975 + n) / (975 + n / c)), first, whole
+
+
+def worth(line: float, gain: float, slope: float, costs: tuple[float, float] = COSTS, sd: float = GAIN_SD) -> tuple[float, float]:
+    """(chance to pass, Elo against Stockfish that the switch is worth two weeks later, on average over all tests). ``gain``: expected at equal generations;
+    ``slope``: Elo that the line gains for each e-fold of generations from now on. The hours of the test itself are the same for every line, and left out."""
+    e, behind, first, whole = _world(gain, costs, sd)
+    ok = (first >= 10) & (whole >= line) & (whole > 1.96 * ERROR_400 / 2)
+    return float(ok.mean()), float(np.where(ok, e - slope * behind, 0).mean())
+
+
+def untested(gain: float, slope: float, costs: tuple[float, float]) -> float:
+    """The same if the net could be taken as it is, on its expected gain alone."""
+    return gain - slope * float(_world(gain, costs, 3.5)[1].mean())
+
+
+# ---------------------------------------------------------------- does the net catch up?
+
+@cache
+def laws() -> dict[str, dict[str, tuple[float, float]]]:
+    """BN's two nets behind the main line: power laws of the window (moved by 0 to 30 windows, fitted from the 10th, 19th or 28th to the 53rd), carried on.
+    The range over the twelve fits of a net: after 200 and after 400 windows, their ratio, and how far the 63rd to 71st window, at the low rate, lay below."""
+    rows, out = np.array(json.loads((HERE / "bn_behind.json").read_text())["windows"], dtype=float), {}
+    for net, column in (("small", 3), ("large", 4)):
+        w, y, got = rows[:, 0], rows[:, column], []
+        for start in (10, 19, 28):
+            for moved in (0, 5, 15, 30):
+                x = slice(start - 1, 53)
+                q = np.polyfit(np.log(w[x] + moved), np.log(y[x]), 1)
+                at200, at400 = (math.exp(np.polyval(q, math.log(n + moved))) for n in (200, 400))
+                low = np.exp(np.polyval(q, np.log(w[62:71] + moved))) - y[62:71]
+                got.append((at200, at400, at400 / at200, float(low.mean())))
+        out[net] = {k: (min(g[i] for g in got), max(g[i] for g in got)) for i, k in enumerate(("at 200", "at 400", "ratio", "fall"))}
+    return out
+
+
+def expected_at_the_look() -> tuple[float, float]:
+    """For 384 x 8, which is to have 0.68 of the large net's lead over the small one, as registered."""
+    share = math.log(8.3 / 3.69) / math.log(12.43 / 3.69)
+    low, high = (sum(w * laws()[net]["at 200"][i] for net, w in (("small", 1 - share), ("large", share))) for i in (0, 1))
+    return low, high
+
+
+def catches_up(behind: float) -> float:
+    """Chance that a net which lies ``behind`` nats back after 200 windows ends within the limit; both guesses spread evenly over their ranges."""
+    n = 2000
+    ratio, fall = (np.linspace(lo, hi, n) for lo, hi in (RATIO, FALL))
+    return float(np.mean(behind * ratio[:, None] - fall[None, :] <= LIMIT))
+
+
+def least_chance(slope: float) -> float:
+    """The chance to catch up from which on the second half of the training is worth its hours: they cost the line, and only a net that caught up can pass."""
+    hours = sum(HOURS) / 2 / 2
+    price = slope * math.log((975 + A_DAY * 14) / (975 + A_DAY * (14 - hours / 24)))
+    return price / worth(20, 13, slope)[1]
+
+
+# ---------------------------------------------------------------- the rows, and one showing
+
+def left_out(generations: int = 400) -> tuple[float, float]:
+    """(how often a game comes back, generations that the registered sentence would leave out) at the rate seen."""
+    n = SEEN[1] - SEEN[0] + 1
+    rate = SHARED / (n * (n - 1) / 2)
+    return rate * generations * (generations - 1) / 2, sum(1 - math.exp(-rate * later) for later in range(generations))
+
+
+def one_showing(cost: float) -> float:
+    """The cost of a generation with the larger net and one showing, over ours of today with two."""
+    return cost - ONE_SHOWING_S / GENERATION_S
+
+
+def main() -> None:
+    s = study()
+    print("line of the match: cost, twice the need at a reading of +40, +55, +70")
+    for c in (1.05, 1.10, 1.13, 1.16, 1.20):
+        print(f"  {c:.2f}  " + "  ".join(f"{twice_the_need(c, r):.1f}" for r in (40, 55, 70)))
+    for line in (20.0, 25.0, 30.0, 40.0):
+        print(f"a match with the line at +{line:.0f} passes", {t: f"{s.passes(t, line):.0%}" for t in (0, 10, 25, 26, 40, 55, 70)})
+    print("worth two weeks later, by line, for growth of so many Elo an e-fold")
+    for gain in (0.0, 6.0, 13.0, 22.0):
+        for slope in (40.0, 60.0, 81.0, 103.0, 160.0):
+            print(f"  gain {gain:4.0f}, growth {slope:4.0f}: " + "  ".join(f"+{x:.0f}: {worth(x, gain, slope)[0]:.0%} {worth(x, gain, slope)[1]:+.1f}" for x in (15.0, 20.0, 25.0, 30.0, 40.0)))
+    print("behind the line:", {n: {k: tuple(round(x, 3) for x in v) for k, v in d.items()} for n, d in laws().items()})
+    print("the line's own two cuts took off", CUTS, "together", round(sum(CUTS), 3))
+    print("384 x 8 at the look:", tuple(round(x, 3) for x in expected_at_the_look()))
+    print("chance to catch up from so far behind at the look:", {x: round(catches_up(x), 2) for x in (0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.12, 0.14, 0.15, 0.16, 0.17, 0.18)})
+    print("the second half pays from a chance of", {x: round(least_chance(x), 3) for x in (20.0, 81.0, 103.0)}, "on, by the line's growth")
+    print("games in two of 400 generations, and generations left out:", tuple(round(x) for x in left_out()))
+    print("384 x 5 and 384 x 8 by the leads of #2194 (direct):")
+    for net, leads, costs in (("384 x 5", (9.0, 19.0), (0.97, 1.01)), ("384 x 8", (22.0, 44.0), COSTS)):
+        for d in leads:
+            print(f"  {net} at {d:+.0f}: passes +20 in {s.passes(d, 20.0):.0%}; worth " + ", ".join(f"{worth(20, d / 2, x, costs, 3.5)[1]:+.1f} at {x:.0f}" for x in (59.0, 81.0, 103.0, 160.0))
+                  + "; taken without a test " + ", ".join(f"{untested(d / 2, x, costs):+.1f} at {x:.0f}" for x in (59.0, 81.0, 103.0, 160.0)))
+    print("one showing:", {c: round(one_showing(c), 2) for c in (1.10, 1.13, 1.16)})
+
+
+if __name__ == "__main__":
+    main()
