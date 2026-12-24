@@ -278,6 +278,8 @@ def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_li
     assert not wf.ran_away(r.run, "k384x6_1")
     (r.run / "k384x6_1").rename(r.run / "links384x4_1")
     assert wf.ran_away(r.run, "links384x4_1")
+    _write(r.run / "depth/depth.json", {"nets": ["links384x4"], "big": None, "opponent": "ours", "generation_cost": {}})
+    assert r.read()["standing"]["words"] == {"links384x4": "LOSES"}
 
 
 def test_a_gradient_that_is_not_a_number_twice_in_one_place_ends_the_net(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -310,6 +312,9 @@ def test_a_gradient_that_is_not_a_number_twice_in_one_place_ends_the_net(wf: Any
     assert (got["standing"]["words"], got["standing"]["winners"]) == ({"k384x6": "WINS", "k384x8": "LOSES"}, ["k384x6"])
     assert list(got["standing"]["broke"]) == ["k384x8_1"]
     assert "k384x8_1 has lost: a gradient was not a number, twice in generation 3" in capsys.readouterr().out
+    (r.run / "k384x6_2/broke.jsonl").write_text((r.run / "k384x8_1/broke.jsonl").read_text())
+    assert r.read()["standing"]["words"]["k384x6"] == "LOSES"             # also in its second seed, whatever the losses say
+    (r.run / "k384x6_2/broke.jsonl").unlink()
     (r.run / "ours_2/run/gen_0004/train/manifest.json").unlink()
     assert [start("ours_2") for _ in range(3)] == [6, 6, 6]               # a control does not lose; the driver stops there
     error = "out of memory"
