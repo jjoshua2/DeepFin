@@ -22,7 +22,8 @@ Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
     run     --permit P --sha256 S                       single use: claims the run and starts it
     resume  --permit P --sha256 S --start-sha256 T      after a host stop or a deliberate pause
-    verify  --permit P --sha256 S --end-sha256 E        offline; prints continue_from and elapsed time per line
+    verify  --permit P --sha256 S --end-sha256 E        offline; prints continue_from and elapsed time per line. Start it with
+                                                        CUDA_VISIBLE_DEVICES= (empty), or the GPU gate takes it for GPU work
     close   --permit P --sha256 S --start-sha256 T --close-permit C --close-sha256 D
                                                         a link that stopped for good (scripts/run_close.py), by a person only
 
@@ -34,10 +35,12 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothi
 
 from __future__ import annotations
 
+import contextlib
 import fcntl
 import os
 import sys
 import time
+from collections.abc import Generator
 from pathlib import Path
 from typing import Any
 
@@ -234,11 +237,26 @@ class Run(vp_control.Run):
         return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().values(line, g)
 
 
-class Command:
-    """What vn_control.command and vo_operator.before_permit ask of a run's supervisor, for one table."""
+@contextlib.contextmanager
+def _hidden_card(offline: bool) -> Generator[None]:
+    """A verify may be started with ``CUDA_VISIBLE_DEVICES=`` (empty), so that the GPU gate does not take it for GPU work and hold back
+    the next link's jobs. ``tied_control.source`` refuses that environment, because the jobs of a run would not see the card. A verify
+    starts none: the setting is put aside while the permit is checked, which reads files only, and holds again for the recount."""
+    hidden = offline and os.environ.get("CUDA_VISIBLE_DEVICES") == ""
+    if hidden:
+        del os.environ["CUDA_VISIBLE_DEVICES"]
+    try:
+        yield
+    finally:
+        if hidden:
+            os.environ["CUDA_VISIBLE_DEVICES"] = ""
 
-    def __init__(self, checks: Checks | None = None) -> None:
-        self.checks = checks
+
+class Command:
+    """What vn_control.command and vo_operator.before_permit ask of a run's supervisor, for one table. ``offline``: for a verify."""
+
+    def __init__(self, checks: Checks | None = None, offline: bool = False) -> None:
+        self.checks, self.offline = checks, offline
 
     @property
     def Run(self) -> type[Run]:
@@ -261,7 +279,8 @@ class Command:
         if checks.link is not None:
             run_chain.permitted(a.get("line_permit"), a["revision"], checks.t, checks.definition, checks.link)
             more = {"line_permit": a["line_permit"]}
-        start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
+        with _hidden_card(self.offline):
+            start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
         return {**start, **more, "definition": dict(checks.definition), "shared_need_mib": checks.shared_need_mib(start["parent"], start["table"])}
 
     def plan_of(self, si: dict) -> list[dict]:
@@ -320,7 +339,7 @@ class Command:
 def main(this: Any = None) -> int:
     if sys.argv[1:2] == ["close"]:
         return run_close.command(Command())
-    return vn_control.command(this or Command())
+    return vn_control.command(this or Command(offline=sys.argv[1:2] == ["verify"]))
 
 
 if __name__ == "__main__":

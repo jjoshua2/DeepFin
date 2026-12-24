@@ -5,11 +5,14 @@ from __future__ import annotations
 
 import fcntl
 import gc
+import io
 import json
+import os
 import re
 import shutil
+import sys
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -17,7 +20,9 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_chain, run_checks, run_close, run_control, run_pack, run_table, vo_search
+from chess_anti_engine.utils import gpu_gate
+from chess_anti_engine.utils.gpu_gate import argv_entry_point
+from scripts import run_chain, run_checks, run_close, run_control, run_pack, run_table, tied_control, vo_search
 from scripts.tied_prepare import read, sha, write
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import EXIT_PAUSED, EXIT_STOPPED
@@ -26,7 +31,7 @@ from tests import vp_tiny
 from tests.run_tiny import changed
 from tests.test_collect_compiled_forward import DESIGN
 
-COMPILED = "lean16_compiled"
+COMPILED, HIDE, SOURCE = "lean16_compiled", "CUDA_VISIBLE_DEVICES", tied_control.source
 FIRST = 4  # the first generation of LL-01; every link here makes one
 
 
@@ -78,6 +83,55 @@ def _around(vp: SimpleNamespace) -> Generator[None]:
         yield
 
 
+def _verified(w: rt.Walk) -> dict:
+    """The whole verify command with the card hidden, as a driver gives it beside the next link's jobs. The real check of the
+    environment and the pin gets as far as the pin, which the tiny run does not have."""
+    argv = ["run_control.py", "verify", "--permit", str(w.permit), "--sha256", sha(w.permit), "--end-sha256", sha(w.run / "end.json")]
+    checked: list[str | None] = []
+
+    def source(a: dict) -> None:
+        with pytest.raises(ValueError, match="source pin"):
+            SOURCE(a)
+        checked.append(os.environ.get(HIDE))
+
+    said = io.StringIO()
+    with patch.dict(os.environ, {HIDE: ""}), patch.object(sys, "argv", argv), patch.object(tied_control, "source", source), redirect_stdout(said):
+        assert run_control.main() == 0
+        assert (checked, os.environ[HIDE]) == ([None], "")
+    return json.loads(said.getvalue().splitlines()[-1])
+
+
+@pytest.mark.parametrize(("action", "value", "why"), [
+    ("verify", None, "source pin"), ("verify", "", "source pin"), ("verify", "0", "unsafe environment"), ("run", "", "unsafe environment"),
+    ("resume", "", "unsafe environment")])
+def test_only_a_verify_may_hide_the_card(monkeypatch, action, value, why):
+    """The jobs of a run or a resume would not see it."""
+    if value is None:
+        monkeypatch.delenv(HIDE, raising=False)
+    else:
+        monkeypatch.setenv(HIDE, value)
+    monkeypatch.setattr(sys, "argv", ["run_control.py", action])
+    monkeypatch.setattr(run_table, "check_record", lambda *a: None)
+    monkeypatch.setattr(run_control.vp_control, "registered_start", lambda *a: tied_control.source({"revision": "0" * 40}))
+
+    def command(this: run_control.Command) -> int:
+        this.checks = run_checks.Checks(rt.after_a())
+        this.registered_start({})
+        return 0
+
+    monkeypatch.setattr(run_control.vn_control, "command", command)
+    with pytest.raises(ValueError, match=why):
+        run_control.main()
+    assert os.environ.get(HIDE) == value
+
+
+def test_the_gpu_gate_lets_such_a_verify_run_beside_a_job():
+    """It is a GPU entry point by its name, and exempt by the environment it was started with. The look at open devices stays."""
+    assert argv_entry_point(["/bin/python", "-IB", str(run_control.CONTROL), "verify", "--permit", "/p"]) == "run_control.py"
+    assert gpu_gate._cpu_only_environ([f"{HIDE}=", "PATH=/bin"])
+    assert not gpu_gate._cpu_only_environ(["PATH=/bin"])
+
+
 @pytest.fixture(scope="module")
 def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01. LM-01's first
@@ -106,7 +160,7 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
                     code = w.resume()
                 why = [p.read_text() for p in (*w.run.glob(f"A/loop/gen_*/{INVALID}"), *w.run.glob("stopped.json"))]
                 assert code == 0, "\n".join([f"{w.run.name} ended with {code}", *why])
-                out.counts.append(w.recount())
+                out.counts.append(_verified(w))
             out.runs.append(parent := w.run)
         yield out
 
