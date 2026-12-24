@@ -206,7 +206,7 @@ is not known. The games and the training both became faster, so it was not the r
   - **The code of these parts does the same with LM's settings at both pins.** What was added there is switched off, and the test above found equal weights.
   - **LL alone varied far more:** between 62 and 200 s in its one link. Its last two generations, A-614 and A-615, already took 82 and 95 s, while the twenty-four before them took 62 to 72 s.
   - **The best values that LM reached in each part add up to 66 s, LL's to 62 s.** So at most about 4 s are left for the pin, and even those may be load.
-  - **The packer is not enough as a cause.** In the six generations in which it did nothing during these parts, they took 78 s. What the other jobs on the machine did was not recorded.
+  - **The packer is not enough as a cause.** It paused from 14:37 to 15:00, and in the five generations of that pause these parts still took 78 s. What the other jobs on the machine did was not recorded.
 - **These numbers decide nothing.** Whether LM pays is decided by [the median of the whole link](#what-ends-lm), 616–735 against LL's 496–615. That has become a weak test: LL's median is 437 s from seal to seal, because of its slow hours, and LL's own last twenty would pass it with today's forward.
 
 The seconds of every generation are in [first-generations.json](2026-12-24-rl-long-line-compiled-forward/first-generations.json).
