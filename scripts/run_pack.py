@@ -52,6 +52,9 @@ while ``<NAME>-HOLD`` lies beside the links.
         restore --run-name R                    puts back what was thinned in the link R and in the link before it
         restore --run-name R --generation G     one generation of R, its own or one of its copy of the lineage
 
+``--rows-from G``: the training rows of generation G and later stay when their generation is thinned, because another run still reads them. To let
+them go afterwards, take the ``thinned-<line>-<g>.json`` of these generations out of B and start it without the option.
+
 A line that goes on under another table has two names: ``--name LL,LM``, in the order of the alphabet, with the archive and the books of the first.
 
 ``B`` holds this disk's own list of every pack; ``V`` the results of ``verify``, <link>.json. CPU only; run it with ``nice``. (An I/O
@@ -295,8 +298,9 @@ def put(path: Path, data: dict) -> None:
 
 class Packer:
     def __init__(self, links: Path, name: str, books: Path, verified: Path, drive: Drive, now: Callable[[], float] = time.time,
-                 allow: Path | None = None) -> None:
+                 allow: Path | None = None, rows_from: int | None = None) -> None:
         self.links, self.name, self.books, self.verified, self.drive, self.now, self.allow = links, name, books, verified, drive, now, allow
+        self.rows_from = rows_from
         self.turns: list[Callable[[], str | None]] = [self.pack_next, self.delete_next, self.again_next]
 
     # What the files say
@@ -451,9 +455,11 @@ class Packer:
         for g in ready:
             gen = loop / f"gen_{g:04d}"
             kept = {"train/model_avg.pt"} if g in own[-NETS_KEPT:] else set()
+            rows = self.rows_from is not None and g >= self.rows_from
             if self.thinned(run, f"{line}-{g}") or not (os.path.lexists(book := self.book(run, g)) and read(book)["read_again"]):
                 continue  # asked before 13,000 files are listed
-            large = [p for p in files(gen) if not stays(str(p.relative_to(gen))) and str(p.relative_to(gen)) not in kept]
+            large = [p for p in files(gen) if not stays(rel := str(p.relative_to(gen))) and rel not in kept
+                     and not (rows and rel.startswith("collect/shards/"))]
             if large:
                 yield f"{line}-{g}", large, why
         if sealed:
@@ -655,12 +661,13 @@ def main() -> int:
         p.add_argument(f"--{name}", type=Path, required=True)
     p.add_argument("--name", required=True)
     p.add_argument("--allow", type=Path)
+    p.add_argument("--rows-from", type=int, metavar="G", help="the training rows of generation G and later stay here when their generation is thinned")
     p.add_argument("--fstype", default="9p")
     p.add_argument("--run-name")
     p.add_argument("--generation", type=int)
     a = p.parse_args()
     drive = Drive(a.archive, a.books, a.fstype)
-    packer = Packer(a.links, a.name, a.books, a.verified, drive, allow=a.allow)
+    packer = Packer(a.links, a.name, a.books, a.verified, drive, allow=a.allow, rows_from=a.rows_from)
     if a.action == "id":
         a.books.mkdir(parents=True, exist_ok=True)
         drive.mark()

@@ -140,6 +140,7 @@ The readings go on across this change as they do across the first one. The verdi
 
 - **The programs** of the compiled network take about 0.6 GiB a link, at most 2. They are made once a link, in about a minute and a half, and are no part of the seal. They may be deleted when a link is sealed.
 - **LM's second claim needs room that LL's link 1 holds.** The packer now takes both names (`--name LL,LM`) with one archive and one set of books. So LL's link 1 is thinned by the registered rule: once it is verified and LM's link 1 has its copy, all generations but its last two go. Nothing is deleted before the coordinator has allowed it.
+- **The training rows of generation 576 and later stay on the run's disk** (`--rows-from 576`), because a catch-up test of a larger net is to read 576 to 975. The coordinator decided this on 2026-12-24. Everything is on the external drive as well.
 
 ## Confounds
 
