@@ -274,7 +274,7 @@ def test_the_repetition_rule_alone_is_only_checked_for_harm(tmp_path: Path, read
 def test_the_options_are_those_of_the_record(reader: ModuleType) -> None:
     rule = {"RepetitionDraw": "in_tree_twofold"}
     record = {"R": rule, "S": {**rule, "QSpreadFloor": "2.0"},
-              "T": {**rule, "QSpreadFloor": "2.0", "CScale": "0.17", "CScaleRoot": "14"}}
+              "T": {**rule, "QSpreadFloor": "2.0", "CScale": "0.087", "CScaleRoot": "13"}}
     assert record == reader.OPTIONS
     assert set(reader.CANDIDATES) == {"S", "T"}
 

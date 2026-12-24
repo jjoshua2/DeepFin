@@ -28,17 +28,34 @@ net does not take part: its own matches set these options explicitly, so the eng
 
 | Seat | Options | Why |
 |---|---|---|
-| **T**, a candidate | `QSpreadFloor=2.0`, `RepetitionDraw=in_tree_twofold`, `CScale=@CS@`, `CScaleRoot=@CR@` | the fixed scale, with the weights that the engine has today |
+| **T**, a candidate | `QSpreadFloor=2.0`, `RepetitionDraw=in_tree_twofold`, `CScale=0.087`, `CScaleRoot=13` | the fixed scale, with the weights that the engine has today |
 | **S**, a candidate | `QSpreadFloor=2.0`, `RepetitionDraw=in_tree_twofold` | the two switches as the issues ask |
 | **R**, a check | `RepetitionDraw=in_tree_twofold` | does the repetition rule do harm? |
 
 **Why T.** The floor divides by 2 instead of by the spread of the values, so it also changes how much a value counts against the policy.
 How much a value should count depends on the number of nodes: 0.1 was better than today's 0.025 at 256 nodes, and 0.025 was better by
 301 Elo at 8,000. A candidate that makes values lighter or heavier can therefore win or lose at 64 nodes for that reason alone. T keeps
-today's weights where they matter and removes only the stretch.
+today's weights where a search spends most of its nodes, and changes them elsewhere only because the stretch is gone.
 
-@SPREAD@
+**T's two numbers** come from the spreads that the default search really has, measured on the CPU in searches of 2,048 nodes from 5
+open positions of this net's games (3,523 nodes with 2 visits or more below the roots; the root also in 8 searches of 64 nodes). The last
+three columns are the logits that a value difference of 1 is worth against the policy, at the median spread:
 
+| Visits of the node | Median spread | Today | T | S |
+|---|---:|---:|---:|---:|
+| root | 1.07 | 47 | 47 | 25 |
+| 200 and more | 0.74 | 9.5 | 12 | 3.5 |
+| 50 to 199 | 0.46 | 5.8 | 4.6 | 1.3 |
+| 16 to 49 | 0.36 | 4.6 | 2.9 | 0.8 |
+| 4 to 15 | 0.14 | 9.9 | 2.3 | 0.7 |
+| 2 and 3 | 0.03 | 50 | 2.3 | 0.6 |
+
+- **The spread grows with the visits**, because more bad moves have been tried. T equals today at the median spread of the nodes with 50
+  visits or more, 0.58, weighted by their visits. A node reaches that spread at roughly 200 visits.
+- **Above that T weighs values somewhat more than today, below it much less.** The last rows are the fault itself: with 2 or 3 visits, 47 %
+  of the nodes have a spread below 0.02, and today the stretch gives such a difference its full weight.
+- Between the 5 positions the median spread at such nodes runs from 0.27 to 0.84, so 0.087 could as well be 0.06 or 0.18. It is a
+  reasonable value, not a tuned one.
 - **S makes values lighter everywhere**, which few nodes punish. If S fails, that says little about real games.
 - **The loop's own scale is not a candidate.** Its weight at the root grows with the visits: 2,025 per unit of value at 4,000 visits,
   against 59 today. A root like that made deeper search worse at 32,000 nodes.

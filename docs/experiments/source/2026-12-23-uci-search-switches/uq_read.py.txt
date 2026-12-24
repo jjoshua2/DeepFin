@@ -12,7 +12,7 @@ FINAL = ("final1", "final2", "final3")       # the final's parts: each can be pl
 BOOKS = (("64", 500), ("256", 400), *((x, 24) for x in FINAL), ("smoke", 24))     # in this order from the pool
 # The candidates: the options that the engine is given on top of its defaults. The other seat is given none of them.
 SWITCHES = {"QSpreadFloor": "2.0", "RepetitionDraw": "in_tree_twofold"}
-CANDIDATES = {"T": {**SWITCHES, "CScale": "0.17", "CScaleRoot": "14"}, "S": SWITCHES}
+CANDIDATES = {"T": {**SWITCHES, "CScale": "0.087", "CScaleRoot": "13"}, "S": SWITCHES}
 OPTIONS = {**CANDIDATES, "R": {"RepetitionDraw": "in_tree_twofold"}}     # R: only a check that the repetition rule does no harm
 #          nodes  pairs  fewest pairs that are read when the wall limit ends the cell, wall limit in seconds
 CELLS = {"64": (64, 500, 300, 720), "256": (256, 400, 250, 1800), **dict.fromkeys(FINAL, (8192, 24, 18, 3600)), "smoke": (64, 24, 24, 300)}
