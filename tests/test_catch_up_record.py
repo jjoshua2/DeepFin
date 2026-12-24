@@ -169,6 +169,10 @@ def test_the_cost_of_a_generation(cc: Any) -> None:
     assert f"= {cc.PLAY_S:.0f} × time a search + start + {cc.UPDATES_S:.0f} × time an update + {cc.REST_S:.0f}." in text
     assert "1 for 8 blocks, 1.33 for 12" in text
     assert got["follows"]["net"] == "384x8"
+    for start, wall in ((-9.0, -9.0), (9.0, 9.0)):              # one start faster or slower than the others does not count
+        cells = _cells(cc)
+        cells["ours_2"] |= {"ready_s": [20 + start], "wall_seconds": cells["ours_2"]["wall_seconds"] + wall}
+        assert cc.decide(cells, GIVEN)["start_s"]["256x8"] == 20
 
 
 def test_a_drift_of_the_machine_cancels(cc: Any) -> None:
@@ -242,6 +246,24 @@ def test_the_driver_makes_the_programs_first_and_plays_there_and_back(cc: Any, m
 def test_the_driver_ends_at_the_first_cell_that_fails(cc: Any, monkeypatch: Patch, tmp_path: Path, fails: str, count: int) -> None:
     assert _run(cc, monkeypatch, tmp_path, fails)[count - 1:] == [fails]
     assert json.loads((tmp_path / "decision.json").read_text())["verdict"] == "UNREAD"
+
+
+def test_a_second_start_plays_a_faulty_cell_again_and_no_other(cc: Any, tmp_path: Path) -> None:
+    driver, given = object.__new__(cc.Driver), tmp_path / "generations.json"
+    driver.out, driver.dry, driver.made_by = tmp_path / "run", str(given), {"pin": "here"}
+    driver.left = lambda: -1.0                                                      # so ``child`` keeps a cell or refuses to start it
+    driver.out.mkdir()
+    given.write_text(json.dumps(GIVEN))
+    cells = _cells(cc)
+    cells["x8_1"]["compiled_forward"][3] = {"programs": 7, "from_disk": 6}
+    for time in (0, 1):
+        for name, c in cells.items():
+            (driver.out / f"{name}.json").write_text(json.dumps({**c, "made_by": driver.made_by}))
+        assert [f"{net}_{k}" for net, k in cc.ORDER if not driver.play(f"{net}_{k}", net)] == ["x8_1"]
+        assert not (driver.out / "x8_1.json").exists()
+        assert json.loads((driver.out / f"rejected/x8_1.{time}.json").read_text())["compiled_forward"][3]["from_disk"] == 6
+    (driver.out / "fill_256x8.json").write_text(json.dumps({"finished": True, "made_by": driver.made_by}))
+    assert driver.play("fill_256x8", "ours", "--fill")
 
 
 def test_hold_stops_a_start(cc: Any, monkeypatch: Patch, tmp_path: Path) -> None:

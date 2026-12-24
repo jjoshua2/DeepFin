@@ -131,7 +131,15 @@ class Driver(ck.Driver):
         self.made_by["script"] = hashlib.sha256(HERE.read_bytes() + ck.HERE.read_bytes()).hexdigest()
 
     def play(self, name: str, net: str, *more: str) -> bool:
-        cmd = [str(HERE), "cell", "--name", name, "--net", net, "--out", str(self.out / f"{name}.json"), *(["--dry", self.dry] if self.dry else []), *more]
+        path = self.out / f"{name}.json"
+        was = ck.load(path)
+        if "--fill" not in more and was.get("finished") and (bad := faults(name, net, was, inputs(self.dry))):
+            # ``child`` would keep it, and the reading would stay UNREAD for good
+            aside = self.out / "rejected"
+            aside.mkdir(exist_ok=True)
+            path.rename(aside / f"{name}.{len(list(aside.glob(f'{name}.*')))}.json")
+            ck.say(name, "is played again:", "; ".join(bad))
+        cmd = [str(HERE), "cell", "--name", name, "--net", net, "--out", str(path), *(["--dry", self.dry] if self.dry else []), *more]
         return self.child(name, cmd, NEED_S, LIMIT_S, self.out / NETS[net][0] / "gen_0001")
 
 
@@ -165,23 +173,28 @@ def play_seconds(c: dict[str, Any]) -> float:
     return c["wall_seconds"] - max(c["ready_s"])
 
 
-def problems(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> list[str]:
+def inputs(dry: str) -> dict[str, Any]:
+    return ck.load(Path(dry) if dry else ck.BANK / "inputs/generations.json")
+
+
+def faults(name: str, net: str, c: dict[str, Any], given: dict[str, Any]) -> list[str]:
+    """Why this cell does not count."""
+    if not c.get("finished"):
+        return [f"{name} did not finish ({c.get('why', 'not started')})"]
     bad = []
-    for net, k in ORDER:
-        name = f"{net}_{k}"
-        c = cells.get(name, {})
-        if not c.get("finished"):
-            bad.append(f"{name} did not finish ({c.get('why', 'not started')})")
-            continue
-        if c["net"] != given["nets"][net]["sha256"]:
-            bad.append(f"{name} played another net")
-        if c.get("forward_form_realised") != FORM:
-            bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
-        if not c["timing_independent"] or c["paused_seconds"]:
-            bad.append(f"{name} was paused or resumed")
-        if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
-            bad.append(f"{name} compiled programs anew")
+    if c["net"] != given["nets"][net]["sha256"]:
+        bad.append(f"{name} played another net")
+    if c.get("forward_form_realised") != FORM:
+        bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
+    if not c["timing_independent"] or c["paused_seconds"]:
+        bad.append(f"{name} was paused or resumed")
+    if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
+        bad.append(f"{name} compiled programs anew")
     return bad
+
+
+def problems(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> list[str]:
+    return [b for net, k in ORDER for b in faults(f"{net}_{k}", net, cells.get(f"{net}_{k}", {}), given)]
 
 
 def decide(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> dict[str, Any]:
@@ -211,7 +224,7 @@ def decide(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> dict[str,
 
 def read(a: argparse.Namespace) -> None:
     out = Path(a.out).resolve()
-    given = ck.load(Path(a.dry) if a.dry else ck.BANK / "inputs/generations.json")
+    given = inputs(a.dry)
     cells = {p.stem: ck.load(p) for p in out.glob("*.json")}
     res = decide(cells, given)
     ck.write(out / "decision.json", res)

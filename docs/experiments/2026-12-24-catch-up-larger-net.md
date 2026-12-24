@@ -1,7 +1,7 @@
 # 2026-12-24 · CU · Does a larger net that has caught up on the long line's rows lead the line's net by enough to take its place?
 
 **Registration, before any training. Not launched, and not due yet.** Whether the test is due is decided by the long line's reading at generation 975, and the threshold for it, **+70**, was fixed in this record before that panel was played. A coordinator who did not write it
-starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) of about half an hour before the reading, and [the test](#the-test) itself, only if it is due.
+starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) before the reading, about 27 minutes, 45 at most, and [the test](#the-test) itself, only if it is due.
 
 **In short:** the compiled forward makes a larger net much cheaper than run BN measured. Our measured lead still does not pay for one while the line grows as it has. If the line slows down, it may.
 
@@ -80,14 +80,16 @@ point estimate. The law forecasts +104, a dying rate +42.
 - **The trained nets decide for 384 × 12.** Untrained nets overstated its cost in BN (1.75 against 1.58 for a search [M]). There is no trained 384 × 8, so its excess over 1 is scaled by the same factor.
 - **A generation in seconds** = 190 × time a search + start + 41 × time an update + 45. 190 s is the play of our net in the proof [M], 41 and 45 s are the line's training and the rest [M]. The start is measured here. An update is counted by its launches: 1 for 8 blocks, 1.33 for 12 [M].
 - **The two rounds of a ratio are averaged.** A slow drift of the machine moves them in opposite directions and cancels. If they differ by more than 7%, the one that makes the larger net dearer counts.
-- **UNREAD** if a cell is missing, was paused, ran another forward or compiled programs anew; then the same command plays what is missing. Also if the nets do not take longer in the order of their size; then the upper bounds of the study count.
+- **UNREAD** if a cell is missing, was paused, ran another forward or compiled programs anew; then the same command plays the missing and the faulty cells again and lays the faulty readings aside. Also if the nets do not take longer in the order of their size; then the upper bounds of the study count.
 
 ```bash
 python -B costcell.py run  --out <bank>/run --pin <worktree>      # the driver; it reads at its end
 python -B costcell.py read --out <bank>/run                       # the deciding command
 ```
 
-**Price:** about 27 minutes of the card [G], 45 at most. About 5 of them make the programs for three shapes once, about 8 go to the starts of the processes.
+**Price:** about 27 minutes, 45 at most, of the card [G]. About 5 of them make the programs for three shapes once, about 8 go to the starts of the processes.
+
+**When:** in any gap in which the line stands for another reason, before generation 972. The line is not held for this cell, because its costs matter only for the decision at 975.
 
 ### What each cost would change
 
