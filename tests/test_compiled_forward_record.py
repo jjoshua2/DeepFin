@@ -175,6 +175,17 @@ def test_answers_that_were_never_compared_are_unread(made: Run, cell: str) -> No
     assert made.decide()["verdict"] == "UNREAD"
 
 
+def test_only_an_unread_run_is_played_anew(made: Run) -> None:
+    made.decide()
+    with pytest.raises(SystemExit):
+        made.c.F.redo(made.out, ["crews"])
+    made.play[made.c.SLOWER] = 1.0
+    assert made.decide()["verdict"] == "UNREAD"
+    made.c.F.redo(made.out, ["crews"])
+    assert not (made.out / "crews.json").exists()
+    assert len(list((made.out / "set-aside").iterdir())) == 1
+
+
 def test_every_arm_stands_once_in_each_round_at_different_places(cmp: Any) -> None:
     arms = {*cmp.ARMS, cmp.SLOWER}
     assert all(set(cmp.ORDER[k:k + 6]) == arms for k in (0, 6, 12))

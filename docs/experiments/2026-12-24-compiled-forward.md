@@ -73,7 +73,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 | **GO** | at least 1.10, and good answers | The arm becomes a switch of the collect, off by default. Then the proof: four generations each way by the clock, about 75 minutes. Only the clock lets it onto the line |
 | **START FIRST** | below 1.10, but at least 1.10 with `s` = 0, and good answers | No switch yet. First a shorter start: programs built once and only loaded, or processes that stay and swap their weights. A test of the start alone takes about 10 minutes |
 | **NO** | below 1.10 even with `s` = 0, or the answers fail | Today's forward stays. [The learning test of the two convolutional shapes](https://github.com/jjoshua2/DeepFin/pull/2175) is next |
-| **UNREAD** | see below | Repair the cause; the same command keeps the finished cells and plays the rest |
+| **UNREAD** | see below | Find the cause; the same command plays what is missing, and a finished cell at fault is set aside and played anew |
 
 - **Why 1.10.** By the line's own growth it is worth about 15 Elo in the long run (160 × ln 1.10). It pays for the proof on the card within a day. Less would not be worth new code in the main line.
 - **Good answers** are the last test's limits: at most 1.25 times today's distance from the exact network in prior and value, never more than 0.010 and 0.006 on average and 0.10 at any position, and a search that chooses the exact network's move about as often as today's. Prior and value are checked **at all seven sizes**, because each is a program of its own.
@@ -85,7 +85,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
   - today's forward at the line's load is more than 10% off 38,900 real rows a second;
   - play with `today12` takes less than 1.15 or more than 1.35 times as long;
   - six processes gain over 1.10 times what the card's time alone allows, where one process launches fast enough to read that time.
-- **Nothing is played twice.** The deciding cell has no second try after a word.
+- **Nothing is played twice after a word.** Only UNREAD allows a cell to be played anew.
 
 **My expectation:** play × 1.2 to 1.3. I give GO and START FIRST about the same chance, and NO one in ten. `lean16_once` is the most likely winner, because it traces once.
 

@@ -1,6 +1,7 @@
 """Does the self-play forward, compiled by torch, give at least 10% more generations a day once its start is paid for? (forwards only, no games)
 
     cmptest.py run  --out <folder> --pin <worktree> [--minutes 45]     the driver (never imports torch); ends with the reading
+                    [--redo <cell> ...]                                after UNREAD only: sets these finished cells aside and plays them anew
     cmptest.py read --out <folder>                                     the reading alone
     cmptest.py cell ... / worker ...                                   the driver's children
 
@@ -387,6 +388,8 @@ def run(a: argparse.Namespace) -> None:
     stop = threading.Event()
     if d.gate is not None:
         threading.Thread(target=F.sampler, args=(d.out / "card.csv", stop), daemon=True).start()
+    if a.redo:
+        F.redo(d.out, a.redo)
     sizes, plan, n = (DRY_SIZES, [[8], [4], [64]], ("--positions", str(a.positions))) if d.dry else (F.MIX_SIZES, F.mix_plan(), ("--positions", str(a.positions)))
     for arm in ARMS:
         d.child(f"one_{arm}", "one", sizes, "--arm", arm, *n, limit=420, reserve=CREWS_S)
@@ -533,7 +536,8 @@ NEXT = {
     "GO": "build the arm as a switch of the collect, off by default, and prove it: four generations each way by the clock (about 75 minutes). The main line takes it up with a record of its own",
     "START FIRST": "the forward is worth it, its start is not paid for: try programs built once and loaded, or processes that stay and swap their weights. No switch before that",
     "NO": "today's forward stays. The learning test of the two convolutional shapes is next",
-    "UNREAD": "no verdict: repair the cause named above, then the same command: it keeps the finished cells of this code and plays the rest"}
+    "UNREAD": "no verdict: find the cause named above. A cell that is missing or did not finish: the same command plays it. A finished cell at fault: "
+              'REDO="<cell> ..." bash launch.sh sets it aside and plays it anew (crews for the start, the load and the control, one_today for a wrong time)'}
 
 
 def read(a: argparse.Namespace) -> None:
@@ -568,7 +572,7 @@ def read(a: argparse.Namespace) -> None:
 
 
 F.HERE, F.ARMS, F.SEARCH_ARMS = HERE, ARMS, ("fp32", "today", "today, other random numbers", "lean16", *COMPILED)
-F.evaluator, F.facts, F.script_digest, F.wrong_runs = evaluator, facts, script_digest, wrong_runs
+F.evaluator, F.facts, F.script_digest, F.wrong_runs, F.decide = evaluator, facts, script_digest, wrong_runs, decide
 #: Today's graphs as the last test read them, 7 to 10 % slower than two days before; nobody knows why, so both readings are inside.
 F.KNOWN_MS, F.KNOWN_BAND = {"256": 4.356, "512": 9.199}, 0.15
 
@@ -581,6 +585,7 @@ def main() -> None:
         x.add_argument("--out", required=True)
     r.add_argument("--pin", required=True)
     r.add_argument("--minutes", type=float, default=45.0)
+    r.add_argument("--redo", nargs="+", default=[], metavar="CELL")
     for x in (r, c, w):
         x.add_argument("--device", default="cuda")
         x.add_argument("--dry", action="store_true", help="tiny sizes, two processes, HOLD not asked: for the CPU")
