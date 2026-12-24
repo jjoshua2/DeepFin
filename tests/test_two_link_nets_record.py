@@ -196,9 +196,11 @@ def test_three_seeds_are_judged_by_their_differences(lk: Any, tmp_path: Path, ou
 
 
 def test_the_games_error_is_in_the_interval_of_three_seeds(lk: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """With differences that agree to the last bit, the games alone make the interval."""
-    monkeypatch.setattr(lk.bts, "contrast", lambda *_: {"seeds": 3, "policy": -0.012, "by_seed": [-0.012] * 3, "games_standard_error": 0.002, "low": 0.0, "high": 0.0})
-    assert lk.against_ours(tmp_path, "free8", ["1", "2", "3"], 4)["high"] == pytest.approx(-0.012 + 1.96 * 0.002)
+    """With differences that agree to the last bit, the games alone make the interval; else both errors are added in squares."""
+    for by_seed, half in (([-0.012] * 3, 1.96 * 0.002), ([-0.010, -0.012, -0.014], math.sqrt((1.96 * 0.002) ** 2 + (4.303 * 0.002) ** 2 / 3))):
+        x = {"seeds": 3, "policy": -0.012, "by_seed": by_seed, "games_standard_error": 0.002, "low": 0.0, "high": 0.0}
+        monkeypatch.setattr(lk.bts, "contrast", lambda *_, x=x: dict(x))
+        assert lk.against_ours(tmp_path, "free8", ["1", "2", "3"], 4)["high"] == pytest.approx(-0.012 + half)
 
 
 def test_a_net_that_lags_behind_catches_up_first(lk: Any, tmp_path: Path) -> None:
