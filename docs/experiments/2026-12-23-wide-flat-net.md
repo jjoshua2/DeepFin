@@ -147,13 +147,15 @@ But the two nets of one seed see the same rows in the same order, and there they
 **The rule now,** for each net by itself and for its counted D:
 
 1. **One seed.** A net with D of +0.010 or more **LOSES**. As before.
-2. **A second seed** of what is left. **LOSES:** the interval of the first rule above zero. As before. No net wins here.
-3. **A third seed** of what is left. The interval is now taken over the three differences, seed by seed. **WINS:** D at most −0.010, this interval below zero, and the value loss not worse by more than 0.003. **LOSES:** this interval above zero. Everything else is **NOT SHOWN**.
+2. **A second and a third seed** of what is left. After two seeds no net is judged, whatever its losses say.
+3. **With three seeds** the interval is taken over the three differences, seed by seed. **WINS:** D at most −0.010, this interval below zero, and the value loss not worse by more than 0.003. **LOSES:** this interval above zero. Everything else is **NOT SHOWN**.
 
 **The interval over three differences** is 4.303 times their standard deviation divided by √3, and 1.96 standard errors over whole games, added in squares. 4.303 is Student's t for three values at 95%. It holds whether or not the nets of a seed go together; only its width depends on that.
 The interval of the first rule is written down beside it.
 
-**A net that is in question alone trains its second and third seed beside each other,** because it needs both to win. If both end, they are read together with the first one, by step 3. If one of them fails, step 2 judges what is there: the net may lose by it, and cannot win. The matches, their seeds and their lines stay.
+**A net that is in question alone trains its second and third seed beside each other,** because it needs both to win. **If a stop or a failure lets only one of them end, the other one stays owed** and nothing is judged before it has ended. The only exception is a net whose training breaks: it has lost, as above.
+
+**Here WF differs from LK,** which still lets a net lose after two seeds, because its nets train one seed at a time. In WF such a reading would depend on when somebody stops the run. A first form of this amendment had it, and a review found the fault. Leaving it out can only cost card time and cannot make a false win. The matches, their seeds and their lines stay.
 
 **What the new rule can see** (400,000 made-up runs each, scatter 0.0043 as in BTS, value loss not worse). Chance that `flat` wins in loss:
 
@@ -184,7 +186,7 @@ BTS's word for `k` is NOT SHOWN. **So row 5 holds: nets with the small smolgen, 
 
 By a rough scale, `flat` leads by about 0.004: BN's loss against the logarithm of the numbers in the blocks gives 0.016 for its size, and the small smolgen takes 0.012 of that. One pair of nets stands behind this scale. **My guess is now a chance of 20 to 25% that `flat` wins in loss (35% before BTS) and about 7% that it goes on (15% before).**
 
-**D of `flat` minus D of BTS's `k` is reported, seed by seed.** Both have the same smolgen, the same seeds and the same control, so this difference shows what width in place of two blocks does by itself.
+**D of `flat` minus D of BTS's `k` is reported for every seed that has ended,** also after an early loss. Both have the same smolgen, the same seeds and the same control, so this difference shows what width in place of two blocks does by itself. From one seed it is a single pair and uncertain by about 0.005.
 
 | If `flat` does not win | |
 |---|---|

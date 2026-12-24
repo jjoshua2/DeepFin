@@ -326,20 +326,20 @@ def counted(x: dict[str, Any] | None, behind: float) -> dict[str, Any] | None:
 
 def against(run: Path, net: str, other: str, seeds: list[str], window: int) -> dict[str, Any]:
     """The net minus the other one, averaged over the seeds. With three seeds the interval is taken over the three differences (the amendment of 2026-12-23):
-    nets of one seed see the same rows in the same order, and go up and down together. BTS's interval, over the runs of each net, still judges two seeds, and
-    is written down."""
+    nets of one seed see the same rows in the same order, and go up and down together. BTS's interval, over the runs of each net, is written down
+    beside it; it decides nothing here."""
     x = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"{other}_{s}" for s in seeds], window)
     if x["seeds"] == RULE["win_seeds"]:
         spread = statistics.stdev(x["by_seed"])
         half = math.hypot(bts.gr.Z * x["games_standard_error"], RULE["pairs"] * spread / math.sqrt(x["seeds"]))
         x |= {"interval_over_runs": [x["low"], x["high"]], "spread_of_differences": spread, "low": x["policy"] - half, "high": x["policy"] + half}
-    return x
+    return x | {"of_seeds": seeds}
 
 
 def word(x: dict[str, Any] | None, lost: bool) -> str:
-    """BTS's word, but a net that would win with two seeds is owed the third one first."""
-    said = bts.word(x, lost)
-    return f"owed {RULE['win_seeds']}" if said == "WINS" and x is not None and x["seeds"] < RULE["win_seeds"] else said
+    """BTS's word after one seed and after three. After two there is none, whatever the losses say: a net in question alone trains its second and third seed
+    together, and a stop that lets only one of them end must not decide. Only a net that broke has lost."""
+    return f"owed {RULE['win_seeds']}" if not lost and x is not None and 1 < x["seeds"] < RULE["win_seeds"] else bts.word(x, lost)
 
 
 def owed(words: dict[str, str], scored: set[str]) -> list[str]:
@@ -506,7 +506,8 @@ def cmd_read(a: argparse.Namespace) -> int:
                           else f"GO ON: {passed[0]}" if passed else "; ".join(f"{m['word']}: {n}" for n, m in matches.items()))
     out["reported"] = bts.reported(run, plan, arms, None)
     k = json.loads((run / "depth" / "depth.json").read_text()).get("branch", {}).get("k_minus_ours", [])
-    out["reported"]["minus_k_of_bts"] = {n: [a - b for a, b in zip(c["by_seed"], k, strict=True)] for n, c in x["compared"].items() if c is not None and c["seeds"] == len(k)}
+    out["reported"]["minus_k_of_bts"] = {n: {s: d - k[int(s) - 1] for s, d in zip(c["of_seeds"], c["by_seed"], strict=True) if int(s) <= len(k)}
+                                         for n, c in x["compared"].items() if c is not None and k}   # every finished seed with BTS's net of the same seed
     if x["opponent"] != "ours":
         out["reported"]["minus_the_opponent"] = {n: against(run, n, x["opponent"], both, len(plan["generations"]))
                                                  for n in x["nets"] if (both := [s for s in plan["seeds"] if {f"{n}_{s}", f"{x['opponent']}_{s}"} <= set(arms)])}
@@ -523,7 +524,7 @@ def cmd_read(a: argparse.Namespace) -> int:
         both = f", pooled {m['both']['elo']:+.1f} [{m['both']['low']:+.1f}, {m['both']['high']:+.1f}]" if m["both"] else ""
         print(f"  {net} against {x['opponent']}: matches {', '.join(format(one.get('elo', math.nan), '+.1f') for one in m['each']) or 'none'}{both}: {m['word']}")
     for net, by_seed in out["reported"]["minus_k_of_bts"].items():
-        print(f"  {net} minus k of run BTS, with the same smolgen and the same control: policy loss {statistics.mean(by_seed):+.4f}; reported, no verdict")
+        print(f"  {net} minus k of run BTS, with the same smolgen and the same control, {len(by_seed)} seed(s): policy loss {statistics.mean(by_seed.values()):+.4f}; reported, no verdict")
     for arm, text in x["broke"].items():
         print(f"  {arm} has lost: {text}")
     for problem in out["problems"]:
