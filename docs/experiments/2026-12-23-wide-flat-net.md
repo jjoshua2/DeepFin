@@ -3,6 +3,8 @@
 **Registration, before any training. Not launched.** Someone who did not write this record reviews it, and a coordinator starts it. It changes no run and plays no training games. It trains new nets on rows that are already
 banked. **The design of the nets and the opponent of the matches depend on run BTS.** The branch was first written down on 2026-12-23 at 14:56. After a review it was made unambiguous at about 15:10. **Both came before any loss of BTS's nets was read;** the commits of this file show it.
 
+**Amended on the same day, after BTS had ended and before any net of this run trained:** a win in loss needs three seeds, and `big` is not trained. The [amendment](#amendment-of-2026-12-23-wins-needs-three-seeds-and-big-is-not-trained) is what counts where the text below says something else.
+
 ## Why
 
 - [BN](2026-12-23-bigger-net-stage1.md#verdict-on-2026-12-23) showed that a larger net learns more from the same rows. It did not show that this pays: a generation cost 1.56 times as much.
@@ -134,6 +136,77 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 | the longest path | three rounds of training, four matches | 4.7 to 9.1 |
 
 The lower numbers are for a quiet machine, the upper ones for a full one. A round of two nets beside each other is taken as 1.0 to 2.3 hours (BTS's first round is on course for about 1.2), a match as 0.35 to 0.5. All of this is without the recorded pass; it would add 0.1 hours once and take about a quarter off a round on a full machine. If BTS has not trained `ours` with the second seed, the second round has three nets and takes a little longer.
+
+## Amendment of 2026-12-23: WINS needs three seeds, and `big` is not trained
+
+**The rule was changed after BTS's scatter was read, and before any net of this run was trained.** Its cost had not been measured either. The first rule stays in the text above.
+
+**Why.** [BTS](2026-12-23-small-bt6.md) ended with NO WINNER. The losses of one kind of net differed there by 0.0043 from seed to seed, more than expected. At that scatter the first rule's interval is about ±0.019 wide with two seeds and ±0.013 with three.
+But the two nets of one seed see the same rows in the same order, and there they went up and down together: the difference between them varied by only 0.0024 from seed to seed. The first rule does not use that. [Run LK](2026-12-23-two-link-nets.md) changes its rule in the same way.
+
+**The rule now,** for each net by itself and for its counted D:
+
+1. **One seed.** A net with D of +0.010 or more **LOSES**. As before.
+2. **A second and a third seed** of what is left. After two seeds no net is judged, whatever its losses say.
+3. **With three seeds** the interval is taken over the three differences, seed by seed. **WINS:** D at most −0.010, this interval below zero, and the value loss not worse by more than 0.003. **LOSES:** this interval above zero. Everything else is **NOT SHOWN**.
+
+**The interval over three differences** is 4.303 times their standard deviation divided by √3, and 1.96 standard errors over whole games, added in squares. 4.303 is Student's t for three values at 95%. It holds whether or not the nets of a seed go together; only its width depends on that.
+The interval of the first rule is written down beside it.
+
+**A net that is in question alone trains its second and third seed beside each other,** because it needs both to win. **If a stop or a failure lets only one of them end, the other one stays owed** and nothing is judged before it has ended. The only exception is a net whose training breaks: it has lost, as above.
+
+**Here WF differs from LK,** which still lets a net lose after two seeds, because its nets train one seed at a time. In WF such a reading would depend on when somebody stops the run. A first form of this amendment had it, and a review found the fault. Leaving it out can only cost card time and cannot make a false win. The matches, their seeds and their lines stay.
+
+**What the new rule can see** (400,000 made-up runs each, scatter 0.0043 as in BTS, value loss not worse). Chance that `flat` wins in loss:
+
+| Spread of the difference from seed to seed | true lead 0 | 0.005 | 0.010 | 0.0125 | 0.015 | 0.020 |
+|---|---:|---:|---:|---:|---:|---:|
+| **0.0024, as in BTS (three pairs only)** | 0.00% | 0.4% | **48%** | 89% | 99% | 100% |
+| 0.0047, twice as large | 0.03% | 2.7% | 33% | 57% | 75% | 93% |
+
+By the first rule, a true lead of 0.010 won in 33% of cases and one of 0.015 in 79%, at the spread of BTS. A true lead of just 0.010 cannot win in more than about half, because the measured lead must be 0.010 too.
+
+### `big` is not trained
+
+- **It needs a measured lead of 0.030:** 0.010 for the rule and the 0.020 that it starts behind. At a true lead of 0.010 or 0.020 it wins in 0.0% of cases, at 0.030 in 48%, at 0.035 in 99%.
+- **By the scale below it would lead by about 0.012:** 0.024 for its size, less 0.012 for the small smolgen. That wins in 0.0% of cases.
+- **What it needs is out of reach.** The small smolgen cost BTS's `k` 0.012. So the size of `big` alone would have to bring about 0.042. BN's larger net, just as wide, with 12 blocks and today's smolgen, brought 0.0365.
+- **It is still timed on the card,** because its known cost checks the reading. Its rules stay in the tool. If `flat` wins, a larger net of that kind can get a record of its own.
+- If no shape of `flat` is cheap enough, nothing trains and the run ends with NO WINNER.
+
+### Which row of the branch holds
+
+BTS's word for `k` is NOT SHOWN. **So row 5 holds: nets with the small smolgen, against `ours`.** The seed-by-seed reading would make `k` a loser (+0.0118 [+0.0054, +0.0181]), and that would be row 4, today's smolgen. But that reading was chosen after the numbers were known, and `k`'s cost and loss about cancel. **So the registered branch stays.**
+
+"About cancel" depends on the ratio. `k`'s lower cost is worth about 12 Elo. Its loss is worth about 12 by BN's ratio and about 24 by VL2's, which BTS's verdict quotes beside it; then the saving makes up for half of the loss. The decision does not hang on this: the branch was registered before the losses were read.
+
+**`flat` therefore carries a handicap of about 0.012.** To win, its width has to bring about 0.022.
+
+### What I expect, and what a loss would mean
+
+By a rough scale, `flat` leads by about 0.004: BN's loss against the logarithm of the numbers in the blocks gives 0.016 for its size, and the small smolgen takes 0.012 of that. One pair of nets stands behind this scale. **My guess is now a chance of 20 to 25% that `flat` wins in loss (35% before BTS) and about 7% that it goes on (15% before).**
+
+**D of `flat` minus D of BTS's `k` is reported for every seed that has ended,** also after an early loss. Both have the same smolgen, the same seeds and the same control, so this difference shows what width in place of two blocks does by itself. From one seed it is a single pair and uncertain by about 0.005.
+
+| If `flat` does not win | |
+|---|---|
+| **closed** | the design question of this run: a net 384 wide with 6 (or 5) blocks and the small smolgen, at about our cost of a generation, is no replacement for ours by the evidence of one pass at today's rates. Our shape stays, and no further net of this kind is tried by this rule |
+| **open: width with today's smolgen** | 384 × 5 is expected at 0.94 of our cost and has no handicap. If `flat` leads `k` by 0.010 or more and still does not win, this is the next net to ask about. If it does not even lead `k`, this run gives no reason to ask it. That does not close the question: the two nets do not cost the same (about 1.00 and 0.93), and a difference near zero is uncertain by 0.006 or more. In between, the lead is too small for a run of its own |
+| **open in any case** | other learning rates for wide nets, more than one pass, nets that choose their own games, and links in place of smolgen (run LK) |
+
+### Card time now
+
+| Path | Steps | Hours |
+|---|---|---:|
+| **`flat` loses at once** | shapes and trial, its first seed alone, losses | **0.9 to 1.8** |
+| three seeds, no match | the same, and the second and third seed beside each other | 1.9 to 4.1 |
+| **`flat` wins and plays both matches,** the longest path | the same, and two matches | **2.6 to 5.1** |
+
+BTS has trained all three controls. A net alone is taken as 0.65 to 1.6 hours, everything else as in the table above.
+
+**The recorded pass is not used:** its second timing read "ADOPTION: no". So no pairs are made, and every net trains plainly.
+
+**BTS played no match,** so there is no better number for the luck of a training in Elo. The table of false passes stays. The rule in loss now lets a net without any lead through in 0.03% of cases or fewer, in place of the 2.5% named there.
 
 ## Checked on the CPU, before anything runs on the card
 
