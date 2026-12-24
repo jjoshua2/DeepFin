@@ -43,6 +43,8 @@ PLAY_S, GENERATION_S = 225.0, 357.0     # a collect with the compiled forward an
 CARD_LIMIT_MIB = 24 * 1024              # the whole card, whoever holds it
 HOST_LEAST_FREE_MIB = 20 * 1024         # below it the line's supervisor starts no job
 CELL_LIMIT_S = 900.0
+BLIND_S = 20.0                          # so long without a reading of the card, and the running cell is stopped
+LOOKS_A_SECOND = 0.2                    # a cell with fewer readings of the card and the host is not one that was watched
 LOOK = ("draw_rate", "mean_game_plies", "target_entropy", "prior_entropy")
 
 
@@ -152,17 +154,20 @@ def least_free(path: Path, since: float) -> int | None:
 
 
 class Card:
-    """Looks at the card once a second and writes down: clock, the card's state, the machine's load, its free memory in MiB. Remembers a card above the limit."""
+    """Looks at the card once a second and writes down: clock, the card's state, the machine's load, its free memory in MiB. Remembers a card above the limit, and
+    when it last had a reading: without readings nothing would stop a full card."""
 
     def __init__(self, path: Path, read: Callable[[], str] = smi) -> None:
-        self.path, self.read, self.stop, self.over = path, read, threading.Event(), 0
+        self.path, self.read, self.stop, self.over, self.seen = path, read, threading.Event(), 0, time.monotonic()
 
     def look(self) -> None:
         with contextlib.suppress(OSError, subprocess.SubprocessError, ValueError):
             state = self.read()
+            used = int(state.split(",")[0])
             with self.path.open("a") as f:
                 f.write(f"{time.monotonic():.1f},{state},{Path('/proc/loadavg').read_text().split()[0]},{free_mib()}\n")
-            if (used := int(state.split(",")[0])) > CARD_LIMIT_MIB:
+            self.seen = time.monotonic()
+            if used > CARD_LIMIT_MIB:
                 self.over = max(self.over, used)
 
     def run(self) -> None:
@@ -223,7 +228,7 @@ class Driver:
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "MALLOC_", "GLIBC_TUNABLES", "CLOCK_"))}
         self.env.update(CLOCK_DRIVER=str(os.getpid()), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", TMPDIR=str(self.out / "tmp"))
         self.gate = None
-        self.card = Card(self.out / "card.csv")
+        self.card = Card(self.out / "card.csv", smi if not self.dry else lambda: "0, 0, 0, 0, 0")      # a rehearsal has no card, but goes the same way
         if self.dry:
             self.env.update(CUDA_VISIBLE_DEVICES="", CXX="/usr/bin/g++")
         else:
@@ -287,13 +292,15 @@ class Driver:
             looker.start()
             try:
                 end = time.monotonic() + min(limit, self.left())
-                while p.poll() is None and not self.card.over and time.monotonic() < end:
+                blind = False
+                while p.poll() is None and not self.card.over and not blind and time.monotonic() < end:
                     time.sleep(0.2)
+                    blind = time.monotonic() - max(t0, self.card.seen) > BLIND_S
                 rc: int | str | None = p.poll()
                 if self.card.over:
                     rc = f"stopped: {self.card.over} MiB on the card, the limit is {CARD_LIMIT_MIB}"
                 elif rc is None:
-                    rc = "time limit"
+                    rc = f"stopped: the card's memory could not be read for {BLIND_S:.0f} s" if blind else "time limit"
             finally:        # also when a signal stops the driver: our own child, by its handle; a collect's own processes end with it
                 if p.poll() is None:
                     p.kill()
@@ -342,8 +349,9 @@ def run(a: argparse.Namespace) -> None:
         return read(a)
     d = Driver(a)
     say("start", d.out, f"{d.budget / 60:.0f} minutes")
+    d.card.seen = time.monotonic()
+    threading.Thread(target=d.card.run, daemon=True).start()
     if d.gate is not None:
-        threading.Thread(target=d.card.run, daemon=True).start()
         d.child("copy", [str(HERE.with_name("copytime.py")), str(d.out / "copy.json")], 60.0, 120.0, d.out / "none")     # a reading: without it the clock goes on
     if not d.card.over and d.collect("fill", "S", 0, "--fill"):
         for arm, i in ORDER:
@@ -381,7 +389,7 @@ def middle_and_range(x: Sequence[float]) -> tuple[float, float, float]:
 
 def problems(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> list[str]:
     """What makes the clock unreadable."""
-    bad = []
+    bad, first = [], next((cells[n] for n in (f"{a}{i}" for a, i in ORDER) if cells.get(n, {}).get("finished")), {})
     for arm, i in ORDER:
         name = f"{arm}{i}"
         c = cells.get(name, {})
@@ -398,6 +406,10 @@ def problems(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) 
             bad.append(f"{name} flushed a full buffer")
         if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
             bad.append(f"{name} compiled programs anew")
+        if ((c.get("card") or {}).get("looks") or 0) < LOOKS_A_SECOND * c["seconds"] or c.get("least_free_mib") is None:
+            bad.append(f"{name}: the memory of the card and the machine was not watched")
+        if c["made_by"] != first.get("made_by"):
+            bad.append(f"{name} was not made by the same code and scripts as the first cell")
         if c["collect_procs"] != len(c["process_seconds"]) or len(c["players"]) != c["collect_procs"]:
             bad.append(f"{name}: not every player is on record")
     for i in range(4):

@@ -38,7 +38,7 @@ They say that more players help while the card has time and memory to spare, and
 
 - **The games of `S` are known.** Run FK sealed them for these four generations with this forward.
 - **The games of `E` cannot be the same.** A player's seed names the number of players. They start from the same openings, each once, which is checked.
-- **`E0` is also the proof of memory.** The card is looked at once a second. Above 24 GiB, whoever holds it, the cell is stopped, nothing more is played, and the answer is NOT USABLE.
+- **`E0` is also the proof of memory.** The card is looked at once a second. Above 24 GiB, whoever holds it, the cell is stopped, nothing more is played, and the answer is NOT USABLE. If the card cannot be read for 20 s, the cell is stopped too, as unread.
 
 ## The rule, fixed before the start
 
@@ -50,7 +50,7 @@ They say that more players help while the card has time and memory to spare, and
 | **NO GAIN SHOWN** | otherwise, unless it is slower | the line stays at six |
 | **SLOWER** | the upper end is below 1.00 | the line stays at six |
 | **NOT USABLE** | the card passed 24 GiB in a cell of `E` with nobody else on it, or less than 20 GiB of the machine's memory stayed free in one. This goes before the clock | the line stays at six, and the charge for eight is taken back |
-| **UNREAD** | a cell of `S` gives other games than the known, or a cell did not finish, was paused, had another job beside it, compiled programs anew, or did not start from its partner's openings | the same command plays what is missing. If `S` gave other games, that is explained first |
+| **UNREAD** | a cell of `S` gives other games than the known, or a cell did not finish, was paused, had another job beside it, compiled programs anew, was not watched for memory all the time, was made by other code or scripts than the first, or did not start from its partner's openings | the same command plays what is missing. If `S` gave other games, that is explained first |
 
 **Why 1.065.** A collect takes about 225 s of a generation's 357 s, so 1.065 times the games an hour are 1.04 times the generations a day (357 / (132 + 225 / r)). Below that a change of the line is not worth its new checks.
 

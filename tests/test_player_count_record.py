@@ -59,7 +59,8 @@ def _cells(faster: tuple[float, ...]) -> dict[str, dict[str, Any]]:
                 "digest": f"rows{i}" if arm == "S" else f"eight{i}", "games_sha256": f"games{i}" if arm == "S" else f"eight{i}", "openings": f"openings{i}",
                 "forward_form_realised": "lean16_compiled", "compiled_forward": [{"programs": 7, "from_disk": 7}] * k, "buffer_full_flushes": 0,
                 "collect_procs": k, "process_seconds": [200.0] * k, "players": [{}] * k, "seconds": (220.0 + i) / (x if arm == "E" else 1.0),
-                "over_the_card_limit_mib": 0, "least_free_mib": 50000}
+                "over_the_card_limit_mib": 0, "least_free_mib": 50000, "card": {"card_peak_mib": 12000, "looks": 200},
+                "made_by": {"code": "one", "script": "one", "timers": "one"}}
     return cells
 
 
@@ -109,6 +110,9 @@ def _change(name: str, **what: Any) -> Any:
     (_change("S1", paused_seconds=3.0), "paused or resumed"), (_change("E3", net="net0"), "did not play generation 536"),
     (_change("E1", games=3839), "did not play generation 534"), (_change("E2", buffer_full_flushes=1), "flushed a full buffer"),
     (_change("E2", compiled_forward=[{"programs": 7, "from_disk": 7}] * 7 + [{"programs": 7, "from_disk": 6}]), "compiled programs anew"),
+    (_change("E1", card=None), "E1: the memory of the card and the machine was not watched"), (_change("E2", least_free_mib=None), "E2: the memory"),
+    (_change("E1", card={"card_peak_mib": 12000, "looks": 30}), "E1: the memory"),       # it was read for a while only
+    (_change("S3", made_by={"code": "older", "script": "one", "timers": "one"}), "S3 was not made by the same code"),       # left from an earlier run
     (_change("E1", players=[{}] * 7), "E1: not every player is on record"),
     (_change("E0", collect_procs=6, process_seconds=[200.0] * 6, players=[{}] * 6), "E0 did not have more players than S0"),
     (_change("E0", digest="rows0"), "E0 did not have more players than S0"),
@@ -174,6 +178,39 @@ def test_a_card_above_the_limit_stops_the_running_cell_and_the_run(clock: Any, t
         clock.run(argparse.Namespace(out=str(tmp_path / "run"), code=str(ROOT), dry=str(known), minutes=45.0))
 
 
+def test_a_card_that_cannot_be_read_stops_the_running_cell(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    known = tmp_path / "generations.json"
+    known.write_text(json.dumps({"generations": KNOWN}))
+    driver = clock.Driver(argparse.Namespace(out=str(tmp_path / "run"), code=str(ROOT), dry=str(known), minutes=45.0))
+    monkeypatch.setattr(clock, "BLIND_S", 3.0)
+    answers = iter(["9000, 90, 300, 2000, 60"])
+
+    def read() -> str:
+        try:
+            return next(answers)
+        except StopIteration:
+            raise subprocess.TimeoutExpired("nvidia-smi", 20) from None
+    driver.card = clock.Card(tmp_path / "run/card.csv", read=read)
+    looker = threading.Thread(target=driver.card.run, daemon=True)
+    looker.start()
+    assert not driver.child("E0", ["-c", "import time; time.sleep(60)"], 0.0, 900.0, tmp_path / "run/play/none")
+    driver.card.stop.set()
+    looker.join()
+    got = clock.load(tmp_path / "run/E0.json")
+    assert "could not be read" in got["why"]
+    assert not got["over_the_card_limit_mib"]
+    assert clock.decide({"E0": got}, KNOWN)["verdict"] == "UNREAD"      # not a finding about eight players
+    # while the card is read all the time, a cell may run for longer than that
+    driver.card = clock.Card(tmp_path / "run/card.csv", read=lambda: "9000, 90, 300, 2000, 60")
+    looker = threading.Thread(target=driver.card.run, daemon=True)
+    looker.start()
+    done = "import json, sys, time; time.sleep(5); open(sys.argv[1], 'w').write(json.dumps({'finished': True}))"
+    assert driver.child("E1", ["-c", done, str(tmp_path / "run/E1.json")], 0.0, 900.0, tmp_path / "run/play/none")
+    driver.card.stop.set()
+    looker.join()
+    assert clock.load(tmp_path / "run/E1.json")["card"]["looks"] >= 3
+
+
 def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> None:
     """A small real collect with two players, plain and with the timers, each in its own process: the same games, and a table whose parts add up."""
     _bank(tmp_path)
@@ -211,7 +248,8 @@ def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> Non
         t = p["us_a_row"]
         assert p["counts"]["turns"] > 0
         assert p["live_rows"] > p["counts"]["board_plies"] > 0
-        assert t["C: leaves prepared"] > 0
+        assert p["counts"]["searches"] == p["counts"]["search_call"] == p["counts"]["turns"]      # (the search logs its split in ms: nothing, in games so small)
+        assert p["seconds"]["search_call"] > 0
         assert t["finishing games"] > 0
         assert sum(v for k, v in t.items() if k not in ("play", "own")) == pytest.approx(t["play"])
         assert t["own"] == pytest.approx(t["play"] - t["wait for the card"])
