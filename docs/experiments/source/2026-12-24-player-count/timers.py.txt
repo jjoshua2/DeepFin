@@ -1,6 +1,6 @@
 """Where a real player's time goes: timers put round the collect's functions from outside, in the player processes only. The line's code is not touched.
 
-``cell`` in playcount.py sets ``collect._proc_main`` to ``player_main`` and names a folder in CLOCK_TIMERS; every player then writes player_<n>.json there,
+``cell`` in playcount.py sets ``collect._proc_main`` to ``player_main`` (a player alone has no process of its own: ``put_in`` there) and names a folder in CLOCK_TIMERS; every player then writes player_<n>.json there,
 outside the collect, so that the seal does not know of it. A timer is two reads of the clock round a call that happens some 14,000 times in a process or
 less; what they cost together is measured at the end and written down. They change no argument and no result: the cells with six players must still give the
 games that are known for them."""
@@ -116,8 +116,8 @@ def table(t: dict[str, float], n: dict[str, int]) -> dict[str, float]:
     return {**out, "play": t["play"] / rows * 1e6, "own": (t["play"] - seconds["wait for the card"]) / rows * 1e6}
 
 
-def player_main(spec: Any) -> None:
-    """The collect's own entry of a player, with the timers put in just before it plays and written down just after."""
+def put_in() -> None:
+    """In the process that plays: the timers start just before the collect's own ``_play_proc`` and are written down just after."""
     from chess_anti_engine.simple_rl import collect
     play = collect._play_proc
 
@@ -135,4 +135,10 @@ def player_main(spec: Any) -> None:
         path.write_text(json.dumps(out, indent=1))
         return done
     collect._play_proc = play_proc
+
+
+def player_main(spec: Any) -> None:
+    """The collect's own entry of a spawned player, with the timers."""
+    from chess_anti_engine.simple_rl import collect
+    put_in()
     collect._proc_main(spec)

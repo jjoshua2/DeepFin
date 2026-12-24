@@ -107,7 +107,10 @@ def cell(a: argparse.Namespace) -> None:
         settings = replace(settings, collect_procs=PLAYERS["E"] if six == PLAYERS["S"] else six + 1)       # a rehearsal has fewer
     elif a.arm == "A":
         settings = replace(settings, collect_procs=1, games=settings.games // six)
-    collect._proc_main = timers.player_main
+    if settings.collect_procs == 1:         # the collect then plays in this process and starts no other
+        timers.put_in()
+    else:
+        collect._proc_main = timers.player_main
     run, g = Path(a.run), int(gen["generation"])
     before = run / f"gen_{g - 1:04d}/collect/manifest.json"
     if not before.exists():
@@ -616,9 +619,9 @@ def readings(cells: dict[str, dict[str, Any]]) -> None:
     print("\nprocessors that others used meanwhile, on average, by name")
     for n in names:
         print(f"{n:4}", json.dumps(cells[n].get("neighbours")))
-    tables = {n: mean_table(cells[n]) for n in names}
+    tables = {n: t for n in names if (t := mean_table(cells[n]))}
     groups = {"six": [t for n, t in tables.items() if n[0] == "S"], "eight": [t for n, t in tables.items() if n[0] == "E"], "alone": [t for n, t in tables.items() if n[0] == "A"]}
-    keys = next((list(t) for t in tables.values() if t), [])
+    keys = next((list(t) for t in tables.values()), [])
     print("\na player's wall time while it plays, microseconds a live row (means of the cells)\n" + " " * 42 + "".join(f"{g:>9}" for g in groups))
     for key in keys:
         print(f"{key:42}" + "".join(f"{sum(t[key] for t in ts) / len(ts):9.1f}" if ts else f"{'-':>9}" for ts in groups.values()))
@@ -639,7 +642,10 @@ def read(a: argparse.Namespace) -> None:
     res["set_aside"] = [f"{x['cell']}: {x['set_aside']}{' (played again for it)' if x['played_again_for_it'] else ''}" for x in asides(out)]
     res["cells_made_by"] = next((c["made_by"] for n, i in ORDER if "made_by" in (c := cells.get(f"{n}{i}", {}))), None)       # a reading alone may be of an older run
     write(out / "decision.json", res)
-    readings(cells)
+    try:
+        readings(cells)
+    except Exception as e:      # they decide nothing, and must not keep the word from the end of the log
+        say("the readings broke off:", repr(e))
     print(json.dumps(res, indent=1))
     say("==", res["verdict"], "->", FOLLOWS[res["verdict"]])
 

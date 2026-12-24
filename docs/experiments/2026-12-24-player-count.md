@@ -100,6 +100,8 @@ The line pins six players in three places: the table of the parent's collect, th
 
 On 2026-12-24, after the reviews and before any reading: whole pairs only, one repeat for a cell with a problem, an end where the word is settled, no word of an older run, the word NOT DECIDED, the quiet processor and the reading of other programs. Too little free memory of the machine now counts in a cell of `E` that did not finish, too, as the table says. The deciding number, its limits and the order of the cells are those of the first version.
 
+Later that day the first rehearsal on the processor broke off, still before any reading. It showed that `A3`, the player alone, would have had no timers: a collect with one player plays in its own process and starts none. Its missing table would then have ended the printed readings, and the word with them, although the decision itself was already written. The timers are now put into that process, and a reading that breaks off no longer hides the word. The rule and the eight deciding cells are untouched.
+
 ## Files
 
 The driver, the timers and the copy test, as they will run: [`playcount.py.txt`](source/2026-12-24-player-count/playcount.py.txt), [`timers.py.txt`](source/2026-12-24-player-count/timers.py.txt), [`copytime.py.txt`](source/2026-12-24-player-count/copytime.py.txt). `tests/test_player_count_record.py` holds the rule against made-up runs, plays the driver with stand-in cells, and holds the timers against a small real collect. The start refuses while the bank is on HOLD, while the line is not held, while another job of ours is on the card, or if a file differs from the sealed ones.

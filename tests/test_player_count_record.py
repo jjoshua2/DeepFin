@@ -441,19 +441,34 @@ def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path,
     seen: dict[str, Any] = {}
 
     def collected(**given: Any) -> None:
-        seen.update(given, entry=collect._proc_main)
+        seen.update(given, entry=collect._proc_main, play=collect._play_proc)
         raise _Collected
     monkeypatch.setattr(clock, "tie_to_driver", lambda: None)
     monkeypatch.setattr(collect, "collect_generation", collected)
-    monkeypatch.setattr(collect, "_proc_main", collect._proc_main)      # put back afterwards
+    for name in ("_proc_main", "_play_proc"):
+        monkeypatch.setattr(collect, name, getattr(collect, name))      # put back afterwards
     monkeypatch.setenv("CLOCK_CODE", str(ROOT))
     monkeypatch.syspath_prepend(str(bank))
     with pytest.raises(_Collected):
         clock.cell(argparse.Namespace(name=f"{arm}0", arm=arm, index=0, run=str(tmp_path / "play"), out=str(tmp_path / "out.json"), dry=str(tmp_path / "known.json"), fill=False))
     assert seen["settings"] == replace(line, forward_form="lean16_compiled", collect_procs=players, games=games)
     assert (seen["generation"], seen["checkpoint"], seen["gen_dir"]) == (533, tmp_path / "net.pt", tmp_path / "play/gen_0533/collect")
-    assert seen["entry"].__name__ == "player_main"
-    assert Path(sys.modules[seen["entry"].__module__].__file__ or "") == bank / "timers.py"
+    ours, theirs = (seen["play"], seen["entry"]) if players == 1 else (seen["entry"], seen["play"])       # a player alone plays in the collect's own process
+    assert Path(sys.modules[ours.__module__].__file__ or "") == bank / "timers.py"
+    assert theirs.__module__ == collect.__name__
+
+
+def test_a_reading_that_breaks_off_does_not_keep_the_word_from_the_log(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {"A3": [{"players": []}]})       # a cell without the players' tables is left out of them
+    assert run.launch()[0] == "GO"
+    said = capsys.readouterr().out
+    assert "broke off" not in said
+    assert "copy from the card" in said
+    monkeypatch.setattr(clock, "mean_table", lambda _: 1 / 0)
+    clock.read(run.args)
+    said = capsys.readouterr().out
+    assert "the readings broke off: ZeroDivisionError" in said
+    assert "== GO ->" in said.splitlines()[-1]
 
 
 def test_who_else_used_the_processor(clock: Any) -> None:
@@ -476,8 +491,10 @@ def test_who_else_used_the_processor(clock: Any) -> None:
     assert others.shares() == {"all": pytest.approx(3.1, abs=0.02), "largest": {"engine": pytest.approx(3.0, abs=0.02), "small": pytest.approx(0.1, abs=0.01)}}
 
 
-def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> None:
-    """A small real collect with two players, plain and with the timers, each in its own process: the same games, and a table whose parts add up."""
+@pytest.mark.parametrize("procs", [2, 1])
+def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path, procs: int) -> None:
+    """A small real collect, plain and with the timers: the same games, and a table whose parts add up. Two players have a process each, one plays in the
+    collect's own."""
     _bank(tmp_path)
     code = """
         import json, os, sys
@@ -495,9 +512,12 @@ def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> Non
             collect._open_stockfish = quiet_stockfish
             if sys.argv[2] == "timed":
                 os.environ["CLOCK_TIMERS"] = str(to / "timers")
-                collect._proc_main = timers.player_main
+                if int(sys.argv[3]) == 1:
+                    timers.put_in()
+                else:
+                    collect._proc_main = timers.player_main
             gen = to / "gen_0001/collect"
-            collect.collect_generation(gen_dir=gen, generation=1, checkpoint=to / "net.pt", train_jsonl=_openings(to), settings=_settings(2))
+            collect.collect_generation(gen_dir=gen, generation=1, checkpoint=to / "net.pt", train_jsonl=_openings(to), settings=_settings(int(sys.argv[3])))
             (to / "digest").write_text(content_digest(gen)["content_sha256"])
         if __name__ == "__main__":
             main()
@@ -505,10 +525,10 @@ def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> Non
     script = tmp_path / "small.py"
     script.write_text(textwrap.dedent(code))
     for form in ("plain", "timed"):
-        subprocess.run([sys.executable, str(script), str(tmp_path), form], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, check=True, timeout=300)
+        subprocess.run([sys.executable, str(script), str(tmp_path), form, str(procs)], cwd=ROOT, env={**os.environ, "PYTHONPATH": str(ROOT)}, check=True, timeout=300)
     assert (tmp_path / "plain/digest").read_text() == (tmp_path / "timed/digest").read_text()
     players = [json.loads(p.read_text()) for p in sorted((tmp_path / "timed/timers").glob("player_*.json"))]
-    assert [p["proc"] for p in players] == [0, 1]
+    assert [p["proc"] for p in players] == list(range(procs))
     for p in players:
         t = p["us_a_row"]
         assert p["counts"]["turns"] > 0
