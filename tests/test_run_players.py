@@ -13,7 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_chain, run_checks, run_table, vo_search
+from scripts import run_chain, run_checks, run_table, vo_checks, vo_search
 from scripts.runs.lo import table as lo_table
 from scripts.tied_prepare import read
 from tests import run_tiny as rt
@@ -68,11 +68,18 @@ def test_the_line_goes_on_with_more_players_and_nothing_else_changes(line):
     assert [[Path(x["run"]).name[:5] for x in c["links"]] for c in chains] == [[], ["LL-01"], ["LL-01", "LO-01"]]
 
 
-def test_the_seeds_of_the_new_players_are_the_ones_that_the_claim_looked_at(line):
-    """vo_checks.unused_draws plans the draws of the coming generations with the line's own number of players."""
+def test_the_claim_looks_at_the_seeds_that_the_new_players_will_draw(line, tmp_path, monkeypatch):
+    """The number of players is part of a player's seed, and the link that changes it has not played with it before."""
     drawn = [{p["seed"] for p in _collect(run, g, "stats")["procs"]} for g, run in enumerate(line.runs, FIRST)]
     assert [len(x) for x in drawn] == [1, 2, 2]
     assert len(set().union(*drawn)) == 5
+    w = _claims(line, line.known["LO"], 0, tmp_path)
+    checks, asked, real = w.command.checks, (w.a["parent"], w.a["table"]), vo_checks._drawn_seeds
+    assert checks.unused_draws(*asked)["A"]["seeds_planned"] == 2 + 2  # two players, the openings and the training
+    for seed in drawn[1]:
+        monkeypatch.setattr(vo_checks, "_drawn_seeds", lambda manifest, seed=seed: real(manifest) | {seed})
+        with pytest.raises(ValueError, match="line A would reuse a seed of its lineage"):
+            checks.unused_draws(*asked)
 
 
 def _claims(line: SimpleNamespace, table: dict, at: int, tmp: Path) -> Any:

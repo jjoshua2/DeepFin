@@ -25,6 +25,7 @@ from scripts.vp_checks import OFF, VpPhase
 SHARED_SPARE_MIB = 4096  # free GPU memory beside a foreign job, above what the collect's fit demands
 # The same above the charge of players whose memory was measured. That check leaves 17% of the card free, 5,543 MiB of this one.
 SHARED_SPARE_MEASURED_MIB = 6144
+IDENTITY_NEED_MIB = vp_checks.SHARED_NEED_MIB  # of the identity collect, which plays VSC's games with six players of the loaded net in every run
 
 
 def card_mib() -> int:
@@ -64,7 +65,6 @@ class Checks:
     SKIP_RESUME_FILES = vp_checks.SKIP_RESUME_FILES
     boundary_carry = staticmethod(vp_checks.boundary_carry)
     lineage_bytes = staticmethod(vp_checks.lineage_bytes)
-    unused_draws = staticmethod(vp_checks.unused_draws)
     rate = staticmethod(vp_checks.rate)
 
     def __init__(self, table: dict, link: int | None = None) -> None:
@@ -116,6 +116,11 @@ class Checks:
         return {x: line.drift_max for x, line in self.t.lines.items() if x == self.CONTROL or line.mix > 0}
 
     # ── The claim ──
+
+    def unused_draws(self, parent: dict, table: dict[str, dict]) -> dict:
+        """VO's, by the settings that the generations will have: the number of players, which a chain may change for all its links, is part of
+        every player's seed."""
+        return vo_checks.unused_draws(parent, {x: {**row, "collect": {**self.t.run_change, **row["collect"]}} for x, row in table.items()})
 
     def parent_boundary(self, p: dict, bank: Path, table: dict[str, dict], recount: Any) -> dict:
         """Authenticate the permitted parent (a sealed run and its panel's decision) and return, per line of this run, the

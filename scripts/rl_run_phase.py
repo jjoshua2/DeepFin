@@ -29,11 +29,14 @@ from scripts.tied_phase_checks import require
 from scripts.tied_prepare import read
 
 
-def gate(run: Path, share: bool = True) -> None:
-    """VP's admission under this tool's name and markers. ``share``: False asks for the card alone."""
+def gate(run: Path, share: bool = True, identity: bool = False) -> None:
+    """VP's admission under this tool's name and markers. ``share``: False asks for the card alone. ``identity``: for the identity collect,
+    which may need more memory than the run's own generations."""
     require("torch" not in sys.modules, "torch already imported")
     require(not {ENV_ALLOW, ENV_PASSED, ENV_TEST}.intersection(os.environ), "fresh GPU check required")
     need = read(run / "start.json")["shared_need_mib"] if share else None
+    if need is not None and identity:
+        need = max(need, run_checks.IDENTITY_NEED_MIB)
     try:
         result = require_gpu_idle("rl_run_phase", device="cuda", shared_need_mib=need)
     except SystemExit as exc:
@@ -49,7 +52,8 @@ def main() -> int:
     require("--run" in sys.argv[:-1], "no --run")
     run = Path(sys.argv[sys.argv.index("--run") + 1])
     checks = run_checks.of_run(run)
-    return rl_vn_phase.main(checks, checks.phase, functools.partial(gate, run), __doc__, exit_after_receipt=True)
+    admit = functools.partial(gate, run, **({"identity": True} if "identity" in sys.argv[1:] else {}))
+    return rl_vn_phase.main(checks, checks.phase, admit, __doc__, exit_after_receipt=True)
 
 
 if __name__ == "__main__":
