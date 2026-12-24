@@ -1,6 +1,7 @@
 """The test in docs/experiments/2026-12-24-compiled-forward.md: its rule reads made-up runs right, and its compiled nets really are compiled, whole, for every size."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -441,3 +442,27 @@ def test_more_sizes_than_torch_allows_by_itself_are_all_compiled(cmp: Any, eager
 def test_a_net_that_cannot_be_compiled_whole_raises(cmp: Any) -> None:
     with pytest.raises(Exception, match=r"[Gg]raph.break|graph_break"):
         cmp.compiled(Broken())(torch.randn(4, 4))
+
+
+def test_the_raw_files_are_named_by_what_they_are() -> None:
+    """The record's identities are those of the manifest, and its code digests are those of the copies in this repository."""
+    ids = json.loads((DOCS / "source/2026-12-24-compiled-forward/identities.json").read_text())
+    copies = {f"{p.name[:-len('.txt')]}": p.read_bytes() for folder in ("2026-12-23-faster-self-play-forward", "2026-12-24-compiled-forward")
+              for p in (DOCS / "source" / folder).glob("*.py.txt")}
+    assert hashlib.sha256(b"".join(copies[name] for name in ids["code"]["of"])).hexdigest() == ids["code"]["sha256"]
+    sealed = ids["seal"]["files"]
+    for name in (*ids["code"]["of"], "rehearse.py"):
+        assert hashlib.sha256(copies[name]).hexdigest() == sealed[f"scripts/{name}"], name
+    mix = (DOCS / "source/2026-12-24-compiled-forward/mix.json").read_bytes()
+    assert hashlib.sha256(mix).hexdigest() == sealed["inputs/mix.json"]
+    assert set(ids["inputs"]) <= set(sealed)
+    text = RECORD.read_text()
+    for said in (ids["bank"], ids["pin"], ids["code"]["sha256"], ids["seal"]["sha256_of_SHA256SUMS"], sealed["inputs/model_avg.pt"], sealed["inputs/model_next.pt"]):
+        assert f"`{said}`" in text
+    raw = ids["raw_files"]
+    assert {"run.log", "run/crews.json", "run/card.csv", "run/decision.json", "run/refs.npz", "run/search.npz"} <= set(raw)
+    for arm in ("today", "lean16", "today_compiled", "lean16_compiled"):
+        assert f"run/one_{arm}.npz" in raw
+    assert {f"run/{kind}_lean16_once.{end}" for kind in ("one", "next") for end in ("json", "npz")}.isdisjoint(raw)     # it aborted: only its logs exist
+    assert {f"run/logs/{kind}_lean16_once.log" for kind in ("one", "next")} <= set(raw)
+    assert all(len(f["sha256"]) == 64 for f in raw.values())

@@ -117,7 +117,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 
 - Driver, arms, rule: [`cmptest.py`](source/2026-12-24-compiled-forward/cmptest.py.txt). The harness and the rewritten net are [the last test's files](source/2026-12-23-faster-self-play-forward/), unchanged.
 - Inputs: the last test's, and the net of the following generation.
-- Kept after the run: every reading, the answers, the dumped graphs.
+- Kept after the run: every reading and the stored answers, see [below](#where-the-raw-files-are). The dumps of the graphs stayed empty.
 - **Rehearsals on the CPU run only in [a sandbox without the card](source/2026-12-24-compiled-forward/rehearse.py.txt).** torch's compiler asks the driver whether there is a card. Under WSL the driver opens it before it looks at `CUDA_VISIBLE_DEVICES`, and the GPU gate then refuses a running line. This happened twice on 2026-12-23, and cost the line one try each time. `cmptest.py` now refuses to start on the CPU where it could see the card.
 
 **Confounds:** none known. No other change of the line falls into this window.
@@ -166,6 +166,26 @@ torch pads a matrix product to a multiple of 8 if the product is limited by arit
 ### Why `lean16` launches slowly
 
 It comes with the number format. As a captured graph in fp16 the net takes 3.6 ms to launch at 64 rows and 0.6 ms at 170. The same net in bf16 takes 0.03 and 0.2 ms, and compiled in fp16 0.2 and 0.1 ms. Four of its eight blocks take 0.4 ms. Which kernel causes it was not found: the dumps of the graphs stayed empty. The compiled form does not have the problem, so nothing more is done about it.
+
+### Where the raw files are
+
+In the bank `COMPILED-FORWARD-20261224`, a folder below the external operations folder. [`identities.json`](source/2026-12-24-compiled-forward/identities.json) has the sha256 of each of its files that the run read or wrote, without the compiler's cache.
+
+| What | Identity |
+|---|---|
+| Code of the network and the search | commit `90f96bf4c129bdd7ec33cb0a65cc7f439d86f622`, on main |
+| Code that measured and read, in every cell | sha256 `3b973b28d539d4405c9b2f13b3d061bbefca3d658cf92d2e9293e5a4433b63a6` over `cmptest`, `fastnet`, `fwdlib`, `fwdtest` and `cardtypes`, one after the other: the copies linked above |
+| The seal, made before the start: scripts, inputs, start command | sha256 of `SHA256SUMS`: `cf168190bc81239b8973c2a98ce22952cad23d3dc833b1261c4a6a97ab042b55` |
+| The net, average after generation 488 of run VP's line A | sha256 `22804f61aaa1f1088b807843cd5fcd2f329066980cb027431ba5335c0d269804` |
+| The next net, average after generation 489 | sha256 `720b33c5c605e5c8ee8b7c9e08bbeb7bd7d891dfc3f2ec720df0293cf1036401` |
+
+The raw files behind each part of the reading:
+
+- **Speed, start and the checks for UNREAD:** `run/crews.json` with every process's counts, `run/card.csv` with the state of the card.
+- **Answers:** `run/refs.npz` from the exact network, and `run/one_*.npz` for each arm.
+- **The new net:** `run/next_*.npz`.
+- **Searches:** `run/search.npz`.
+- **The abort of `lean16_once`:** `run/logs/one_lean16_once.log` and `run/logs/next_lean16_once.log`.
 
 ### What follows
 
