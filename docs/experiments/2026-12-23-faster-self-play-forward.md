@@ -196,7 +196,7 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 | policy target of these searches | 0.065 | 0.052 | 0.048 | **0.015** |
 
 - **No check failed.** Today's path gave 44,300 real rows a second. All 1.1 million answers inside the searches were numbers. Today's graphs took 9.6% (256 rows) and 7.0% (512 rows) longer than their known time. That is close to the limit of 10%.
-- **Why `lean16` fell short is open, and part of it is its launch.** A line through 64 and 512 rows splits a forward into a fixed part and a part for the rows:
+- **Why `lean16` fell short is open.** A line through 64 and 512 rows splits a forward into a fixed part and a part for the rows:
 
   | | Kernels | Fixed, ms | For 100 rows, ms | Replays still waiting at the last launch, up to 256 rows (median) | Launch of a call, six processes, ms |
   |---|---:|---:|---:|---:|---:|
@@ -204,7 +204,7 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
   | `lean` | 266 | 0.40 | 1.75 | all | 1.1 |
   | `lean16` | 180 | **1.11** | **1.10** | **37 to 57%** | **2.0** |
 
-- **`lean16` needs a third less time for the rows, but its captured graph is slow to launch,** and at small batches the card waits for it. Nobody knows why. So the NO holds for `lean16` as it was built. With `lean`'s fixed part the same line would give about × 1.46 on the card alone. That is an extrapolation, not a result. It is worth a short look in step 2 below.
+- **`lean16` needs a third less time for the rows, but its fixed part is larger than today's, with a third of the kernels.** Its captured graph is also slow to launch. Whether both have one cause is not known. The card did not run dry in these readings: replays were still waiting at the last launch. So the NO holds for `lean16` as it was built. With `lean`'s fixed part the same line would give about × 1.46 on the card alone. That is an extrapolation, not a result. It is worth a short look in step 2 below.
 - **For `lean` the estimate failed in the part for the rows:** it saved no time there.
 - **`lean16` rounds four times less than today's forward.** That alone is no reason to change: nobody has shown that today's rounding costs strength.
 - The cell `parts` is not used. It found gaps between the kernels, so its shares are not the card's.
@@ -237,12 +237,12 @@ We had expected 1.9 to 3.0, 1.6 to 2.6 and 1.3 to 2.4 for the card alone. The fi
 | Forward | Play | Generations a day |
 |---|---:|---:|
 | × 2.3 (about the compiled `lean16`) | × 1.08 to 1.31 | × 1.06 to 1.23 |
-| **× 2.92 (6 × 224)** | × 1.10 to 1.36 | **× 1.07 to 1.26** |
+| **× 2.92 (6 × 224)** | × 1.10 to 1.36 | **× 1.08 to 1.26** |
 | infinitely fast | × 1.16 to 1.49 | × 1.12 to 1.35 |
 
 - The lower ends are for players who all work in step, the upper ends for work of random length.
 - **The model fits the one reading by the clock from a quiet machine:** for a net with 1.46 times the card's time it says × 1.18 to 1.28, and the clock said 1.21 and 1.26. So the truth is probably below the printed × 1.31 to 1.49.
-- **On a full machine it fails that test:** × 1.05 to 1.17 where the clock said 1.30. Set to that one reading, it gives × 1.07 to 1.21 for 6 × 224, in place of the printed × 1.26 to 1.39.
+- **On a full machine it fails that test.** There play uses about 62% of the card, by the line's own counts, and the model says × 1.05 to 1.17 where the clock said 1.30. Set to that one reading, it gives × 1.07 to 1.21 for 6 × 224, in place of the printed × 1.26 to 1.39.
 - **Only the clock can tell, and that takes a few minutes:** [run BN's cell](2026-12-23-bigger-net-stage1.md#the-five-shapes) for untrained nets plays 768 short games a shape.
 
 ### Outside the rule: the compiled form is a real lead
@@ -260,7 +260,7 @@ The cell `fused` was for information. It timed `lean16` and today's net through 
 
 - **At these two sizes it is the same net at 2.2 to 2.5 times today's speed,** by the card alone. Nothing has to be learnt again. Against the captured `lean16` it is 1.92 and 1.79 times as fast; the registration asked for 1.25 before any work on compiled graphs.
 - **6 × 224 is only 1.3 to 1.5 times as fast as that, and 12 × 160 1.1 to 1.3 times.** Neither would have passed the second line against it.
-- **If the compiled form keeps 2.2 with six processes, 6 × 224 would add at most about × 1.09 generations to it, or 13 Elo in the long run.** We had asked for 17 before a smaller net may try.
+- **If the compiled form keeps 2.2 with six processes, 6 × 224 would add at most about × 1.08 generations to it, or 13 Elo in the long run.** We had asked for 17 before a smaller net may try.
 - **Not shown:** the compiled form's answers, its speed with six processes, and the other eleven batch sizes of the line. 63% of the line's forwards have at most 128 rows, and nothing compiled was timed there.
 - **What stands in its way is the start.** A size took 16 to 21 seconds to compile. A collect uses 13 sizes in six new processes in every generation. The project's own packages (`scripts/build_aot_packages.py`) are compiled once and take new weights; they have run in production before.
 

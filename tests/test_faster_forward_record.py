@@ -612,11 +612,11 @@ def _play(forward: float, used: float) -> list[float]:
     return [rate(1 / forward, own) / rate(1.0, own) for rate in (_in_step, _at_random) for own in (_own_work(rate, used),)]
 
 
-@pytest.mark.parametrize(("forward", "want"), [(2.3, (1.08, 1.31, 1.06, 1.23)), (2.92, (1.10, 1.36, 1.07, 1.26)), (1e9, (1.16, 1.49, 1.12, 1.35))])
+@pytest.mark.parametrize(("forward", "want"), [(2.3, (1.08, 1.31, 1.06, 1.23)), (2.92, (1.10, 1.36, 1.08, 1.26)), (1e9, (1.16, 1.49, 1.12, 1.35))])
 def test_what_a_faster_forward_brings_when_the_players_queue(forward: float, want: tuple[float, ...]) -> None:
     play = _play(forward, 0.81)
     days = [360 / (360 - 284 + 284 / x) for x in play]
-    assert all(math.isclose(a, b, abs_tol=0.0055) for a, b in zip((*play, *days), want, strict=True)), (play, days)
+    assert all(math.isclose(a, b, abs_tol=0.00501) for a, b in zip((*play, *days), want, strict=True)), (play, days)
 
 
 def test_the_queue_against_the_clock() -> None:
