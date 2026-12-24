@@ -286,7 +286,11 @@ def test_a_closing_reading_covers_any_distance_and_lets_nothing_start(tmp_path, 
     assert (d["nets"], d["point"]) == ({NEW: [1086, 1087, 1088, 1089], OLD: [966, 967, 968, 969]}, pytest.approx(6.0, abs=1.5))
     write(out2 / "decision.json", json.loads(json.dumps(d)))
     with pytest.raises(ValueError, match="a closing reading lets no link start"):
-        run_control.recount_decision(run, tmp_path, out2 / "decision.json", end, "LL-02")
+        run_control.recount_decision(run, tmp_path / "bank", out2 / "decision.json", end, "LL-02")
+    assert run_control.recount_decision(run, tmp_path / "bank", out2 / "decision.json", end, "LL-02", True)["point"] == d["point"]
+    (out2 / "decision.json").write_text(json.dumps({**d, "point": 31.0}))
+    with pytest.raises(ValueError, match="decision does not recount"):
+        run_control.recount_decision(run, tmp_path / "bank", out2 / "decision.json", end, "LL-02", True)
 
 
 def test_a_reading_needs_nets_that_the_last_one_did_not_play(tmp_path, monkeypatch):

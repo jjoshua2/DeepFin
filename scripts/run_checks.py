@@ -126,8 +126,9 @@ class Checks:
         if self.link is not None and run_chain.named(run.name)[0] == self.t.name:
             return self._after_a_link(p, bank, table, recount)
         checks = of_parent(self.PARENT_KIND)
-        if self.t.chosen_by == "continues":
-            run_chain.goes_on(checks, self.t)
+        if self.t.chosen_by in ("continues", "anew"):
+            if self.t.chosen_by == "continues":
+                run_chain.goes_on(checks, self.t)
             return self._after_a_link(p, bank, table, recount, checks)
         run, end, pst, decision = vo_checks.sealed_parent(p, self.PARENT_KIND, checks.registered)
         d = recount(run, bank, decision, p["end_sha256"], self.PARENT_KIND)
@@ -153,7 +154,8 @@ class Checks:
     def _after_a_link(self, p: dict, bank: Path, table: dict[str, dict], recount: Any, other: Checks | None = None) -> dict:
         """The boundary of a link that continues an earlier one: the last generation of its line, authenticated as any parent's, and
         the chain with that link added. A reading that is due there must be named, is recounted, and must not end the line.
-        ``other``: the checks of that link when it is another table's, whose chain goes on here."""
+        ``other``: the checks of that link when it is another table's, whose chain goes on here, or ended there: then this table's
+        begins anew, and the last reading of the old one is named and recounted, whatever it was for."""
         check(set(p) == vo_checks.PARENT_FIELDS, "parent fields")
         name, line = run_chain.named(Path(p["run"]).name), self.CONTROL
         check(other is not None or (name[1] is not None and self.link is not None and name[1] < self.link), "a link continues an earlier one of its line")
@@ -161,16 +163,23 @@ class Checks:
         run, end, sealed = vo_checks.sealed_run(p, checks.RUN_PREFIX, checks.registered)
         pst = run_chain.counted(sealed, run)
         chain = run_chain.grown(run, p["end_sha256"], line, pst, end)
-        due = run_chain.due(chain, self.t)
-        check((p["decision"] is None) is (due is None), f"at generation {run_chain.generation(chain)} "
-              + ("no reading is due, and the permit names a decision" if due is None else f"reading {due + 1} is due: the permit must name its decision"))
-        if due is not None:
+        anew = other is not None and self.t.chosen_by == "anew"
+        due = None if anew else run_chain.due(chain, self.t)
+        at, given = f"at generation {run_chain.generation(chain)} ", p["decision"] is not None
+        check(given or not anew, at + "a chain ended: the permit must name its last reading")
+        check(anew or given is (due is not None), at + ("no reading is due, and the permit names a decision" if due is None
+                                                       else f"reading {due + 1} is due: the permit must name its decision"))
+        if due is not None or anew:
             check(isinstance(p["decision"], dict) and set(p["decision"]) == {"file", "sha256"}, "decision fields")
             file = Path(str(p["decision"]["file"]))
             check(file.is_absolute() and sha(file) == p["decision"]["sha256"], "decision digest")
-            chain = run_chain.with_reading(chain, recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX), p["decision"])
+            if anew:
+                d = recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX, True)
+                chain = run_chain.begun_anew(chain, checks.t, d, p["decision"], self.t)
+            else:
+                chain = run_chain.with_reading(chain, recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX), p["decision"])
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
-        self._base_as_claimed(bound, self.t.run_change if other is None else {})
+        self._base_as_claimed(bound, self.t.run_change if other is None or anew else {})
         self._limits_admit_the_base(bound)
         hours = self._ends_in_time(bound, end)
         self._openings(bank, None)
@@ -180,7 +189,8 @@ class Checks:
 
     def _base_as_claimed(self, bound: dict, already: dict[str, Any] | None = None) -> None:
         """The base line's settings, and the probe of its drift reading, are what the table says. ``already``: the run's change, when an
-        earlier link of the table made the base line; every other base line must run its network otherwise than this run will."""
+        earlier link of the table made the base line, or the chain that ended before this one began anew ran its network so already;
+        every other base line must run its network otherwise than this run will."""
         gen = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
         recorded = {k: x for part in ("collect", "train") for k, x in read(gen / part / "manifest.json")["config"]["settings"].items()}
         want = {**self.t.base, **VALUE_TARGET}

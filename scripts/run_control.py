@@ -64,10 +64,11 @@ NOT_PLAYED_TRIES = 3  # so many of them are pauses
 SAY_EVERY_NS = 600 * NS
 
 
-def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str) -> dict:
-    """The decision of the parent, a run of this kind, recounted by its own panel; of a link, the reading that was due at its end."""
+def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str, last: bool = False) -> dict:
+    """The decision of the parent, a run of this kind, recounted by its own panel; of a link, the reading that was due at its end, or, as
+    the ``last`` of a chain, the closing one."""
     if run_chain.named(kind)[1] is not None:
-        return run_reading.recount(run, bank, decision, end_sha)
+        return run_reading.recount(run, bank, decision, end_sha, last)
     panel = vp_panel if kind == vp_checks.RUN_PREFIX else run_panel.Panel(run_checks.of_parent(kind))
     return vp_checks.recount_decision(run, bank, decision, end_sha, panel)
 

@@ -110,6 +110,13 @@ def a_chain(probe: str = "", n: int = 2, readings: tuple[tuple[int, float], ...]
     return {**out, "control": line, "panel": {**out["panel"], "order": []}}
 
 
+def _recounted(d: dict, last: bool) -> dict:
+    """A decision as run_reading.recount gives it: a closing one only to a caller that asks for the ``last`` of a chain."""
+    if "closing" in d and not last:
+        raise ValueError("a closing reading lets no link start")
+    return d
+
+
 class around:
     """vp_tiny's replacements, and VP's probe as the tiny parent has it."""
 
@@ -199,7 +206,7 @@ class Walk(vp_tiny.Walk):
         self.patches = [
             patch.object(run_table, "N_MIN", 1), patch.object(run_table, "load", lambda name: {**(known or {}), table_["name"]: table_}[name]),
             patch.object(run_table, "check_record", lambda *a: None), patch.object(run_checks, "card_mib", lambda: 32607),
-            patch.object(run_control, "recount_decision", lambda run, bank, file, end, kind: reading or said),
+            patch.object(run_control, "recount_decision", lambda run, bank, file, end, kind, last=False: _recounted(reading or said, last)),
             patch.object(vn_control.shutil, "disk_usage", lambda path: room), patch.object(vn_control, "mem_available_kib", lambda: 2**40),
             patch.object(vn_control, "VSC_NAME", "VSC"), patch.object(vn_control, "VSC_END", sha(vsc / "end.json")),
             patch.object(vn_control.tc, "source", lambda a: None), patch.object(vn_control.tc, "verify_actor", lambda *a: None),

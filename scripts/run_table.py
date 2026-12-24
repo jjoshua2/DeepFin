@@ -60,6 +60,13 @@ def _one_of(*words: str) -> Callable[[Any], bool]:
     return lambda x: x in words
 
 
+def _bounds(x: Any) -> bool:
+    """[least, below]: one of the two may be null."""
+    if not isinstance(x, list) or len(x) != 2 or not all(y is None or (type(y) is float and math.isfinite(y)) for y in x):
+        return False
+    return x != [None, None] and (None in x or x[0] < x[1])
+
+
 SHARE, FLAG, DIGEST = _number(0, 1), (lambda x: type(x) is bool), _text("[0-9a-f]{64}")
 MOST, FEW = _number(0.5, 1), _number(0, 0.5)  # a limit that says "nearly all" or "nearly none"; beyond the half it could not fail
 
@@ -162,8 +169,10 @@ class Table:
         self.parent_kind: str = r.take("parent", "kind", of=_text(r"[A-Z]{2}(-\d{2})?"))
         check(self.parent_kind[:2] != self.name, "a run cannot continue itself")  # the links of a line: scripts/run_chain.py
         self.parent_line: str = r.take("parent", "line", of=_text("[A-Z]"))
-        self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner", "continues"))
-        check((self.chosen_by == "continues") is ("-" in self.parent_kind), "a link of another chain, and nothing else, is continued without a panel")
+        self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner", "continues", "anew"))
+        check((self.chosen_by in ("continues", "anew")) is ("-" in self.parent_kind), "a link of another chain, and nothing else, is continued without a panel")
+        # Between which points the last reading of the chain that ended must lie: [least, below], null for no limit on that side.
+        self.last_reading: list[float | None] | None = r.take("parent", "last_reading", of=_bounds) if self.chosen_by == "anew" else None
         self.base: dict[str, Any] = self._settings(r, "base_settings")
         self.run_change: dict[str, Any] = {k: r.take("run_change", k, of={**SETTINGS, **FORWARD}[k])
                                            for k in self._known(r, (*RUN_LEVEL, *FORWARD), "run_change")}
@@ -175,7 +184,7 @@ class Table:
         self.chain: SimpleNamespace | None = self._chain(r)
         if self.chain is None:
             check(len(names) > 1, "a run needs a line beside its control")
-            check(self.chosen_by != "continues", "only a chain goes on from a link of another one")
+            check("-" not in self.parent_kind, "only a chain goes on from a link of another one")
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
             check(not changed, "run_change: a chain changes nothing but how the network runs")

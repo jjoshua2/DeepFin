@@ -1,0 +1,213 @@
+"""docs/experiments/2026-12-24-rl-long-line-after-2175.md: its numbers are those of its study, and the tables that it describes are ones that
+the code takes. That LP's registered block is its table is tests/test_run_table_record.py's."""
+
+from __future__ import annotations
+
+import importlib.util
+import json
+import re
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import run_chain, run_table
+
+DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
+RECORD = DOCS / "2026-12-24-rl-long-line-after-2175.md"
+CHANCES = (0.0, 0.05, 0.1, 0.2)
+
+
+@pytest.fixture(scope="module")
+def study() -> Any:
+    loader = SourceFileLoader("after_2175_study", str(DOCS / "source/2026-12-24-rl-long-line-after-2175/study.py.txt"))
+    spec = importlib.util.spec_from_loader("after_2175_study", loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+def _row(start: str) -> list[str]:
+    """The cells of the one table row that begins so, without the emphasis."""
+    (line,) = [x for x in RECORD.read_text().splitlines() if x.replace("*", "").startswith(f"| {start}")]
+    return [c.strip(" *") for c in line.replace("**", "").strip("|").split("|")]
+
+
+def _signed(x: float) -> str:
+    return f"{x:+.0f}".replace("-", "\N{MINUS SIGN}")
+
+
+def _percent(x: float) -> int:
+    return round(100 * x)
+
+
+# ── The readings ───────────────────────────────────────────────────────────
+
+
+def test_the_study_fits_the_published_stretches_as_lls_record_does(study):
+    """LL's record, with other code: 152 +- 34 and a best dying rate of 215 before VP, 158 +- 34 and 276 with it."""
+    for rows, law, rate in ((study.STRETCHES[:8], 152, 215), (study.STRETCHES, 158, 276)):
+        size, se, _ = study.fit(study.math.log, rows)
+        assert (size, 1.96 * se) == (pytest.approx(law, abs=6), pytest.approx(34, abs=6))
+        assert study.best_dying(rows)[0] == pytest.approx(rate, abs=12)
+    size, se, _ = study.fit(study.math.log)
+    rate, _, (low, high) = study.best_dying()
+    assert _row("Law, Elo an e-fold")[3] == f"{size:.0f} ± {1.96 * se:.0f}"
+    assert _row("Best dying rate")[3] == f"{rate:.0f} [{low:.0f}, {high:.0f}]"
+
+
+def test_the_closing_readings_limit_asks_for_day_fours_growth(study):
+    assert study.ends(1455, 2175) == pytest.approx(study.ends(975, 1455), abs=0.002)
+    assert 30 / study.ends(975, 1455) == pytest.approx(75, abs=0.5)
+    for start, slope in (("by the law, 160 an e-fold", 160), ("at half of it", 80), ("not at all | 0", 0)):
+        cells, true = _row(start), slope * study.ends(1455, 2175)
+        goes_on = study.above(30, true)
+        assert cells[1] == (_signed(true) if true else "0")
+        assert float(cells[2].rstrip("%")) == pytest.approx(100 * goes_on, abs=0.5 if slope == 80 else 0.06)
+        assert float(cells[3].rstrip("%")) == pytest.approx(100 * (1 - goes_on), abs=0.5 if slope == 80 else 0.06)
+
+
+def test_how_likely_the_forms_are(study):
+    said = study.chances(100_000)
+    for start, key, turned in (("Form B from A-975 |", "975 below 40", False), ("Form B from A-975 or", "ends at 975 or 1455", False),
+                               ("Form A, if LM", "closing passes after both", True)):
+        middle, one, other = (int(x) for x in re.findall(r"(\d+)(?= to|%)", _row(start)[1]))
+        names = ("half and half", "dying", "powers") if turned else ("half and half", "powers", "dying")
+        got = [said[x][key] for x in names]
+        got = [got[0], got[2], got[1]] if turned else got
+        assert [middle, one, other] == [pytest.approx(100 * x, abs=1.2) for x in got]
+    both = said["half and half"]
+    assert int(_row("Reading at 975: below 40")[3].partition("%")[0]) == pytest.approx(100 * both["975 below 40"], abs=1)
+    assert int(_row("– 40 to 70")[3].partition("%")[0]) == pytest.approx(100 * both["975 from 40 to 70"], abs=1)
+    assert int(_row("– 70 or more")[3].rstrip("%")) == pytest.approx(100 * (1 - both["975 below 40"] - both["975 from 40 to 70"]), abs=1)
+
+
+def test_the_distance_of_form_as_first_reading(study):
+    for g, days, limit, law, half, none in study.distance_table():
+        cells = _row(f"A-{g} | {days}")
+        assert cells[2] == _signed(limit)
+        assert [float(c.rstrip("%")) for c in cells[3:]] == [pytest.approx(100 * x, abs=0.51 if x > 0.01 and x < 0.99 else 0.06) for x in (law, half, none)]
+
+
+def test_form_as_readings_are_the_tables(study):
+    t = run_table.Table(run_table.load("LP"))
+    assert t.chain is not None
+    g = 2175
+    for reading, start in zip(t.chain.readings, ("after link 9", "after link 23"), strict=True):
+        before, g = g, g + reading["generations"]
+        cells = _row(start)
+        assert (g - 2175) == int(re.findall(r"\d+", cells[0])[0]) * t.lines["A"].n
+        assert f"A-{g}" in cells[0]
+        assert cells[1] == f"{g - 3:,}–{g:,} with {before - 3:,}–{before:,}"
+        assert cells[2] == f"{reading['generations']:,} generations, {study.ends(before, g):.2f} e-folds"
+        assert cells[3] == _signed(study.LAW * study.ends(before, g))
+        assert cells[4] == _signed(reading["least"])
+    assert t.chain.links * t.lines["A"].n == g - 2175
+    assert (t.last_reading, t.parent_kind) == ([30.0, None], "LM-13")
+
+
+# ── The bridge and the stages ──────────────────────────────────────────────
+
+
+def _bridge(at: int) -> dict:
+    """LP's table with the values that the record's table of the bridge gives for its parent."""
+    kinds = _row("`parent.kind` | `LM-13` |")[2].replace("`", "").split(" / ")
+    points = json.loads("[" + _row("`parent.last_reading` | `[30.0, null]` | ")[2].replace("`", "").replace(" / ", ", ") + "]")
+    links, days = (int(x) for x in _row("`chain.links`, `chain.days`")[2].split(", "))
+    assert _row("`chain.readings` | two |")[2] == "none"
+    lp = run_table.load("LP")
+    return {**lp, "name": "LQ", "record": "docs/experiments/2026-12-31-bridge.md", "parent": {**lp["parent"], "kind": kinds[at], "last_reading": points[at]},
+            "chain": {**lp["chain"], "links": links, "days": days, "readings": []}}
+
+
+def test_the_bridge_is_a_table_that_the_code_takes_only_after_a_low_reading():
+    old = run_table.Table(run_table.load("LM"))
+    held = [{"reading": i + 1, "generation": g, "goes_on": True} for i, g in enumerate((975, 1455))]
+    for at, (g, least) in enumerate(((975, 40.0), (1455, 30.0), (2175, 30.0))):
+        t = run_table.Table(_bridge(at))
+        assert t.parent_kind == f"LM-{(g - 615) // 120:02d}"
+        link = {"run": f"/o/{t.parent_kind}-20261230", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": g - 120, "n": 120, "closed": None, "resignations": None}
+        ended = {"fork": {"base": 495}, "links": [link], "readings": held[:at]}
+        assert run_chain.due(ended, old) == (at if at < 2 else None)
+        low = {"run": link["run"], "generation": g, "point": least - 0.1, **({"goes_on": False} if at < 2 else {"closing": True})}
+        chain = run_chain.begun_anew(ended, old, low, {}, t)
+        assert (chain["fork"]["base"], run_chain.due(chain, t)) == (g, None)
+        with pytest.raises(ValueError, match=f"LQ begins only below {least}"):
+            run_chain.begun_anew(ended, old, {**low, "point": least}, {}, t)
+    assert old.chain is not None
+    assert [x["least"] for x in old.chain.readings] == [40.0, 30.0]
+
+
+def test_the_stages_and_how_often_their_words_are_right(study):
+    text = RECORD.read_text()
+    assert [study.stage(s) for s in (975, 1455, 2175)] == [240, 360, 480]
+    grows = [study.LAW * study.ends(s, s + study.stage(s)) for s in (975, 1455, 2175)]
+    assert f"The old growth then gives {min(grows):.0f} to {max(grows):.0f} Elo" in text
+    assert "A fixed 240 would give {:.0f} from A-1455 and {:.0f} from A-2175".format(*(study.LAW * study.ends(s, s + 240) for s in (1455, 2175))) in text
+    starts = {"grows by the old law": "the line grows by the old law again", "half of the old growth": "half of the old growth", "stands, the change is a step of +12": "it stands, and the change is a step",
+              "stands, the change does nothing": "it stands, and the change does nothing", "stands, the change does harm: -10": "it stands, and the change does harm, −10",
+              "stands, the change does harm: -20": "it stands, and the change does harm, −20"}
+    said = {name: x for name, *x in study.stage_table()}
+    for name, start in starts.items():
+        assert [int(c.rstrip("%")) for c in _row(start)[1:]] == [pytest.approx(100 * x, abs=0.7) for x in said[name]]
+
+
+def test_the_words_are_the_rules(study):
+    assert [study.word(x) for x in (-0.1, 0.0, 18.9, 19.0)] == ["BACK", "KEPT", "KEPT", "LOOK AGAIN"]
+    assert [study.word(x, 1.7) for x in (18.9, 19.0)] == ["BACK", "LOOK AGAIN"]
+    assert [_row(x)[1] for x in ("BACK |", "KEPT |", "LOOK AGAIN |")] == ["below 0", "0 to below +19", "+19 or more"]
+
+
+def test_what_the_queue_is_worth(study):
+    for start in (975, 1455, 2175):
+        alone = study.queue(start, 0.0, [])
+        got = [study.queue(start, x, study.QUEUE) - alone for x in CHANCES]
+        assert [int(c) for c in _row(f"from A-{start} | +")[1:]] == [pytest.approx(x, abs=1) for x in got]
+        late = [study.queue(start, x, study.QUEUE, wait_h=24.0) - alone for x in CHANCES]
+        assert all(0 < a - b <= 4.2 for a, b in zip(got, late, strict=True))
+        kept = [study.queue(start, x, study.QUEUE, keep=19.0) - alone for x in CHANCES]
+        assert all(8 <= a - b <= 10.2 for a, b in zip(got, kept, strict=True))
+
+
+# ── The disk ───────────────────────────────────────────────────────────────
+
+
+def test_the_room_at_the_claims(study):
+    stay, plan = ({e: (free - need, need) for e, free, need in study.disk(*x)} for x in ((9999,), (855, {855: 34.4})))
+    for e in (735, 855, 975, 1095, 1455, 1695, 2175):
+        cells = _row(f"A-{e}, LP's first claim" if e == 2175 else f"A-{e} | 1")
+        assert int(cells[1]) == round(stay[e][1])
+        assert cells[2:] == [_signed(stay[e][0]), _signed(plan[e][0])]
+    text = RECORD.read_text()
+    assert f"{plan[2175][0] - plan[3255][0]:.0f} more up to A-3255, {plan[2175][0] - plan[4935][0]:.0f} up to A-4935" in text
+    assert study.disk(9999, {855: 34.4})[2][1] - study.need(975) == pytest.approx(-5, abs=0.5)  # the rows still there after the reading at 975
+    assert [round(study.WHOLE, 3), round(study.SMALL + study.ROWS, 3), round(study.SMALL, 3)] == [float(_row(x)[1]) for x in ("whole |", "thinned, its rows kept", "thinned, rows gone")]
+    assert f"{400 * study.ROWS:.0f} GiB up to 975" in text
+
+
+def test_the_forecast_neither_makes_nor_loses_room(study):
+    """Free space at a claim is today's, less what the line's files take then beyond what they take today: counted here file by file."""
+    for until, last in ((0, 1095), (0, 2175), (9999, 1095), (9999, 2175)):
+        got = {e: free for e, free, _ in study.disk(until, last=last)}[last]
+        assert got == pytest.approx(study.FREE_NOW + _held_now(study) - _held(study, last, until > last), abs=0.05)
+
+
+def _held_now(study: Any) -> float:
+    """GiB of the generations from 496 on at the time of the measurement, with the copy of the lineage in each of the two links."""
+    out = 0.0
+    for g in range(496, study.NOW + 1):
+        thin = study.SMALL + (study.NET_GIB if g >= 600 else 0) + (study.ROWS if g >= study.ROWS_FROM else 0)
+        out += thin if g <= study.THINNED else study.WHOLE
+    return out + study.COPY * (496 + 616)
+
+
+def _held(study: Any, claim: int, rows: bool) -> float:
+    """The same at the claim after generation ``claim``: the link that just ended is whole, and so are the last two generations of the one before it."""
+    out = 0.0
+    for g in range(496, claim + 1):
+        end = 615 + 120 * max(0, -(-(g - 615) // 120))
+        whole = end == claim or (end == claim - 120 and g > end - 2)
+        out += study.WHOLE if whole else study.SMALL + study.NET_GIB * (g > end - 16) + study.ROWS * (rows and g >= study.ROWS_FROM)
+    return out + study.COPY * ((claim - 239) + (claim - 119)) + study.ONCE * ((claim - 615) // 120 - 1)
