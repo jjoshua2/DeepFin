@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import argparse
 from collections.abc import Callable
-from dataclasses import asdict
 import inspect
 import os
 from pathlib import Path
@@ -24,7 +23,7 @@ STATUS = "UNION_POLICY_ANCHOR_OWN_LIVE_SAVED_PAYLOAD_OBSERVED_PENDING_ROOT_CLOSU
 
 
 def state_snapshot(trainer: Any) -> dict[str, Any]:
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION
+    from chess_anti_engine.model import checkpoint_arch
     from chess_anti_engine.train.trainer import torch_rng_state
 
     core.require(trainer._swa_model is None and not hasattr(trainer.model, "_orig_mod"),
@@ -35,7 +34,7 @@ def state_snapshot(trainer: Any) -> dict[str, Any]:
               "fresh_rl_donor_provenance": trainer.fresh_rl_donor_provenance,
               "zclip": trainer.zclip_state_dict(), "grad_clip_mode": trainer.grad_clip_mode,
               "torch_rng": torch_rng_state(), "scheduler_class": type(trainer._scheduler).__name__,
-              "arch": {"_schema_version": ARCH_SCHEMA_VERSION, **asdict(trainer._model_config)},
+              "arch": checkpoint_arch(trainer._model_config),
               "frozen_reference_policy_anchor_v1": trainer.frozen_policy_anchor_state()}
     names = trainer._optimizer_param_names()
     if names is not None:
@@ -45,6 +44,7 @@ def state_snapshot(trainer: Any) -> dict[str, Any]:
 
 def actual_model_facts(model: Any, torch: Any, architecture: dict[str, Any]) -> dict[str, Any]:
     from chess_anti_engine.encoding import model_input_plane_count
+    from chess_anti_engine.model import named_settings
 
     state = model.state_dict()
     planes = model_input_plane_count(model)
@@ -53,7 +53,7 @@ def actual_model_facts(model: Any, torch: Any, architecture: dict[str, Any]) -> 
         and model.history_rep_fix is architecture["history_rep_fix"]
         and model.policy_encoding == architecture["policy_encoding"], "actual runtime model encoding differs")
     if architecture["kind"] == "transformer":
-        actual_configuration = asdict(model.cfg)
+        actual_configuration = named_settings(model.cfg)
         expected_configuration = {key: planes if key == "in_planes" else architecture[key] for key in actual_configuration}
         core.require(core.canonical(actual_configuration) == core.canonical(expected_configuration), "actual Transformer configuration differs")
     else:

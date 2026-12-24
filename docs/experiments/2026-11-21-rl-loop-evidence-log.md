@@ -75,10 +75,10 @@ banks). It must exit 0: no DRIFT, and every MISSING citation listed with a reaso
 | X2 | `DeepFin-Archive-20261201/chess-artifacts__operations__rl-claude-20261119__sibling-pairs-pilot__v2__gen_0001.tar` | `6ebd3609` | the path from `gen_0001/` on, below `RC/sibling-pairs-pilot/v2/` |
 | X3 | `DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar` | `01db86b8` | `rl-claude-20261119/` and the path below `RC/` |
 
-`2026-11-21-rl-loop-evidence-log.stamp-archive.txt` beside this file has the member, full sha256 and time of every archived file that is cited here; the
-verifier reads it, reports such a citation as ARCHIVED and still compares its stamp. MISSING therefore means lost, renamed or never there. When a cited
-file is archived, mark its row, add its line there, and run the verifier once with `--archive-root <mount point of the drive>`, which compares the list
-with the archives' own manifests.
+`2026-11-21-rl-loop-evidence-log.stamp-archive.txt` beside this file has the member, full sha256, time and position of every archived file that is cited here;
+the verifier reads it, reports such a citation as ARCHIVED and still compares its stamp. MISSING therefore means lost, renamed or never there. When a cited
+file is archived, mark its row, add its line there, and run the verifier once with `--archive-root <mount point of the drive>`, which reads every
+listed file in its tar.
 
 Nets: **SL base** sha256 `a39f900c…`
 (`RC/a39.pt`); **P1 c12** `b4025a75…` (policy-only ablation, `RC/p1-policy-only/ckpt/policyonly/c12/learner.pt`, archive X1);

@@ -4182,6 +4182,12 @@ class Trainer:
             100.0 * metrics.grad_clip_rate,
         )
 
+    def model_arch(self) -> dict[str, Any]:
+        """The net's settings as :meth:`save` writes them, for a loader that takes nothing but a checkpoint of exactly this net."""
+        if self._model_config is None:
+            raise ValueError("this trainer was given no model settings")
+        return checkpoint_arch(self._model_config)
+
     def record_training_pass(self, record: Record | None = None) -> PassGraph:
         """Run every training pass from now on as a replayed CUDA graph (``pass_graph.py``), but the first with a new batch shape.
         Refused where the pass is not the plain one. ``record`` replaces the recorder in tests."""
@@ -6846,7 +6852,7 @@ class Trainer:
         if opt_param_names is not None:
             state["opt_param_names"] = opt_param_names
         if self._model_config is not None:
-            state["arch"] = checkpoint_arch(self._model_config)
+            state["arch"] = self.model_arch()
         if self._swa_model is not None:
             state["swa_model"] = strip_compile_prefix(self._swa_model.state_dict())
   # Atomic write so workers polling for new checkpoints never see a partial

@@ -1038,7 +1038,6 @@ def _maybe_load_bootstrap(
     )
     dispatch = enforce_startup(startup_config, ckpt)
     if dispatch == "fresh_bootstrap":
-        from chess_anti_engine.model import ARCH_SCHEMA_VERSION
         from chess_anti_engine.tune.fresh_rl_donor import load_fresh_donor
         load_fresh_donor(
             config={
@@ -1051,7 +1050,7 @@ def _maybe_load_bootstrap(
                 "bootstrap_reinit_volatility_heads": tc.bootstrap_reinit_volatility_heads,
             },
             trainer=trainer, checkpoint=ckpt, restore=restore,
-            torch_module=torch, schema_version=ARCH_SCHEMA_VERSION,
+            torch_module=torch,
         )
         return
     if not (tc.bootstrap_checkpoint and ckpt is None and (not restore.seed_warmstart_used)):

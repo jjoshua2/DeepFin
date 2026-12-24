@@ -1,11 +1,11 @@
 # Files cited in 2026-12-05-rl-fast-volume-g1p-pooled.md that left their bank for the external drive.
 # Read by scripts/verify_evidence_stamps.py (see "Archived files" there). One line a file:
-# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York>
-G1P/smoke/dry5/G1p_dry_baked.pt.verify.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/G1p_dry_baked.pt.verify.json | 1657f506964872b943e2bb52d0337e5def7c00a79424c5017e9c46eef19d7d9c | 2026-12-05 12:44
-G1P/smoke/dry5/check_train.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/check_train.json | 7f33a14c2f1ee3f096e60ec6fdc8073e066ecac7d3531c39a44bdbe0aceffc82 | 2026-12-05 12:39
-G1P/smoke/dry5/check_union.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/check_union.json | b2145ded60ec170e4671ea846bce1117c64721e8d343dfe76d70cbb23be96d46 | 2026-12-05 12:26
-G1P/smoke/dry5/smoke_mem.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/smoke_mem.json | 38c8012469826b76afa16cf4e82cf6530a58b1c128f6cc8492ea288e5b061882 | 2026-12-05 12:30
-G1P/smoke/dry6/G1p_dry_baked.pt.verify.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/G1p_dry_baked.pt.verify.json | 0ab7a65bcb16b3963b8660f8fb2cf652ade856f320f5914198a3ad180f79aef7 | 2026-12-05 12:55
-G1P/smoke/dry6/check_train.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/check_train.json | 7f33a14c2f1ee3f096e60ec6fdc8073e066ecac7d3531c39a44bdbe0aceffc82 | 2026-12-05 12:51
-G1P/smoke/dry6/check_union.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/check_union.json | b2145ded60ec170e4671ea846bce1117c64721e8d343dfe76d70cbb23be96d46 | 2026-12-05 12:45
-G1P/smoke/dry6/smoke_mem.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/smoke_mem.json | 291ba22f7308b57b2ed2894198551bfb57d2f4b703ee9595808b9c7f3bd56e8a | 2026-12-05 12:45
+# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York> | <position in the tar>
+G1P/smoke/dry5/G1p_dry_baked.pt.verify.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/G1p_dry_baked.pt.verify.json | 1657f506964872b943e2bb52d0337e5def7c00a79424c5017e9c46eef19d7d9c | 2026-12-05 12:44 | 16025427456
+G1P/smoke/dry5/check_train.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/check_train.json | 7f33a14c2f1ee3f096e60ec6fdc8073e066ecac7d3531c39a44bdbe0aceffc82 | 2026-12-05 12:39 | 14643544064
+G1P/smoke/dry5/check_union.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/check_union.json | b2145ded60ec170e4671ea846bce1117c64721e8d343dfe76d70cbb23be96d46 | 2026-12-05 12:26 | 18503216640
+G1P/smoke/dry5/smoke_mem.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry5/smoke_mem.json | 38c8012469826b76afa16cf4e82cf6530a58b1c128f6cc8492ea288e5b061882 | 2026-12-05 12:30 | 13993944576
+G1P/smoke/dry6/G1p_dry_baked.pt.verify.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/G1p_dry_baked.pt.verify.json | 0ab7a65bcb16b3963b8660f8fb2cf652ade856f320f5914198a3ad180f79aef7 | 2026-12-05 12:55 | 21244551168
+G1P/smoke/dry6/check_train.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/check_train.json | 7f33a14c2f1ee3f096e60ec6fdc8073e066ecac7d3531c39a44bdbe0aceffc82 | 2026-12-05 12:51 | 19862667776
+G1P/smoke/dry6/check_union.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/check_union.json | b2145ded60ec170e4671ea846bce1117c64721e8d343dfe76d70cbb23be96d46 | 2026-12-05 12:45 | 23722340352
+G1P/smoke/dry6/smoke_mem.json | DeepFin-Archive-20261219/rl-fv-g1p-20261205-old-dry-runs.tar | smoke/dry6/smoke_mem.json | 291ba22f7308b57b2ed2894198551bfb57d2f4b703ee9595808b9c7f3bd56e8a | 2026-12-05 12:45 | 19213068288

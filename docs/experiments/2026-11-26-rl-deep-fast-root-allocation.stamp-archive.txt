@@ -1,4 +1,4 @@
 # Files cited in 2026-11-26-rl-deep-fast-root-allocation.md that left their bank for the external drive.
 # Read by scripts/verify_evidence_stamps.py (see "Archived files" there). One line a file:
-# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York>
-RC/collect-throughput/playout-cap/README.md | DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar | rl-claude-20261119/collect-throughput/playout-cap/README.md | 5e0f266625dd0792319d1fc18c825804c369ac582dae24b4bfe408c2b0794bdb | 2026-11-21 09:52
+# <bank path> | <archive folder>/<tar> | <member> | <sha256> | <modification time, America/New_York> | <position in the tar>
+RC/collect-throughput/playout-cap/README.md | DeepFin-Archive-20261214/chess-artifacts__operations__rl-claude-20261119__bulk.tar | rl-claude-20261119/collect-throughput/playout-cap/README.md | 5e0f266625dd0792319d1fc18c825804c369ac582dae24b4bfe408c2b0794bdb | 2026-11-21 09:52 | 1331519488

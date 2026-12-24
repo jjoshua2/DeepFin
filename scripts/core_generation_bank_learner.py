@@ -164,7 +164,6 @@ def checkpoint_identity(c: dict[str, Any], contract_ref: dict[str, str], segment
 
 
 def fresh_model(trainer: Any, c: dict[str, Any], torch: Any) -> None:
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION
     from chess_anti_engine.tune.fresh_rl_donor import load_fresh_donor
     from chess_anti_engine.tune.startup_intent import SCHEMA, contract_digest
     from scripts.bootstrap_checkpoint_resume import require_equal
@@ -177,7 +176,7 @@ def fresh_model(trainer: Any, c: dict[str, Any], torch: Any) -> None:
               "bootstrap_model_contract": c["architecture"], "rl_startup_contract": {"schema": SCHEMA, "run_uuid": c["run_uuid"],
               "donor_sha256": c["initial_model"]["sha256"], "model_contract_sha256": contract_digest(c["architecture"]), "settings": values}}
     load_fresh_donor(config=config, trainer=trainer, checkpoint=None, restore=SimpleNamespace(seed_warmstart_used=False),
-                     torch_module=torch, schema_version=ARCH_SCHEMA_VERSION)
+                     torch_module=torch)
     core.require(trainer.step == 0 and not trainer.opt.state and trainer._swa_model is None, "bank bootstrap state not fresh")
     require_equal(trainer._scheduler.state_dict(), scheduler, "fresh scheduler")
     require_equal(trainer.zclip_state_dict(), zclip, "fresh zclip")

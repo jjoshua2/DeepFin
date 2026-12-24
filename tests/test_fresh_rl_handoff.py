@@ -11,7 +11,7 @@ import pytest
 import torch
 import yaml
 
-from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, build_model
+from chess_anti_engine.model import ModelConfig, build_model, checkpoint_arch
 from chess_anti_engine.train import Trainer, trainer_kwargs_from_config
 from chess_anti_engine.run import _build_tune_config_dict
 from chess_anti_engine.tune.distributed_runtime import _publish_distributed_trial_state
@@ -52,14 +52,14 @@ def _assert_equal(left: Any, right: Any) -> None:
         assert left == right
 
 
-def _fixture(tmp_path: Path) -> tuple[dict, dict, Trainer]:
-    model_cfg = ModelConfig(
+def _fixture(tmp_path: Path, net: ModelConfig | None = None) -> tuple[dict, dict, Trainer]:
+    model_cfg = net or ModelConfig(
         embed_dim=32, num_layers=1, num_heads=4, use_smolgen=False,
         input_history_encoding='lc0_root_legacy_meta', history_rep_fix=True,
         aux_policy_head_dim=16, policy_embedding_mode='linear',
         categorical_head_coupled=True,
     )
-    arch = {'_schema_version': ARCH_SCHEMA_VERSION, **asdict(model_cfg)}
+    arch = checkpoint_arch(model_cfg)
     source = build_model(model_cfg)
     payload = {'arch': arch, 'model': copy.deepcopy(source.state_dict()), 'step': 9000,
                'opt': {'must_not_restore': True}, 'scheduler': {'must_not_restore': True}}
@@ -87,7 +87,7 @@ def _fixture(tmp_path: Path) -> tuple[dict, dict, Trainer]:
 
 def _load(config: dict, trainer: Trainer) -> None:
     load_fresh_donor(config=config, trainer=trainer, checkpoint=None,
-                     restore=RestoreResult(), torch_module=torch, schema_version=ARCH_SCHEMA_VERSION)
+                     restore=RestoreResult(), torch_module=torch)
 
 
 def _rewrite_payload(config: dict, payload: dict) -> None:
