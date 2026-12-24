@@ -83,16 +83,15 @@ def test_a_seat_answers_as_the_engine_does_and_the_switches_change_its_answers(t
             assert line, "the network process ended before it was ready"
         got = {}
         seat = [sys.executable, tool, "seat", "--socket", str(sock), "--device", "cpu"]
-        for name, options in (("default", {}), ("L", reader.CANDIDATES["L"])):
+        for name, options in (("default", {}), ("T", reader.CANDIDATES["T"])):
             got[name] = _answers(seat, options, env)
             alone = _answers([sys.executable, "-m", "chess_anti_engine.uci", "--checkpoint", str(net), "--device", "cpu",
                               "--no-compile"], options, env)
             assert got[name] == alone
-        assert got["default"] != got["L"]
+        assert got["default"] != got["T"]
         # Setting an option changes nothing by itself: at today's values the answers are today's.
-        today = {"QSpreadFloor": "1e-8", "RepetitionDraw": "any_twofold", "CScale": "0.025", "CScaleRoot": "7", "CVisitRoot": "900",
-                 "QVisitExpRoot": "-1"}
-        assert set(today) == set(reader.CANDIDATES["L"])
+        today = {"QSpreadFloor": "1e-8", "RepetitionDraw": "any_twofold", "CScale": "0.025", "CScaleRoot": "7"}
+        assert set(today) == set(reader.CANDIDATES["T"])
         assert got["default"] == _answers(seat, today, env)
         assert owner.wait(60) == 0      # it leaves by itself after its last engine
     finally:
@@ -106,7 +105,12 @@ def test_a_seat_answers_as_the_engine_does_and_the_switches_change_its_answers(t
 # --- the reader ------------------------------------------------------------------------------------------------------
 
 
-def _cell(root: Path, reader: ModuleType) -> Path:
+# A is White in the first game of a pair. It wins one game of the first pair and both of the second.
+LINES = ("e2e4 e7e5 d1h5 b8c6 f1c4 g8f6 h5f7", "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7", "e2e4 f7f6 d2d4 g7g5 d1h5", "f2f3 e7e6 g2g4 d8h4")
+RESULTS = ("1-0", "1-0", "1-0", "0-1")
+
+
+def _cell(root: Path, reader: ModuleType, lines: tuple[str, ...] = LINES, nodes: int = 64, score: int = 10) -> Path:
     """A cell of two opening pairs as the harness writes it: engine A gets candidate S's options."""
     d = root / "cells" / "64__S"
     d.mkdir(parents=True)
@@ -117,18 +121,15 @@ def _cell(root: Path, reader: ModuleType) -> Path:
         "games": 4, "max_plies": 600, "draw_rule": "threefold", "syzygy_adjudication_rule": "rule50_match_v1",
         "syzygy_adjudicate_path": "/tb", "enforce_nodes_a": False, "enforce_nodes_b": False,
         "options_a": {**reader.CANDIDATES["S"], **tables}, "options_b": tables}
-    # Two openings; White mates in the first pair, Black in the second, and one game of each pair takes a detour.
-    lines = ["e2e4 e7e5 d1h5 b8c6 f1c4 g8f6 h5f7", "e2e4 e7e5 f1c4 b8c6 d1h5 g8f6 h5f7",
-             "f2f3 e7e5 g2g4 d8h4", "f2f3 e7e6 g2g4 d8h4"]
     rows, games, pgn = [], [], []
-    for i, line in enumerate(lines):
-        white, result = i % 2 == 0, "1-0" if i < 2 else "0-1"
+    for i, (line, result) in enumerate(zip(lines, RESULTS, strict=True)):
+        white = i % 2 == 0
         game = chess.pgn.Game()
         game.headers["Round"], node = str(i + 1), game
         moves = line.split()
         for ply, move in enumerate(moves, 1):
             node = node.add_variation(chess.Move.from_uci(move))
-            rows.append({"game": i + 1, "ply": ply, "move": move, "nodes": 1 if ply == len(moves) else 64, "score_cp_white": 10})
+            rows.append({"game": i + 1, "ply": ply, "move": move, "nodes": 1 if ply == len(moves) else nodes, "score_cp_white": score})
         pgn.append(str(game))
         games.append({"kind": "game", "game_index": i, "opening_index": i // 2, "opening_fen": f"opening {i // 2}", "a_is_white": white,
                       "result": result, "score_a": float((result == "1-0") == white), "plies": len(moves), "termination": "rules"})
@@ -148,8 +149,9 @@ def _cell(root: Path, reader: ModuleType) -> Path:
     return d
 
 
-def _read(reader: ModuleType, d: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    monkeypatch.setitem(reader.CELLS, "64", (64, 2, 1, 600))
+def _read(reader: ModuleType, d: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
+          pairs: int = 2, floor: int = 1) -> dict[str, Any]:
+    monkeypatch.setitem(reader.CELLS, "64", (64, pairs, floor, 600))
     code = reader.cell(str(d), "64__S", 1)
     out = json.loads(capsys.readouterr().out)
     assert code == (out["verdict"] != "READ")
@@ -160,7 +162,34 @@ def test_the_reader_reads_a_clean_cell(tmp_path: Path, reader: ModuleType, capsy
                                        monkeypatch: pytest.MonkeyPatch) -> None:
     out = _read(reader, _cell(tmp_path, reader), capsys, monkeypatch)
     assert out["invalid"] == []
-    assert (out["pairs"], out["score"], out["wdl"], out["pair_scores"]) == (2, 0.5, [2, 0, 2], "0.5 0.5")
+    assert (out["pairs"], out["score"], out["wdl"], out["pair_scores"]) == (2, 0.75, [3, 0, 1], "0.5 1.0")
+
+
+def test_the_estimate_is_the_mean_over_pairs_and_its_interval(reader: ModuleType) -> None:
+    # 30 pairs at 0.75 and 10 at 0.25: mean 0.625, spread 0.21926, so 0.625 +- 1.96 * 0.21926 / sqrt(40) = 0.55705 to 0.69295
+    got = reader.estimate([0.75] * 30 + [0.25] * 10)
+    assert got == {"score": 0.625, "pair_sd": 0.2193, "elo": [88.7, 39.8, 141.4]}
+
+
+@pytest.mark.parametrize(("floor", "verdict"), [(2, "READ"), (3, "UNREAD")])
+def test_a_match_cut_at_the_wall_limit_is_read_from_its_floor_on(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str],
+                                                                 monkeypatch: pytest.MonkeyPatch, floor: int, verdict: str) -> None:
+    d = _cell(tmp_path, reader)
+    (d / "match.rc").write_text("3 0\n")
+    (d / "games.jsonl").write_text((d / "games.jsonl").read_text().replace('"games": 4', '"games": 8'))
+    out = _read(reader, d, capsys, monkeypatch, pairs=4, floor=floor)
+    assert out["verdict"] == verdict
+    assert out["invalid"] == ([] if verdict == "READ" else ["4 of 8 games"])
+
+
+@pytest.mark.parametrize(("change", "why"), [
+    ({"lines": (LINES[0], LINES[0], LINES[2], LINES[2])}, "the same game twice"),
+    ({"nodes": 5, "score": 0}, "node counts of seat A"),      # each has a known reason, but no search ran in full
+])
+def test_the_reader_refuses_games_that_show_nothing(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str],
+                                                    monkeypatch: pytest.MonkeyPatch, change: dict[str, Any], why: str) -> None:
+    out = _read(reader, _cell(tmp_path, reader, **change), capsys, monkeypatch)
+    assert any(why in x for x in out["invalid"]), out["invalid"]
 
 
 @pytest.mark.parametrize(("name", "old", "new", "why"), [
@@ -175,6 +204,10 @@ def test_the_reader_reads_a_clean_cell(tmp_path: Path, reader: ModuleType, capsy
     ("moves.csv", "1,1,e2e4,64", "1,1,e2e4,65", "node counts of seat A"),
     ("moves.csv", "1,1,e2e4,64", "1,1,d2d4,64", "disagree"),
     ("owner.json", "abc", "abd", "network process's record"),
+    ("owner.json", '"engines": 2', '"engines": 3', "network process's record"),
+    ("games.jsonl", '"engine_b": "python', '"engine_b": "python3', "engine commands differ"),
+    ("games.jsonl", '"termination": "rules"', '"termination": "max_plies"', "terminations"),
+    ("moves.csv", "1,1,e2e4,64", "1,1,e2e4,5", "without a reason"),
 ])
 def test_the_reader_refuses(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
                             name: str, old: str, new: str, why: str) -> None:
@@ -190,32 +223,55 @@ def test_the_reader_refuses(tmp_path: Path, reader: ModuleType, capsys: pytest.C
 # --- the rule --------------------------------------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize(("cells", "following", "verdict"), [
-    ({}, "64__S", "NOT FINISHED"),
-    ({"64__S": 20}, "64__L", "NOT FINISHED"),
-    ({"64__S": 1, "64__L": 1}, "decide", "THE DEFAULT STAYS"),
-    ({"64__S": 1, "64__L": 30}, "256__L", "NOT FINISHED"),
-    ({"64__S": 30, "64__L": 30, "256__S": 30, "256__L": 40}, "2048__L", "NOT FINISHED"),
-    ({"64__S": 30, "64__L": 30, "256__S": 30, "256__L": 40, "2048__L": -20}, "decide", "CHANGE THE DEFAULT TO L"),
-    ({"64__S": 30, "64__L": 30, "256__S": 30, "256__L": 40, "2048__L": -30}, "2048__S", "NOT FINISHED"),
-    ({"64__S": 30, "64__L": 30, "256__S": 30, "256__L": 40, "2048__L": -30, "2048__S": 5}, "decide", "CHANGE THE DEFAULT TO S"),
-    ({"64__S": 30, "64__L": 1, "256__S": 10}, "decide", "THE DEFAULT STAYS"),
-    ({"64__S": None, "64__L": 1}, "decide", "UNREAD"),
+BOTH = {"64__T": 30, "64__S": 30, "64__R": 0, "256__T": 30, "256__S": 40}      # S is the finalist
+
+
+@pytest.mark.parametrize(("cells", "run", "final", "verdict"), [
+    ({}, "64__T", "decide", "NOT FINISHED"),
+    ({"64__T": 20}, "64__S", "decide", "NOT FINISHED"),
+    ({"64__T": 1, "64__S": 1}, "64__R", "decide", "NOT FINISHED"),
+    ({"64__T": 1, "64__S": 1, "64__R": 0}, "decide", "decide", "THE DEFAULT STAYS"),
+    ({"64__T": 30, "64__S": 1, "64__R": 0}, "256__T", "decide", "NOT FINISHED"),
+    ({"64__T": 30, "64__S": 1, "64__R": 0, "256__T": 10}, "decide", "decide", "THE DEFAULT STAYS"),
+    (BOTH, "decide", "final1__S", "FINALIST S: PLAY THE FINAL"),
+    ({**BOTH, "256__T": 50}, "decide", "final1__T", "FINALIST T: PLAY THE FINAL"),
+    ({**BOTH, "final1__S": 90, "final2__S": 90}, "decide", "final3__S", "FINALIST S: PLAY THE FINAL"),
+    ({**BOTH, "final1__S": -40, "final2__S": 30, "final3__S": 20}, "decide", "decide", "CHANGE THE DEFAULT TO S"),
+    ({**BOTH, "final1__S": -60, "final2__S": 30, "final3__S": 20}, "decide", "decide", "THE DEFAULT STAYS"),
+    # An UNREAD cell of a candidate holds the verdict back, whatever the other one shows; the repetition rule's cell does not.
+    ({**BOTH, "64__S": None}, "decide", "decide", "UNREAD"),
+    ({**BOTH, "final1__S": None}, "decide", "decide", "UNREAD"),
+    ({**BOTH, "64__R": None}, "decide", "final1__S", "FINALIST S: PLAY THE FINAL"),
 ])
 def test_the_rule(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str], cells: dict[str, float | None],
-                  following: str, verdict: str) -> None:
-    for name, elo in cells.items():       # each interval is the estimate +- 19 Elo; None is an UNREAD cell
-        reading = {"verdict": "UNREAD", "pairs": 0} if elo is None else {
-            "verdict": "READ", "pairs": 400, "elo": [elo, elo - 19, elo + 19], "score": 0.5 + elo / 1000}
-        (tmp_path / f"{name}.json").write_text(json.dumps(reading))
-    assert (reader.state(str(tmp_path))[1] or "decide") == following
+                  run: str, final: str, verdict: str) -> None:
+    _readings(tmp_path, cells)
+    assert (reader.following(str(tmp_path), "run"), reader.following(str(tmp_path), "final")) == (run, final)
     reader.decide(str(tmp_path))
     assert json.loads(capsys.readouterr().out)["verdict"] == verdict
 
 
+def _readings(d: Path, cells: dict[str, float | None]) -> None:
+    """Each interval is the estimate +- 19 Elo, and a pair scores 1/2 + Elo/1000 on average; None is an UNREAD cell."""
+    for name, elo in cells.items():
+        score = 0.5 + (elo or 0) / 1000
+        reading = {"verdict": "UNREAD", "pairs": 0} if elo is None else {
+            "verdict": "READ", "pairs": 2, "elo": [elo, elo - 19, elo + 19], "score": score, "pair_scores": f"{score - 0.1} {score + 0.1}"}
+        (d / f"{name}.json").write_text(json.dumps(reading))
+
+
+@pytest.mark.parametrize(("elo", "verdict"), [(0, "NOT WORSE"), (-18, "NOT WORSE"), (-20, "WORSE"), (None, "UNREAD")])
+def test_the_repetition_rule_alone_is_only_checked_for_harm(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str],
+                                                            elo: float | None, verdict: str) -> None:
+    _readings(tmp_path, {"64__T": 1, "64__S": 1, "64__R": elo})
+    assert reader.decide(str(tmp_path)) == (elo is None)
+    out = json.loads(capsys.readouterr().out)
+    assert (out["verdict"], out["repetition_rule_alone"]) == ("THE DEFAULT STAYS", verdict)
+
+
 def test_no_opening_is_in_two_books(tmp_path: Path, reader: ModuleType) -> None:
     source = tmp_path / "eval.jsonl"
-    source.write_text("".join(json.dumps({"line": f"opening {i}"}) + "\n" for i in range(1200)))
+    source.write_text("".join(json.dumps({"line": f"opening {i}"}) + "\n" for i in range(1100)))
     reader.books(str(source), str(tmp_path))
     books = {name: (tmp_path / f"book_{name}.txt").read_text().splitlines() for name, _ in reader.BOOKS}
     assert {name: len(x) for name, x in books.items()} == dict(reader.BOOKS)

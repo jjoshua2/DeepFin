@@ -3,21 +3,23 @@
     uq_read.py books <eval.jsonl> <out dir>      the opening books, each opening in one book only
     uq_read.py cell <cell dir> <name> <slots>    one cell: its checks, then its estimate. Exit 0 valid, 1 UNREAD
     uq_read.py spec <name>                       a cell's nodes, pairs, wall limit and the candidate's options
-    uq_read.py next <readings dir>               the next cell to play, or "decide"
-    uq_read.py decide <readings dir>             the registered rule. Exit 0 with a verdict, 1 while a cell is missing
+    uq_read.py next <readings dir> run|final     the next cell to play in this stage, or "decide"
+    uq_read.py decide <readings dir>             the registered rule. Exit 0 with a verdict, 1 for UNREAD or NOT FINISHED
 """
 import collections, csv, hashlib, importlib.util, io, json, math, os, re, statistics, sys
 
-BOOKS = (("64", 500), ("256", 400), ("2048", 50), ("smoke", 24))     # in this order from the pool
+FINAL = ("final1", "final2", "final3")       # the final's parts: each can be played in a gap of its own, and all are read as one
+BOOKS = (("64", 500), ("256", 400), *((x, 24) for x in FINAL), ("smoke", 24))     # in this order from the pool
 # The candidates: the options that the engine is given on top of its defaults. The other seat is given none of them.
 SWITCHES = {"QSpreadFloor": "2.0", "RepetitionDraw": "in_tree_twofold"}
-CANDIDATES = {"S": SWITCHES,
-              "L": {**SWITCHES, "CScale": "1.0", "CScaleRoot": "-1", "CVisitRoot": "-1", "QVisitExpRoot": "99"}}
+CANDIDATES = {"T": {**SWITCHES, "CScale": "0.17", "CScaleRoot": "14"}, "S": SWITCHES}
+OPTIONS = {**CANDIDATES, "R": {"RepetitionDraw": "in_tree_twofold"}}     # R: only a check that the repetition rule does no harm
 #          nodes  pairs  fewest pairs that are read when the wall limit ends the cell, wall limit in seconds
-CELLS = {"64": (64, 500, 300, 600), "256": (256, 400, 250, 1320), "2048": (2048, 50, 30, 1080), "smoke": (64, 24, 24, 300)}
-GUARD_ELO = -25.0
-RULE = ("The engine's default changes to a candidate if the lower end of its 95 % interval is above 0 at 64 AND at 256 nodes, "
-        "and its estimate at 2,048 nodes is not below -25. Of two such candidates the one with the higher score at 256. Else nothing changes.")
+CELLS = {"64": (64, 500, 300, 720), "256": (256, 400, 250, 1800), **dict.fromkeys(FINAL, (8192, 24, 18, 3600)), "smoke": (64, 24, 24, 300)}
+RULE = ("A candidate is the finalist if the lower end of its 95 % interval is above 0 at 64 AND at 256 nodes; of two, the one with the "
+        "higher score at 256. The engine's default changes to the finalist if its score over all parts of the final at 8,192 nodes is "
+        "above one half. Else nothing changes. While a candidate's cell is UNREAD there is no verdict: it is played again first. "
+        "The repetition rule alone is WORSE if the upper end of its interval at 64 nodes is below 0.")
 
 
 def load(path):
@@ -29,6 +31,13 @@ def load(path):
 
 def elo(x):
     return -400 * math.log10(1 / x - 1) if 0 < x < 1 else math.copysign(math.inf, x - 0.5)
+
+
+def estimate(p):
+    """The candidate's score over opening pairs, and in Elo with the ends of its 95 % interval."""
+    mean, half = statistics.fmean(p), 1.96 * statistics.stdev(p) / math.sqrt(len(p))
+    return {"score": round(mean, 5), "pair_sd": round(statistics.stdev(p), 4),
+            "elo": [round(elo(x), 1) for x in (mean, max(mean - half, 1e-6), min(mean + half, 1 - 1e-6))]}
 
 
 def books(source, out):
@@ -58,7 +67,7 @@ def cell(d, name, slots):
 
     gpf, (book, _, key) = kinds(), name.partition("__")
     nodes, pairs, floor, _ = CELLS[book]
-    want, bad = CANDIDATES[key], []
+    want, bad = OPTIONS[key], []
 
     def need(ok, what):
         if not ok:
@@ -136,12 +145,10 @@ def cell(d, name, slots):
            "rows_a_batch": owner.get("mean_batch_rows"), "network_rows": owner.get("rows"),
            "moves_sha256": hashlib.sha256(open(f"{d}/moves.csv", "rb").read()).hexdigest()}
     same = sum(a == b for a, b in zip(lines[::2], lines[1::2])) / max(1, played)
-    need(same <= 0.9, f"{same:.2f} of the pairs are the same game twice: the options changed nothing")
+    need(same <= 0.9 or key == "R", f"{same:.2f} of the pairs are the same game twice: the options changed nothing")
     p = [(a["score_a"] + b["score_a"]) / 2 for a, b in zip(games[::2], games[1::2])]
     if not bad and len(p) > 1:
-        mean, half = statistics.fmean(p), 1.96 * statistics.stdev(p) / math.sqrt(len(p))
-        out.update(score=round(mean, 5), pair_sd=round(statistics.stdev(p), 4), identical_pairs=round(same, 4),
-                   elo=[round(elo(x), 1) for x in (mean, max(mean - half, 1e-6), min(mean + half, 1 - 1e-6))],
+        out.update(estimate(p), identical_pairs=round(same, 4),
                    wdl=[sum(g["score_a"] == x for g in games) for x in (1.0, 0.5, 0.0)], pair_scores=" ".join(map(str, p)))
     out.update(verdict="UNREAD" if bad else "READ", invalid=bad)
     print(json.dumps(out, indent=1))
@@ -149,8 +156,8 @@ def cell(d, name, slots):
 
 
 def state(d):
-    """(cells read, the next cell or None, the candidate that the default changes to or None)."""
-    r = {n: x for k in CANDIDATES for b in ("64", "256", "2048") if (x := load(f"{d}/{(n := f'{b}__{k}')}.json"))}
+    """(the readings, the next cell or None, the finalist or None)."""
+    r = {n: x for k in OPTIONS for b in ("64", "256", *FINAL) if (x := load(f"{d}/{(n := f'{b}__{k}')}.json"))}
     alive = list(CANDIDATES)
     for b in ("64", "256"):
         for k in list(alive):
@@ -158,21 +165,38 @@ def state(d):
                 return r, n, None
             if r[n]["verdict"] != "READ" or r[n]["elo"][1] <= 0:
                 alive.remove(k)
-    for k in sorted(alive, key=lambda k: -r[f"256__{k}"]["score"]):      # the stronger one first; the other only if it fails here
-        if (n := f"2048__{k}") not in r:
-            return r, n, None
-        if r[n]["verdict"] == "READ" and r[n]["elo"][0] >= GUARD_ELO:
-            return r, None, k
-    return r, None, None
+        if "64__R" not in r:
+            return r, "64__R", None
+    if not alive or unread(r):
+        return r, None, None
+    best = max(alive, key=lambda k: r[f"256__{k}"]["score"])
+    return r, next((n for b in FINAL if (n := f"{b}__{best}") not in r), None), best
+
+
+def following(d, stage):
+    """The next cell of this stage, or "decide": the final's parts belong to stage `final`, all others to `run`."""
+    _, name, finalist = state(d)
+    return name if name and (stage == "final") == bool(finalist) else "decide"
+
+
+def unread(r):
+    return [n for n, x in r.items() if x["verdict"] != "READ" and n != "64__R"]
 
 
 def decide(d):
     r, missing, best = state(d)
-    unread = [n for n, x in r.items() if x["verdict"] != "READ"]
-    verdict = "NOT FINISHED" if missing else f"CHANGE THE DEFAULT TO {best}" if best else "UNREAD" if unread else "THE DEFAULT STAYS"
-    print(json.dumps({"verdict": verdict, "next": missing, "options": CANDIDATES.get(best), "unread": unread,
+    final = None
+    if best and not missing:
+        final = estimate([float(x) for b in FINAL for x in r[f"{b}__{best}"]["pair_scores"].split()])
+    verdict = ("NOT FINISHED" if missing and not best else "UNREAD" if unread(r) else "THE DEFAULT STAYS" if not best
+               else f"FINALIST {best}: PLAY THE FINAL" if missing
+               else f"CHANGE THE DEFAULT TO {best}" if final["score"] > 0.5 else "THE DEFAULT STAYS")
+    rule = r.get("64__R")
+    alone = "NOT FINISHED" if not rule else "UNREAD" if rule["verdict"] != "READ" else "WORSE" if rule["elo"][2] < 0 else "NOT WORSE"
+    print(json.dumps({"verdict": verdict, "repetition_rule_alone": alone, "next": missing, "options": CANDIDATES.get(best),
+                      "final": final, "unread": unread(r),
                       "elo": {n: x.get("elo") for n, x in r.items()}, "pairs": {n: x["pairs"] for n, x in r.items()}, "rule": RULE}, indent=1))
-    return int(missing is not None or verdict == "UNREAD")
+    return int(verdict in ("NOT FINISHED", "UNREAD") or alone == "UNREAD")
 
 
 if __name__ == "__main__":
@@ -188,9 +212,9 @@ if __name__ == "__main__":
     elif mode == "spec" and len(args) == 1:
         size, _, key = args[0].partition("__")
         n, pairs, _, limit = CELLS[size]
-        print(n, pairs, limit, size, *(f"{k}={v}" for k, v in CANDIDATES[key].items()))
-    elif mode == "next" and len(args) == 1:
-        print(state(args[0])[1] or "decide")
+        print(n, pairs, limit, size, *(f"{k}={v}" for k, v in OPTIONS[key].items()))
+    elif mode == "next" and len(args) == 2 and args[1] in ("run", "final"):
+        print(following(*args))
     elif mode == "decide" and len(args) == 1:
         sys.exit(decide(args[0]))
     else:

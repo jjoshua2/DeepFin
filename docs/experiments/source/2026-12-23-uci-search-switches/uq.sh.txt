@@ -1,10 +1,11 @@
 # Run UQ: the engine's search switches, played through UCI against today's defaults. Registered in
-# docs/experiments/2026-12-23-uci-search-switches.md. Run from a file: STAGE=setup, then smoke, then run.
+# docs/experiments/2026-12-23-uci-search-switches.md. Run from a file: STAGE=setup, then smoke, then run (part 1);
+# STAGE=final (part 2) only once the decision names a finalist. Each call plays one part of the final, in any later gap.
 # One cell = one network process on the card (uq_net.py owner) and one match (scripts/match_vs_uci.py --slots) between engines that
-# ask it for their evaluations. uq_read.py says which cell comes next and gives the verdict. A stage may be started again: a cell with
-# a banked reading is not played again; a cell cut off in the middle is moved to aside/ and played again from its start.
-# Exit codes: 0 the stage is done; 1 the check or the smoke failed, or the verdict is UNREAD; 2 refused, nothing played; 5 the time budget is spent
-# before the verdict; 8 the GPU gate refused, start the same stage again; 143 stopped by a signal, with nothing left running.
+# ask it for their evaluations. uq_read.py says which cell comes next and gives the verdict. A stage may be started again: a cell that
+# was read is not played again; one that was cut off in the middle, or is UNREAD, is moved to aside/ and played again from its start.
+# Exit codes: 0 the stage is done; 1 the check or the smoke failed, or a cell is UNREAD; 2 refused, nothing played; 5 what is left of
+# part 1's time budget is too short for the next cell; 8 the GPU gate refused, start the same stage again; 143 stopped by a signal, with nothing left running.
 set -euo pipefail
 die() { echo "uq: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
@@ -43,10 +44,9 @@ end_net() {   # its exit code in `n`. It ends by itself once every engine has go
   kill -TERM "$net" 2>/dev/null || true
   wait "$net" || n=$?
 }
-play() {   # play <dir> <name> <slots> <longest seconds>; leaves match.rc (match, network process), owner.json and seconds.json
+play() {   # play <dir> <name> <slots>; leaves match.rc (match, network process), owner.json and seconds.json
   local d=$1 nodes pairs limit book options=() opts=() x slots=$3 m=0 n seat t0 net match
   read -r nodes pairs limit book x < <("$PY" "$O/uq_read.py" spec "$2"); read -ra options <<< "$x"
-  (( limit <= $4 )) || limit=$4
   for x in "${options[@]}" "SyzygyPath=$TB"; do opts+=(--option-a "$x"); done
   seat="$PY $O/uq_net.py seat --socket $SOCK --device cpu"
   mkdir -p "$d"; start_net "$d" $(( 2 * slots )) $(( limit + 1800 ))
@@ -85,28 +85,36 @@ if [[ $STAGE == smoke ]]; then        # one pair in every slot at 64 nodes, on o
       --book "$O/book_smoke.txt" --out "$O/smoke/check/check.json" > "$O/smoke/check/check.log" 2>&1 & wait "$!" || c=$?
     end_net; tail -1 "$O/smoke/check/check.log"; [[ $c$n == 00 ]] || exit 1
   fi
-  if ! grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json"; then
-    aside "$O/smoke/smoke__L"; play "$O/smoke/smoke__L" smoke__L "$SLOTS" 300; read_cell "$O/smoke/smoke__L" smoke__L "$SLOTS"
+  if ! grep -qs '"verdict": "READ"' "$O/smoke/smoke__T/read.json"; then
+    aside "$O/smoke/smoke__T"; play "$O/smoke/smoke__T" smoke__T "$SLOTS"; read_cell "$O/smoke/smoke__T" smoke__T "$SLOTS"
   fi
   # Its score is not shown: it decides nothing and must not colour what comes after.
-  show "$O/smoke/smoke__L/read.json" verdict pairs seconds mean_plies rows_a_batch invalid
-  grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json" || exit 1
-elif [[ $STAGE == run ]]; then
-  grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json" || die "the smoke has not passed"
+  show "$O/smoke/smoke__T/read.json" verdict pairs seconds mean_plies rows_a_batch invalid
+  grep -qs '"verdict": "READ"' "$O/smoke/smoke__T/read.json" || exit 1
+elif [[ $STAGE == run || $STAGE == final ]]; then
+  grep -qs '"verdict": "READ"' "$O/smoke/smoke__T/read.json" || die "the smoke has not passed"
   [[ -e $O/spent ]] || echo 0 > "$O/spent"
-  while name=$("$PY" "$O/uq_read.py" next "$O/readings"); [[ $name != decide ]]; do
-    left=$(( BUDGET_S - $(cat "$O/spent") ))
-    (( left >= 420 )) || { "$PY" "$O/uq_read.py" decide "$O/readings" || true; RC=5 die "$left s of the budget are left: $name is not started"; }
-    slots=$SLOTS; [[ $name != 2048__* ]] || slots=$(( SLOTS / 2 ))
-    echo "== $name $(date +%H:%M), $left s of the budget left"
+  again='*'; [[ $STAGE == run ]] || again='final*'
+  for f in "$O"/readings/$again.json; do      # an UNREAD cell is played again: whoever starts the stage again has found the reason
+    if [[ -e $f ]] && grep -q '"verdict": "UNREAD"' "$f"; then aside "$f"; fi
+  done
+  while name=$("$PY" "$O/uq_read.py" next "$O/readings" "$STAGE"); [[ $name != decide ]]; do
+    read -r _ _ limit _ < <("$PY" "$O/uq_read.py" spec "$name"); left=$(( BUDGET_S - $(cat "$O/spent") )); slots=$SLOTS
+    if [[ $STAGE == final ]]; then slots=$(( SLOTS / 2 ))      # and the budget is part 1's
+    elif (( left < limit + 60 )); then
+      "$PY" "$O/uq_read.py" decide "$O/readings" || true
+      RC=5 die "$left s of the budget are left, too few for $name"
+    fi
+    echo "== $name $(date +%H:%M), $left s of part 1's budget left"
     t0=$(date +%s); aside "$O/cells/$name"
-    play "$O/cells/$name" "$name" "$slots" $(( left - 60 )); read_cell "$O/cells/$name" "$name" "$slots"
+    play "$O/cells/$name" "$name" "$slots"; read_cell "$O/cells/$name" "$name" "$slots"
     cp "$O/cells/$name/read.json" "$O/readings/$name.part"; mv -f "$O/readings/$name.part" "$O/readings/$name.json"
-    echo $(( $(cat "$O/spent") + $(date +%s) - t0 )) > "$O/spent"
+    [[ $STAGE == final ]] || echo $(( $(cat "$O/spent") + $(date +%s) - t0 )) > "$O/spent"
     show "$O/readings/$name.json" verdict elo pairs pair_sd seconds invalid
+    [[ $STAGE == run ]] || break
   done
   rc=0; "$PY" "$O/uq_read.py" decide "$O/readings" > "$O/decision.json" || rc=1
   cat "$O/decision.json"; exit "$rc"
 else
-  die "STAGE must be setup, smoke or run"
+  die "STAGE must be setup, smoke, run or final"
 fi
