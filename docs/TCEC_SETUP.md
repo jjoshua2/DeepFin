@@ -382,10 +382,19 @@ nothing.
   therefore teach the fixed cost instead of dragging the speed down, and a slow
   spell fades out as faster chunks arrive. Until chunk sizes vary enough to
   separate the two terms, the model predicts conservatively from the average
-  chunk; the startup warmup therefore also times three small chunks (128, 32
-  and 64 simulations, capped at `ChunkSims`), so the model and the overrun
-  bound are calibrated before the first `go`. Each chunk is sized so that its predicted time, times a measured bound
-  on how much longer chunks run than predicted (mean + `ClockBatchMarginSigmas`
+  chunk; the startup warmup therefore also times four small chunks (128, 32,
+  64 and 16 simulations, capped at `ChunkSims`), so the model and the overrun
+  bound are calibrated before the first `go`. If the machine was busy during
+  that warmup, the price of a minimal search starts too high, and with a short
+  clock no search would ever bring it down. So when a 16-simulation chunk is
+  priced above 17 ms, the first `isready` after `ucinewgame` times one or two
+  such chunks again before `readyok`. This can only lower the price. `readyok`
+  waits for it at most one second and not at all when another line is already
+  waiting; a GUI that sends no `isready` after `ucinewgame` gets none. Under
+  `debug on` it prints
+  `info string debug: minimal chunk timed again: price ... -> ... ms`. Each
+  chunk is sized so that its predicted time, times a measured bound on how much
+  longer chunks run than predicted (mean + `ClockBatchMarginSigmas`
   standard deviations, between 1 and 2; 2 until three chunks are judged), fits
   the time left less a finishing reserve of min(25 ms, 2% of the move's budget);
   the first chunk of a move takes at most half of that. Chunks go down to 16

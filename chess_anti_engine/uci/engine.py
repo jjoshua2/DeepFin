@@ -106,6 +106,7 @@ from .time_manager import (
     SearchLimits,
     fill_missing_own_clock,
     limits_from_go,
+    unmeasured_min_chunk_ms,
 )
 
 if TYPE_CHECKING:
@@ -321,6 +322,11 @@ _GO_WAIT_INPUT_POLL_S = 0.01
 _FRESH_EVAL_TIMEOUT_S = 0.15
 # Its helper thread's name: an orphaned one is named as such in a rejection.
 _FRESH_EVAL_THREAD_NAME = "uci-fresh-eval"
+# The first isready after `ucinewgame` times the minimal chunk again when its
+# price is high (`_retime_min_chunks`); `readyok` waits for that at most this
+# long (one such chunk took 320-410 ms on a loaded CPU, #1763).
+_RETIME_WAIT_S = 1.0
+_RETIME_THREAD_NAME = "uci-retime"
 # A no-time-to-search answer (`_answer_clock_exhausted`) tries a fresh root eval
 # only when at least this much of the clock is left for it; below that the eval
 # helper would be abandoned mid-call and hold the worker into the next move.
@@ -1017,6 +1023,9 @@ class Engine:
   # and the exit it can trigger run only while this is False; the plain
   # re-warm after an option rebuild runs on ANY isready while the worker is free.
         self._in_game = False
+  # Set by `ucinewgame`: the next free isready before a `go` may time the
+  # minimal chunk again (`_retime_min_chunks`).
+        self._retime_due = False
   # The GUI's position. `_position` is the single source of truth: admission
   # (`_validate_position`), move legality and the engine's own queries (side to
   # move, the game-boundary test) read it, and the search, its fallback and
@@ -1546,6 +1555,7 @@ class Engine:
                     self._mark_unhealthy("the search-path re-warm at isready failed")
                 else:
                     self._warmup_dirty = False
+                    self._retime_due = False  # the re-warm timed them just now
             # The engine process's off-clock collection (`gc_policy`): here,
             # with the worker free, before `readyok` -- no clock runs until the
             # GUI has read it. Never at `ucinewgame` (a `go` may follow at once).
@@ -1554,6 +1564,9 @@ class Engine:
             if collected is not None and uci_debug_enabled():
                 _println(f"info string gc: isready collected {collected[0]} objects "
                          f"in {collected[1]:.1f} ms")
+            if self._retime_due and not self._in_game:
+                self._retime_due = False
+                self._retime_min_chunks()
         # A degraded multi-GPU pool is reported, never treated as unhealthy:
         # the engine keeps playing on the devices it has.
         degraded = self._pool_degraded_summary()
@@ -1567,6 +1580,60 @@ class Engine:
         if change_refused is not None:
             _println(change_refused)
         _println(format_readyok())
+
+    def _retime_min_chunks(self) -> None:
+        """Between games, worker free: let the worker time the minimal chunk
+        again (`SearchWorker.retime_min_chunks`) when its price is above what
+        an engine that has timed nothing assumes. A startup on a busy machine
+        leaves such a price, and with a short clock it kept a whole game
+        unsearched, and every game after it (#1765).
+
+        On isready, because no clock runs before `readyok`; never at
+        `ucinewgame`, which a `go` may follow at once. A normal GPU price is
+        below the bound, so nothing runs there. `readyok` waits at most
+        `_RETIME_WAIT_S`, and gives way to a waiting line within one
+        `_GO_WAIT_INPUT_POLL_S`: nothing starts when one waits already. A
+        timing still inside the evaluator then is parked with the orphans, as
+        a fresh eval is (`_bounded_fresh_eval`): it ends after its network
+        batch, and a `go` waits for it only as for any answered owner."""
+        price = self._measured_min_chunk_ms()
+        retime = getattr(self._worker, "retime_min_chunks", None)
+        probe = self.input_waiting
+        if (price is None or price <= unmeasured_min_chunk_ms() or not callable(retime)
+                or (probe is not None and _input_is_waiting(probe))):
+            return
+        stop, done = threading.Event(), threading.Event()
+
+        def run() -> None:
+            try:
+                retime(stop, abort_factor=self._options.abort_factor)
+            except Exception:  # the old price stands; the next search meets the fault
+                _log.warning("timing the minimal chunk again failed", exc_info=True)
+            finally:
+                done.set()
+
+        # One thread a game, ending with its timing: not wrapped in
+        # ``wedge.parking`` (as `_bounded_fresh_eval`'s helper).
+        helper = threading.Thread(target=run, daemon=True, name=_RETIME_THREAD_NAME)
+        helper.start()
+        exiting = _ExitingHelper.of(helper)  # read while it runs, as there
+        end = time.monotonic() + _RETIME_WAIT_S
+        while not (finished := done.wait(_GO_WAIT_INPUT_POLL_S)):
+            if time.monotonic() >= end or (probe is not None and _input_is_waiting(probe)):
+                stop.set()
+                finished = done.is_set()
+                break
+        with self._state_lock:
+            if not finished:
+                self._orphan_threads.append(helper)
+                _SILENCED_THREADS.add(helper)
+            elif exiting.still_exiting():
+                self._exiting_helpers.append(exiting)
+        if uci_debug_enabled():
+            after = self._measured_min_chunk_ms()
+            _println(f"info string debug: minimal chunk timed again: price {price:.1f} -> "
+                     f"{'none' if after is None else f'{after:.1f}'} ms"
+                     f"{'' if finished else ' (gave way)'}")
 
     def _pool_degraded_summary(self) -> str | None:
         """The worker's multi-GPU degraded line, or None (healthy / no pool /
@@ -1583,6 +1650,7 @@ class Engine:
 
     def _handle_newgame(self) -> None:
         self._in_game = False
+        self._retime_due = True
         # A new game never adopts or reuses a root probe given up in the last
         # one (#1795). Safe with a search still running: it only bumps the
         # epoch its key holds and drops the reference.
@@ -5482,6 +5550,8 @@ class Engine:
                 raise SearchNotQuiescent(
                     "a fresh root-eval fallback that overran its budget still owns the worker"
                     if orphan.name == _FRESH_EVAL_THREAD_NAME else
+                    "the timing of a minimal chunk at isready still owns the worker"
+                    if orphan.name == _RETIME_THREAD_NAME else
                     "an earlier search that missed its stop deadline still owns the worker"
                 )
             with self._state_lock:
