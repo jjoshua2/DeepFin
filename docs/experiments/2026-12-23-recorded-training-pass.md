@@ -1,8 +1,11 @@
 # 2026-12-23 · Does a training pass recorded as one CUDA graph train the same net, faster?
 
-**CORRECT, BUT TOO LITTLE GAIN (2026-12-23), by the registered rule.** On the card all five nets with recorded passes end on the same bits as the plain ones. The main line's net trains 2.19 times
-as many updates a second, the small net with links 1.49 times; the rule asked for 1.5 from both. The switch stays off by default (`--cuda-graphs` of the scratch loop, `cuda_graphs` in its settings).
-[Verdict](#verdict). **REGISTERED, not launched:** [a second timing](#second-timing-three-nets-at-once) for the one use that would take the switch, three nets at once.
+**CORRECT, BUT TOO LITTLE GAIN in both timings (2026-12-23), by the registered rules. The switch stays off, also for test runs with several nets, and there is no third timing**
+(`--cuda-graphs` of the scratch loop, `cuda_graphs` in its settings).
+
+- **The bits are right:** on the card all eleven nets with recorded passes ended equal to the plain ones, in every value.
+- **[First timing](#verdict), each net alone:** the main line's net trains 2.19 times as many updates a second, the small net with links 1.49 times. The rule asked for 1.5 from both.
+- **[Second timing](#verdict-of-the-second-timing), three nets at once:** the whole windows took 1.47 and 1.02 times less time in the two pairs, 1.25 in the median. The verdict asked for 1.5, the adoption for 1.1 in each pair.
 
 ## Why
 
@@ -183,4 +186,56 @@ itself because this step was missing.
 
 ### Verdict of the second timing
 
-Open.
+**CORRECT, BUT TOO LITTLE GAIN, and no adoption** (2026-12-23, 20:06 to 20:13, at commit 209afa504, which is on main). All four steps ran to their end, and the cell read itself.
+
+| Clause | Reading |
+|---|---|
+| the same net | all six nets with graphs equal the plain ones: `ours` in all 2,434 entries, `links` in all 1,416. The plain nets of one kind are equal among themselves |
+| the same rows in the same order | yes, for all twelve |
+| replayed | 131 of 133 and 132 of 134 updates of the pass, and every update of the average, in all six; the plain nets recorded nothing |
+| time of the whole windows, plain against graphs | 124.1 / 84.3 s = **1.472** and 72.7 / 71.2 s = **1.021**; median **1.247**, below 1.5 |
+| adoption: each pair at least 1.1 | **no**, the second pair is below |
+| adoption: memory of the card | at most 20,931 MiB, of 26,072 allowed |
+
+**What follows.** Test runs with several nets train plainly. The rule excludes a third timing.
+
+| Step | Whole windows of the slowest net | of it, updates | of it, the rest | Updates a second, `ours` and `links` | Mean load |
+|---|---:|---:|---:|---|---:|
+| 1, plain | 124.1 s | 64.3 s | 59.8 s | 4.21, 4.16 and 4.73 | 16 |
+| 2, graphs | 84.3 s | 42.0 s | 42.3 s | 6.37, 6.40 and 5.97 | 22 |
+| 3, graphs | 71.2 s | 38.3 s | 32.9 s | 6.99, 7.06 and 5.99 | 25 |
+| 4, plain | 72.7 s | 50.6 s | 22.1 s | 5.40, 5.29 and 5.64 | 14 |
+
+"The rest" is everything else in a window: copying the rows, building the trainer, the wait before the first update, and the readings after the last.
+
+**Everything below was seen afterwards and decides nothing.**
+
+**Why the pairs differ: mostly the first launch, and that looks more like load than like a cold start.** Step 1 took 51.4 s longer than step 4, which trains the same plain nets. The two steps with graphs
+differ by 13.1 s.
+
+- **19.3 of the 51.4 s lie in its second window.** By then its processes had run for 70 s and trained a whole window, so a cold start does not explain them.
+- **Work that has nothing to do with a start was slow too:** in the second window it copied the rows in 7.2 s, against 2.4 in step 4, and its updates took 1.4 times longer.
+- **Two usual marks of a cold start are missing.** Its processes were ready 3 s after their start (2 to 4 in the other steps). Their first update took 3.9 s, as in step 2 (3.7), though step 4 needed only 1.9.
+- **A cold start could explain the other 32.1 s at the most, those of the first window.** 21 of them are two waits: before the first update (12.6 s against 1.7), and in the readings after the updates (13.9 against
+  3.7). Even there, load is likely: the first wait lies wholly in the time of a known disturbance (below), and three nets waited 11.6 s at the same place in the [other cell](2026-12-23-nets-side-by-side.md), in a
+  launch that was not its first. This cell cannot separate the two causes.
+- **Which load it was is not known.** The load average does not show it: it was higher in both steps with graphs. It counts threads that run or wait, not how busy memory and disk are.
+
+**The reading does not hang on it.** Any time taken off step 1 only lowers the gain: without the 32.1 s the first pair would read 1.09 and the median 1.06. And the second pair alone rules out the adoption.
+
+**The second pair was uneven the other way.** Step 3 ran at a higher load average than step 4 (25 against 14). The recording leaves "the rest" as it is (first cell, alone: 45.4 s with graphs against 46.3 plain, and 48.0 against 47.2),
+but here it took 10.8 s longer in the step with graphs. That used up most of the 12.3 s saved in the updates. With an equal rest the pair would have read about 1.2. So the cell does not show that the switch saves
+nothing; it shows a saving too small and too unsteady for the lines drawn before it.
+
+**The expected 1.4 to 1.6 was too high.** It was scaled from hours in which the trainers ran slowly. In step 4 each of three plain nets made more updates a second (5.3 to 5.6) than one alone in the first cell (3.7 and 4.2).
+The switch takes work from the processor, so it gains least when the processor is quick.
+
+**Confounds.**
+
+- Three tiny CPU trainers of another job (one thread each, lowest priority) ran until 20:07:05. Step 1 was launched at 20:06:20, and its nets ended their first update at 20:06:57.
+- Other programs kept about ten threads busy throughout. The load in the table includes the cell's own trainers.
+- The order plain, graphs, graphs, plain takes out a steady drift. This one was not steady: 124, 84, 71 and 73 s.
+- Two pairs give no error bar.
+
+**Files.** The [reader's whole output](source/2026-12-23-recorded-training-pass/reading_pairs.txt). The observations lie in the bank `$BANK2`: `run/cell.log` (sha256 `98fef668…f366fae31`), `run/card.txt`
+(`59a9bd37…bc8a121af`), and the checkpoints of all twelve nets.

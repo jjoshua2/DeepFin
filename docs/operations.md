@@ -1764,9 +1764,10 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
 - With `--device cpu` the program starts itself once more with the card hidden, so that no gate takes it for GPU work.
 
 **`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
-(`train/pass_graph.py`). It is off by default. [Its record](experiments/2026-12-23-recorded-training-pass.md) reads CORRECT, BUT TOO LITTLE GAIN: the same bits on the card,
-2.19 times as many updates a second for the main line's net, but 1.49 for a small net with links, and the rule asked for 1.5 from both. The train
-summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly. After a resume it
+(`train/pass_graph.py`). It is off by default and is not adopted for test runs either. [Its record](experiments/2026-12-23-recorded-training-pass.md)
+reads CORRECT, BUT TOO LITTLE GAIN twice. The bits on the card are the same, but too little time is saved: 2.19 times as many updates a second for the
+main line's net alone and 1.49 for a small net with links; with three nets at once, whole windows took 1.47 and 1.02 times less time in two pairs.
+The train summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly. After a resume it
 counts the whole window, with one more recording of the average.
 A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
