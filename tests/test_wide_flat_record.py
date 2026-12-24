@@ -335,6 +335,11 @@ def test_a_net_alone_trains_two_seeds_at_once_and_none_is_forgotten(wf: Any, tmp
     _write(r.run / "depth/depth.json", chosen | {"branch": {"k_minus_ours": [0.01, 0.014, 0.012]}})
     r.train("ours_1", "ours_2", "ours_3")                      # run BTS trained all three controls
     assert r.next(capsys) == ["k384x6_1"]
+    (r.run / "k384x6_1").mkdir()
+    (r.run / "k384x6_1/broke.jsonl").write_text('{"generation": 7}\n' * 2)   # it breaks in its first seed: no loss to compare with k's
+    got = r.read()
+    assert (got["verdict"], got["standing"]["words"], got["reported"]["minus_k_of_bts"]) == ("NO WINNER", {"k384x6": "LOSES"}, {})
+    (r.run / "k384x6_1/broke.jsonl").unlink()
     r.train("k384x6_1")
     assert r.next(capsys) == ["k384x6_2", "k384x6_3"]
     r.train("k384x6_3")                                        # its second seed has failed, or was stopped
