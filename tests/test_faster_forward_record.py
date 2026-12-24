@@ -557,10 +557,30 @@ def test_the_verdict_of_the_second_part(made: Run, arm: str, today: tuple[float,
 
 
 def test_the_compiled_form_takes_most_of_the_shapes_lead() -> None:
-    card, compiled = READINGS["card_ms_by_rows"], READINGS["compiled_ms_by_rows"]["lean16, compiled"]
-    against = {k: [round(compiled[n]["ms"] / card[k][n], 1) for n in ("170", "512")] for k in ("conv6x224", "conv12x160")}
-    assert against == {"conv6x224": [1.4, 1.2], "conv12x160": [1.1, 1.2]}
-    assert [round(card["today"][n] / compiled[n]["ms"], 1) for n in ("170", "512")] == [2.3, 2.6]
+    """On one scale: the captured lean16 was timed in both ways, and tells by how much the way of the compiled ones reads lower."""
+    card, other = READINGS["card_ms_by_rows"], READINGS["compiled_ms_by_rows"]
+    scale = {n: card["lean16"][n] / other["lean16, captured"][n]["ms"] for n in ("170", "512")}
+    ms = {k: {n: other[k][n]["ms"] * scale[n] for n in scale} for k in ("lean16, compiled", "today, compiled")}
+    assert [round(100 * (1 - 1 / x)) for x in scale.values()] == [4, 7]
+    assert {k: [round(x, 2) for x in v.values()] for k, v in ms.items()} == {"lean16, compiled": [1.50, 3.75], "today, compiled": [1.83, 5.98]}
+
+    def times(over: dict[str, float], under: dict[str, float]) -> list[float]:
+        return [round(over[n] / under[n], 2) for n in scale]
+    compiled = ms["lean16, compiled"]
+    assert times(card["today"], compiled) == [2.18, 2.45]
+    assert times(card["lean16"], compiled) == [1.92, 1.79]
+    assert times(compiled, card["conv6x224"]) == [1.48, 1.31]
+    assert times(compiled, card["conv12x160"]) == [1.13, 1.25]
+
+
+@pytest.mark.parametrize(("arm", "fixed", "rows", "waiting", "launch"), [("today", 0.74, 1.65, 1.0, 1.1), ("lean", 0.40, 1.75, 1.0, 1.1), ("lean16", 1.11, 1.10, 0.37, 2.0)])
+def test_the_fixed_part_of_a_forward(arm: str, fixed: float, rows: float, waiting: float, launch: float) -> None:
+    ms = READINGS["card_ms_by_rows"][arm]
+    slope = (ms["512"] - ms["64"]) / 448
+    assert (round(ms["64"] - 64 * slope, 2), round(100 * slope, 2)) == (fixed, rows)
+    still = READINGS["share_of_replays_still_waiting_when_the_last_was_launched"][arm]
+    assert min(still[n] for n in ("64", "96", "128", "170", "256")) == waiting
+    assert round(READINGS["launch_ms_a_call_with_six_processes"][arm], 1) == launch
 
 
 def _in_step(card: float, own: float) -> float:
@@ -578,17 +598,33 @@ def _at_random(card: float, own: float) -> float:
     return rate
 
 
-@pytest.mark.parametrize(("used", "play_s", "generation_s", "want"), [
-    (0.90, 284.0, 360.0, {2.3: (1.09, 1.47, 1.07, 1.34), 2.92: (1.11, 1.55, 1.08, 1.39), 1e9: (1.18, 1.77, 1.13, 1.53)}),
-    (0.62, 416.0, 616.0, {2.3: (1.06, 1.15, 1.04, 1.10), 2.92: (1.07, 1.17, 1.05, 1.11), 1e9: (1.12, 1.24, 1.07, 1.15)})])
-def test_what_a_faster_forward_brings_when_the_players_queue(used: float, play_s: float, generation_s: float, want: dict[float, tuple[float, ...]]) -> None:
-    for faster, numbers in want.items():
-        play = []
-        for rate in (_in_step, _at_random):
-            low, high = 0.0, 100.0
-            while high - low > 1e-9:            # the players' own work at which the card is used as much as it is today
-                own = (low + high) / 2
-                low, high = (own, high) if rate(1.0, own) > used else (low, own)
-            play.append(rate(1 / faster, low) / rate(1.0, low))
-        days = [generation_s / (generation_s - play_s + play_s / x) for x in play]
-        assert all(math.isclose(a, b, abs_tol=0.0055) for a, b in zip((*play, *days), numbers, strict=True)), (faster, play, days)
+def _own_work(rate: Any, used: float) -> float:
+    """The players' own work between two forwards at which the card is used as much as ``used``; a forward of today's takes 1."""
+    low, high = 0.0, 100.0
+    while high - low > 1e-9:
+        own = (low + high) / 2
+        low, high = (own, high) if rate(1.0, own) > used else (low, own)
+    return low
+
+
+def _play(forward: float, used: float) -> list[float]:
+    """How many times as fast play is with a forward ``forward`` times as fast: players in step, and at random."""
+    return [rate(1 / forward, own) / rate(1.0, own) for rate in (_in_step, _at_random) for own in (_own_work(rate, used),)]
+
+
+@pytest.mark.parametrize(("forward", "want"), [(2.3, (1.08, 1.31, 1.06, 1.23)), (2.92, (1.10, 1.36, 1.07, 1.26)), (1e9, (1.16, 1.49, 1.12, 1.35))])
+def test_what_a_faster_forward_brings_when_the_players_queue(forward: float, want: tuple[float, ...]) -> None:
+    play = _play(forward, 0.81)
+    days = [360 / (360 - 284 + 284 / x) for x in play]
+    assert all(math.isclose(a, b, abs_tol=0.0055) for a, b in zip((*play, *days), want, strict=True)), (play, days)
+
+
+def test_the_queue_against_the_clock() -> None:
+    """Slower nets, by the clock: 1.21 and 1.26 on a quiet machine for 1.46 times the card's time, 1.30 on a full one for 1.50 times."""
+    assert [round(1 / x, 2) for x in _play(1 / 1.46, 0.81)] == [1.18, 1.28]
+    assert [round(1 / x, 2) for x in _play(1 / 1.50, 0.62)] == [1.05, 1.17]
+    full = []
+    for i, used in ((0, 0.87), (1, 0.80)):                   # the use of the card that gives the clock's 1.30
+        assert abs(1 / _play(1 / 1.50, used)[i] - 1.30) < 0.012
+        full.append(round(616 / (616 - 416 + 416 / _play(2.92, used)[i]), 2))
+    assert full == [1.07, 1.21]

@@ -15,11 +15,11 @@ It trains new nets on rows that are already banked. It changes no run and plays 
 - **The nets are small:** 7.2M learned numbers against 16.0M. In the blocks alone they have more than ours (about 5.5M against 3.7M); the rest of ours is mostly smolgen.
 - **A convolution sees one square further in each layer.** Bishops, rooks and queens act across the whole board. Attention sees it at once.
 - **Smaller has not been better here.** BTS's `k`, with half of our numbers, was behind by 0.012 nats in policy, and BN's larger net was ahead by 0.037.
-- **The speed may not reach the games.** A model of play gives 1.08 to 1.39 times as many generations a day for 6 × 224 on a quiet machine, and 1.05 to 1.11 on a full one.
+- **The speed may not reach the games.** A model of play gives 1.07 to 1.26 times as many generations a day for 6 × 224 on a quiet machine. The first estimate, 1.31 to 1.49, is probably too high.
 
 ## What must come first
 
-1. **The compiled forward has its verdict.** If our own net can be played compiled, that is the net to beat, and the speeds below are taken against it. The fastest shape is then only 1.2 to 1.4 times as fast on the card.
+1. **The compiled forward has its verdict.** If our own net can be played compiled, that is the net to beat, and the speeds below are taken against it. At the two batch sizes that were timed, 6 × 224 is then only 1.3 to 1.5 times as fast on the card, and 12 × 160 1.1 to 1.3 times.
 2. **The nets exist in the package,** off by default, with their own review:
    - **Batch norm.** The measured speed takes it as folded into the weights for play. Our weight averaging refuses nets with batch norm. So the averaged net needs its statistics worked out anew, from a fixed set of training rows, before it is scored or plays. Another norm would not be folded and would cost speed; then the speed is measured again.
    - The folded net and the unfolded one must give the same answers, and training must run in bf16 without a fallback.
@@ -59,7 +59,7 @@ Rows, order, updates, rates, flags, scorer and held-out games are those of [run 
 | × 1.30 | 0.77 | 42 Elo | 38 to 56 Elo | 0.054 |
 | × 1.39 | 0.72 | 53 Elo | 48 to 70 Elo | 0.067 |
 
-**`L` = 0.00096 × 320 ln(1/`c`) / 1.5.** It is fixed when the clock has been read and before the first training.
+The rows from × 1.30 on lie above what the model of play expects. **`L` = 0.00096 × 320 ln(1/`c`) / 1.5.** It is fixed when the clock has been read and before the first training.
 
 D = the shape's held-out policy loss minus ours, on the same rows. The rule has three seeds, as [WF's amendment](2026-12-23-wide-flat-net.md) has it, because one kind of net differs by 0.0043 from seed to seed:
 
