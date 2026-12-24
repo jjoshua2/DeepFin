@@ -136,7 +136,7 @@ def facts(ev: Any) -> dict[str, Any]:
 
 def memory(device: str) -> dict[str, float]:
     import fwdlib as L
-    return {**L.memory(device), "peak_host_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024}
+    return {**(L.memory(device) or {}), "peak_host_mib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1024}
 
 
 def warm(ev: Any, sizes: Sequence[int]) -> dict[int, float]:
@@ -619,6 +619,13 @@ F.evaluator, F.facts, F.script_digest, F.wrong_runs, F.decide = evaluator, facts
 F.KNOWN_MS, F.KNOWN_BAND = {"256": 4.356, "512": 9.199}, 0.15
 
 
+def refuse_a_visible_card(device: str, card: Path = Path("/dev/dxg")) -> None:
+    """A rehearsal must not be able to open the card. torch's compiler asks the driver whether there is one, and under WSL the driver opens it before it looks at
+    CUDA_VISIBLE_DEVICES. The process then holds it for life, and the GPU gate refuses the running line."""
+    if device == "cpu" and card.exists():
+        raise SystemExit(f"not started: {card} exists here, and an empty CUDA_VISIBLE_DEVICES does not keep torch's compiler from opening it. Use rehearse.py")
+
+
 def main() -> None:
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = p.add_subparsers(dest="cmd", required=True)
@@ -641,6 +648,8 @@ def main() -> None:
     c.add_argument("--name", required=True)
     w.add_argument("--most", type=int, required=True)
     a = p.parse_args()
+    if a.cmd != "read":
+        refuse_a_visible_card(a.device)
     if a.cmd in ("cell", "worker"):
         F.tie_to_driver()
     {"run": run, "read": read, "cell": cell, "worker": worker}[a.cmd](a)

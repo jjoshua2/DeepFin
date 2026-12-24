@@ -118,6 +118,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 - Driver, arms, rule: [`cmptest.py`](source/2026-12-24-compiled-forward/cmptest.py.txt). The harness and the rewritten net are [the last test's files](source/2026-12-23-faster-self-play-forward/), unchanged.
 - Inputs: the last test's, and the net of the following generation.
 - Kept after the run: every reading, the answers, the dumped graphs.
+- **Rehearsals on the CPU run only in [a sandbox without the card](source/2026-12-24-compiled-forward/rehearse.py.txt).** torch's compiler asks the driver whether there is a card. Under WSL the driver opens it before it looks at `CUDA_VISIBLE_DEVICES`, and the GPU gate then refuses a running line. This happened twice on 2026-12-23, and cost the line one try each time. `cmptest.py` now refuses to start on the CPU where it could see the card.
 
 **Confounds:** none known. No other change of the line falls into this window.
 **Recovery:** nothing to undo. No run, net or setting is touched.

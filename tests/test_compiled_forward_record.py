@@ -289,6 +289,24 @@ def test_the_pauses_give_the_lines_own_load(cmp: Any) -> None:
         assert cmp.SLOWER_BAND[0] < today / p.real_rows_per_s(1 / 1.46, pace, beside_ms=2.0) < cmp.SLOWER_BAND[1]
 
 
+def test_a_rehearsal_cannot_start_where_it_could_open_the_card(cmp: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """torch's compiler asks the driver for a card, and under WSL that opens it even with CUDA_VISIBLE_DEVICES empty: the gate then refuses a running line."""
+    card = tmp_path / "dxg"
+    cmp.refuse_a_visible_card("cpu", card)
+    card.touch()
+    cmp.refuse_a_visible_card("cuda", card)
+    with pytest.raises(SystemExit, match=r"rehearse\.py"):
+        cmp.refuse_a_visible_card("cpu", card)
+    asked = []
+    monkeypatch.setattr(cmp, "refuse_a_visible_card", asked.append)
+    for name in ("run", "cell", "worker"):
+        monkeypatch.setattr(cmp, name, lambda _: None)
+    for args in (["run", "--out", "x", "--pin", "x"], ["cell", "--out", "x", "--sizes", "4", "--kind", "one", "--name", "x"], ["worker", "--sizes", "4", "--most", "4"]):
+        monkeypatch.setattr(sys, "argv", ["cmptest.py", *args, "--device", "cpu"])
+        cmp.main()
+    assert asked == ["cpu"] * 3
+
+
 def test_rows_are_rounded_up_to_a_compiled_size(cmp: Any) -> None:
     assert [cmp.padded_rows(n, SIZES) for n in (16, 64, 65, 166, 384, 512, 680, 1536, 1190)] == [64, 64, 96, 170, 512, 512, 682, 1536, 1194]
 
