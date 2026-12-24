@@ -3373,12 +3373,10 @@ static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
     if (root < 0 || root >= t->node_count) return 0;
     if (root_cb->hash_stack_len == 0) return 0;
     const int root_ply = (int)root_cb->ply;
-    uint8_t *line = NULL;
-    if (t->node_count / 256 <= t->N[root]) {
+    uint8_t *line = NULL;                       /* NULL: replay every line */
+    if (t->node_count / 2048 <= t->N[root])     /* the scan reads 2 KB a kept visit at most */
         line = (uint8_t *)calloc((size_t)t->node_count, 1);
-        if (!line) return -1;
-        rep_mark_draw_lines(t, root, line);
-    }
+    if (line) rep_mark_draw_lines(t, root, line);
     CBoard *boards = (CBoard *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(CBoard));
     RepInvFrame *st = (RepInvFrame *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(RepInvFrame));
     if (!boards || !st) { free(boards); free(st); free(line); return -1; }
