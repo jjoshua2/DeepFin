@@ -802,15 +802,16 @@ class _EagerForwardGraphs:
         buf = self._static_in.get(dtype)
         if buf is None:
             o = self._owner
-            rows = min(self._max_rows, o._max_batch)
-            buf = torch.zeros((rows, *row_shape), dtype=dtype, device=o.device)
+            # Room for the padding too: ``max_batch`` may lie between two compiled sizes.
+            buf = torch.zeros((o.rows_run(self.max_rows), *row_shape), dtype=dtype, device=o.device)
             self._static_in[dtype] = buf
         return buf
 
     @property
     def max_rows(self) -> int:
-        """The largest batch a graph is captured for (and the static input's rows, within ``max_batch``)."""
-        return min(self._max_rows, self._owner._max_batch)
+        """The largest batch that a caller may give a graph, within ``max_batch`` and the owner's compiled sizes."""
+        most, sizes = min(self._max_rows, self._owner._max_batch), self._owner.compiled_sizes
+        return most if sizes is None else min(most, sizes[-1])
 
     def _capture(self, xt: torch.Tensor) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]:
         caller = torch.cuda.current_stream(xt.device)
@@ -828,12 +829,11 @@ class _EagerForwardGraphs:
     def run(self, host: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward the pinned host rows ``host`` on the current stream."""
         bsz = int(host.shape[0])
+        self._owner.rows_run(bsz)  # refuses a batch that no compiled size holds
         self._check_binding()
         if bsz > self._max_rows:
             # Never captured, so it never needs the static input (which holds
             # ``max_rows`` rows): the eager forward reads its own device copy.
-            if self._owner.compiled_sizes is not None:
-                raise ValueError(f"{bsz} rows: the largest compiled size is {self._owner.compiled_sizes[-1]}")
             self.eager_over_max_rows += 1
             return self._forward(host.to(self._owner.device, non_blocking=True))
         static = self._static_input(host)

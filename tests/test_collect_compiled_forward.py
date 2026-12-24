@@ -192,6 +192,33 @@ def test_the_graphs_round_up_and_give_each_row_its_own_answer() -> None:
     assert set(rows) == {3}
 
 
+@pytest.mark.parametrize("most", [5, 7, 8, 9, 20])
+def test_a_max_batch_between_two_sizes_still_runs_whole_sizes(most: int) -> None:
+    """The static input has room for the padding: a slice of a shorter one would be a batch size without a program."""
+    ev: Any = object.__new__(DirectGPUEvaluator)
+    ev.__dict__.update(_compiled_sizes=(2, 4, 8), _max_batch=most, device="cpu")
+    rows: list[int] = []
+
+    def net(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        rows.append(len(x))
+        return x[:, :1] * 2, x[:, :1] + 1
+    g = _graphs(ev, net)
+    top = min(most, 8)
+    assert g.max_rows == top
+    for n in (top, 5, 3):
+        host = torch.arange(n, dtype=torch.float32)[:, None]
+        for pol, _ in (g.run(host), g.run_filled(n, torch.float32, (1,), lambda xt, host=host: xt.copy_(host))):
+            assert torch.equal(pol, host * 2)
+    assert set(rows) == {4, 8}
+    with pytest.raises(ValueError, match="run_filled: "):
+        g.run_filled(top + 1, torch.float32, (1,), lambda _: None)
+
+    seen: list[int] = []
+    cpu = DirectGPUEvaluator(_wrapped(FastForward(_net(num_layers=1)), seen), device="cpu", max_batch=3, compiled_sizes=(2, 4, 8))
+    cpu.evaluate_encoded(_planes(3).numpy())
+    assert set(seen) == {4}
+
+
 @pytest.mark.parametrize(("change", "said"), [
     ({"compiled_sizes": (4, 2)}, "increasing"), ({"compiled_sizes": ()}, "increasing"), ({"compiled_sizes": (0, 2)}, "increasing"),
     ({"pad_to_compiled_buckets": True}, "two lists"), ({"forward_chunk_rows": 9}, "above the largest compiled size 8")])
