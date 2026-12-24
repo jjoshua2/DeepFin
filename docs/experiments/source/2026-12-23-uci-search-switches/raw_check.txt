@@ -1,0 +1,31 @@
+== 64__T: 337 pairs, score 0.47552, spread 0.2768, Elo -17.0 [-37.7, 3.5]; results that differ: []
+   seats differ in {'QSpreadFloor': '2.0', 'RepetitionDraw': 'in_tree_twofold', 'CScale': '0.087', 'CScaleRoot': '13'} | same command True
+   openings: distinct 337 | plies a game 91.8
+   ends {'50 moves / draw': 1, 'mate / candidate wins': 189, 'mate / default wins': 156, 'table draw / draw': 114, 'table win / candidate wins': 57, 'table win / default wins': 123, 'threefold / draw': 34}
+   draws by third occurrence with one side ahead by 3 pawns or more in the last 12 plies: {'default': 2, 'candidate': 1}
+   a seat says 0.00 between two scores of 3 pawns or more: {'default losing': 40}
+   these moves led {'default back to an earlier position': 39, 'default to a new position': 1} | games {'default': 26}
+   moves 61867 rows a move 102.6
+   500 pairs at this pace: 19.3 minutes
+   first and second half of the pairs 0.4554 0.4956
+== 64__S: 323 pairs, score 0.43189, spread 0.2942, Elo -47.6 [-70.6, -25.1]; results that differ: []
+   seats differ in {'QSpreadFloor': '2.0', 'RepetitionDraw': 'in_tree_twofold'} | same command True
+   openings: distinct 323 | plies a game 93.1
+   ends {'50 moves / draw': 3, 'mate / candidate wins': 147, 'mate / default wins': 152, 'stalemate / draw': 1, 'table draw / draw': 92, 'table win / candidate wins': 62, 'table win / default wins': 145, 'threefold / draw': 44}
+   draws by third occurrence with one side ahead by 3 pawns or more in the last 12 plies: {'candidate': 2, 'default': 1}
+   a seat says 0.00 between two scores of 3 pawns or more: {'candidate losing': 1, 'default losing': 29}
+   these moves led {'candidate to a new position': 1, 'default back to an earlier position': 29} | games {'default': 17, 'candidate': 1}
+   moves 60114 rows a move 103.0
+   500 pairs at this pace: 20.3 minutes
+   first and second half of the pairs 0.4099 0.4537
+== 64__R: 329 pairs, score 0.50532, spread 0.2106, Elo 3.7 [-12.1, 19.5]; results that differ: []
+   seats differ in {'RepetitionDraw': 'in_tree_twofold'} | same command True
+   openings: distinct 329 | plies a game 92.3
+   ends {'50 moves / draw': 3, 'mate / candidate wins': 196, 'mate / default wins': 186, 'table draw / draw': 90, 'table win / candidate wins': 67, 'table win / default wins': 70, 'threefold / draw': 46}
+   draws by third occurrence with one side ahead by 3 pawns or more in the last 12 plies: {'default': 2}
+   a seat says 0.00 between two scores of 3 pawns or more: {'candidate losing': 2, 'default losing': 33}
+   these moves led {'candidate to a new position': 2, 'default back to an earlier position': 32, 'default to a new position': 1} | games {'default': 22, 'candidate': 2}
+   moves 60724 rows a move 101.6
+   500 pairs at this pace: 19.8 minutes
+   first and second half of the pairs 0.503 0.5076
+T less S on the same 323 openings: 0.0433 +- 0.0403 score a game
