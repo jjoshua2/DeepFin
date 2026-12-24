@@ -54,6 +54,9 @@ class _ImmediateWorker:
     def leaf_tb_inactive_mode(self) -> str | None:
         return None  # This stand-in has no installed tablebase.
 
+    def realized_search_path(self) -> str:
+        return "gumbel"
+
     def advance_root(self, _root: object, _moves: object) -> bool:
         return True
 

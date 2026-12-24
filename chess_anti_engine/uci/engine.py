@@ -4224,7 +4224,9 @@ class Engine:
         after the start leaves the option where it was."""
         path = self._worker.realized_search_path()
         if path != self._rule_noted:
-            self.announce_inert_startup_options(("repetition_draw",), when="")
+            self._rule_noted = path
+            if path != "gumbel":
+                self.announce_inert_startup_options(("repetition_draw",), when="")
 
     def announce_inert_startup_options(self, fields: tuple[str, ...], *, when: str = " at startup") -> None:
         """Startup twin of the `setoption` NO EFFECT / part-of-the-search
