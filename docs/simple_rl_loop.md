@@ -1243,6 +1243,11 @@ It needs `--search-heads-only`, `--collect-evaluator per-process`, forwards of a
 `stats.json` has `forward_form_realised`. Each process's record has `compiled_forward`: the sizes, the programs, how
 many of them were found on disk, and the distances from the exact network.
 
+**What it answered in play** is looked up afterwards, by either form: `scripts/sealed_answers.py` draws searched positions and
+leaves from a sealed generation of a long line, builds their boards again and computes them with the exact network on the
+CPU. It says nothing when they agree. How it runs beside a line, and where its limits come from:
+[LM's amendment](experiments/2026-12-24-rl-long-line-compiled-forward.md#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
+
 **The programs on disk** are in `<run-dir>/forward-cache`. A new generation's net finds them, because they depend on
 the code and not on the weights. One process fills the folder before any game is played (about a minute, once), and
 `filled.json` is written last. The driver empties the folder and has it filled again when that file is missing, when

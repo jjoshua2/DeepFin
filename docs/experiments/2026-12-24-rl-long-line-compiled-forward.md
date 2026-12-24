@@ -1,6 +1,7 @@
 # 2026-12-24 · LM · The long line goes on with the compiled forward
 
-**Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
+**Launched on 2026-12-24.** This record was merged before the first claim.
+**Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
 
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
 self-play are faster when torch compiles the network (`--forward-form lean16_compiled`). LL allows no change on the way, so it ends at the seal of its first link, A-615, and LM goes on from there with the compiled forward.
@@ -112,7 +113,7 @@ They stand in `scripts/runs/lm.py`, which takes LL's table and changes five entr
 - **A reading below its limit,** the last link, the end of the nine days, or `LM-REVOKED`, as in LL.
 - **A stop of a link** that `close` does not allow, as in LL.
 - **The compiled forward fails:** its check before play refuses twice in a link, or an audit finds another form. Then the line [falls back](#back-to-todays-forward).
-- **It does not pay:** if the median time of the generations 616–735 is not below that of LL's 496–615, the coordinator decides at the change of link whether the line falls back. A shorter look does not count, because the machine's other work changes from hour to hour.
+- **It does not pay.** Replaced by the [amendment](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play), because it could not fail on a quiet machine. The first rule was: if the median time of the generations 616–735 is not below that of LL's 496–615, the coordinator decides at the change of link whether the line falls back. A shorter look does not count, because the machine's other work changes from hour to hour.
 
 ### Back to today's forward
 
@@ -162,3 +163,72 @@ The readings go on across this change as they do across the first one. The verdi
 ## Budget
 
 On a quiet machine about ten hours a link instead of 12, at 1.2. To day two 30 GPU hours from A-615 and the panel; to day four 40 more and its panel.
+
+## Amendment, 2026-12-24: the speed is read in quiet hours, and the answers are looked up after play
+
+**Written before the reading at A-735, while LM played its first generations.** Two checks change. The recipe, the readings of strength and their limits do not, and nothing changes in the running link.
+
+### The speed
+
+**The first rule could not see that the gain is gone.** LL's median over 496–615 is 425 s, because other work on the machine slowed most of those generations. In quiet hours the same forward took 336 s.
+So LM would have passed without any gain on a quiet machine, and could have failed with a good one on a busy machine.
+
+**This rule takes the place of "It does not pay" under [What ends LM](#what-ends-lm):**
+
+- **A generation is quiet** when its own training, and that of the generations right before and after it, took at most 140 ms an update. Both lines train the same net by the same recipe, so this time shows how busy the machine was. It sorts the hours; it corrects no single generation.
+- **It pays** when the median time of LM's quiet generations is at least 1.10 times as fast as that of LL's, which is 336.0 s. So the limit is 305.5 s.
+- **It does not pay** when the median is above the limit. Then the coordinator decides at the change of link whether the line falls back.
+- **It is not read** with fewer than 20 quiet generations. That is no pass. The coordinator then holds our own side jobs for 22 generations in a row of the next link, about 100 minutes, and reads it at that link's end (`--last 855`).
+
+```bash
+python scripts/line_pace.py --before LL/line.log --after LM/line.log --last 735
+```
+
+`LL` and `LM` are the folders of the two lines' drivers. The words are `PAYS`, `DOES NOT PAY` and `NOT READ`.
+
+**Where the numbers come from.** All of them come from LL's log and from FK:
+
+| Quiet up to | LL's quiet generations | Their median |
+|---|---:|---:|
+| 136 ms | 15 | 335.3 s |
+| 138 ms | 21 | 336.5 s |
+| **140 ms** | **25, from A-585 to A-612** | **336.0 s** |
+| 145 ms | 28 | 336.5 s |
+
+- **The neighbours are asked** because one generation alone may train fast in a busy hour: A-509, A-510, A-572, A-575 and A-578 trained at 138 to 144 ms and took 355 to 393 s.
+- **1.10 times** lies between no gain and what FK measured, 1.259 [1.118, 1.411]. FK gained 1.33 in its quieter pairs and 1.19 in its busier ones. So a line that gains only 1.10 in quiet hours gains almost nothing in busy ones.
+- **The check can fail:** LL's log read against itself gives `DOES NOT PAY`.
+- **If the training itself has another speed at LM's pin,** the check errs on the safe side. Slower training leaves no generation quiet, and the word is `NOT READ`. Faster training lets busier hours in, and they only make LM look slower.
+
+**Known when this was written:** the generations 616–623 took 252 to 316 s, A-616 with the making of the programs 369 s. They trained at 144 to 178 ms an update, so none of them is quiet.
+
+**What it does not show:** what the forward alone does. The code changed with it ([Confounds](#confounds)), and FK is the measurement. The making of the programs, 86 s once a link, is less than a second a generation and is left out.
+
+### The answers in play
+
+**What was missing.** Each process compares its network with the exact one before its first game: on 512 opening positions, by means. A fault that comes later, or only in positions with few men, or in few answers, would show in no check of the line.
+
+**The sealed rows hold the answers.** `scripts/sealed_answers.py` draws about 720 searched positions and 1,900 leaves of a sealed generation. It builds their boards again from the games and computes them with the exact network on the CPU, in about 40 seconds with two threads.
+
+| Distance from the exact network | Compiled forward, seen | Today's forward, seen | Net of a generation earlier | Allowed |
+|---|---:|---:|---:|---:|
+| moves' probabilities, mean | 0.0012–0.0014 | 0.0066 | 0.040 | 0.0035 |
+| W − L, mean | 0.0006–0.0013 | 0.0039–0.0044 | 0.020–0.027 | 0.003 |
+| moves' probabilities, largest | 0.007 | 0.027 | 0.15 | 0.10 |
+| W − L, largest | 0.008 | 0.032 | 0.16 | 0.05 |
+
+- **Seen** are readings of this program: LM's A-617, A-618, A-621 and A-622 and FK's F at 534; for today's forward LL's A-600; the older net is A-621 against the net of A-619 instead of A-620.
+- **The rounding differs from net to net.** At A-617 the mean of W − L was 0.0013, nearly twice that of A-618. The limits leave room for that.
+- **If one answer in 500 is lost** (the search stores it as a draw), one look shows it with 97% probability.
+- **It reads the first generation it finds of every link, and then one in 24.**
+
+**What follows from a fault.** Nothing stops by itself. The coordinator reads the next sealed generation too (`--generation`). If that one is a fault as well, it counts as "the compiled forward fails" under [What ends LM](#what-ends-lm), and the line falls back. A single one is looked into and noted here.
+
+**How it runs beside the line.** Nothing is installed in the line's folders or in its pin. It needs a checkout of its own, with the extensions built for a Python whose torch has no CUDA, and a folder `B` of its own:
+
+```bash
+while CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 nice -n 19 python -B scripts/sealed_answers.py --links DIR --name LM --books B; do sleep 300; done
+```
+
+- **It is silent when all is well** and leaves its numbers in `B`. It ends at a fault (3) or when it could not look (2), and the end is the signal. When the line goes on under another table, it is started again with that name.
+- **It opens the run's files for reading only,** does not use the card, and waits while `LM-HOLD` or `CPU-QUIET` lies beside the links.
