@@ -440,10 +440,11 @@ def _randomise(net: ChessNet) -> None:
 @pytest.mark.parametrize("own", [True, False], ids=["query-key", "head-only"])
 @pytest.mark.parametrize("parts", [E6, MIXED, MIXED_RAW, BT6, E6_SCALED, MIXED_SCALED],
                          ids=["E6", "mixed", "mixed+raw", "BT6", "E6 scaled", "mixed+raw scaled"])
-def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, parts: TrunkParts, own: bool) -> None:
+@pytest.mark.parametrize("smolgen", [False, True], ids=["", "smolgen too"])
+def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, parts: TrunkParts, own: bool, smolgen: bool) -> None:
     if parts.weight_board_only and not own:
         pytest.skip("weight_board_only is about query and key")
-    net = _net(_parts_config(replace(parts, link_query_key=own)))
+    net = _net(_parts_config(replace(parts, link_query_key=own), use_smolgen=smolgen))
     _randomise(net)
     links = cast(PairLinks, net.pair_links)
     state = {k.removeprefix("pair_links."): v for k, v in net.state_dict().items() if k.startswith("pair_links.")}
@@ -452,11 +453,14 @@ def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, parts: Trun
     offset = 15 * (col // 8 - row // 8 + 7) + (col % 8 - row % 8 + 7)
     learned = torch.einsum("mc,bcij->bmij", state["mix"], board) + state["offset"][:, offset]
     pair, edge = _rms(learned[:, :4], 1), _rms(learned[:, 4:], 1) if parts.edge_channels else learned[:, 4:]
-    tokens: list[torch.Tensor] = []
-    net.blocks[0].register_forward_pre_hook(lambda _m, args: tokens.append(args[0]))
+    inputs: list[tuple[Any, ...]] = []  # of each block: the tokens, smolgen's bias
+    for block in net.blocks:
+        block.register_forward_pre_hook(lambda _m, args: inputs.append(args))
     with torch.no_grad():
         out = net(planes)
-        t = tokens[0]
+        t = inputs[0][0]
+        others = [args[1] for args in inputs]
+        assert all((other is not None and bool(other.any())) == smolgen for other in others)
         ones = torch.ones(3, 4)
         for i, module in enumerate(net.blocks):
             blk = cast(TransformerBlock, module)
@@ -471,6 +475,8 @@ def test_trunk_equals_the_written_out_formulas(planes: torch.Tensor, parts: Trun
                 bias = bias + torch.einsum("bihd,hdc,bcij->bhij", q, state["query"][i], weighted)
                 bias = bias + torch.einsum("bjhd,hdc,bcji->bhij", k, state["key"][i], weighted)
             scores = torch.einsum("bihd,bjhd->bhij", q, k) / math.sqrt(8) + bias
+            if smolgen:
+                scores = scores + others[i]
             scores = scores * state.get("scale", ones)[i].view(1, 4, 1, 1)
             a = torch.einsum("bhij,bjhd->bihd", scores.softmax(-1), v).reshape(len(y), 64, 32)
             assert blk.gate_proj is not None

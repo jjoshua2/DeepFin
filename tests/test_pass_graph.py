@@ -398,7 +398,8 @@ def test_the_loops_phase_uses_it_says_so_and_seals_the_same_bytes(tmp_path: Path
     sealed = {k: json.loads((runs[k] / "gen_0001" / "train" / "manifest.json").read_text()) for k in runs}
     assert sealed["on"]["config"]["settings"]["cuda_graphs"] is True
     assert sealed["on"]["summary"]["cuda_graphs"] == counts
-    assert "cuda_graphs" not in json.dumps(sealed["off"])
+    said = {k: v for k, v in sealed["off"].items() if k != "runtime"}      # that holds pytest's own arguments, and a test file has the word in its name
+    assert "cuda_graphs" not in json.dumps(said)
     # The loop's own line says it too; the reader of the GPU cell reads it there.
     monkeypatch.setattr(simple_rl_loop, "sealed_model", lambda *_: None)
     monkeypatch.setattr(simple_rl_loop, "train_settings", lambda *_: None)
