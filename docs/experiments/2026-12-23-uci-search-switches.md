@@ -141,8 +141,8 @@ pace 400 pairs would take six hours. So every engine of a match asks one network
 
 | Position | Default | Floor 2.0 | In-tree rule | S | T |
 |---|---|---|---|---|---|
-| queen and rook down, may go back to an earlier position | g8f6, score 0.00 | g8f6, 0.00 | h8g7, −355 | h8g7, −355 | @T1@ |
-| two queens against a bare king | g1g2 | f2f5 | g1g2 | f2f5 | @T2@ |
+| queen and rook down, may go back to an earlier position | g8f6, score 0.00 | g8f6, 0.00 | h8g7, −355 | h8g7, −355 | h8g7, −358 |
+| two queens against a bare king | g1g2 | f2f5 | g1g2 | f2f5 | f2f5 |
 
   The first line is #1581: the default believes it has a draw that it does not have. In the 40 positions with a way back, the search tree
   itself also reported the rule that it ran: the right one for each setting in the 36 that built a tree.
