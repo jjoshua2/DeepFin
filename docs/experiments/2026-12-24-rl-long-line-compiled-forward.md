@@ -2,6 +2,8 @@
 
 **Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
 
+**Note of 2026-12-24: LM runs since 13:40.** It was claimed from the end seal of LL's link 1 at A-615, with the values below. [What the change took, the first generations and a correction](#the-start-on-2026-12-24) stand at the end.
+
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
 self-play are faster when torch compiles the network (`--forward-form lean16_compiled`). LL allows no change on the way, so it ends at the seal of its first link, A-615, and LM goes on from there with the compiled forward.
 
@@ -162,3 +164,50 @@ The readings go on across this change as they do across the first one. The verdi
 ## Budget
 
 On a quiet machine about ten hours a link instead of 12, at 1.2. To day two 30 GPU hours from A-615 and the panel; to day four 40 more and its panel.
+
+## The start on 2026-12-24
+
+The coordinator ran the change of line. The pin is `f865790e8`: main after the merge of this record and of two more pull requests, of which only #2191 changed code (the supervisor's `verify` command).
+
+**The change**
+
+| Time | What |
+|---|---|
+| 13:09 | A-615 is sealed, and LL's link 1 with it |
+| 13:33 | that link is verified. The card was idle until here |
+| 13:39 | **the compiled forward plays its known games at the new pin:** the digest and the 74,258 rows of FK's cells, every program from the disk |
+| 13:40 | LM's link 1 is claimed; 124.7 GiB were needed and 169 free |
+| 13:44 | the identity collect plays the same games with today's forward |
+| 13:46 | A-616 begins |
+| 13:52 | A-616 is sealed. All six processes ran 7 of 7 programs compiled, without a break. The optimiser and the average went on from A-615's step |
+
+- **37 minutes without a generation,** 24 of them for the verify of LL's link. From LM's link 2 on, a verify runs beside the next link (#2191).
+- **`LL-REVOKED` lies beside the links** since A-616 was sealed, so LL's link 2 can no longer be claimed.
+
+**The first generations**
+
+A-617 to A-630 against LL's last twenty, A-596 to A-615. A-616 is left out because it also made the programs, in 86 s. LL's last twenty and not its whole link, because LL itself had become faster on that day: about 440 s a generation until 08:36, about 345 s from 11:19 on. The cause
+is not known. The games and the training both became faster, so it was not the recipe.
+
+| | LL, A-596 to A-615 | LM, A-617 to A-630 | LL / LM |
+|---|---|---|---|
+| From seal to seal, mean | 347 s | 287 s | **1.21** [1.15, 1.27] |
+| The same, median | 344 s | 279 s | 1.23 |
+| Generations a day at that pace | 249 | 301 | |
+| Collect, mean | 273 s | 201 s | 1.36 |
+| – until all six processes have their net | 4 s | 23 s | |
+| – from there to the last game | 270 s | 178 s | 1.52 |
+| Training and everything else in the job | 69 s | 80 s | 0.85 |
+
+- **The gain is the expected one,** about 1.2 times as many generations a day. Without breaks and changes of link, that is.
+- **The interval is too narrow.** It takes the generations as independent, and they are not: LM needed 310 s a generation between 14:06 and 14:37 and 268 s after that.
+- **The start of the compiled net costs 19 s in every generation,** about 7% of it. Hardly a game is played in that time. So the games themselves run 1.5 times as fast, and the collect 1.36 times.
+- **The rest took 12 s longer than in LL's last hours,** spread over the loading of the window, the updates and the readings after them. The forward has no part in those. The packer may have: in this hour it read and thinned most of LL's link beside the games. It paused from 14:37 to 15:00, and the
+  five generations in that pause were the fastest. That is a hint and no proof, because A-617 to A-619 were fast while it worked.
+- **These numbers decide nothing.** Whether LM pays is decided by [the median of the whole link](#what-ends-lm), 616–735 against LL's 496–615. That has become a weak test: LL's median is 437 s from seal to seal, because of its slow hours, and LL's own last twenty would pass it with today's forward.
+  So the comparison at the end of link 1 also gives the one with A-596 to A-615.
+
+The seconds of every generation are in [first-generations.json](2026-12-24-rl-long-line-compiled-forward/first-generations.json).
+
+**Correction to [Back to today's forward](#back-to-todays-forward).** It says of the way back before LM's first sealed generation: "If LM's link 1 got further than its claim, it is closed first." That was wrong. `run_control.py close` takes only a link that stopped for good or whose hours are over, and that way
+back needed no close: LM's supervisor is ended, and LL's link 2 is claimed at LL's pin, which does not know LM. The case is past, since A-616 is sealed. What the section says about a later way back is right.
