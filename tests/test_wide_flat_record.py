@@ -225,8 +225,8 @@ def test_the_match_step_plays_what_is_owed(wf: Any, tmp_path: Path, monkeypatch:
     (r.run / "matches/k384x6_2/match/try_1/match.jsonl").unlink()        # ended without its result: one more try, not two
     ends["rc"] = 1
     assert step() == 1
-    with pytest.raises(SystemExit):
-        step()
+    got = r.read()                                                       # two tries without a result: no reading, and nothing is played beside it
+    assert (got["verdict"], got["problems"], step()) == ("INVALID", ["k384x6: two matches with seed 2 ended without a result"], 10)
     (r.run / "matches/k384x6_2/match/try_2").rename(tmp_path / "try_2")
     ends["rc"] = 8                                                       # the gate refused before any game: no try is used up
     assert (step(), len(wf.bn.tries(r.run / "matches/k384x6_2"))) == (8, 1)
@@ -278,6 +278,44 @@ def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_li
     assert not wf.ran_away(r.run, "k384x6_1")
     (r.run / "k384x6_1").rename(r.run / "links384x4_1")
     assert wf.ran_away(r.run, "links384x4_1")
+
+
+def test_a_gradient_that_is_not_a_number_twice_in_one_place_ends_the_net(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
+    r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=-0.05)
+    r.train("ours_1", "k384x6_1", "k384x8_1", "ours_2")
+    (r.run / "scores/k384x8_1_w04.npz").unlink()
+    for k in (3, 4):
+        (r.run / f"k384x8_1/run/gen_000{k}/train/manifest.json").unlink()
+    error, starts = "cannot discard a non-finite-gradient update", 0
+
+    def bts_train(_a: argparse.Namespace) -> int:
+        nonlocal starts
+        starts += 1
+        raise RuntimeError(error)
+
+    monkeypatch.setattr(wf.bts, "cmd_train", bts_train)
+
+    def start(arm: str) -> int:
+        return wf.cmd_train(argparse.Namespace(run=str(r.run), arm=arm))
+
+    assert (start("k384x8_1"), r.next(capsys)) == (6, ["k384x8_1"])       # once: it is started again, and the flat net waits for its second seed
+    manifest = r.run / "k384x8_1/run/gen_0003/train/manifest.json"
+    _write(manifest, {})
+    assert (start("k384x8_1"), r.next(capsys)) == (6, ["k384x8_1"])       # another generation: not the same place
+    manifest.unlink()
+    assert (start("k384x8_1"), start("k384x8_1"), starts) == (0, 0, 3)    # twice in generation 3: ended, and not trained again
+    assert r.next(capsys) == ["k384x6_2"]
+    r.train("k384x6_2")
+    got = r.read()
+    assert (got["standing"]["words"], got["standing"]["winners"]) == ({"k384x6": "WINS", "k384x8": "LOSES"}, ["k384x6"])
+    assert list(got["standing"]["broke"]) == ["k384x8_1"]
+    assert "k384x8_1 has lost: a gradient was not a number, twice in generation 3" in capsys.readouterr().out
+    (r.run / "ours_2/run/gen_0004/train/manifest.json").unlink()
+    assert [start("ours_2") for _ in range(3)] == [6, 6, 6]               # a control does not lose; the driver stops there
+    error = "out of memory"
+    with pytest.raises(RuntimeError, match="out of memory"):
+        start("k384x6_2")
+    assert not (r.run / "k384x6_2/broke.jsonl").exists()
 
 
 def _pair(r: Run, net: str, form: str, *, weight: float = 1.0, row: int = 0, replays: tuple[int, int] | None = None, seconds: float = 20.0) -> None:

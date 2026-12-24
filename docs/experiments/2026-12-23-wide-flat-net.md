@@ -63,6 +63,9 @@ generations. Seeds are BTS's: 2026122301, 2026122311, 2026122312. A seed fixes t
 | **LOSES** | the interval above zero |
 | in between | everything else. The net gets a third seed, and so does ours. Then WINS by the same rule, or LOSES, or **NOT SHOWN** |
 
+**A net whose training breaks has lost** (added on 2026-12-23 after the review of the tool, before any training of this run; [run LK](2026-12-23-two-link-nets.md) has the same rule). The trainer stops at a gradient that is not a number. The generation is then trained once more. A second time in the same
+generation ends the net, whichever seed it is, and the reading says why. So it cannot keep the other net from its seeds. If this happens to a control, the run stops and this record is amended first.
+
 So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 nats went with +38 Elo) 0.030 is worth about +31 Elo. That is a filter before the match, not the price of `big`.
 
 ## Step 2: the matches, which decide
@@ -87,7 +90,7 @@ So `flat` needs a lead of 0.010, and `big` one of 0.030. By BN's ratio (0.0365 n
 | **NOT SHOWN IN PLAY** | short of a line, but the interval of all its games lies above zero (pooled: from about +15) | it plays better, but the lead that was asked is not shown. The numbers are reported. The net is not used without a new record |
 | **STOP** | short of a line, and the interval holds zero or lies below | the lead in loss did not carry over into play |
 | **NO WINNER** (the run) | no net has won in loss | no match. Our shape stays, or that of BTS's winner |
-| **INVALID** (the run) | a check fails | no reading; find the cause first |
+| **INVALID** (the run) | a check fails, or a match has ended twice without a result | no reading; find the cause first |
 
 ### The chance of a false pass
 
@@ -138,12 +141,12 @@ The lower numbers are for a quiet machine, the upper ones for a full one. A roun
 
 | Step | What was seen |
 |---|---|
-| the same nets as BTS's code | tiny `ours` and `k`, trained by this run's tool and code, are equal to those of BTS's proof in all 1,477 tensors each (weights, optimizer, average) and in every other value. **Two more of these comparisons come before the launch:** the commit that is pinned for the run (without it the run cannot be prepared), and BN's commit, which trained the control of the first seed |
+| the same nets as BTS's code | tiny `ours` and `k`, trained by this run's tool and code, are equal to those of BTS's proof in all 1,477 tensors each (weights, optimizer, average) and in every other value. So is tiny `ours` trained by BN's commit, which trained the control of the first seed. **The same comparison is made again with the commit that is pinned for the launch;** without it the run cannot be prepared |
 | the branch | as long as BTS still owes a match, the step for the shapes refuses. With GO ON for `k` it makes and times the nets of row 3, with GO ON for `b6` those of row 2 |
 | training, losses, reading | 384 × 6 and 384 × 8 went through first, second and third seeds to the written verdict, and no check failed. The verdict was NO WINNER; nets this small and short say nothing about the real ones |
 | the pair for the recorded pass | with a stand-in for the recorder, both halves were equal in every value. The stand-in is slower than plain training, so the shape was refused as "not faster", as it should be |
 | plain, recorded and stopped | for the rest of the proof the switch was set by hand, and 384 × 6 trained with the stand-in. The same net trained plainly, stopped after two generations and continued, ended equal to it in all 1,161 tensors and every other value |
-| the drivers, with stand-ins for every program | twelve cases, each ended as described above: the usual way with and without pairs, a net that fails, a match that ends without a result once and twice, a gate that refuses, STOP and TERM during a round and during a pair, a pair that cannot be made, a missing second net of BTS's winner, a changed worktree |
+| the drivers, with stand-ins for every program | twenty cases, each ended as this record says: the usual way with and without pairs, a net that fails, a gradient that is not a number once, twice and in a control, a match that ends without a result once and twice, a gate that refuses, STOP and TERM during a round, STOP during a pair, a pair that cannot be made, nets of an earlier run that are missing or whose folder has gone, a changed worktree. After every failure the driver writes a reading before it ends |
 
 **The rule** is tested on made-up losses and matches: every end of BTS, every word, which seed or match is owed next, the pooled interval, the table of false passes, and the checks that make a reading INVALID.
 
