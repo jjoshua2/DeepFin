@@ -367,8 +367,8 @@ _CALIBRATION_CHUNK_SIMS = (128, 32, 64, MIN_SEARCH_CHUNK_SIMS)
 # because a machine that turned slow for good must raise it within two moves.
 _MIN_CHUNK_SAMPLES = 3
 # What the timed chunks leave behind besides `_recent_min_chunks`: the model,
-# the overrun bound and the queued gate's price. `retime_min_chunks` puts them
-# back (each is replaced on every chunk, never changed in place).
+# the overrun bound and the queued gate's price (`_chunk_timings`). Each is
+# replaced on every chunk, never changed in place.
 _CHUNK_TIMING_FIELDS = (
     "_cm_key", "_cm", "_cm_n", "_cm_last_fixed", "_cm_prior_fixed",
     "_overrun_n", "_overrun_mean", "_overrun_var", "_fastest_min_chunk",
@@ -2351,18 +2351,18 @@ class SearchWorker:
         a search at that price, every move is answered unsearched and nothing
         is timed (`measured_min_chunk_ms`). Two chunks, a majority of the
         median's window; one when it is no cheaper than the price (the machine
-        still is that slow). It can only LOWER the price: unless it did, all
-        timings are put back, so that a machine busy now cannot spoil a price
-        timed when it was free. ``stop_event`` abandons a classic chunk
-        between two network batches, and then too all is put back. Leaves no
-        tree behind."""
+        still is that slow). A chunk counts only when it ended, cost less than
+        the price and did not raise it; after any other the timings are put
+        back, so that a machine busy now cannot spoil a price timed when it
+        was free. ``stop_event`` breaks a classic chunk off between two network
+        batches; one that ended before it still counts, so chunks too slow for
+        two in the caller's time bring the price down over two games. Leaves
+        no tree behind."""
         price = self.measured_min_chunk_ms()
         if price is None:
             return
-        timings = {name: getattr(self, name, None) for name in _CHUNK_TIMING_FIELDS}
-        samples = tuple(self._recent_min_chunks)
         factor = _DEFAULT_ABORT_FACTOR if abort_factor is None else float(abort_factor)
-        lowered = False
+        kept = self._chunk_timings()
         try:
             for _ in range(_MIN_CHUNK_SAMPLES // 2 + 1):
                 self.reset_tree()
@@ -2372,18 +2372,21 @@ class SearchWorker:
                     deadline=Deadline(deadline_ms=None),
                     max_nodes=MIN_SEARCH_CHUNK_SIMS, optimum_ms=None, abort_factor=factor,
                 )
-                if stop_event.is_set():
-                    return  # a chunk broken off prices nothing
-                if (time.monotonic() - started) * 1000.0 >= price:
+                took_ms = (time.monotonic() - started) * 1000.0
+                now = self.measured_min_chunk_ms()
+                if stop_event.is_set() or took_ms >= price or now is None or now > price:
                     break
-            now = self.measured_min_chunk_ms()
-            lowered = now is not None and now < price
+                kept = self._chunk_timings()
         finally:
-            if not lowered:
-                for name, value in timings.items():
-                    setattr(self, name, value)
-                self._recent_min_chunks = collections.deque(samples, maxlen=_MIN_CHUNK_SAMPLES)
+            for name, value in kept.items():
+                setattr(self, name, value)
             self.reset_tree()
+
+    def _chunk_timings(self) -> dict[str, object]:
+        """All that the timed chunks left behind, to be put back by name."""
+        # A copy of the samples: the only one of these changed in place.
+        return {**{name: getattr(self, name) for name in _CHUNK_TIMING_FIELDS},
+                "_recent_min_chunks": self._recent_min_chunks.copy()}
 
     def fastest_min_chunk_ms(self) -> float | None:
         """The fastest minimal chunk timed on the current topology: the wall

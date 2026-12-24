@@ -934,6 +934,49 @@ def test_a_stopped_timing_leaves_after_its_network_batch_and_changes_nothing() -
         worker.close()
 
 
+def test_a_chunk_that_ended_before_the_break_counts_in_the_next_game() -> None:
+    """Chunks over half a second: the caller's second ends inside the second
+    one, at every new game (review of #2168)."""
+    evaluator, worker = _busy_worker(0.03)
+    try:
+        worker.calibrate_chunk_model()
+        busy = worker.measured_min_chunk_ms()
+        assert busy is not None
+        evaluator.calls = 0
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=16)
+        one_chunk, evaluator.call_s = evaluator.calls, 0.0
+        for _game in range(2):
+            stop, evaluator.calls = threading.Event(), 0
+            evaluator.on_call = lambda stop=stop: stop.set() if evaluator.calls > one_chunk else None
+            worker.retime_min_chunks(stop)
+            assert stop.is_set()
+            assert worker._recent_min_chunks[-1] < busy / 2
+        price = worker.measured_min_chunk_ms()
+        assert price is not None
+        assert price < busy / 2
+        assert len([ms for ms in worker._recent_min_chunks if ms < busy / 2]) == 2
+    finally:
+        worker.close()
+
+
+def test_a_cheap_chunk_that_raises_the_fits_price_is_put_back() -> None:
+    """The price may be the fit's, below the samples, and one more cheap chunk
+    can tilt an uneven history: here from 19 ms to over 100."""
+    history = [(512, 45.4), (128, 19.1), (32, 7.5), (64, 260.9), (16, 8.7), (512, 46.1),
+               (16, 161.1), (64, 270.6), (512, 56.0), (512, 259.8), (32, 143.7), (64, 248.2)]
+    tilted, worker = _bare_worker(), _bare_worker()
+    _feed(tilted, [*history, (16, 12.9)])
+    _feed(worker, history)
+    price = worker.measured_min_chunk_ms()
+    assert price < 20.0
+    assert tilted.measured_min_chunk_ms() > 100.0  # the hazard is there
+    worker.reset_tree = lambda: None
+    worker.run = lambda *_a, **_kw: _feed(worker, [(16, 12.9)])
+    worker.retime_min_chunks(threading.Event())
+    assert worker.measured_min_chunk_ms() == price
+
+
 def _retiming_engine(price: float = 200.0) -> tuple[Any, Engine]:
     worker = _mock_worker()
     worker.measured_min_chunk_ms.return_value = price
