@@ -1,0 +1,53 @@
+{
+ "bank": "UQ-20261223",
+ "bank_is": "a folder below the external operations folder, not in the repository",
+ "played_commit": "7dd5711bd2bbd9dfc9268c39fe76b261cac0383b",
+ "seal": {
+  "sha256_of_SHA256SUMS": "d3b57da62b72febd149f10b07c64110cef21d503cfcd3d1b2584862973b4b641",
+  "files": {
+   "COMMANDS.md": "5544ae94a2b26864ba9508e8b9a793619ef3d5b88bb2a4e5986f7310f3155ec0",
+   "env.sh": "fb9a85b34a8d6256d3920a98b37371ce5f9d3e6b04e5c8ee91ac1baf6db35af6",
+   "run.sh": "1173a66233035c22c2d8e6825083326993389026b6049632334e9defa9208ef6",
+   "stop.sh": "a068fe7247a7238be141137521f1645f5f5f15789fd328ec6eb883d9b4b3a0e6"
+  }
+ },
+ "run": {
+  "net.pt": "a39f900c944477c4ecf7f56cf0e1a6dd9486b67e5c2abb00973254e4bb6749b0",
+  "net.json": "dc1c7f4768eee36596d667703c97adbd1c1538601c53d942da0c65ed6c4fae04",
+  "book_64.txt": "817f62b138b3ef23612756b46f5e2e757056fd30e9631fcae457d18634894ca6",
+  "uq_net.py": "02598e370791e42f1a143181761f720b17b9fbd6ba5ca879df396c442a9800c8",
+  "uq_read.py": "0fc4b5e93b93f68797136d83ef57aee30a5d7f4e1b2ea7e92cbd7c0690482b82",
+  "gpf_read.py": "6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2",
+  "decision.json": "6faaf25a9715da6c4860223e5104e9771b485ce7fb809fef2ccbf46d752a6268",
+  "readings/64__T.json": "c8f8954d094f0cb330d06d8a2910f9437605f5e800900f2e03e7b6629d1a1e4a",
+  "readings/64__S.json": "9c589405ffe2682cc1b159b4180770dde1d8c848ccac89a2f84628f7d8bdca22",
+  "readings/64__R.json": "fe18172bd4484cb8443f4a3b95d21cca47b2e2565b4c217f5f6511988a8c6b4c",
+  "cells/64__T/games.jsonl": "35abee30f0aca7be585ec499c14c7b07291ccbe96e2777a8d12e3bff5af38103",
+  "cells/64__T/match.log": "50fe60b85b20c5b11f2513dffa9532e12b1cb2839cfe0f54139782d6b7ffcd33",
+  "cells/64__T/match.pgn": "d49b67420fd1867fc9f293ec6bd252356105fdcb81e7812f5ffaa4a41ecb86e1",
+  "cells/64__T/match.rc": "f447e635ef60d86f4591ef150e99d027d79600a624955da19c447d2e7f957fc8",
+  "cells/64__T/moves.csv": "b9578b318e73cbfcfdadbf8662adc79dc2f7e2389e57e6c0c7a878d6e1a24d18",
+  "cells/64__T/owner.json": "d802bea4b0b4fa683c091e3041c593acd657c51524f573c30084baefd582a44d",
+  "cells/64__T/owner.log": "db40a19b9d6f1928f6dc2b3cd53813968c66f9a18304a13e899f11bdd6d892fb",
+  "cells/64__T/read.json": "c8f8954d094f0cb330d06d8a2910f9437605f5e800900f2e03e7b6629d1a1e4a",
+  "cells/64__T/seconds.json": "f5fe40d8a8e27e094e6cd06f38ba72e3dbb72a28b9e72df612651390d3e05e3d",
+  "cells/64__S/games.jsonl": "8f8e3e7aaee86cc268e0de9a8b37eb26cf899a56612261f051c267d3998bb902",
+  "cells/64__S/match.log": "1348e6c83941365059c7756ef42e165c60be1eaeff3dff5566da064168ff653f",
+  "cells/64__S/match.pgn": "91c1f796d9ae75db2ec6303c0596c2f7d170d0250d24808750af18dbe26118dd",
+  "cells/64__S/match.rc": "f447e635ef60d86f4591ef150e99d027d79600a624955da19c447d2e7f957fc8",
+  "cells/64__S/moves.csv": "56be62c2f18c3c1a65d6cff2eb16b2981b27bddfaf952ae6b178da44b26d9bbe",
+  "cells/64__S/owner.json": "af02ce32b05e96423a347852055689540c0627ca3c5f86b4aa11c8cc823c4afe",
+  "cells/64__S/owner.log": "4ea7f983c4b64e1027aa239442d4a1a87788400c650c4d9ff2b376d598cdf991",
+  "cells/64__S/read.json": "9c589405ffe2682cc1b159b4180770dde1d8c848ccac89a2f84628f7d8bdca22",
+  "cells/64__S/seconds.json": "fcaa8c2530baff1ca6f8f442b9aa85136611cfe286a58af41383494d12981b28",
+  "cells/64__R/games.jsonl": "5f806f4bfc8736b71debbbf1c9343e81718b4d74dfaa19813ff936ecf5d9eb49",
+  "cells/64__R/match.log": "c623203a23e74fecb9be6ef0f56d6a5091cf81f3f855afd1aacd7577deb7e5bd",
+  "cells/64__R/match.pgn": "930c93c1c8fa8f337019ac7d265af767206948e1222a70696481668e317e1ca9",
+  "cells/64__R/match.rc": "f447e635ef60d86f4591ef150e99d027d79600a624955da19c447d2e7f957fc8",
+  "cells/64__R/moves.csv": "c1dc831a574c26370a026df9e5d90be4e1b9c63d538551c055acf4e1836e911c",
+  "cells/64__R/owner.json": "ce68407acf8941e44acbcdbe4bb74ebe0d110634ae7a28d77491efd55addbdb4",
+  "cells/64__R/owner.log": "af66a068d20c7eed7b7f126737b8fb2e37914be43c95b0036083bbca7614f47c",
+  "cells/64__R/read.json": "fe18172bd4484cb8443f4a3b95d21cca47b2e2565b4c217f5f6511988a8c6b4c",
+  "cells/64__R/seconds.json": "902dffcd16cd78a84e0b062442776f1680095308b44ae4b60d81383fa905b85d"
+ }
+}

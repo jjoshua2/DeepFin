@@ -1,0 +1,104 @@
+"""Part 1 of UQ read again from the raw games, without uq_read.py: every game is replayed, its result is derived from its last position,
+and the scores and intervals are computed anew. Also what the two seats did. usage: raw.py <run dir>"""
+import collections, csv, json, math, statistics, sys
+import chess, chess.syzygy
+
+RUN = sys.argv[1]
+book = [line.strip() for line in open(f"{RUN}/book_64.txt")]
+tb = None
+
+
+def result(board):
+    """(result, how) from the last position: mate, stalemate, no material, third occurrence, 50 moves, or six-man tables."""
+    global tb
+    if board.is_checkmate():
+        return ("0-1" if board.turn else "1-0"), "mate"
+    if board.is_stalemate():
+        return "1/2-1/2", "stalemate"
+    if board.is_insufficient_material():
+        return "1/2-1/2", "material"
+    if board.is_repetition(3):
+        return "1/2-1/2", "threefold"
+    if board.halfmove_clock >= 100:
+        return "1/2-1/2", "50 moves"
+    if chess.popcount(board.occupied) <= 6 and not board.castling_rights:
+        wdl, dtz = tb.probe_wdl(board), tb.probe_dtz(board)
+        if abs(wdl) < 2 or abs(dtz) + board.halfmove_clock > 100:
+            return "1/2-1/2", "table draw"
+        if board.halfmove_clock == 0:
+            return ("1-0" if (wdl > 0) == board.turn else "0-1"), "table win"
+    return "?", "open"
+
+
+scores = {}
+for cell in ("64__T", "64__S", "64__R"):
+    d = f"{RUN}/cells/{cell}"
+    head, *games = map(json.loads, open(f"{d}/games.jsonl"))
+    s = head["settings"]
+    if tb is None:
+        first, *rest = s["syzygy_adjudicate_path"].split(":")
+        tb = chess.syzygy.open_tablebase(first)
+        for x in rest:
+            tb.add_directory(x)
+    moves = collections.defaultdict(list)
+    for r in csv.DictReader(open(f"{d}/moves.csv")):
+        moves[int(r["game"])].append(r)
+    wrong, ends, points, plies = [], collections.Counter(), [], []
+    calls = collections.Counter()      # draws by third occurrence: who was better by the seats' own last scores
+    zero = collections.Counter()       # a seat calls its position 0.00 while the other seat's scores around it say 3 pawns or more
+    returns, where = collections.Counter(), set()
+    for i, g in enumerate(games):
+        assert g["game_index"] == i and g["a_is_white"] == (i % 2 == 0) and g["opening_index"] == i // 2
+        board = chess.Board(g["opening_root_fen"])
+        seen, back = {board._transposition_key()}, []      # positions the game has had; does a move lead back into one of them?
+        for u in g["opening_uci"]:
+            board.push_uci(u)
+            seen.add(board._transposition_key())
+        assert board.fen() == g["opening_fen"]
+        rows = moves[i + 1]
+        assert [int(r["ply"]) for r in rows] == list(range(1, len(rows) + 1)) and len(rows) == g["plies"]
+        for r in rows:
+            seat = "candidate" if board.turn == g["a_is_white"] else "default"
+            assert r["engine"] == seat and result(board)[0] == "?" if chess.popcount(board.occupied) > 6 else r["engine"] == seat
+            seen.add(board._transposition_key())
+            board.push(chess.Move.from_uci(r["move"])) if chess.Move.from_uci(r["move"]) in board.legal_moves else wrong.append((i, "illegal"))
+            back.append(board._transposition_key() in seen)
+        got, how = result(board)
+        if got != g["result"]:
+            wrong.append((i, got, g["result"], how))
+        a = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[g["result"]]
+        a = a if g["a_is_white"] else 1 - a
+        assert a == g["score_a"]
+        points.append(a)
+        plies.append(len(rows))
+        ends[(how, "candidate wins" if a == 1 else "default wins" if a == 0 else "draw")] += 1
+        cp = [int(r["score_cp_white"]) if r["score_cp_white"] else None for r in rows]
+        for k in range(1, len(rows) - 1):
+            if cp[k] == 0 and None not in (cp[k - 1], cp[k + 1]) and min(abs(cp[k - 1]), abs(cp[k + 1])) >= 300 and cp[k - 1] * cp[k + 1] > 0:
+                lost = (cp[k - 1] < 0) == (rows[k]["color"] == "W")
+                zero[(rows[k]["engine"], "losing" if lost else "winning")] += 1
+                returns[(rows[k]["engine"], "back to an earlier position" if back[k] else "to a new position")] += 1
+                where.add((rows[k]["engine"], i))
+        if how == "threefold":
+            last = [c for c in cp[-12:] if c is not None and abs(c) >= 300]
+            if last:
+                calls["candidate" if (last[0] > 0) == g["a_is_white"] else "default"] += 1
+    pairs = [(points[k] + points[k + 1]) / 2 for k in range(0, len(points), 2)]
+    scores[cell] = pairs
+    m, half = statistics.fmean(pairs), 1.96 * statistics.stdev(pairs) / math.sqrt(len(pairs))
+    e = [round(-400 * math.log10(1 / x - 1), 1) for x in (m, m - half, m + half)]
+    print(f"== {cell}: {len(pairs)} pairs, score {m:.5f}, spread {statistics.stdev(pairs):.4f}, Elo {e[0]} [{e[1]}, {e[2]}]; results that differ: {wrong}")
+    print("   seats differ in", {k: v for k, v in s["options_a"].items() if s["options_b"].get(k) != v}, "| same command", s["engine_a"] == s["engine_b"])
+    print("   openings: distinct", len({g["opening_fen"] for g in games}), "| plies a game", round(statistics.fmean(plies), 1))
+    print("   ends", {" / ".join(k): v for k, v in sorted(ends.items())})
+    print("   draws by third occurrence with one side ahead by 3 pawns or more in the last 12 plies:", dict(calls))
+    print("   a seat says 0.00 between two scores of 3 pawns or more:", {" ".join(k): v for k, v in sorted(zero.items())})
+    print("   these moves led", {" ".join(k): v for k, v in sorted(returns.items())}, "| games", dict(collections.Counter(e for e, _ in where)))
+    print("   moves", sum(plies), "rows a move", round(json.load(open(f"{d}/owner.json"))["rows"] / sum(plies), 1))
+    half1, half2 = pairs[:len(pairs) // 2], pairs[len(pairs) // 2:]
+    print("   500 pairs at this pace:", round(500 * json.load(open(f"{d}/seconds.json"))["s"] / len(pairs) / 60, 1), "minutes")
+    print("   first and second half of the pairs", round(statistics.fmean(half1), 4), round(statistics.fmean(half2), 4))
+n = min(map(len, scores.values()))
+print("T less S on the same", n, "openings:", end=" ")
+x = [a - b for a, b in zip(scores["64__T"][:n], scores["64__S"][:n])]
+print(round(statistics.fmean(x), 4), "+-", round(1.96 * statistics.stdev(x) / math.sqrt(n), 4), "score a game")
