@@ -265,7 +265,7 @@ class Checks:
         vp_checks.settings_round_trip(parent, table, self)
 
     def collect_needs_mib(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
-        """The GPU memory that the collect's own check demands of each line."""
+        """The GPU memory that the collect's fit demands of each line. The collect itself, which knows the net, may ask for less (``compiled_players``)."""
         from chess_anti_engine.simple_rl import collect
 
         need = {}

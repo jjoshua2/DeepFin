@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
 
 from chess_anti_engine.simple_rl import collect as collect_mod
 from chess_anti_engine.simple_rl.collect import CollectSettings
@@ -694,6 +695,117 @@ def test_vram_model_refuses_the_shapes_that_went_over_the_card() -> None:
     assert need(16, 64, 512, 2048, 8) <= usable      # 8 x 64 at 16 sims (22.9 GB): the 16-sim default
     for rows in (512, 1024, 2048):
         assert need(64, 128, rows, 8192, 3) <= usable  # Stage 3's driver shape at every measured N
+
+
+# The scratch line's own settings and net, as the clock of 2026-12-24 measured them with six players and the compiled forward.
+_PLAYERS = replace(_settings(6, games=3840), concurrency=128, sims=100, fast_sims=16, device="cuda", topk=16, search_heads_only=True,
+                   eval_chunk_rows=512, forward_form="lean16_compiled")
+_S256X8 = {"kind": "transformer", "embed_dim": 256, "embed_dim_by_layer": None, "num_layers": 8, "num_heads": 8, "ffn_mult": 1.5,
+           "ffn_mult_by_layer": None, "use_smolgen": True, "smolgen_mode": "per_layer", "policy_encoding": "lc0_1858",
+           "input_extra_features": "v2_threats"}
+
+
+def _net(path: Path, *, parameters: int = 16_001_237, **arch: Any) -> Path:
+    """A checkpoint of that many parameters which takes no room; one tensor stands in it twice, as the tied Smolgen weight does."""
+    tied = torch.zeros(1000)
+    torch.save({"model": {"a": torch.zeros(1).expand(parameters - 1000), "b": tied, "c": tied}, "arch": {**_S256X8, **arch}}, path)
+    return path
+
+
+def _card(monkeypatch: pytest.MonkeyPatch, used_gib: float) -> None:
+    total = int(31.84 * 2**30)
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (total - int(used_gib * 2**30), total, "nvidia-smi"))
+
+
+def test_eight_players_with_the_compiled_forward_are_charged_what_six_were_measured_at(
+        tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    net, eight = _net(tmp_path / "net.pt"), replace(_PLAYERS, collect_procs=8)
+    _card(monkeypatch, 3.4)
+    with pytest.raises(ValueError, match=r"needs about 28\.3 GiB"):       # no net named, or another one: the old charge
+        collect_mod.check_vram(eight)
+    six, more = collect_mod.check_vram(_PLAYERS, net), collect_mod.check_vram(eight, net)
+    assert six is not None
+    assert more is not None
+    # five collects of six players peaked at 9,809 MiB on a card that held 3,425 without them
+    measured = (9809 - 3425) / 6
+    assert six["per_proc_mib"] == more["per_proc_mib"] == pytest.approx(measured, abs=0.1)
+    assert more["safety"] >= 1.5
+    assert more["need_gib"] == pytest.approx(8 * 1.5 * measured / 1024, rel=1e-3)
+    assert (six["extrapolated"], more["extrapolated"]) == (False, True)
+    assert more["extrapolated_because"] == ["--collect-procs 8 (measured: 6)"]
+    assert more["charge"] == "compiled_players"
+
+
+def test_what_the_card_holds_already_counts_beside_the_compiled_players(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The players and whoever else is on the card stay together under the usable part of it; free memory alone would let them past."""
+    net, eight = _net(tmp_path / "net.pt"), replace(_PLAYERS, collect_procs=8)
+    _card(monkeypatch, 13.9)
+    record = collect_mod.check_vram(eight, net)
+    assert record is not None
+    assert record["used_gib"] == pytest.approx(13.9)
+    assert record["used_gib"] + record["need_gib"] <= 0.83 * 31.84
+    _card(monkeypatch, 14.1)        # 17.7 GiB are free and 12.5 needed, but together they would pass the usable limit
+    with pytest.raises(ValueError, match=r"needs about 12\.5 GiB"):
+        collect_mod.check_vram(eight, net)
+
+
+@pytest.mark.parametrize("change", [
+    {"forward_form": "module"}, {"eval_chunk_rows": 1024}, {"eval_chunk_rows": 256}, {"concurrency": 129}, {"concurrency": 129, "games": 100}, {"sims": 101}, {"fast_sims": 101},
+    {"collect_procs": 9}, {"topk": 32}, {"topk": 8}, {"root_full_width": True}, {"search_heads_only": False},
+    {"eval_max_batch": 8192}], ids=str)
+def test_one_step_outside_the_measured_players_has_the_old_charge(change: dict[str, Any], tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    net = _net(tmp_path / "net.pt")
+    assert collect_mod.compiled_players(replace(_PLAYERS, collect_procs=8), net)
+    other = replace(_PLAYERS, **change)
+    assert not collect_mod.compiled_players(other, net)
+    monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (1000 * 2**30, 1000 * 2**30, "nvidia-smi"))
+    assert collect_mod.check_vram(other, net) == collect_mod.check_vram(other)
+
+
+@pytest.mark.parametrize("change", [{"parameters": 16_001_238}, {"parameters": 16_002_237}, *({k: v} for k, v in {
+    "kind": "other", "embed_dim": 384, "embed_dim_by_layer": [256] * 8, "num_layers": 12, "num_heads": 4, "ffn_mult": 4.0,
+    "ffn_mult_by_layer": [1.5] * 8, "use_smolgen": False, "smolgen_mode": "shared", "policy_encoding": "lc0_4672",
+    "input_extra_features": "none"}.items())], ids=str)
+def test_another_net_has_the_old_charge(change: dict[str, Any], tmp_path: Path) -> None:
+    assert not collect_mod.compiled_players(_PLAYERS, _net(tmp_path / "net.pt", **change))
+
+
+def test_an_arch_key_that_is_absent_is_not_one_that_is_none(tmp_path: Path) -> None:
+    net = _net(tmp_path / "net.pt")
+    payload = torch.load(net, weights_only=True)
+    assert payload["arch"].pop("embed_dim_by_layer") is None
+    torch.save(payload, net)
+    assert not collect_mod.compiled_players(_PLAYERS, net)
+
+
+def test_a_refusal_names_the_factor_it_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    net, eight = _net(tmp_path / "net.pt"), replace(_PLAYERS, collect_procs=8)
+    _card(monkeypatch, 20.0)
+    with pytest.raises(ValueError, match=r"1\.6 GiB per process, fitted peak x 1\.5, extrapolated"):
+        collect_mod.check_vram(eight, net)
+    with pytest.raises(ValueError, match=r"3\.5 GiB per process, fitted peak x 1\.1, extrapolated"):
+        collect_mod.check_vram(eight)
+
+
+def test_a_shared_or_spread_collect_has_the_old_charge(tmp_path: Path) -> None:
+    net = _net(tmp_path / "net.pt")
+    assert not collect_mod.compiled_players(replace(_PLAYERS, collect_devices=("cuda:0", "cuda:1")), net)
+    assert not collect_mod.compiled_players(replace(_PLAYERS, collect_evaluator="shared"), net)
+
+
+def test_a_collect_names_its_net_to_the_memory_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The way there in a real collect: ``collect_generation`` hands the checkpoint on, or the new charge never applies."""
+    seen: list[Any] = []
+
+    def check(settings: CollectSettings, checkpoint: Path | None = None) -> None:
+        seen.append((settings.collect_procs, checkpoint))
+        raise KeyboardInterrupt
+    monkeypatch.setattr(collect_mod, "check_vram", check)
+    net = _net(tmp_path / "net.pt")
+    with pytest.raises(KeyboardInterrupt):
+        collect_mod.collect_generation(gen_dir=tmp_path / "run/gen_0001/collect", generation=1, checkpoint=net,
+                                       train_jsonl=tmp_path / "none.jsonl", settings=replace(_settings(2), device="cpu"))
+    assert seen == [(2, net)]
 
 
 def test_eval_chunk_rows_above_the_measured_points_is_refused() -> None:

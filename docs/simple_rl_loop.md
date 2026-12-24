@@ -1038,6 +1038,14 @@ size. Forward rows are min(leaf buffer, `--eval-chunk-rows`).
   against 8.65 at 64, and 6 × 64 at 64 sims is refused. That is the safe direction.
   Two GPU points would replace the floor: 3 × 128 at 32 sims, N = 512, and 6 × 64 at
   64 sims.
+- **The scratch line's players with the compiled forward have a charge of their own** (`collect.compiled_players`): 1,064 MiB a
+  player × 1.5, where the fit above charges 3,293 × 1.10. It rests on five whole collects of 6 × 128 games at 100 / 16
+  searches (2026-12-24): the whole card's `memory.used`, read every 2.1 s by nvidia-smi, peaked at 9,809 MiB, 3,425 of it
+  without players. It holds only for `lean16_compiled`, that net (`s256x8`: shape and 16,001,237 parameters), 512-row chunks, topk
+  16, heads only, at most 128 games a process, 100 searches and 8 processes. One step outside any of these has the charge
+  above. What the card holds at that moment comes off its usable part (`used_gib`), so somebody else's job counts beside
+  the players. **More than six players are extrapolated until the [clock of eight](experiments/2026-12-24-player-count.md)
+  has measured them, and no line plays with more than six on this charge before a decision of its own after that.**
 - When no process count fits, the refusal says to lower `--concurrency`.
 - **The usable limit is measured:** 8 × 96 at 16 sims peaked at 31.0 GB of 32 and ran
   22% slower than 6 × 96 at 25.9 GB, which ran at full speed.

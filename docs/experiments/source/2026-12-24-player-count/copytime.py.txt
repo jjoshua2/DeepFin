@@ -1,0 +1,53 @@
+"""How long do 512 rows of policy take from the card to pinned memory, at 4,672 and at 1,858 columns, and how long does the card take to widen them?
+
+    copytime.py <out.json> [--device cuda]
+
+The real evaluator widens the net's 1,858 columns on the card (inference._policy_output_full) and copies 4,672 float32 a row. Both copies and the widening are
+timed on the card's own clock (events on one stream), in turn, 300 times each after a warm-up, with nobody else on the card. What a full batch would save
+is the widening and the difference of the copies. Fixed beforehand: narrow rows are built only if that is 0.5 ms or more."""
+from __future__ import annotations
+
+import json
+import statistics
+import sys
+from pathlib import Path
+
+NEEDED_MS = 0.5
+
+
+def main() -> None:
+    import torch
+
+    from chess_anti_engine import inference
+    from chess_anti_engine.moves import FULL_TO_COMPACT_POLICY
+    device = "cuda"
+    rows = 512
+    narrow = torch.randn(rows, 1858, device=device)
+    wide = inference._policy_output_full({"policy": narrow}).float()
+    assert wide.shape == (rows, len(FULL_TO_COMPACT_POLICY)) == (rows, 4672), wide.shape
+    host = {w: torch.empty((4096, w), dtype=torch.float32, pin_memory=True) for w in (4672, 1858)}
+    stream = torch.cuda.Stream(device=device)
+    done = {"copy_4672": [], "copy_1858": [], "widen": []}
+    work = {"copy_4672": lambda: host[4672][:rows].copy_(wide, non_blocking=True), "copy_1858": lambda: host[1858][:rows].copy_(narrow, non_blocking=True),
+            "widen": lambda: inference._policy_output_full({"policy": narrow}).float()}
+    for i in range(350):
+        for name, fn in work.items():
+            a, b = torch.cuda.Event(enable_timing=True), torch.cuda.Event(enable_timing=True)
+            with torch.cuda.stream(stream):
+                a.record(stream)
+                fn()
+                b.record(stream)
+            b.synchronize()
+            if i >= 50:
+                done[name].append(a.elapsed_time(b))
+    assert torch.equal(host[4672][:rows], wide.cpu())
+    ms = {k: {"median": statistics.median(v), "low": sorted(v)[len(v) // 10], "high": sorted(v)[-len(v) // 10]} for k, v in done.items()}
+    saves = ms["copy_4672"]["median"] - ms["copy_1858"]["median"] + ms["widen"]["median"]
+    out = {"finished": True, "rows": rows, "ms": ms, "gb_a_second": {w: rows * w * 4 / ms[f"copy_{w}"]["median"] / 1e6 for w in (4672, 1858)}, "a_full_batch_saves_ms": saves,
+           "narrow_rows": "build" if saves >= NEEDED_MS else "do not build", "seconds": 0.0}
+    Path(sys.argv[1]).write_text(json.dumps(out, indent=1))
+    print(json.dumps(out))
+
+
+if __name__ == "__main__":
+    main()
