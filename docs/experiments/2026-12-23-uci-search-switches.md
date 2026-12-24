@@ -1,8 +1,8 @@
 # 2026-12-23 · UQ · Do the fixed value scale and the in-tree repetition rule make the engine play better through UCI?
 
-**REGISTERED, NOT launched.** Two parts on the GPU for issues #1582 (the value scale) and #1581 (the repetition rule). Part 1 takes at
-most 90 minutes and can end the question early. Part 2 is played only after a pass of part 1, in later gaps. **Only part 2 can change
-the engine's value scale.** Nothing is trained, and no setting of any run changes. [The rule](#the-rule-fixed-before-any-game) is fixed here.
+**REGISTERED, NOT launched.** Two parts on the GPU for issues #1582 (the value scale) and #1581 (the repetition rule). Part 1 takes 30 to
+90 minutes and can end the question early. Part 2 is played only after a pass of part 1, in later gaps. **Only part 2 can change the
+engine's value scale.** Nothing is trained, and no setting of any run changes. [The rule](#the-rule-fixed-before-any-game) is fixed here.
 
 ## The question
 
@@ -86,7 +86,8 @@ Matches at equal nodes. No option costs time, so equal nodes is equal time here.
 | UNREAD, or NOT FINISHED | no statement; the reason is found first |
 
 **The repetition rule has its own line, `repetition_rule_alone`.** WORSE means that the upper end of R's interval is below 0: then #1581 stays
-open and the default stays. NOT WORSE means only that no loss of more than about 40 Elo at 64 nodes is hidden. Then a pull request of its
+open and this default does not change on its own. (T and S contain the rule. One that wins the final is adopted as it was played, also
+then, because more and deeper games speak for the whole.) NOT WORSE means only that no loss of more than about 40 Elo at 64 nodes is hidden. Then a pull request of its
 own makes `in_tree_twofold` the engine's default. It stands on the tests, not on this match.
 
 **If a cell is UNREAD:** a candidate with an UNREAD cell has not passed, the other one is still played, and the verdict is UNREAD until the
@@ -148,11 +149,12 @@ The most that was measured for this net is 12,700 positions a second. I plan wit
 | 1: check and smoke | | 3 to 5 |
 | 1: a cell at 64 nodes (three) | 5.2 million | 7 to 9 each |
 | 1: a cell at 256 nodes, for each candidate that passed | 16.8 million | 22 to 26 each |
-| 2: a part of the final (three) | 32 million | 43 to 50 each |
+| 2: a part of the final (three) | 32 million | 46 to 57 each |
 
-- **Part 1: about 30 minutes if both candidates fail at 64, about 55 if one goes on, about 80 if both do.** Its budget is 85 minutes of cells
-  after the smoke. A cell starts only if its whole wall limit is left; else the run stops, says so, and can go on later.
-- **Part 2: 2.2 to 2.5 hours in all, in up to three gaps of 50 to 55 minutes.**
+- **Part 1: about 30 minutes if both candidates fail at 64, about 55 to 60 if one goes on, about 80 to 90 if both do.** One start plays cells
+  for at most 85 minutes after the smoke, and starts a cell only if its whole wall limit is left of that. At the lower speed the second
+  candidate's cell at 256 nodes then waits for the next gap.
+- **Part 2: 2.3 to 2.9 hours in all, in up to three gaps of an hour.**
 - If the wall limit ends a cell, the pairs that were started are finished and read, from 300, 250 and 18 pairs on. Below that: UNREAD.
 
 ## Limits

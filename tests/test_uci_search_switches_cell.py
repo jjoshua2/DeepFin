@@ -25,6 +25,7 @@ from tests._child_env import gpu_free_env
 REPO = Path(__file__).resolve().parent.parent
 SOURCE = REPO / "docs/experiments/source/2026-12-23-uci-search-switches"
 FIELDS = ("game", "ply", "move", "nodes", "score_cp_white")
+CHILD = {"PYTHONPATH": str(REPO), "OMP_NUM_THREADS": "1"}
 
 
 @pytest.fixture
@@ -40,10 +41,10 @@ def reader() -> ModuleType:
 # --- the seat is the engine ------------------------------------------------------------------------------------------
 
 
-def _answers(command: list[str], options: dict[str, str], env: dict[str, str]) -> list[list[str]]:
+def _answers(command: list[str], options: dict[str, str]) -> list[list[str]]:
     """What an engine says to three searches, without times."""
     p = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
-                         bufsize=1, env=env, cwd=REPO)
+                         bufsize=1, env=gpu_free_env(CHILD), cwd=REPO)
     said = LineReader(p)
     try:
         send_line(p, "uci")
@@ -72,11 +73,10 @@ def test_a_seat_answers_as_the_engine_does_and_the_switches_change_its_answers(t
     net = tmp_path / "net.pt"
     torch.save({"model": build_model(ModelConfig(kind="tiny")).state_dict(), "step": 0}, net)
     (tmp_path / "params.json").write_text(json.dumps({"model": "tiny", "input_extra_features": "v2_threats"}))
-    env = gpu_free_env({"PYTHONPATH": str(REPO), "OMP_NUM_THREADS": "1"})
     tool, sock = str(SOURCE / "uq_net.py.txt"), tmp_path / "s"
     owner = subprocess.Popen([sys.executable, tool, "owner", "--socket", str(sock), "--engines", "3", "--checkpoint", str(net),
                               "--device", "cpu", "--coalesce-rows", "0", "--out", str(tmp_path / "owner.json")],
-                             stdout=subprocess.PIPE, text=True, env=env)
+                             stdout=subprocess.PIPE, text=True, env=gpu_free_env(CHILD))
     try:
         assert owner.stdout is not None
         while "ready for 3 engines" not in (line := owner.stdout.readline()):
@@ -84,15 +84,15 @@ def test_a_seat_answers_as_the_engine_does_and_the_switches_change_its_answers(t
         got = {}
         seat = [sys.executable, tool, "seat", "--socket", str(sock), "--device", "cpu"]
         for name, options in (("default", {}), ("T", reader.CANDIDATES["T"])):
-            got[name] = _answers(seat, options, env)
+            got[name] = _answers(seat, options)
             alone = _answers([sys.executable, "-m", "chess_anti_engine.uci", "--checkpoint", str(net), "--device", "cpu",
-                              "--no-compile"], options, env)
+                              "--no-compile"], options)
             assert got[name] == alone
         assert got["default"] != got["T"]
         # Setting an option changes nothing by itself: at today's values the answers are today's.
         today = {"QSpreadFloor": "1e-8", "RepetitionDraw": "any_twofold", "CScale": "0.025", "CScaleRoot": "7"}
         assert set(today) == set(reader.CANDIDATES["T"])
-        assert got["default"] == _answers(seat, today, env)
+        assert got["default"] == _answers(seat, today)
         assert owner.wait(60) == 0      # it leaves by itself after its last engine
     finally:
         owner.kill()
@@ -247,7 +247,7 @@ def test_the_rule(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixt
                   run: str, final: str, verdict: str) -> None:
     _readings(tmp_path, cells)
     assert (reader.following(str(tmp_path), "run"), reader.following(str(tmp_path), "final")) == (run, final)
-    reader.decide(str(tmp_path))
+    reader.decide(str(tmp_path), "run")
     assert json.loads(capsys.readouterr().out)["verdict"] == verdict
 
 
@@ -264,9 +264,19 @@ def _readings(d: Path, cells: dict[str, float | None]) -> None:
 def test_the_repetition_rule_alone_is_only_checked_for_harm(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str],
                                                             elo: float | None, verdict: str) -> None:
     _readings(tmp_path, {"64__T": 1, "64__S": 1, "64__R": elo})
-    assert reader.decide(str(tmp_path)) == (elo is None)
+    assert reader.decide(str(tmp_path), "run") == (elo is None)
+    assert json.loads(capsys.readouterr().out)["repetition_rule_alone"] == verdict
+    assert reader.decide(str(tmp_path), "final") == 0
     out = json.loads(capsys.readouterr().out)
     assert (out["verdict"], out["repetition_rule_alone"]) == ("THE DEFAULT STAYS", verdict)
+
+
+def test_the_options_are_those_of_the_record(reader: ModuleType) -> None:
+    rule = {"RepetitionDraw": "in_tree_twofold"}
+    record = {"R": rule, "S": {**rule, "QSpreadFloor": "2.0"},
+              "T": {**rule, "QSpreadFloor": "2.0", "CScale": "0.17", "CScaleRoot": "14"}}
+    assert reader.OPTIONS == record
+    assert set(reader.CANDIDATES) == {"S", "T"}
 
 
 def test_no_opening_is_in_two_books(tmp_path: Path, reader: ModuleType) -> None:

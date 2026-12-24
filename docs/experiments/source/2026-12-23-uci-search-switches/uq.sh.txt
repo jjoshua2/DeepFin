@@ -5,7 +5,7 @@
 # ask it for their evaluations. uq_read.py says which cell comes next and gives the verdict. A stage may be started again: a cell that
 # was read is not played again; one that was cut off in the middle, or is UNREAD, is moved to aside/ and played again from its start.
 # Exit codes: 0 the stage is done; 1 the check or the smoke failed, or a cell is UNREAD; 2 refused, nothing played; 5 what is left of
-# part 1's time budget is too short for the next cell; 8 the GPU gate refused, start the same stage again; 143 stopped by a signal, with nothing left running.
+# BUDGET_S, which every start of part 1 has anew, is too short for the next cell: start the stage again in the next gap; 8 the GPU gate refused, start the same stage again; 143 stopped by a signal, with nothing left running.
 set -euo pipefail
 die() { echo "uq: $*" >&2; exit "${RC:-2}"; }
 for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
@@ -93,27 +93,26 @@ if [[ $STAGE == smoke ]]; then        # one pair in every slot at 64 nodes, on o
   grep -qs '"verdict": "READ"' "$O/smoke/smoke__T/read.json" || exit 1
 elif [[ $STAGE == run || $STAGE == final ]]; then
   grep -qs '"verdict": "READ"' "$O/smoke/smoke__T/read.json" || die "the smoke has not passed"
-  [[ -e $O/spent ]] || echo 0 > "$O/spent"
+  began=$(date +%s)
   again='*'; [[ $STAGE == run ]] || again='final*'
   for f in "$O"/readings/$again.json; do      # an UNREAD cell is played again: whoever starts the stage again has found the reason
     if [[ -e $f ]] && grep -q '"verdict": "UNREAD"' "$f"; then aside "$f"; fi
   done
   while name=$("$PY" "$O/uq_read.py" next "$O/readings" "$STAGE"); [[ $name != decide ]]; do
-    read -r _ _ limit _ < <("$PY" "$O/uq_read.py" spec "$name"); left=$(( BUDGET_S - $(cat "$O/spent") )); slots=$SLOTS
+    read -r _ _ limit _ < <("$PY" "$O/uq_read.py" spec "$name"); left=$(( BUDGET_S - $(date +%s) + began )); slots=$SLOTS
     if [[ $STAGE == final ]]; then slots=$(( SLOTS / 2 ))      # and the budget is part 1's
     elif (( left < limit + 60 )); then
-      "$PY" "$O/uq_read.py" decide "$O/readings" || true
-      RC=5 die "$left s of the budget are left, too few for $name"
+      "$PY" "$O/uq_read.py" decide "$O/readings" run || true
+      RC=5 die "$left s of the budget are left, too few for $name: start again in the next gap"
     fi
-    echo "== $name $(date +%H:%M), $left s of part 1's budget left"
-    t0=$(date +%s); aside "$O/cells/$name"
+    echo "== $name $(date +%H:%M)"
+    aside "$O/cells/$name"
     play "$O/cells/$name" "$name" "$slots"; read_cell "$O/cells/$name" "$name" "$slots"
     cp "$O/cells/$name/read.json" "$O/readings/$name.part"; mv -f "$O/readings/$name.part" "$O/readings/$name.json"
-    [[ $STAGE == final ]] || echo $(( $(cat "$O/spent") + $(date +%s) - t0 )) > "$O/spent"
     show "$O/readings/$name.json" verdict elo pairs pair_sd seconds invalid
     [[ $STAGE == run ]] || break
   done
-  rc=0; "$PY" "$O/uq_read.py" decide "$O/readings" > "$O/decision.json" || rc=1
+  rc=0; "$PY" "$O/uq_read.py" decide "$O/readings" "$STAGE" > "$O/decision.json" || rc=1
   cat "$O/decision.json"; exit "$rc"
 else
   die "STAGE must be setup, smoke, run or final"

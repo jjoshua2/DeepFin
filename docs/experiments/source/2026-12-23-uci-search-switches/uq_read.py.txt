@@ -4,7 +4,7 @@
     uq_read.py cell <cell dir> <name> <slots>    one cell: its checks, then its estimate. Exit 0 valid, 1 UNREAD
     uq_read.py spec <name>                       a cell's nodes, pairs, wall limit and the candidate's options
     uq_read.py next <readings dir> run|final     the next cell to play in this stage, or "decide"
-    uq_read.py decide <readings dir>             the registered rule. Exit 0 with a verdict, 1 for UNREAD or NOT FINISHED
+    uq_read.py decide <readings dir> run|final   the registered rule. Exit 0 with a verdict, 1 for UNREAD or NOT FINISHED
 """
 import collections, csv, hashlib, importlib.util, io, json, math, os, re, statistics, sys
 
@@ -183,7 +183,7 @@ def unread(r):
     return [n for n, x in r.items() if x["verdict"] != "READ" and n != "64__R"]
 
 
-def decide(d):
+def decide(d, stage):
     r, missing, best = state(d)
     final = None
     if best and not missing:
@@ -196,7 +196,7 @@ def decide(d):
     print(json.dumps({"verdict": verdict, "repetition_rule_alone": alone, "next": missing, "options": CANDIDATES.get(best),
                       "final": final, "unread": unread(r),
                       "elo": {n: x.get("elo") for n, x in r.items()}, "pairs": {n: x["pairs"] for n, x in r.items()}, "rule": RULE}, indent=1))
-    return int(verdict in ("NOT FINISHED", "UNREAD") or alone == "UNREAD")
+    return int(verdict in ("NOT FINISHED", "UNREAD") or stage == "run" and alone == "UNREAD")     # `final` cannot play R again
 
 
 if __name__ == "__main__":
@@ -215,7 +215,7 @@ if __name__ == "__main__":
         print(n, pairs, limit, size, *(f"{k}={v}" for k, v in OPTIONS[key].items()))
     elif mode == "next" and len(args) == 2 and args[1] in ("run", "final"):
         print(following(*args))
-    elif mode == "decide" and len(args) == 1:
-        sys.exit(decide(args[0]))
+    elif mode == "decide" and len(args) == 2 and args[1] in ("run", "final"):
+        sys.exit(decide(*args))
     else:
         sys.exit(__doc__)
