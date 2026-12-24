@@ -15,7 +15,7 @@ It trains new nets on rows that are already banked. It changes no run and plays 
 - **The nets are small:** 7.2M learned numbers against 16.0M. In the blocks alone they have more than ours (about 5.5M against 3.7M); the rest of ours is mostly smolgen.
 - **A convolution sees one square further in each layer.** Bishops, rooks and queens act across the whole board. Attention sees it at once.
 - **Smaller has not been better here.** BTS's `k`, with half of our numbers, was behind by 0.012 nats in policy, and BN's larger net was ahead by 0.037.
-- **The speed may not reach the games.** A model of play gives 1.07 to 1.26 times as many generations a day for 6 × 224 on a quiet machine. The first estimate, 1.31 to 1.49, is probably too high.
+- **The speed may not reach the games.** A model of play gives 1.08 to 1.26 times as many generations a day for 6 × 224 on a quiet machine. The first estimate, 1.31 to 1.49, is probably too high.
 
 ## What must come first
 
