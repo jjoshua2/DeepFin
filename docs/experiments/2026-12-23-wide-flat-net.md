@@ -1,6 +1,6 @@
 # 2026-12-23 · WF · Does a wide, flat net learn more than ours at the same cost?
 
-**Finished on 2026-12-24: [NO WINNER](#verdict-2026-12-24-no-winner).** The wide, flat net learned the same as ours at the same cost, as far as three seeds can show. No match was played, and our shape stays.
+**Finished on 2026-12-24: [NO WINNER](#verdict-2026-12-24-no-winner).** The wide, flat net showed no lead over ours at the same cost. No match was played, and our shape stays.
 
 The registration follows as it was written, with its amendment.
 
@@ -245,7 +245,7 @@ BTS has trained all three controls. A net alone is taken as 0.65 to 1.6 hours, e
 
 ## Verdict, 2026-12-24: NO WINNER
 
-**`flat` learned the same as our net, so no match was played, and our shape stays.** `flat` is 384 wide with 6 blocks and the small smolgen. Its word is NOT SHOWN. The deciding command gave this at 03:25, and all of the tool's checks passed. The reading came out the same when it was worked out again
+**`flat` showed no lead over our net, so no match was played, and our shape stays.** `flat` is 384 wide with 6 blocks and the small smolgen. Its word is NOT SHOWN. The deciding command gave this at 03:25, and all of the tool's checks passed. The reading came out the same when it was worked out again
 from the losses of every row with separate code.
 
 | Loss on new rows | `ours` | `flat` | `flat` minus `ours`, seed by seed | mean |
@@ -269,9 +269,10 @@ on average, but it costs 9% more and the interval includes zero: a hint that wid
 
 This comparison was registered as a report without a verdict. No deeper net at our cost has been trained, so nothing here says what more depth would do.
 
-### The scatter was larger than planned
+### The scatter: plan with 0.006
 
-**The difference between the two nets of one seed varied by 0.0062 from seed to seed,** 2.6 times as much as in BTS (0.0024). In BTS the two nets of a seed went up and down together. Here they did not: `ours` was best with the first seed and `flat` worst with it. BTS's number rested on three pairs, and so does this one.
+**The difference between the two nets of one seed varied by 0.0062 from seed to seed,** 2.6 times as much as in BTS (0.0024). In BTS the two nets of a seed went up and down together. Here they did not: `ours` was best with the first seed and `flat` worst with it. BTS's number rested on three pairs, and so does this one: a ratio this large
+comes up by chance in about one case of four, so it is not shown that the scatter is really larger. But 0.006 is also what two nets give that do not go together and each scatter by BTS's 0.0043.
 
 At a spread of 0.0062 the amended rule sees less than its table says (400,000 made-up runs each). Chance to win in loss:
 
@@ -281,12 +282,12 @@ At a spread of 0.0062 the amended rule sees less than its table says (400,000 ma
 | 4 | 0.1% | 5% | 39% | 83% | 98% |
 | 6 | 0.0% | 4% | 49% | 96% | 100% |
 
-**Later runs with new nets should plan with a spread of about 0.006.** That includes [run LK](2026-12-23-two-link-nets.md), which has the same interval and whose table ends at 0.0047.
+**Later runs with new nets should plan with a spread of about 0.006.** That includes [run LK](2026-12-23-two-link-nets.md), which has the same interval and whose table ends at 0.0047. This record changes nothing there: if LK's rule or its seeds are to change, its own record has to say so before its first net trains.
 
 ### What else the numbers say
 
-- **A net with 1.7 times the numbers in its blocks learned no more by heart.** The loss on new rows is higher than on trained rows by 0.0449 in `flat`, 0.0435 in `ours` and 0.0424 in `k`.
-- **A sharp attention is no sign of a bad net.** The largest attention score of `k384x6_3` was above 60 in 58 of 71 generations and reached 99.9 in the 13th. Against `ours`, this was the best seed. A limit of 60, as BTS had it for links, would have struck it out.
+- **A net with 1.7 times the numbers in its blocks learned hardly more by heart.** The loss on new rows is higher than on trained rows by 0.0449 in `flat`, 0.0435 in `ours` and 0.0424 in `k`.
+- **A sharp attention was no sign of a bad net here,** in the one net that had it. The largest attention score of `k384x6_3` was above 60 in 58 of 71 generations and reached 99.9 in the 13th. Against `ours`, this was the best seed. A limit of 60, as BTS had it for links, would have struck it out.
 - **The cost came out as expected:** `flat` 1.015, 384 × 5 with the small smolgen 0.869, `big` 1.307. The two known nets were within 1% of their known times. An update is counted by its launches, as registered. By the card alone a training pass of `flat` takes 1.25 times as long as ours. If that
   decided, a generation of `flat` would cost 1.09, above the limit of 1.05. That could only speak against `flat`.
 
