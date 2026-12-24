@@ -127,7 +127,7 @@ By the coordinator, 2026-12-23:
 2. **Copies beyond the trainer's limit are allowed in offline replay tests only.** The trainer refuses more than two presentations of a row (`MAX_PRESENTATIONS = 2` in
    `chess_anti_engine/simple_rl/replay.py`) and counts by game id, so copies under new ids pass it unseen. A test that uses them says so in its record, counts by source position, refuses more
    than four, and puts the shares in its evidence file. A live line may not do it without a reviewed change of the trainer.
-3. **If group T carries over, T's rows with the averaged target come next.** The second judge and the two comparisons above speak for it. Nothing is built yet. It needs:
+3. **If group T carries over, T's rows with the averaged target come next.** The second judge and the two comparisons above speak for it. Nothing is built yet. (Added later that day: it did not, [the word is HARM](2026-12-23-taught-mistakes.md#verdict-on-2026-12-23), so this is not started.) It would need:
    - **Positions:** T's own, about 42,000 lessons of four rows, so about 167,000 rows. No new choice, the same stores and order.
    - **Search:** our own value for each row, from the net that T starts from, at 100 searches without noise. That is about 17 million simulations.
    - **Its GPU time:** 7 to 23 minutes at the 12,000 to 40,000 simulations a second that self-play reaches. The speed on fixed positions has to be measured first.
