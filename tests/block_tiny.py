@@ -222,7 +222,8 @@ def makes() -> int:
 
 
 def plays() -> int:
-    """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on."""
+    """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
+    on until its next look at its parents."""
     real, real_gate = phase_stamps.format_stamp, rl_run_phase.gate
 
     def gate(*a: Any, **kw: Any) -> None:
@@ -231,16 +232,20 @@ def plays() -> int:
             del sys.modules["torch"]
             real_gate(*a, **kw)
 
+    def moment(stage: str, g: int) -> None:
+        if "supervisor" in (pids := _parents()):
+            _at(stage, g, pids)
+
     def in_play(run: Path, line: str, g: int) -> None:
         games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
         while not (games.parent / "manifest.json").exists():
             if any(p.stat().st_size for p in games.glob("*/games.jsonl")):
-                return _at("in play", g, _parents())
+                return moment("in play", g)
             time.sleep(0.002)
 
     def stamped(s: phase_stamps.Stamp) -> str:
         if multiprocessing.parent_process() is None:
-            _at(s.phase, s.generation, _parents())
+            moment(s.phase, s.generation)
             if s.phase == "collect_started":
                 threading.Thread(target=in_play, args=(Path(sys.argv[sys.argv.index("--run") + 1]), sys.argv[sys.argv.index("--line") + 1], s.generation),
                                  daemon=True).start()
@@ -411,7 +416,9 @@ class World:
         return out
 
 
-CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha", re.I)
+# Of a report: what a clock, a digest of a file, a path or the machine gives; and ``forward_fill``, which a generation has when it compiled the net anew.
+CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha|"
+                     r"forward_fill", re.I)
 
 
 def _report(p: Path) -> str:
