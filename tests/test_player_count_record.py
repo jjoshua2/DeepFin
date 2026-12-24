@@ -48,7 +48,11 @@ def bank(tmp_path_factory: pytest.TempPathFactory) -> Path:
 
 @pytest.fixture(scope="module")
 def clock(bank: Path) -> Any:
-    return _load(bank, "playcount")
+    """The driver and its rule. The free memory of the machine that runs the tests is no part of them: a CI runner has less than the rule asks for."""
+    module = _load(bank, "playcount")
+    assert module.free_mib() > 0
+    module.free_mib = lambda: 40_000
+    return module
 
 
 def _cells(faster: tuple[float, ...]) -> dict[str, dict[str, Any]]:
@@ -263,7 +267,7 @@ class _Run:
         monkeypatch.setenv("STAND_IN_PLAN", str(self.plan))
         monkeypatch.setattr(clock, "HERE", script)
         self.free: dict[str, int] = {}          # least MiB of the machine's memory left while a cell played, else enough
-        monkeypatch.setattr(clock, "least_free", lambda *_: self.free.get(self.played()[-1], 40_000))       # not this machine's: the driver asks when a cell has ended
+        monkeypatch.setattr(clock, "least_free", lambda *_: self.free.get(self.played()[-1], 40_000))       # the driver asks when a cell has ended
         monkeypatch.setattr(clock.Card, "EVERY_S", 0.05)
         monkeypatch.setattr(clock.signal, "signal", lambda *_: None)
         self.args = argparse.Namespace(out=str(self.out), code=str(ROOT), dry=str(tmp / "known.json"), minutes=45.0)
@@ -397,6 +401,25 @@ def test_what_a_look_at_the_card_and_the_machine_says(clock: Any, tmp_path: Path
     assert got == {"card_peak_mib": 9800, "card_before_mib": 3500, "looks": 2, "load": pytest.approx(sum(loads[1:]) / 2)}
     assert clock.least_free(tmp_path / "card.csv", 20.0) == 21_000
     assert clock.peak(tmp_path / "card.csv", 30.0) is None
+
+
+def test_a_cell_that_the_driver_did_not_live_to_judge_did_not_finish(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The driver is ended while it looks who is on the card: the cell's own part of the result stands there, and says finished."""
+    run = _Run(clock, tmp_path, monkeypatch, {})
+    assert run.launch()[0] == "GO"
+    for name in ("S0", "E1", "A3"):
+        c = json.loads((run.out / f"{name}.json").read_text())
+        assert c["finished"]
+        (run.out / f"{name}.json").write_text(json.dumps({k: v for k, v in c.items() if k not in ("made_by", "launch", "neighbours", "over_the_card_limit_mib", "least_free_mib", "card", "process", "ready_s")}))
+    clock.read(run.args)
+    got = json.loads((run.out / "decision.json").read_text())
+    assert got["verdict"] == "UNREAD"
+    assert "E1 did not finish (the driver ended before it had judged this cell)" in got["problems"]
+    assert got["cells_made_by"] == clock.Driver(run.args).made_by
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("GO", ["S0", "E0", "E1", "S1", "A3"])
+    assert len(got["set_aside"]) == 5
+    assert not any("played again for it" in x for x in got["set_aside"])
 
 
 class _Collected(Exception):

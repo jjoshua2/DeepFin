@@ -391,14 +391,14 @@ class Driver:
 
     def wrong(self, arm: str, i: int) -> list[str]:
         """A finished cell's own problems, and those of its pair, which are laid to the eight."""
-        cells = {n: load(self.out / f"{n}.json") for n in (f"S{i}", f"E{i}")}
+        cells = {n: cell_of(self.out, n) for n in (f"S{i}", f"E{i}")}
         name = f"{arm}{i}"
         return own_problems(name, cells[name], self.generations[i]) + (pair_problems(i, cells) if arm == "E" else []) if cells[name].get("finished") else []
 
     def settled(self) -> list[str]:
         """What no further cell can change: eight players that did not fit, and of this very code six players that gave other games than the known, or a cell
         that kept its problem when it was played again. The run ends there, and the same command plays nothing more until somebody has looked."""
-        cells = {f"{arm}{i}": load(self.out / f"{arm}{i}.json") for arm, i in ORDER}
+        cells = {f"{arm}{i}": cell_of(self.out, f"{arm}{i}") for arm, i in ORDER}
         mine = {n: c for n, c in cells.items() if c.get("made_by") == self.made_by}
         return (no_room(cells) + [f"{n} gave other games than the known" for n in other_games(mine, self.generations)]
                 + [f"{n} kept a problem when it was played again: {'; '.join(why)}" for n in mine if not self.may_repeat(n) and (why := self.wrong(n[0], int(n[1:])))])
@@ -407,7 +407,7 @@ class Driver:
         """Before anything is played: only good pairs of this very code stay, so that a launch that cannot begin has no word of an older one. The machine is
         another one hours later, so a pair counts only if it was played in one go: of a pair that has only one good half, that half is set aside too."""
         for i in range(4):
-            pair = {f"{arm}{i}": load(self.out / f"{arm}{i}.json") for arm in ARMS}
+            pair = {f"{arm}{i}": cell_of(self.out, f"{arm}{i}") for arm in ARMS}
             bad, again = {}, set()
             for name, c in pair.items():
                 if not c.get("finished"):
@@ -419,7 +419,7 @@ class Driver:
                     again.add(name)
             for name in (n for n, c in pair.items() if c and bad):
                 self.set_aside(name, bad.get(name, "its other half is played again, and a pair counts only if it was played in one go"), again=name in again)
-        if (c := load(self.out / "A3.json")) and c["made_by"] != self.made_by:
+        if (c := cell_of(self.out, "A3")) and c.get("made_by") != self.made_by:
             self.set_aside("A3", "made by other code or scripts", again=False)
 
     def deciding(self, arm: str, i: int, need: float) -> bool:
@@ -504,6 +504,13 @@ def middle_and_range(x: Sequence[float]) -> tuple[float, float, float]:
     m = sum(logs) / len(logs)
     half = T95_3 * max(0.005, math.sqrt(sum((v - m) ** 2 for v in logs) / (len(logs) - 1))) / math.sqrt(len(logs))
     return math.exp(m - half), math.exp(m), math.exp(m + half)
+
+
+def cell_of(out: Path, name: str) -> dict[str, Any]:
+    """A cell's result. The cell writes its own part, and the driver adds the rest when it has looked who is on the card. Ended in between, it leaves a result
+    that nobody judged: that cell did not finish."""
+    c = load(out / f"{name}.json")
+    return c if not c or "made_by" in c else {**c, "finished": False, "why": "the driver ended before it had judged this cell"}
 
 
 def asides(out: Path) -> list[dict[str, Any]]:
@@ -627,10 +634,10 @@ def readings(cells: dict[str, dict[str, Any]]) -> None:
 def read(a: argparse.Namespace) -> None:
     out = Path(a.out).resolve()
     given = load(Path(a.dry) if a.dry else BANK / "inputs/generations.json")
-    cells = {p.stem: load(p) for p in out.glob("*.json")}
+    cells = {p.stem: cell_of(out, p.stem) for p in out.glob("*.json")}
     res = decide(cells, given["generations"])
     res["set_aside"] = [f"{x['cell']}: {x['set_aside']}{' (played again for it)' if x['played_again_for_it'] else ''}" for x in asides(out)]
-    res["cells_made_by"] = next((c["made_by"] for n, i in ORDER if (c := cells.get(f"{n}{i}"))), None)       # a reading alone may be of an older run
+    res["cells_made_by"] = next((c["made_by"] for n, i in ORDER if "made_by" in (c := cells.get(f"{n}{i}", {}))), None)       # a reading alone may be of an older run
     write(out / "decision.json", res)
     readings(cells)
     print(json.dumps(res, indent=1))
