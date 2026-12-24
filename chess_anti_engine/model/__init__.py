@@ -221,10 +221,15 @@ def arch_version(config_type: type[ModelConfig]) -> int:
     return TIED_PASS_SCHEMA_VERSION if issubclass(config_type, TiedPassModelConfig) else ARCH_SCHEMA_VERSION
 
 
-def checkpoint_arch(cfg: ModelConfig) -> dict:
-    """The exact architecture payload shared by training and export."""
+def named_settings(cfg: ModelConfig | TransformerConfig) -> dict[str, Any]:
+    """Every setting of ``cfg`` as a checkpoint names it. ``dataclasses.asdict`` is the same for a net without trunk parts only."""
     parts = trunk_parts_of(cfg)
-    return {"_schema_version": arch_version(type(cfg)), **dataclasses.asdict(cfg), **({} if parts is None else {"trunk_parts": parts.named()})}
+    return {**dataclasses.asdict(cfg), **({} if parts is None else {"trunk_parts": parts.named()})}
+
+
+def checkpoint_arch(cfg: ModelConfig) -> dict:
+    """The exact architecture payload shared by training and export, and the one to compare a checkpoint's with."""
+    return {"_schema_version": arch_version(type(cfg)), **named_settings(cfg)}
 
 
 def check_arch_version(version: object, config_type: type[ModelConfig]) -> None:

@@ -87,6 +87,8 @@ RECORD_TESTS = (
     "tests/test_core_d2_short_horizon_metadata.py",
     "tests/test_core_k0_saved_endpoint_recovery.py",
     "tests/test_cost_of_net_shapes_record.py",
+    "tests/test_compiled_forward_record.py",
+    "tests/test_faster_forward_record.py",
     "tests/test_grow_replay_record.py",
     "tests/test_hard_starts_extra_readings.py",
     "tests/test_hard_starts_replay_record.py",
@@ -95,6 +97,7 @@ RECORD_TESTS = (
     "tests/test_recorded_pass_record.py",
     "tests/test_run_table_record.py",
     "tests/test_small_bt6_record.py",
+    "tests/test_two_link_nets_record.py",
     "tests/test_taught_mistakes.py",
     "tests/test_uci_search_switches_cell.py",
     "tests/test_validation_runner.py",
@@ -102,6 +105,7 @@ RECORD_TESTS = (
     "tests/test_vn_record.py",
     "tests/test_vo_record.py",
     "tests/test_vp_record.py",
+    "tests/test_wide_flat_record.py",
 )
 # Slow test files that a pull request runs only when it touches them directly:
 # when it changes the file itself, or a source file the test imports or names, a package

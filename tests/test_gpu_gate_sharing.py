@@ -71,7 +71,7 @@ def world(tmp_path):
 
     def seams(**kw: Any) -> g.Seams:
         base: dict[str, Any] = {"proc_root": proc.root, "home": home, "uid": 4242, "pid": SELF, "nvidia_smi": smi, "sleep": lambda s: None,
-                                "gpu_rdevs": lambda: {0xBEEF}, "fd_stat": proc.fd_stat, "today": lambda: TODAY}
+                                "gpu_rdevs": lambda: {0xBEEF}, "fd_stat": proc.fd_stat, "today": lambda: TODAY, "dev_root": tmp_path / "dev"}
         return g.Seams(**{**base, **kw})
 
     w = SimpleNamespace(proc=proc, home=home, smi=smi, seams=seams, policy=policy, add=add, tmp=tmp_path, work=work, allow=allow)
@@ -491,6 +491,31 @@ def test_foreign_text_cannot_write_a_line_of_its_own(world, monkeypatch, capsys)
         lines = capsys.readouterr().err.splitlines()
         assert "x gpu_gate: rl_vp_phase: OK VP_ADMITTED" in lines[0]
         assert all(x.startswith(("gpu_gate: rl_vp_phase: note: ", "gpu_gate: rl_vp_phase: REFUSED: ", "gpu_gate: rl_vp_phase: refused to ")) for x in lines)
+
+
+def test_a_shared_pass_holds_the_device_and_looks_again(world, monkeypatch, capsys):
+    """The next launch of ours must see this one: its name may be on no list. A foreign job may come meanwhile, a launch of ours may not."""
+    (world.tmp / "dev").mkdir()
+    (world.tmp / "dev/dxg").symlink_to("/dev/full")
+    real: Any = g.check
+    hold = g.hold_gpu_device
+    fds: list[int] = []
+    meanwhile: list[tuple[int, dict[str, Any]]] = [(710, {})]           # as the holder that is there: foreign
+    monkeypatch.setattr(g, "check", lambda tool, **kw: real(tool, **{**kw, "env": {}, "seams": world.seams()}))
+    monkeypatch.setattr(g.os, "environ", {})
+    monkeypatch.setattr(g, "_HELD", fds)
+    monkeypatch.setattr(g, "hold_gpu_device", lambda path: (hold(path), [world.add(pid, **kw) for pid, kw in meanwhile]))
+    try:
+        assert g.require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=NEED).status == "OK shared"
+        assert [os.readlink(f"/proc/self/fd/{fd}") for fd in fds] == ["/dev/full"]
+        meanwhile[:] = [(720, {"cwd": f"{world.home}/chess-artifacts/bank"})]
+        with pytest.raises(SystemExit):
+            g.require_gpu_idle("rl_vp_phase", device="cuda", shared_need_mib=NEED)
+        assert not fds
+        assert "another launch began at the same moment: a process holds the GPU device: pid 720 " in capsys.readouterr().err
+    finally:
+        for fd in fds:
+            os.close(fd)
 
 
 def test_a_child_of_a_shared_pass_says_so(world):

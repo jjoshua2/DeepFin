@@ -1,0 +1,52 @@
+"""Six players and one card: how much faster is play with a faster forward, if a player's own work before a leaf batch takes a fixed time for each row?
+
+    python players.py.txt      prints the table behind OWN_US in cmptest.py and behind the record's words on what may mislead
+
+A player works, queues for the card, has its forwards done, and works again. The card serves one player at a time. Its times are those of today's graphs on
+the evening of 2026-12-23 (readings.json of that record); on the quiet machine two days before they were 0.924 times as long. The batches are the line's own."""
+from __future__ import annotations
+
+import heapq
+import json
+from pathlib import Path
+
+HERE = Path(__file__).resolve().parent
+CARD_MS = {int(k): v for k, v in json.loads((HERE.parent / "2026-12-23-faster-self-play-forward/readings.json").read_text())["card_ms_by_rows"]["today"].items()}
+MIX = json.loads((HERE / "mix.json").read_text())
+SIZES = (64, 96, 128, 170, 256, 340, 512)
+QUIET = 0.924                          # the card's pace on the quiet machine: 3.975 and 8.601 ms at 256 and 512 rows, against 4.356 and 9.199
+
+
+def batches() -> list[list[int]]:
+    """Every leaf batch in order, cut into forwards of at most 512 rows."""
+    return [[512] * (n // 512) + ([next(s for s in SIZES if s >= n % 512)] if n % 512 else []) for search in MIX["sequence"] for n in search]
+
+
+def real_rows_per_s(faster: float = 1.0, pace: float = QUIET, own_us: float = 85.0, beside_ms: float = 1.0, seconds: float = 60.0) -> float:
+    """Real rows a second of six players, with a forward ``faster`` times as fast. ``beside_ms``: launch and copies of a batch, which do not hold up the card."""
+    plan, end = batches(), 1e3 * seconds
+    at = [i * len(plan) // 6 for i in range(6)]
+
+    def work(i: int) -> float:
+        return 1e-3 * own_us * sum(plan[at[i] % len(plan)])
+    queue, free, rows = [(work(i), i) for i in range(6)], 0.0, 0
+    heapq.heapify(queue)
+    while queue[0][0] <= end:
+        now, i = heapq.heappop(queue)
+        batch = plan[at[i] % len(plan)]
+        at[i] += 1
+        free = max(free, now) + sum(CARD_MS[n] for n in batch) * pace / faster
+        rows += sum(batch)
+        heapq.heappush(queue, (free + beside_ms + work(i), i))
+    return MIX["live_share_of_rows_sent"] * rows / seconds
+
+
+def main() -> None:
+    print("pace of the card | real rows a second | play with the 12-block net (1.46 times the card's time) takes | play with a forward 1.5, 2, 2.3, 3 times as fast")
+    for pace in (QUIET, 1.0, 1.08):
+        now = real_rows_per_s(pace=pace)
+        print(f"{pace:.3f} | {now:.0f} | x{now / real_rows_per_s(1 / 1.46, pace):.2f} | " + ", ".join(f"x{real_rows_per_s(f, pace) / now:.2f}" for f in (1.5, 2.0, 2.3, 3.0)))
+
+
+if __name__ == "__main__":
+    main()

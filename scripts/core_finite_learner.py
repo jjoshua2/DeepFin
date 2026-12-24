@@ -402,7 +402,7 @@ def metadata(c: dict[str, Any], stage: dict[str, Any], contract_ref: dict[str, s
 def make_trainer(c: dict[str, Any], log_dir: Path, *, sf_p0_alpha: float | None = None,
                  retained_search_share: float | None = None) -> Any:
     import torch
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, build_model, model_config_from_manifest_dict
+    from chess_anti_engine.model import build_model, checkpoint_arch, model_config_from_manifest_dict
     from chess_anti_engine.train import Trainer
 
     class NoRetryTrainer(Trainer):
@@ -425,9 +425,9 @@ def make_trainer(c: dict[str, Any], log_dir: Path, *, sf_p0_alpha: float | None 
             return result
 
     arch = c["architecture"]
-    require(arch["_schema_version"] == ARCH_SCHEMA_VERSION, "unsupported architecture schema")
     cfg = model_config_from_manifest_dict(arch)
-    require(canonical({"_schema_version": ARCH_SCHEMA_VERSION, **asdict(cfg)}) == canonical(arch),
+    require(arch["_schema_version"] == checkpoint_arch(cfg)["_schema_version"], "unsupported architecture schema")
+    require(canonical(checkpoint_arch(cfg)) == canonical(arch),
             "architecture fields would be defaulted or dropped")
     lr = c["lr"]
     require(sf_p0_alpha is None or retained_search_share is None, "target families cannot be combined")
@@ -620,7 +620,6 @@ def _execute(contract_ref: dict[str, str], stage_ref: dict[str, str],
                    make_trainer(c, output / "tb", sf_p0_alpha=c["sf_p0"]["alpha"]))
         import_custody()
         if parent is None:
-            from chess_anti_engine.model import ARCH_SCHEMA_VERSION
             from chess_anti_engine.tune.fresh_rl_donor import load_fresh_donor
             from chess_anti_engine.tune.startup_intent import SCHEMA, contract_digest
             settings = {"lr": c["lr"]["peak"], "optimizer": "nadamw", "lr_schedule": "cosine",
@@ -632,8 +631,7 @@ def _execute(contract_ref: dict[str, str], stage_ref: dict[str, str],
                       "donor_sha256": c["donor"]["sha256"], "model_contract_sha256": contract_digest(c["architecture"]), "settings": settings}}
             external(c["donor"]["path"])
             load_fresh_donor(config=config, trainer=trainer, checkpoint=None,
-                             restore=SimpleNamespace(seed_warmstart_used=False), torch_module=torch,
-                             schema_version=ARCH_SCHEMA_VERSION)
+                             restore=SimpleNamespace(seed_warmstart_used=False), torch_module=torch)
             require(trainer.step == 0 and not trainer.opt.state and trainer._swa_model is None, "fresh state not empty")
         else:
             from scripts.bootstrap_checkpoint_resume import resume_bootstrap

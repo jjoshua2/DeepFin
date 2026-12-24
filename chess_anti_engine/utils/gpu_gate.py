@@ -38,7 +38,15 @@ clauses run, and every probe fails closed:
     (``/usr/bin/ssh-agent`` and ``/usr/bin/gpg-agent`` are allowlisted).
 
 Memory and utilisation cannot see a job that is still loading. During that phase the process scan
-is the defence.
+is the defence, and its first two clauses would miss a job whose name nobody has listed and which has not
+opened the device yet: a tool reads its rows for seconds before torch does. So :func:`require_gpu_idle`
+opens the device itself as soon as a launch has passed, and keeps it open until the process ends
+(:func:`hold_gpu_device`). Then it scans the processes once more: of two launches that looked at the same
+moment, the one that holds the device last sees the other. That one is refused and lets go; when each sees
+the other, both are, and one of them has to be started again. Every later launch is refused, whatever the
+first one is called, also by the gate of an older checkout. The list of names is needed only for programs
+that run without this rule: those of older checkouts, shell launchers (the gate of ``scripts/gpu_gate.sh``
+ends with its pass) and programs that call no gate.
 
 **Sharing with foreign jobs (off by default).** The owner can allow this repository's launches to share the card with
 jobs that are not this repository's. It takes both of these:
@@ -181,6 +189,9 @@ class GateDecision:
     reasons: list[str] = field(default_factory=list)
     notes: list[str] = field(default_factory=list)
     marker: str | None = None  # CAE_GPU_GATE_PASSED value to export on a pass
+    device: str | None = None  # the GPU device file that the process holds open after a pass to the card
+    # The process scan once more, for a pass that found nobody (or foreign jobs only): the reason to refuse, or None.
+    look_again: Callable[[], str | None] | None = field(default=None, repr=False, compare=False)
     # What a pass that probed the card saw: memory_used_mib, utilisation_pct, foreign (the named foreign processes)
     # and, when shared, memory_free_mib, need_mib and card_idle (the memory and utilisation clauses hold).
     readings: dict[str, Any] = field(default_factory=dict)
@@ -500,16 +511,40 @@ def _cpu_only_environ(env_entries: Sequence[str] | None) -> bool:
     return bool(vals) and all(e == "CUDA_VISIBLE_DEVICES=" for e in vals)
 
 
-def gpu_device_rdevs(dev_root: Path) -> set[int]:
-    rdevs = set()
-    for path in [dev_root / "dxg", *sorted(dev_root.glob("nvidia*"))]:
+def _gpu_devices(dev_root: Path) -> dict[str, int]:
+    """{device file: its rdev}, the one that every CUDA process opens first."""
+    found = {}
+    for path in [dev_root / "dxg", dev_root / "nvidiactl", *sorted(dev_root.glob("nvidia*"))]:
         try:
             st = os.stat(path)
         except OSError:
             continue
         if stat.S_ISCHR(st.st_mode):
-            rdevs.add(st.st_rdev)
-    return rdevs
+            found[str(path)] = st.st_rdev
+    return found
+
+
+def gpu_device_rdevs(dev_root: Path) -> set[int]:
+    return set(_gpu_devices(dev_root).values())
+
+
+_HELD: list[int] = []  # the open GPU device of a process that passed
+
+
+def _let_go() -> None:
+    while _HELD:
+        os.close(_HELD.pop())
+
+
+def hold_gpu_device(path: str) -> None:
+    """Open the GPU device and keep it open until this process ends: the mark by which every gate knows GPU work.
+
+    It is this process's alone. A program that it starts does not get it, and a forked child closes it: a helper that
+    outlives the launch must not hold up the next one."""
+    if _HELD:
+        return
+    _HELD.append(os.open(path, os.O_RDONLY | os.O_CLOEXEC))  # as CUDA opens /dev/dxg
+    os.register_at_fork(after_in_child=_let_go)
 
 
 def process_table(proc_root: Path) -> dict[int, tuple[int, int]]:
@@ -734,6 +769,7 @@ def check(
         return GateDecision(EXIT_OK, "OK cpu-only", notes=[f"device {device}"])
     if env.get("CUDA_VISIBLE_DEVICES", None) == "" and not test_mode:
         return GateDecision(EXIT_OK, "OK cpu-only", notes=["CUDA_VISIBLE_DEVICES is empty"])
+    device_file = next(iter(_gpu_devices(seams.dev_root)), None)
     self_pid = seams.pid if seams.pid is not None else os.getpid()
     marker_pid = for_pid if for_pid is not None else self_pid
     marker = f"{marker_pid}:{tool}"
@@ -756,7 +792,7 @@ def check(
             if passed.endswith(":" + MARKER_ALLOWED):
                 inherited.append(f"overridden: inherited from the parent gate ({ENV_PASSED}={passed}); "
                                  f"the parent passed with {FLAG}")
-            return GateDecision(EXIT_OK, "OK inherited", notes=inherited, marker=passed)
+            return GateDecision(EXIT_OK, "OK inherited", notes=inherited, marker=passed, device=device_file)
         else:
             notes.append(f"{ENV_PASSED}={passed!r} does not name a strict non-init ancestor of pid {self_pid}: ignored")
     if for_pid is not None:
@@ -794,8 +830,13 @@ def check(
         reasons.append(r)
     readings = {"memory_used_mib": _seen_int(r"memory\.used ([0-9/]+) MiB", memory[1]),
                 "utilisation_pct": _seen_int(r"utilisation (?:max )?([0-9]+) %", utilisation[1]), "foreign": foreign}
+
+    def look_again() -> str | None:
+        return probe_processes(seams, self_pid, uid, sharing, home)[0]
+
     if not reasons and not foreign:
-        return GateDecision(EXIT_OK, "OK", notes=[*notes, "; ".join(seen)], marker=marker, readings=readings)
+        return GateDecision(EXIT_OK, "OK", notes=[*notes, "; ".join(seen)], marker=marker, device=device_file, look_again=look_again,
+                            readings=readings)
     if sharing is not None and not r:
         why, free = probe_free(smi, sharing)
         if why is None and None in (readings["memory_used_mib"], readings["utilisation_pct"]):
@@ -808,12 +849,12 @@ def check(
             seen.append("the card is idle now" if card_idle else "the card is in use now; by whom cannot be told")
             return GateDecision(EXIT_OK, "OK shared", notes=[
                 *notes, f"sharing is allowed by {SHARING_FILE} of {sharing.dated}", *(f"shared with: {x}" for x in foreign),
-                "; ".join(seen)], marker=f"{marker}:{MARKER_SHARED}",
+                "; ".join(seen)], marker=f"{marker}:{MARKER_SHARED}", device=device_file, look_again=look_again,
                 readings={**readings, "memory_free_mib": free, "need_mib": sharing.need_mib, "card_idle": card_idle})
         reasons += [*(f"a foreign process: {x}" for x in foreign), why]
     if reason is not None:
         notes.append(f"overridden: reason={reason!r}; saw: {'; '.join(reasons)}")
-        return GateDecision(EXIT_OK, "OK allowed", reasons=reasons, notes=notes, marker=f"{marker}:{MARKER_ALLOWED}")
+        return GateDecision(EXIT_OK, "OK allowed", reasons=reasons, notes=notes, marker=f"{marker}:{MARKER_ALLOWED}", device=device_file)
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
 
 
@@ -845,13 +886,26 @@ def _emit(tool: str, decision: GateDecision) -> None:
 
 def require_gpu_idle(tool: str, *, allow_reason: str | None = None, device: str | None = None,
                      shared_need_mib: int | None = None) -> GateDecision:
-    """Gate the current process: exit 8 on refusal, exit 2 on a usage error; on a pass export the marker.
+    """Gate the current process: exit 8 on refusal, exit 2 on a usage error; on a pass to the card hold the device and export the marker.
     ``shared_need_mib``: as :func:`check`'s; tests/test_gpu_gate_coverage.py lists the launchers that give it."""
     try:
         decision = check(tool, allow_reason=allow_reason, device=device, shared_need_mib=shared_need_mib)
     except GateUsageError as exc:
         print(f"gpu_gate: {tool}: usage: {exc}", file=sys.stderr, flush=True)
         raise SystemExit(EXIT_USAGE) from None
+    if decision.device is not None and os.environ.get(ENV_TEST) != "1":
+        why = None
+        try:
+            hold_gpu_device(decision.device)
+        except OSError as exc:
+            why = f"cannot hold the GPU device open, so the next launch would not see this one: {exc}"
+        else:
+            if decision.look_again is not None and (seen := decision.look_again()):
+                _let_go()
+                why = (f"another launch began at the same moment: {one_line(seen)}. It may have been refused for the same reason: "
+                       "if none of them runs, start one of them again")
+        if why is not None:
+            decision = GateDecision(EXIT_REFUSED, "REFUSED", notes=decision.notes, reasons=[why])
     _emit(tool, decision)
     _test_report(os.environ)
     if not decision.passed:

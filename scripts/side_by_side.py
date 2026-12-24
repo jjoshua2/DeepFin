@@ -42,6 +42,8 @@ if __package__ in (None, ""):
 from chess_anti_engine.utils.gpu_gate import EXIT_REFUSED, require_gpu_idle
 
 ROOT = str(Path(__file__).resolve().parents[1])
+# Without gate and limit a tool must not find the card; torch looks for one through the driver unless the second name is set.
+NO_CARD = {"CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
 MAX_NETS = 4
 CONTEXT_MIB = 1024     # a CUDA process outside torch's allocator: context, kernels, handles
 RESERVE_MIB = 2048     # stays free for the desktop
@@ -150,8 +152,7 @@ class Trainer:
         self.process = subprocess.Popen(
             [sys.executable, *flags, str(Path(__file__).resolve()), "--child", str(os.getpid()), "--net", f"{net}={limit_mib}",
              "--device", device, "--", *command], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-            # Without gate and limit a tool must not find the card; torch looks for one through the driver unless the second name is set.
-            env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"} if device == "cpu" else None)
+            env={**os.environ, **NO_CARD} if device == "cpu" else None)
         self._lines = threading.Thread(target=self._pass_on, daemon=True)
         self._lines.start()
 
@@ -240,6 +241,9 @@ def main(argv: list[str]) -> int:
         p.error("no {net} in the tool's arguments: all trainers would train the same net")
     if a.reserve_mib < 0:
         p.error("--reserve-mib must not be negative")
+    if a.device == "cpu" and os.environ.get("CUDA_VISIBLE_DEVICES") != "":
+        # The gate of another launch reads the environment that a process was started with: start once more, with the card hidden.
+        os.execve(sys.executable, [sys.executable, *sys.orig_argv[1:]], {**os.environ, **NO_CARD})
     return own(limits, a.reserve_mib, a.device, command)
 
 

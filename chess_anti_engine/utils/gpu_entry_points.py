@@ -11,6 +11,10 @@ Derivation (2026-11-22): the union of
   (2) ``gpu_scan.sh`` v4's list (experiment-bank launchers, plus the ``lc0`` and ``Ceres`` binaries).
 Over-inclusion only makes the gate refuse more. ``tests/test_gpu_gate_coverage.py`` fails when
 a script under ``scripts/`` gains a GPU signal without being listed here.
+
+A tool that runs from its bank and calls ``require_gpu_idle`` of a checkout from 2026-12-23 or later needs no entry: from its
+pass on it holds the GPU device. The bank tools at the end of the list run from older checkouts. Their steps on the CPU must be
+started with ``CUDA_VISIBLE_DEVICES=``, or they count as GPU work.
 """
 
 from __future__ import annotations
@@ -241,4 +245,12 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "one_pass.py",
     "width_supervisor.py",
     "side_by_side.py",
+    # tools of the banks (docs/experiments/source), run from checkouts whose gate does not hold the device yet
+    "bn_tool.py",
+    "bts_tool.py",
+    "gr_tool.py",
+    "hs_tool.py",
+    "hs_extra.py",
+    "wf_tool.py",
+    "fwdtest.py",
 })

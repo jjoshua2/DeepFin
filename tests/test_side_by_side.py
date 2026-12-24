@@ -20,9 +20,11 @@ from typing import Any
 
 import pytest
 
+from chess_anti_engine.utils import gpu_gate
 from chess_anti_engine.utils.gpu_gate import GateDecision
 from scripts import side_by_side as sbs
 from tests._child_env import GPU_FREE, gpu_free_env
+from tests.test_gpu_gate import GPU_RDEV, SELF, UID, FakeSmi, Proc
 from tests.test_simple_rl_replay import _argv, _model_config, _source_run, _sources_file
 
 REPO = Path(__file__).resolve().parents[1]
@@ -253,6 +255,60 @@ def test_a_run_that_could_overfill_the_card_does_not_start(monkeypatch: pytest.M
     assert not started
 
 
+@pytest.mark.parametrize(("flags", "reserve"), [([], sbs.RESERVE_MIB), (["--reserve-mib", "3000"], 3000), (["--reserve-mib", "0"], 0)])
+def test_the_command_lines_reserve_stays_free(monkeypatch: pytest.MonkeyPatch, flags: list[str], reserve: int) -> None:
+    argv = [*(x for n, mib in LIMITS.items() for x in ("--net", f"{n}={mib}")), *flags, "--", __file__, "{net}"]
+    started = _owner_on_a_card(monkeypatch, "OK", NEED + reserve)
+    assert sbs.main(argv) == 0
+    assert started == ["a", "b"]
+    started = _owner_on_a_card(monkeypatch, "OK", NEED + reserve - 1)
+    with pytest.raises(SystemExit, match=f"{reserve} MiB must stay free"):
+        sbs.main(argv)
+    assert not started
+
+
+class _Replaced(BaseException):
+    """execve does not come back."""
+
+
+@pytest.mark.parametrize(("device", "before", "again"), [("cpu", None, True), ("cpu", "0", True), ("cpu", "", False), ("cuda", None, False)])
+def test_an_owner_on_the_cpu_is_no_gpu_work_to_the_gate(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, device: str, before: str | None, again: bool) -> None:
+    """The gate reads the environment that a process was started with, so the owner starts itself once more with the card hidden."""
+    said: list[tuple[str, list[str], dict[str, str]]] = []
+
+    def replace(path: str, argv: list[str], env: dict[str, str]) -> None:
+        said.append((path, argv, env))
+        raise _Replaced
+
+    started = _owner_on_a_card(monkeypatch, "OK", 32000)
+    monkeypatch.setattr(sbs.os, "execve", replace)
+    line = ["python3", "-IBu", "/x/scripts/side_by_side.py", "--device", device, "--net", "a=7000", "--", __file__, "{net}"]
+    monkeypatch.setattr(sys, "orig_argv", line)
+    monkeypatch.delenv("PYTORCH_NVML_BASED_CUDA_CHECK", raising=False)      # the suite sets it too
+    if before is None:
+        monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    else:
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", before)
+    if not again:
+        assert sbs.main(line[3:]) == 0
+        assert (started, said) == (["a"], [])
+        return
+    with pytest.raises(_Replaced):
+        sbs.main(line[3:])
+    ((path, argv, env),) = said
+    assert not started
+    assert (path, argv) == (sys.executable, [sys.executable, *line[1:]])
+    assert env == {**os.environ, **GPU_FREE}
+    # And that is what the gate of another launch leaves out, while the same command line on the card refuses it.
+    proc = Proc(tmp_path / "proc")
+    seams = gpu_gate.Seams(proc_root=proc.root, home=tmp_path, uid=UID, pid=SELF, nvidia_smi=FakeSmi(), sleep=lambda _: None, gpu_rdevs=lambda: {GPU_RDEV},
+                           fd_stat=proc.fd_stat)
+    proc.add(900, 1, argv, environ=[f"{k}={v}" for k, v in env.items() if k.startswith("CUDA")])
+    assert gpu_gate.check("another", env={}, seams=seams).status == "OK"
+    proc.add(900, 1, argv)
+    assert gpu_gate.check("another", env={}, seams=seams).status == "REFUSED"
+
+
 @pytest.mark.parametrize("status", ["OK allowed", "OK shared", "OK inherited", "OK no-gpu"])
 def test_a_forced_shared_or_inherited_pass_starts_nothing(monkeypatch: pytest.MonkeyPatch, status: str) -> None:
     started = _owner_on_a_card(monkeypatch, status, 32000)
@@ -272,6 +328,7 @@ def test_without_gate_and_limit_a_trainer_sees_no_card(monkeypatch: pytest.Monke
 
     monkeypatch.setattr(sbs.subprocess, "Popen", start)
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+    monkeypatch.delenv("PYTORCH_NVML_BASED_CUDA_CHECK", raising=False)      # the suite sets it too
     sbs.Trainer("a", 7000, device, ["tool"])
     (env,) = given
     assert argv[argv.index("--child"):] == ["--child", str(os.getpid()), "--net", "a=7000", "--device", device, "--", "tool"]

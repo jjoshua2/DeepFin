@@ -3029,7 +3029,7 @@ def _snapshot_checksum(record: dict[str, Any]) -> str:
 def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, Any], sampler: ScheduledSampler,
                    anchor: ReferenceAnchor | None, chunks: list[dict[str, Any]], measure: Callable[[], dict[str, Any]],
                    resume_key: str, sibling: Any = None, value_head: Any = None,
-                   averager: Any = None, resume_files: bool = True) -> dict[str, Any]:
+                   averager: Any = None, graphs: Any = None, resume_files: bool = True) -> dict[str, Any]:
     """Write ``train/snapshots/step_<update>/`` mid-phase. Nothing here touches
     the training that continues afterwards (the RNG streams are saved first and
     the measurements run under ``fork_rng``).
@@ -3088,7 +3088,9 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
                 # Only with the value-head step scale on, so the default path's resume state is unchanged.
                 **({} if value_head is None else {"value_head_lr": value_head.state()}),
                 # Likewise only with weight averaging on: the running sum / EMA as of this update (float64, CPU).
-                **({} if averager is None else {"weight_average": averager.state()})},
+                **({} if averager is None else {"weight_average": averager.state()}),
+                # And only with recorded passes: the counts that the summary reports for the whole phase.
+                **({} if graphs is None else {"cuda_graphs": graph_counts(graphs, averager)})},
                str(d / RESUME_STATE))
     # Complete the record only after both saves. These two hashes describe temporary files,
     # separate from the model and metrics that the final train manifest will seal.
@@ -3102,6 +3104,11 @@ def write_snapshot(*, out_dir: Path, update: int, trainer: Any, arch: dict[str, 
             for name in _RESUME_FILES:
                 (other / name).unlink(missing_ok=True)
     return {**record, "metrics": metrics}
+
+
+def graph_counts(graphs: Any, averager: Any) -> dict[str, Any]:
+    """The updates of the phase that were recorded, replayed and run plainly, of the pass and of the average."""
+    return {**graphs.counts, **({} if averager is None else {"average": dict(averager.replays)})}
 
 
 def check_sealed_snapshot_record(d: Path, *, resume_files: bool) -> dict[str, Any]:
@@ -3230,7 +3237,7 @@ def restored_served_rules(state: dict[str, Any], *, update: int, rule: str) -> l
 
 def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: ScheduledSampler,
                          anchor: ReferenceAnchor | None, sibling: Any = None,
-                         value_head: Any = None, averager: Any = None) -> list[dict[str, Any]]:
+                         value_head: Any = None, averager: Any = None, graphs: Any = None) -> list[dict[str, Any]]:
     """Restore the phase's whole state as it was when ``step_<update>`` was
     written; returns the trainer metrics of the chunks already trained."""
     d = snapshot_dir(out_dir, update)
@@ -3262,6 +3269,13 @@ def resume_from_snapshot(out_dir: Path, update: int, *, trainer: Any, sampler: S
         if not isinstance(state.get("weight_average"), dict):
             raise RuntimeError(f"snapshot step_{update} has no weight-average state but the phase averages")
         averager.restore(state["weight_average"], expected_steps=update)
+    if graphs is not None:
+        if not isinstance(state.get("cuda_graphs"), dict):
+            raise RuntimeError(f"snapshot step_{update} has no counts of the recorded passes but the phase records them")
+        counts = dict(state["cuda_graphs"])
+        if averager is not None:
+            averager.replays.update(counts.pop("average"))
+        graphs.counts.update(counts)
     _set_rng_states(state["rng"])
     return list(state["chunks"])
 
@@ -3666,7 +3680,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                 shutil.rmtree(d)
         if resumed_from is not None:
             chunks = resume_from_snapshot(out_dir, resumed_from, trainer=trainer, sampler=sampler, anchor=anchor,
-                                          sibling=sibling, value_head=value_head, averager=averager)
+                                          sibling=sibling, value_head=value_head, averager=averager, graphs=graphs)
             if int(trainer.step) != start_step + resumed_from:
                 raise RuntimeError(f"snapshot step_{resumed_from} restored trainer step {int(trainer.step)}, "
                                    f"expected {start_step + resumed_from}")
@@ -3691,7 +3705,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             if k in snapshots:
                 rec = write_snapshot(out_dir=out_dir, update=k, trainer=trainer, arch=arch, sampler=sampler,
                                      anchor=anchor, chunks=chunks, measure=measure, resume_key=resume_key,
-                                     sibling=sibling, value_head=value_head, averager=averager,
+                                     sibling=sibling, value_head=value_head, averager=averager, graphs=graphs,
                                      resume_files=resume_files)
                 snapshot_records.append({key: rec[key] for key in ("update", "resume_key", "files")})
     wall = time.perf_counter() - t0
@@ -3873,7 +3887,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if aux_record is None else {"aux_targets": aux_record}),
         **({} if surprise_info is None else {"policy_surprise": surprise_info}),
         **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
-        **({} if graphs is None else {"cuda_graphs": {**graphs.counts, **({} if averager is None else {"average": dict(averager.replays)})}}),
+        **({} if graphs is None else {"cuda_graphs": graph_counts(graphs, averager)}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     stamp("post_train_readings", generation=generation)

@@ -7,7 +7,6 @@ have one deterministic final remainder; there is no capacity/batch fallback.
 from __future__ import annotations
 
 import argparse
-from dataclasses import asdict
 import hashlib
 import math
 import os
@@ -86,9 +85,9 @@ def load_model(binding: dict[str, Any], *, device: str, complete: bool = False) 
 
     def constructor(config: Any) -> Any:
         require(decoded == [1], "constructor before authenticated decode")
-        from chess_anti_engine.model import ARCH_SCHEMA_VERSION
+        from chess_anti_engine.model import checkpoint_arch
 
-        require(ruler.canonical({"_schema_version": ARCH_SCHEMA_VERSION, **asdict(config)}) == ruler.canonical(binding["architecture"]), "loaded architecture would default/drop fields")
+        require(ruler.canonical(checkpoint_arch(config)) == ruler.canonical(binding["architecture"]), "loaded architecture would default/drop fields")
         model = build(config)
         built.append(id(model))
         return model

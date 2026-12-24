@@ -1721,6 +1721,11 @@ cheap to pass deliberately and impossible to pass by accident.
   - it holds the GPU device open (`/dev/dxg` or `/dev/nvidia*`, matched by rdev);
   - its fds cannot be read. A process with an empty command line is still fd-scanned; only a
     zombie (`State: Z`, which holds no fds) is skipped.
+- **A launch that has passed holds the device open itself**, from its pass to its end. A tool reads its rows for seconds before torch opens
+  the card, and until 2026-12-23 a second launch could pass in that gap unless the tool's name was on the list. Once it holds the device it
+  scans the processes again, so two launches that start together cannot both go on. Both may be refused; then start one of them again. A new
+  tool now needs no entry. Tools that run from an older checkout do, and so do shell launchers. A listed tool's steps on the CPU must be started with
+  `CUDA_VISIBLE_DEVICES=`, or they count as GPU work.
 
 The live run counts as busy. `scripts/train.sh` and everything it starts never call the gate.
 
@@ -1754,13 +1759,16 @@ $PY -IBu scripts/side_by_side.py --net k_1=7000 --net e6_1=9000 -- <tool.py> tra
 - **The tool's nets must not write to a common file.** Setup before it and scoring after it stay steps of their own.
 - Two runs still never share the card. [Its record](experiments/2026-12-23-nets-side-by-side.md) shows three nets at once: the same bits as alone, in
   2.18 times less time. Four at once are not shown, nor are nets of more than 16M numbers.
-- **Hold every run whose checkout is older than this program while it is used.** An older gate does not know the program's name, and
-  would let a launch pass until the first trainer has opened the card.
+- **Hold every other run while it is used.** The program holds the GPU device from its pass on, so every gate refuses beside it, also an older
+  one that does not know its name; but a refused launch stops the run that made it.
+- With `--device cpu` the program starts itself once more with the card hidden, so that no gate takes it for GPU work.
 
 **`--cuda-graphs`** of the scratch loop launches each training pass as one recorded CUDA graph instead of about 1,800 kernels
-(`train/pass_graph.py`). It is off by default. [Its record](experiments/2026-12-23-recorded-training-pass.md) reads CORRECT, BUT TOO LITTLE GAIN: the same bits on the card,
-2.19 times as many updates a second for the main line's net, but 1.49 for a small net with links, and the rule asked for 1.5 from both. The train
-summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly.
+(`train/pass_graph.py`). It is off by default and is not adopted for test runs either. [Its record](experiments/2026-12-23-recorded-training-pass.md)
+reads CORRECT, BUT TOO LITTLE GAIN twice. The bits on the card are the same, but too little time is saved: 2.19 times as many updates a second for the
+main line's net alone and 1.49 for a small net with links; with three nets at once, whole windows took 1.47 and 1.02 times less time in two pairs.
+The train summary's `cuda_graphs` counts the updates that were replayed; the first of a window and its short last batch run plainly. After a resume it
+counts the whole window, with one more recording of the average.
 A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
