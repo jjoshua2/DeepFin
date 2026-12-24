@@ -1,8 +1,52 @@
 # 2026-12-23 · UQ · Do the fixed value scale and the in-tree repetition rule make the engine play better through UCI?
 
-**REGISTERED, NOT launched.** Two parts on the GPU for issues #1582 (the value scale) and #1581 (the repetition rule). Part 1 takes 30 to
+**VERDICT (2026-12-24): THE DEFAULT STAYS for the value scale. Neither candidate passed at 64 nodes. The repetition rule alone is NOT WORSE.**
+Part 1 was played and ended the question; part 2 is not played. [Result](#result-2026-12-24).
+
+Two parts on the GPU for issues #1582 (the value scale) and #1581 (the repetition rule). Part 1 takes 30 to
 90 minutes and can end the question early. Part 2 is played only after a pass of part 1, in later gaps. **Only part 2 can change the
 engine's value scale.** Nothing is trained, and no setting of any run changes. [The rule](#the-rule-fixed-before-any-game) is fixed here.
+
+## Result, 2026-12-24
+
+Part 1 at the registered commit, 64 nodes a move, against today's defaults:
+
+| Seat | Pairs | Won, drawn, lost | Elo with 95 % interval | Reading |
+|---|---:|---:|---:|---|
+| **T**, fixed scale with today's weights | 337 | 246, 149, 279 | −17.0 [−37.7, +3.5] | not passed |
+| **S**, the two switches alone | 323 | 209, 140, 297 | −47.6 [−70.6, −25.1] | not passed, clearly worse |
+| **R**, the repetition rule alone | 329 | 263, 139, 256 | +3.7 [−12.1, +19.5] | not worse |
+
+**What follows from the rule**
+
+- **The value scale stays as it is**, and `QSpreadFloor` stays off. Neither lower end is above 0, so there is no finalist, no cell at 256 nodes
+  and no final. A floor of 0.02 was not played.
+- **`in_tree_twofold` becomes the engine's default** in a pull request of its own. It stands on the tests; R only had to show that nothing
+  gets clearly worse. A loss of more than 12 Elo at 64 nodes is unlikely by its interval.
+
+**The readings were checked from the raw games** with a second script that shares no code with the reader. It replayed all 1,978 games and
+derived each result from the last position (rules of chess, or the six-man tables). All results, scores and intervals agree. The network
+process served 48 engines in every cell, and the check on the card before the games gave the same move and score at 24 of 24 positions.
+
+**Why the cells have about 330 pairs instead of 500.** They ended at the registered wall limit of 12 minutes. The rule reads such a cell from
+300 pairs on, and the pairs are the first ones of the schedule, each played to its end. The plan was too fast for three reasons: 8,000
+network rows a second instead of 11,000 to 12,700, 102 rows a move instead of 64 (the search rounds each request up to a block of 16), and 92
+plies a game instead of 82. At that pace 500 pairs take about 19 minutes. More pairs could hardly have changed the outcome:
+a pass needs a lower end above 0, and the two estimates are −17 and −48.
+
+**What the games show**
+
+- **The fault of #1581 is real and frequent.** In the three cells the default seat, clearly losing, called its position 0.00 for one move
+  102 times in 1,978 games, while its opponent's scores just before and after said 3 pawns or more. The seats with `in_tree_twofold` did so 3 times.
+- **It costs few points at this depth.** Only 8 of 124 draws by repetition came from a position in which one side was 3 pawns or more ahead.
+- **S against T on the same openings:** T scores 0.043 ± 0.040 points a game more. Lighter values cost Elo at 64 nodes, as the record expected.
+
+**What it does not show**
+
+- **Not that the stretch does no harm.** T has today's weights only at nodes with 50 visits or more. A search of 64 nodes has almost none of
+  them below the root. There T weighs values 4 to 20 times less than today, so part of its loss may be that, and not the fixed scale.
+- **Nothing about deep searches.** A gain of T at thousands of nodes stays possible and untested. By the rule fixed in advance it is not looked
+  for now.
 
 ## The question
 
