@@ -2384,8 +2384,9 @@ class SearchWorker:
 
     def _chunk_timings(self) -> dict[str, object]:
         """All that the timed chunks left behind, to be put back by name."""
-        # A copy of the samples: the only one of these changed in place.
-        return {**{name: getattr(self, name) for name in _CHUNK_TIMING_FIELDS},
+        # getattr: unit tests construct SearchWorker via object.__new__. A copy
+        # of the samples: the only one of these changed in place.
+        return {**{name: getattr(self, name, None) for name in _CHUNK_TIMING_FIELDS},
                 "_recent_min_chunks": self._recent_min_chunks.copy()}
 
     def fastest_min_chunk_ms(self) -> float | None:
