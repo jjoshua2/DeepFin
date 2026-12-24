@@ -33,6 +33,25 @@ def few(monkeypatch):
     monkeypatch.setattr(run_table, "N_MIN", 1)
 
 
+def _tell(run: Path, name: str, link: int, code: int) -> None:
+    """THROWAWAY: what the generation shows, passed or not."""
+    from scripts import vo_search
+
+    lines = [f"{name}-{link:02d} exit {code}"]
+    lines += [f"  REJECTED {p.parent.name}: {p.read_text()[:3000]}" for p in run.glob("A/loop/gen_*/invalid.json")]
+    lines += [f"  STOPPED: {p.read_text()[:600]}" for p in run.glob("stopped.json")]
+    last = max((p.parents[1] for p in run.glob("A/loop/gen_*/collect/stats.json")), key=lambda p: p.name)
+    limit, vo_search.BEHIND_OWN_MAX = vo_search.BEHIND_OWN_MAX, 1.0  # to read the number also when it is over the limit
+    try:
+        lines.append(f"  {last.name} scale (limit {limit}): {vo_search.scale_shown('A', last / 'collect', 2.0)}")
+    except ValueError as exc:
+        lines.append(f"  {last.name} scale refuses for another reason: {exc}")
+    finally:
+        vo_search.BEHIND_OWN_MAX = limit
+    with (Path(__file__).resolve().parents[1] / "reason.txt").open("a") as f:
+        f.write("\n".join(lines) + "\n")
+
+
 @pytest.fixture(scope="module")
 def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01."""
@@ -51,7 +70,8 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
                 if name != "LL":  # a first link looks for four nets of the fork, which made one here
                     w.command.only_a_claim(w.a)
                 code = w.start()
-                assert code == 0, sorted((w.run / "jobs").glob("*.log"))[-1].read_text()[-3000:]
+                _tell(w.run, name, link, code)
+                assert code == 0, [p.read_text()[:3000] for p in (*w.run.glob("A/loop/gen_*/invalid.json"), *w.run.glob("stopped.json"))]
                 out.counts.append(w.recount())
             out.runs.append(parent := w.run)
         yield out
