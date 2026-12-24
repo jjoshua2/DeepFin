@@ -1,6 +1,7 @@
 """The test in docs/experiments/2026-12-24-compiled-forward.md: its rule reads made-up runs right, and its compiled nets really are compiled, whole, for every size."""
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import json
 import sys
@@ -311,6 +312,72 @@ def test_rows_are_rounded_up_to_a_compiled_size(cmp: Any) -> None:
     assert [cmp.padded_rows(n, SIZES) for n in (16, 64, 65, 166, 384, 512, 680, 1536, 1190)] == [64, 64, 96, 170, 512, 512, 682, 1536, 1194]
 
 
+# ---------------------------------------------------------------- the verdict, from the readings
+
+READINGS = json.loads((DOCS / "source/2026-12-24-compiled-forward/readings.json").read_text())
+
+
+def _crews(arm: str, kind: str) -> list[float]:
+    return [sum(c["rows_per_s"][kind]) / len(c["rows_per_s"][kind]) for c in READINGS["crews"] if c["arm"] == arm]
+
+
+def _ready(arm: str) -> float:
+    return sorted(c["ready_s"] for c in READINGS["crews"] if c["arm"] == arm)[1]
+
+
+@pytest.mark.parametrize(("arm", "flat", "load", "later", "days", "free"), [
+    ("lean16", 1.13, (1.01, 1.04, 1.07), 1, 1.008, 1.011), ("today_compiled", 1.61, (1.20, 1.23, 1.26), 16, 1.0999, 1.155),
+    ("lean16_compiled", 2.29, (1.29, 1.32, 1.35), 14, 1.160, 1.215)])
+def test_the_verdict_follows_from_the_readings(cmp: Any, arm: str, flat: float, load: tuple[float, ...], later: int, days: float, free: float) -> None:
+    got = cmp.F.interval(_crews(arm, "load"), _crews("today", "load"))
+    start = max(_ready(arm), READINGS["a_new_net"].get(arm, {}).get("ready_s", 0.0)) - _ready("today")
+    assert round(cmp.F.interval(_crews(arm, "flat"), _crews("today", "flat"))[1], 2) == flat
+    assert all(abs(a - b) < 0.0051 for a, b in zip(got, load, strict=True))
+    assert round(start) == later
+    assert abs(cmp.days(got[0], start) - days) < 0.0006
+    assert abs(cmp.days(got[0], 0.0) - free) < 0.0006
+    row = next(x for x in RECORD.read_text().splitlines() if x.replace("*", "").startswith(f"| `{arm}` | ×"))
+    assert f"{days}" in row.replace("*", "")
+    assert f"× {load[1]:.2f} [{load[0]:.2f}, {load[2]:.2f}]" in row
+
+
+def test_what_the_control_takes_off_the_margin(cmp: Any) -> None:
+    """The slower net took 1.31 times as long; the clock had said 1.21 and 1.26. The same overstatement for a faster net leaves 1.099 to 1.115 of the rate gained, 1.088 to 1.105 of the time saved."""
+    slower = 1 / cmp.F.interval(_crews(cmp.SLOWER, "load"), _crews("today", "load"))[1]
+    assert round(slower, 2) == 1.31
+    low = cmp.F.interval(_crews("lean16_compiled", "load"), _crews("today", "load"))[0]
+    start = _ready("lean16_compiled") - _ready("today")
+    left = [cmp.days(1 + (low - 1) * said / (slower - 1), start) for said in (0.21, 0.235)]
+    saved = [cmp.days(1 / (1 - (1 - 1 / low) * said / (slower - 1)), start) for said in (0.21, 0.235)]
+    assert [round(x, 3) for x in left] == [1.099, 1.115]
+    assert [round(x, 3) for x in saved] == [1.088, 1.105]
+    text = RECORD.read_text()
+    assert "the lower end is 1.09 to 1.115 in place of 1.160" in text
+    assert "1.099 to 1.115 if the gain in rate is scaled, 1.088 to 1.105 if the time saved is" in text
+
+
+def test_the_condition_that_stopped_one_program_for_all_sizes_is_true_at_every_size() -> None:
+    """torch pads a product of M x K times K x N where M*N*K / (M*K + N*K + M*N) is above half of what the card computes for each number it moves."""
+    line = 0.5 * 1000 * (680 * 3090 * 512 * 1e-9) / 1792.128
+    assert round(line, 14) == 0.30014998928648       # the number in the log
+    for m, k, n in ((1, 128, 3), (64, 256, 9)):      # the value head's last layer, the underpromotions; m times the batch
+        assert all(b * m * k * n / (b * m * k + k * n + b * m * n) > line for b in range(2, 513))
+
+
+def test_answers_and_start_as_the_record_says(cmp: Any) -> None:
+    text, near = RECORD.read_text(), READINGS["answers_against_fp32"]
+    for line, key in (("prior, mean", "prior"), ("value, mean", "value")):
+        cells = [x.strip(" *") for x in next(x for x in text.splitlines() if x.startswith(f"| {line} |")).strip("|").split("|")]
+        assert float(cells[1]) == round(min(cmp.F.MARGIN * near["today"][key], cmp.F.CAPS[key]), 4)
+        assert [float(x) for x in cells[2:5]] == [round(near[a][key], 4) for a in ("today", "today_compiled", "lean16_compiled")]
+        assert float(cells[5]) == round(READINGS["worst_of_the_seven_sizes"]["lean16_compiled"][key], 4)
+    assert all(x["programs_found"] == 7 for x in READINGS["a_new_net"].values())
+    assert all(x["swapped_weights_give_the_same_bits"] for x in READINGS["a_new_net"].values())
+    programs = [sum(READINGS["seconds_until_a_size_is_ready"][a].values()) for a in ("lean16_compiled", "today")]
+    assert round(programs[0] - programs[1]) == 8
+    assert round(_ready("lean16_compiled") - _ready("today") - (programs[0] - programs[1])) == 6
+
+
 # ---------------------------------------------------------------- the compiled nets
 
 class Net(torch.nn.Module):
@@ -375,3 +442,27 @@ def test_more_sizes_than_torch_allows_by_itself_are_all_compiled(cmp: Any, eager
 def test_a_net_that_cannot_be_compiled_whole_raises(cmp: Any) -> None:
     with pytest.raises(Exception, match=r"[Gg]raph.break|graph_break"):
         cmp.compiled(Broken())(torch.randn(4, 4))
+
+
+def test_the_raw_files_are_named_by_what_they_are() -> None:
+    """The record's identities are those of the manifest, and its code digests are those of the copies in this repository."""
+    ids = json.loads((DOCS / "source/2026-12-24-compiled-forward/identities.json").read_text())
+    copies = {f"{p.name[:-len('.txt')]}": p.read_bytes() for folder in ("2026-12-23-faster-self-play-forward", "2026-12-24-compiled-forward")
+              for p in (DOCS / "source" / folder).glob("*.py.txt")}
+    assert hashlib.sha256(b"".join(copies[name] for name in ids["code"]["of"])).hexdigest() == ids["code"]["sha256"]
+    sealed = ids["seal"]["files"]
+    for name in (*ids["code"]["of"], "rehearse.py"):
+        assert hashlib.sha256(copies[name]).hexdigest() == sealed[f"scripts/{name}"], name
+    mix = (DOCS / "source/2026-12-24-compiled-forward/mix.json").read_bytes()
+    assert hashlib.sha256(mix).hexdigest() == sealed["inputs/mix.json"]
+    assert set(ids["inputs"]) <= set(sealed)
+    text = RECORD.read_text()
+    for said in (ids["bank"], ids["pin"], ids["code"]["sha256"], ids["seal"]["sha256_of_SHA256SUMS"], sealed["inputs/model_avg.pt"], sealed["inputs/model_next.pt"]):
+        assert f"`{said}`" in text
+    raw = ids["raw_files"]
+    assert {"run.log", "run/crews.json", "run/card.csv", "run/decision.json", "run/refs.npz", "run/search.npz"} <= set(raw)
+    for arm in ("today", "lean16", "today_compiled", "lean16_compiled"):
+        assert f"run/one_{arm}.npz" in raw
+    assert {f"run/{kind}_lean16_once.{end}" for kind in ("one", "next") for end in ("json", "npz")}.isdisjoint(raw)     # it aborted: only its logs exist
+    assert {f"run/logs/{kind}_lean16_once.log" for kind in ("one", "next")} <= set(raw)
+    assert all(len(f["sha256"]) == 64 for f in raw.values())
