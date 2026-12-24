@@ -286,16 +286,18 @@ class Command:
             chain = a["parent"]["chain"]
             if not chain["links"] and checks.t.chain is not None and checks.t.chain.readings:
                 run_reading.nets_there(chain["fork"], [chain["fork"]["base"] - 3 + j for j in range(4)])
-            for x in read(Path(a["line_permit"]["file"]))["skipped"]:
+            for x in [*read(Path(a["line_permit"]["file"]))["skipped"], *run_chain.passed_by(Path(a["run"]), chain)]:
                 run_close.may_skip(Path(a["run"]).parent / x)
 
     def claim(self, a: dict, argv: list[str]) -> int:
-        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on."""
+        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on.
+        It has the name of the chain's first table, so that a line and the one that took it over cannot be claimed together."""
         checks = self.Run.CHECKS
         if checks.link is None:
             self.only_a_claim(a)
             return vp_control.claim(a, argv, self.Run)
-        with (Path(a["run"]).parent / f"{checks.t.name}-CLAIM.lock").open("a") as lock:
+        first = [run_chain.named(Path(x["run"]).name)[0] for x in a["parent"]["chain"]["links"][:1]]
+        with (Path(a["run"]).parent / f"{(first or [checks.t.name])[0]}-CLAIM.lock").open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:

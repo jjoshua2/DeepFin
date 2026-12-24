@@ -17,7 +17,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from scripts import run_chain, run_table, vn_checks, vo_checks, vp_checks, vp_proofs
-from scripts.run_table import TRAIN, VALUE_TARGET, Table
+from scripts.run_table import FORWARD, TRAIN, VALUE_TARGET, Table
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
 from scripts.vp_checks import OFF, VpPhase
@@ -126,6 +126,9 @@ class Checks:
         if self.link is not None and run_chain.named(run.name)[0] == self.t.name:
             return self._after_a_link(p, bank, table, recount)
         checks = of_parent(self.PARENT_KIND)
+        if self.t.chosen_by == "continues":
+            run_chain.goes_on(checks, self.t)
+            return self._after_a_link(p, bank, table, recount, checks)
         run, end, pst, decision = vo_checks.sealed_parent(p, self.PARENT_KIND, checks.registered)
         d = recount(run, bank, decision, p["end_sha256"], self.PARENT_KIND)
         if self.t.chosen_by == "rule":
@@ -147,13 +150,14 @@ class Checks:
         return {"origin": bound["base"], "revision": pst["revision"], "train_jsonl": bound["train_jsonl"], "train_sha256": bound["train_sha256"],
                 "syzygy": bound["syzygy"]}
 
-    def _after_a_link(self, p: dict, bank: Path, table: dict[str, dict], recount: Any) -> dict:
+    def _after_a_link(self, p: dict, bank: Path, table: dict[str, dict], recount: Any, other: Checks | None = None) -> dict:
         """The boundary of a link that continues an earlier one: the last generation of its line, authenticated as any parent's, and
-        the chain with that link added. A reading that is due there must be named, is recounted, and must not end the line."""
+        the chain with that link added. A reading that is due there must be named, is recounted, and must not end the line.
+        ``other``: the checks of that link when it is another table's, whose chain goes on here."""
         check(set(p) == vo_checks.PARENT_FIELDS, "parent fields")
         name, line = run_chain.named(Path(p["run"]).name), self.CONTROL
-        check(name[1] is not None and self.link is not None and name[1] < self.link, "a link continues an earlier one of its line")
-        checks = Checks(self.t.table, name[1])
+        check(other is not None or (name[1] is not None and self.link is not None and name[1] < self.link), "a link continues an earlier one of its line")
+        checks = other or Checks(self.t.table, name[1])
         run, end, sealed = vo_checks.sealed_run(p, checks.RUN_PREFIX, checks.registered)
         pst = run_chain.counted(sealed, run)
         chain = run_chain.grown(run, p["end_sha256"], line, pst, end)
@@ -166,7 +170,7 @@ class Checks:
             check(file.is_absolute() and sha(file) == p["decision"]["sha256"], "decision digest")
             chain = run_chain.with_reading(chain, recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX), p["decision"])
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
-        self._base_as_claimed(bound)
+        self._base_as_claimed(bound, self.t.run_change if other is None else {})
         self._limits_admit_the_base(bound)
         hours = self._ends_in_time(bound, end)
         self._openings(bank, None)
@@ -174,14 +178,18 @@ class Checks:
                 "chosen_by": "chain", "unread_arms": [], **self._from(bound, pst), "hours": hours, "lines": {x: dict(bound) for x in table},
                 "chain": chain}
 
-    def _base_as_claimed(self, bound: dict) -> None:
-        """The base line's settings, and the probe of its drift reading, are what the table says."""
+    def _base_as_claimed(self, bound: dict, already: dict[str, Any] | None = None) -> None:
+        """The base line's settings, and the probe of its drift reading, are what the table says. ``already``: the run's change, when an
+        earlier link of the table made the base line; every other base line must run its network otherwise than this run will."""
         gen = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
         recorded = {k: x for part in ("collect", "train") for k, x in read(gen / part / "manifest.json")["config"]["settings"].items()}
         want = {**self.t.base, **VALUE_TARGET}
         realised = {k: recorded.get(k, OFF.get(k)) for k in want}
         other = {k: f"{realised[k]} and not {x}" for k, x in want.items() if realised[k] != x}
         check(not other, f"base_settings: {self.PARENT_KIND}'s line {self.PARENT_LINE} recorded {other}")
+        for k in FORWARD:
+            is_, new = recorded.get(k, OFF[k]), self.t.run_change.get(k)
+            check(is_ == (already or {}).get(k, OFF[k]) if already or new is None else is_ != new, f"{k}: the base line recorded {is_}, and the table changes it to {new}")
         if self.t.drift is not None:
             import numpy as np
 
@@ -321,3 +329,16 @@ class RunPhase(VpPhase):
     def checks(self) -> Any:
         return self._checks
 
+    def collect_check(self) -> dict:
+        """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is."""
+        games, stats = super().collect_check(), read(self.d / "collect/stats.json")
+        want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}
+        for x in (stats, *stats["procs"]):
+            ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD}
+            require(ran == want, f"line {self.line}: the network ran as {ran}, not as {want}")
+        if any(x != OFF[k] for k, x in want.items()):
+            made = [p["compiled_forward"] for p in stats["procs"]]
+            require(all(m["breaks"] == 0 and m["programs"] == len(m["sizes"]) for m in made), f"line {self.line}: compiled programs {made}")
+            self.collected["forward"] = {**want, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),
+                                         "from_disk": min(m["from_disk"] for m in made)}
+        return games

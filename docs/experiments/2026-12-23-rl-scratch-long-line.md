@@ -3,6 +3,9 @@
 **Registration. Not launched.** This record must be merged before the run starts. The code is on main already (#2114, #2126 and #2127), and the table with the registered values comes with this record. A coordinator who did not write it
 reviews, merges and starts the run. The hypotheses, the yardstick, the limits and the forecasts were written on 2026-12-22 before VP's panel was read; [what VP's verdict adds](#what-vps-verdict-adds) stands in a section of its own.
 
+**Note of 2026-12-24: LL ends at the seal of its first link, A-615, and [LM](2026-12-24-rl-long-line-compiled-forward.md) goes on from there.** It ends for a faster forward in self-play and not for a result: no reading of it was made, and it gets no closing reading. The coordinator
+decided this before any reading. LM takes over the fork, both readings and their limits. If LM cannot be claimed in time, LL goes on with its link 2, and this note says so.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games. In the last days most of its time went into testing changes: from 12-18 to 12-21 the main line itself had about 14% of
 the hours. Few of the changes helped. This run changes nothing. It lets the main line run alone for days and asks one question: does its strength keep growing as it has?
 

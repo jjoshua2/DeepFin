@@ -168,6 +168,26 @@ def test_the_two_stages_of_thinning(world):
     assert world.left(two, 11) == whole  # nobody has a copy of the second link
 
 
+def test_rows_that_another_run_reads_stay_until_the_option_goes(world):
+    one = world.link(1)
+    world.link(2, made=2, sealed=False, verified=False)
+    world.packer.rows_from = 7
+    whole = {g: world.left(one, g) for g in (5, 6, 7, 8)}
+    world.read_twice()
+    world.all()
+    rows = {x for x in whole[7] if x.startswith("collect/shards/") and not stays(x)}
+    assert rows
+    assert [rows & world.left(one, g) for g in (5, 6, 7, 8)] == [set(), set(), rows, rows]
+    assert all("train/model.pt" not in world.left(one, g) for g in (5, 6, 7, 8))
+    world.packer.rows_from = None
+    assert world.all() == []  # what was thinned is not looked at again by itself
+    (world.books / one.name / "thinned-A-7.json").unlink()
+    assert _said(world.all()) == [f"thinned {one.name} A-7"]
+    assert not rows & world.left(one, 7)
+    world.packer.restore(one.name, 7)
+    assert world.left(one, 7) == whole[7]
+
+
 def test_nothing_is_thinned_before_the_next_link_has_its_copy(world):
     one = world.link(1)
     world.all()
