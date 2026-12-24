@@ -287,6 +287,7 @@ def search_fixture(rpg=True):
     worker._note_chunk_time = lambda *_args: None  # chunk-time model (not under test)
     worker._snapshot_reply_book = lambda *_args, **_kwargs: None  # busy-worker fallback snapshot
     worker._note_chunk_overrun = lambda *_args: None  # chunk-time overrun estimate (not under test)
+    worker._revert_pre_root_draws = lambda *_args: None  # stale draw marks of a kept tree (#1581; not under test)
     worker._timed_stop_margin_ms = lambda *_args, **_kwargs: 0.0
     # The stub tree's `visits` counter stands in for the root's child visits,
     # which `_run_one_chunk` now reads as the chunk's real completed count.

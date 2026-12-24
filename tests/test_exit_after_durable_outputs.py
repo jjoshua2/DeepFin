@@ -169,7 +169,7 @@ def test_a_spawned_collect_process_leaves_through_the_hard_exit_after_it_played(
         return call
 
     spec = SimpleNamespace(parent_pid=os.getpid(), proc=0, torch_threads=torch.get_num_threads(),
-                           settings=SimpleNamespace(device="cpu"))
+                           settings=SimpleNamespace(device="cpu", forward_form="module"))
     monkeypatch.setenv("SIMPLE_RL_COLLECT_PROC", "unset")  # _proc_main sets it; restored after the test
     monkeypatch.setattr(uci, "_child_reap_guard", lambda parent: seen.append(("guard", parent)))
     monkeypatch.setattr(collect_mod, "_play_proc", lambda s: seen.append(("play", s is spec)) or {"proc": 0})

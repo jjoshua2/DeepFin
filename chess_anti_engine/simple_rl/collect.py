@@ -40,6 +40,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.simple_rl import compiled_forward
 from chess_anti_engine.simple_rl.common import (
     COLLECT_SETTINGS_ADDED_SINCE,
     SF_OPPONENT_PID_TUNING_DEFAULTS,
@@ -309,6 +310,13 @@ class CollectSettings:
     # book line. Each needs the other.
     start_lines: str = ""
     start_share: float = 0.0
+    # How a collect process runs its network (simple_rl/compiled_forward.py). "module" (default) = the loaded net under
+    # bf16 autocast, as every earlier collect. "lean16_compiled" = the same net rewritten in fp16 and compiled by torch,
+    # one program per batch size, kept in <run>/forward-cache. The same network, closer to its exact answers than the
+    # default, but with other rounding: the games differ, so it is pinned. A process starts about 14 s later. It needs
+    # search_heads_only, per-process evaluators and the design of model/fast_forward.py; a fault in compiling ends the
+    # collect. Realised: ``forward_form_realised`` and ``compiled_forward`` in done.json and stats.json.
+    forward_form: str = compiled_forward.MODULE
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -332,7 +340,7 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
-        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS):
+        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form"):
             if out[key] == COLLECT_OFF_SETTINGS[key]:
                 del out[key]
         return out
@@ -352,7 +360,8 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "sf_labels": True,
                                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
                                        "collect_coalesce_wait_ms": 1.0,
-                                       "start_lines": "", "start_share": 0.0}
+                                       "start_lines": "", "start_share": 0.0,
+                                       "forward_form": compiled_forward.MODULE}
 COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
@@ -948,6 +957,26 @@ def _validate_shared_evaluator(settings: CollectSettings) -> None:
     realised_collect_coalesce_rows(settings)
 
 
+def _validate_forward_form(settings: CollectSettings) -> None:
+    if settings.forward_form not in compiled_forward.FORMS:
+        raise ValueError(f"forward_form must be one of {compiled_forward.FORMS}, got {settings.forward_form!r}")
+    if settings.forward_form == compiled_forward.MODULE:
+        return
+    form = f"--forward-form {settings.forward_form}"
+    if not settings.search_heads_only:
+        raise ValueError(f"{form} computes the two outputs a search reads: it needs --search-heads-only")
+    if settings.collect_evaluator != "per-process":
+        raise ValueError(f"{form} has only been measured with --collect-evaluator per-process")
+    if realised_eval_chunk_rows(settings) > compiled_forward.SIZES[-1]:
+        raise ValueError(f"{form} has programs for up to {compiled_forward.SIZES[-1]} rows, --eval-chunk-rows asks for "
+                         f"{settings.eval_chunk_rows}")
+
+
+def forward_sizes(settings: CollectSettings) -> tuple[int, ...]:
+    """The batch sizes that the compiled forward needs at these settings."""
+    return compiled_forward.sizes_for(min(realised_eval_chunk_rows(settings), realised_eval_max_batch(settings)))
+
+
 def _verify_opponent_binary(settings: CollectSettings) -> None:
     if settings.sf_opponent_one_in:
         path = shutil.which(settings.sf_path)
@@ -1054,6 +1083,7 @@ def validate_settings(settings: CollectSettings) -> None:
         realised_eval_chunk_rows(settings)
     validate_collect_devices(settings)
     _validate_shared_evaluator(settings)
+    _validate_forward_form(settings)
 
 
 def validate_collect_devices(settings: CollectSettings) -> None:
@@ -1110,16 +1140,21 @@ def _evaluator(model: Any, settings: CollectSettings) -> Any:
     eager dense forward (the one fast path; outputs measured bitwise identical
     to the eager forward, PR #1414). Off CUDA graphs cannot run: play_batch
     builds an eager LocalModelEvaluator. Either way the realised mode is
-    recorded (``evaluator_graph_record``)."""
-    if not str(settings.device).startswith("cuda"):
+    recorded (``evaluator_graph_record``). A compiled net is given its batch
+    sizes: its graphs record the compiled programs, and off CUDA it needs this
+    evaluator too, because only it rounds a batch up to one of them."""
+    cuda = str(settings.device).startswith("cuda")
+    sizes = None if settings.forward_form == compiled_forward.MODULE else forward_sizes(settings)
+    if not cuda and sizes is None:
         return None  # play_batch builds an eager LocalModelEvaluator on CPU
     from chess_anti_engine.inference import DirectGPUEvaluator
 
     return DirectGPUEvaluator(model, device=settings.device, max_batch=realised_eval_max_batch(settings),
                               use_amp=True, amp_dtype="bfloat16", n_slots=1, input_bf16=False,
                               legal_bf16=False, pad_to_compiled_buckets=False,
-                              cuda_graphs=True, cuda_graph_max_rows=COLLECT_CUDA_GRAPH_MAX_ROWS,
-                              forward_chunk_rows=realised_eval_chunk_rows(settings))
+                              cuda_graphs=cuda, cuda_graph_max_rows=COLLECT_CUDA_GRAPH_MAX_ROWS, compiled_sizes=sizes,
+                              forward_chunk_rows=realised_eval_chunk_rows(settings) if sizes is None
+                              else min(realised_eval_chunk_rows(settings), sizes[-1]))
 
 
 def evaluator_graph_record(evaluator: Any) -> dict[str, Any]:
@@ -1669,6 +1704,8 @@ def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | 
     _, done, _ = state
     if done is not None and done.get("search_heads_only_realised", False) is not spec.settings.search_heads_only:
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --search-heads-only"
+    if done is not None and done.get("forward_form_realised", compiled_forward.MODULE) != spec.settings.forward_form:
+        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --forward-form"
     if spec.settings.carry_games:
         if state[0] == "ordinary":  # it keeps no journal: which games finish depends on every ply before
             return "damaged", None, f"{spec.proc_dir}: killed while carrying games, so it is played again whole"
@@ -2366,6 +2403,38 @@ def _sum_int_records(records: list[dict[str, Any]], key: str) -> int | None:
     return int(sum(int(r[key]) for r in records))
 
 
+def _start_positions(openings: Sequence[dict[str, Any]]) -> list[chess.Board]:
+    """The first positions of the process's own games, for the compiled forward's check."""
+    from chess_anti_engine.selfplay.opening import seed_board_from_line
+
+    boards = (seed_board_from_line(str(row["line"])) for row in openings)
+    return list(itertools.islice((b for b in boards if any(b.legal_moves)), compiled_forward.CHECK_POSITIONS))
+
+
+def _own_network(spec: ProcSpec, search: Any) -> tuple[Any, Any, str, dict[str, Any] | None]:
+    """(the net that is searched with, its evaluator, the device its weights are on, the compiled forward's record or
+    None) of a process that runs its own evaluator. A compiled forward has run at every size when this returns."""
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    settings = spec.settings
+    model = load_model_from_checkpoint(Path(spec.checkpoint), device=settings.device).eval()
+    model_device = check_model_device(settings.device, next(model.parameters()).device)
+    if settings.search_heads_only:
+        from chess_anti_engine.uci.model_loader import enable_search_heads_only
+
+        enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
+    if settings.forward_form == compiled_forward.MODULE:
+        return model, _evaluator(model, settings), model_device, None
+    from chess_anti_engine.encoding.model_inputs import encode_positions_batch_for_model
+
+    boards = _start_positions(spec.openings)
+    planes = encode_positions_batch_for_model(model, boards)
+    exact = compiled_forward.exact_answers(model, planes, settings.device)
+    evaluator = _evaluator(compiled_forward.compiled(model, Path(spec.run_dir) / compiled_forward.CACHE), settings)
+    record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact)
+    return evaluator.model, evaluator, model_device, record
+
+
 def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | None = None,
                checkpoint_sha256: str | None = None) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
@@ -2381,7 +2450,6 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
 
     from chess_anti_engine.replay.shard import ShardMeta, samples_to_arrays, save_local_shard_arrays
     from chess_anti_engine.selfplay import play_batch
-    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     settings = spec.settings
     proc_dir = spec.proc_dir
@@ -2422,16 +2490,10 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     generation = spec.generation
 
     model: Any = None
+    compiled_record: dict[str, Any] | None = None
     torch.manual_seed(seed & 0xFFFFFFFF)  # seeded on both paths, as before (the shared path loads no model)
     if shared is None:
-        model = load_model_from_checkpoint(checkpoint, device=settings.device).eval()
-        model_device = check_model_device(settings.device, next(model.parameters()).device)
-        if settings.search_heads_only:
-            from chess_anti_engine.uci.model_loader import enable_search_heads_only
-
-            search = cfg["search"]
-            enable_search_heads_only(model, volatility=bool(search.volatility_q_scale or search.volatility_fpu))
-        evaluator = _evaluator(model, settings)
+        model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"])
     else:
         model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
         evaluator = shared
@@ -2696,8 +2758,14 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
         # Read back the actual evaluator model (CPU play_batch receives model directly).
         evaluated = model if evaluator is None else evaluator.model
         heads_only = getattr(evaluated, "_inference_only", False)
+        form = compiled_forward.realised_form(evaluated)
     else:
         heads_only = shared.hello.heads_only  # read in the owner, off the model it serves
+        form = compiled_forward.MODULE        # the owner serves no other (_validate_forward_form)
+    if form != settings.forward_form:
+        raise ValueError(f"the collect process ran the forward {form!r}, --forward-form is {settings.forward_form!r}")
+    if compiled_record is not None:
+        compiled_forward.finish(evaluator, compiled_record["sizes"])
     if heads_only is not settings.search_heads_only:
         raise ValueError("collect model disagrees with --search-heads-only")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
@@ -2732,6 +2800,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             # record is the owner's evaluator (stats.json shared_owner).
             **evaluator_graph_record(evaluator if shared is None or shared.cuda_graphs else None),
             **({"search_heads_only_realised": True} if heads_only else {}),
+            # Read off the evaluator's net and torch's counters; absent for the loaded net as it is.
+            **({"forward_form_realised": form, "compiled_forward": compiled_record} if compiled_record is not None else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
@@ -2856,18 +2926,65 @@ def _resign_record(trigger: Any, result: str) -> dict[str, Any] | None:
     return {**trigger.to_json(), "wrong": resign_was_wrong(trigger, result) if trigger.played_out else None}
 
 
-def _proc_main(spec: ProcSpec) -> None:
-    """Entry point of a spawned collect process."""
+def _enter_proc(spec: ProcSpec) -> None:
+    """What every spawned process with its own network does first."""
     from chess_anti_engine.stockfish.uci import _child_reap_guard
 
     # Die with the driver however it exits (SIGKILL included); the engines this
     # process starts carry the same guard against THIS process.
     _child_reap_guard(spec.parent_pid)
     os.environ["SIMPLE_RL_COLLECT_PROC"] = str(spec.proc)  # findable, and readable by an engine factory
+    if spec.settings.forward_form != compiled_forward.MODULE:
+        compiled_forward.use_cache(Path(spec.run_dir) / compiled_forward.CACHE)  # before the card is opened
     import torch
 
     torch.set_num_threads(max(1, int(spec.torch_threads)))
     bind_current_cuda_device(spec.settings.device)
+
+
+def _fill_main(spec: ProcSpec) -> None:
+    """Entry point of the process that makes the compiled forward's programs, so that the collect processes find them.
+    It starts the network exactly as they do, plays nothing and writes nothing else."""
+    _enter_proc(spec)
+    _own_network(spec, build_configs(spec.settings, _arch(Path(spec.checkpoint)), Path(spec.starts_path))["search"])
+    from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+
+    exit_after_durable_outputs(0)  # every program has run, so its files are written: no teardown, as _proc_main
+
+
+def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
+    """Have the programs of the compiled forward on disk before the collect's clock and its processes start
+    (``compiled_forward`` says when they are made anew). One process makes them; six at once would each start torch's
+    compile workers. Returns what stats.json says of it, None if they were there."""
+    import multiprocessing as mp
+
+    folder = Path(spec.run_dir) / compiled_forward.CACHE
+    why = compiled_forward.why_fill(folder)
+    if why is None:
+        return None
+    print(f"[simple_rl] generation {spec.generation}: compiling the forward into {folder} ({why})", flush=True)
+    compiled_forward.empty_cache(folder)
+    gate = PauseGate(Path(spec.run_dir), spec.pause_markers, folder / PAUSED_ACK)
+    gate.wait()
+    t0 = time.monotonic()
+    child = mp.get_context("spawn").Process(target=_fill_main, args=(spec,), name="simple_rl_collect_fill")
+    try:
+        child.start()
+        child.join()
+    finally:
+        _stop_children([child])
+    if child.exitcode != 0:
+        raise RuntimeError(f"generation {spec.generation}: --forward-form {spec.settings.forward_form} did not compile (exit "
+                           f"code {child.exitcode}, its error is above). Nothing was played, and nothing falls back to the "
+                           "uncompiled forward")
+    seconds = time.monotonic() - t0
+    compiled_forward.mark_filled(folder, why, seconds)
+    return {"why": why, "seconds": round(seconds, 1), "paused_seconds": round(gate.paused_seconds, 1)}
+
+
+def _proc_main(spec: ProcSpec) -> None:
+    """Entry point of a spawned collect process."""
+    _enter_proc(spec)
     _play_proc(spec)
     # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit), and
     # done.json with row_stats.json, or (a drained process, which banks no statistics) drained.json -- each written
@@ -2922,8 +3039,11 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
     """Run the unfinished processes: in this process for one, spawned children for more.
 
     Children die with the driver: a ``finally`` stops them on any exception or
-    Ctrl-C, and each child's parent-death signal covers a driver SIGKILL/SIGTERM."""
-    if len(specs) == 1 and int(specs[0].settings.collect_procs) == 1:
+    Ctrl-C, and each child's parent-death signal covers a driver SIGKILL/SIGTERM.
+    The compiled forward always runs in a spawned child: it sets torch's compiler
+    up for the whole process, and the CUDA driver reads its cache folder once."""
+    if (specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
+            and int(specs[0].settings.collect_procs) == 1):
         return [_play_proc(specs[0])]
     import multiprocessing as mp
     from multiprocessing.connection import wait
@@ -3311,7 +3431,9 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "eval_max_batch_realised": common("eval_max_batch_realised"),
             "eval_chunk_rows_realised": common("eval_chunk_rows_realised"),
             **({"search_heads_only_realised": common("search_heads_only_realised")}
-               if any("search_heads_only_realised" in r for r in records) else {})}
+               if any("search_heads_only_realised" in r for r in records) else {}),
+            **({"forward_form_realised": common("forward_form_realised")}
+               if any("forward_form_realised" in r for r in records) else {})}
 
 
 def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
@@ -3623,6 +3745,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                   "openings", flush=True)
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
+    fill = (_fill_forward_cache(specs[0])
+            if settings.forward_form != compiled_forward.MODULE and len(done) < len(specs) else None)
     stamp("collect_started", generation=generation)
     t0 = time.perf_counter()
     trajectory = []
@@ -3663,6 +3787,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     # Include finished processes kept on resume. A missing legacy field means full heads.
     if any(r.get("search_heads_only_realised", False) is not settings.search_heads_only for r in records):
         raise ValueError("collect process disagrees with --search-heads-only, redo the collect")
+    if any(r.get("forward_form_realised", compiled_forward.MODULE) != settings.forward_form for r in records):
+        raise ValueError("collect process disagrees with --forward-form, redo the collect")
     shard_count = _merge_procs(gen_dir, proc_dirs)
     tally = _records_tally(records, fresh)
     games_done = tally["games"]
@@ -3710,6 +3836,12 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                                 if p != gen_dir and _gen_number(p) < generation],
                              generation=generation, settings=settings, banked=banked)
     stats["opening_sampling"] = settings.opening_sampling
+    if fill is not None:
+        stats["forward_fill"] = fill        # before this collect's clock: no part of wall_seconds or paused_seconds
+    if slow := [r["proc"] for r in records if (c := r.get("compiled_forward")) and c["from_disk"] < c["programs"]]:
+        print(f"[simple_rl] WARNING generation {generation}: collect process(es) {slow} did not find all programs of the "
+              f"compiled forward in {run_dir / compiled_forward.CACHE} and compiled them anew: the games are right, their "
+              "start was slow", file=sys.stderr, flush=True)
     resign_warning = (stats.get("resign") or {}).get("warning")
     if resign_warning:
         print(f"[simple_rl] WARNING generation {generation}: {resign_warning}", file=sys.stderr, flush=True)

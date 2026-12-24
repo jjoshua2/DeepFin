@@ -52,6 +52,7 @@ from chess_anti_engine.simple_rl.common import (
     write_json_atomic,
     write_manifest,
 )
+from chess_anti_engine.simple_rl.compiled_forward import FORMS as FORWARD_FORMS
 from chess_anti_engine.simple_rl.evaluate import (
     TRIPWIRE_FIELDS,
     EvalSettings,
@@ -251,7 +252,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         carry_games=a.carry_games, collect_procs=resolve_collect_procs(a), seed=a.seed, collect_devices=collect_devices(a),
         collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
         collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
-        start_lines=a.start_lines, start_share=a.start_share,
+        start_lines=a.start_lines, start_share=a.start_share, forward_form=a.forward_form,
     )
 
 
@@ -638,7 +639,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
                        "collect_coalesce_wait_ms": 1.0,
                        # Every run before --start-lines started each game from the opening book.
-                       "start_lines": "", "start_share": 0.0}
+                       "start_lines": "", "start_share": 0.0,
+                       # Every run before --forward-form ran the loaded net as it is.
+                       "forward_form": "module"}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -961,8 +964,9 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
-    if not recorded.get("search_heads_only"):
-        recorded.pop("search_heads_only", None)
+    for key, off in (("search_heads_only", False), ("forward_form", "module")):
+        if recorded.get(key, off) == off:
+            recorded.pop(key, None)
     path = run_dir / RUN_CONFIG
     if not path.exists():
         write_json_atomic(path, {"settings": recorded, "changes": []})
@@ -1340,6 +1344,11 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--collect-coalesce-wait-ms", type=float, default=1.0, metavar="MS",
                    help="with --collect-coalesce-rows: how long the oldest queued request waits for other "
                         "processes' requests before its batch goes (default 1 ms). Pinned")
+    c.add_argument("--forward-form", choices=FORWARD_FORMS, default="module",
+                   help="how each collect process runs its network: module (default) = the loaded net under bf16 autocast; "
+                        "lean16_compiled = the same net rewritten in fp16 and compiled by torch, one program per batch "
+                        "size, kept in <run>/forward-cache (simple_rl/compiled_forward.py). Other rounding, so other "
+                        "games: pinned. A fault in compiling ends the collect. Needs --search-heads-only")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "
