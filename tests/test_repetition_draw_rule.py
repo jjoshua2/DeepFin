@@ -379,7 +379,7 @@ def test_the_walk_reverts_exactly_the_marks_that_a_replay_of_the_tree_finds(game
     replays every line of the one it is asked for. Both must find what a
     python-chess replay of the whole kept part finds, and touch no other draw.
     The positions have pawn moves and captures in the tree, not only shuffles."""
-    reverted = kept = 0
+    reverted, kept, odd = {1: 0, 2: 0}, 0, False
     for fen in (_BLOCKED_FEN, _SHUTTLE_FEN, "8/5k2/3p4/3P1p2/5P2/4K3/8/2B3n1 w - - 0 1"):
         for before in (0, 4):
             board = chess.Board(fen)
@@ -398,18 +398,22 @@ def test_the_walk_reverts_exactly_the_marks_that_a_replay_of_the_tree_finds(game
                     continue
                 b1 = board.copy()
                 b1.push(index_to_move(int(a1), b1))
-                for a2, v2 in zip(*map(np.asarray, tree.get_children_visits(first))):
-                    rid = tree.find_child(first, int(a2))
-                    if v2 == 0 or not tree.is_expanded(rid):
-                        continue
-                    b2 = b1.copy()
-                    b2.push(index_to_move(int(a2), b2))
-                    stale, draws = set(_stale_twofold_marks(tree, rid, b2)), _draw_leaves(tree, rid)
-                    assert tree.invalidate_repetition_draws(rid, _cb(b2)) == len(stale)
+                roots = [(first, b1)]           # one ply on: only the position just left can come back
+                if odd := not odd:              # two plies on
+                    roots = []
+                    for a2, v2 in zip(*map(np.asarray, tree.get_children_visits(first))):
+                        rid = tree.find_child(first, int(a2))
+                        if v2 > 0 and tree.is_expanded(rid):
+                            b2 = b1.copy()
+                            b2.push(index_to_move(int(a2), b2))
+                            roots.append((rid, b2))
+                for rid, now in roots:
+                    stale, draws = set(_stale_twofold_marks(tree, rid, now)), _draw_leaves(tree, rid)
+                    assert tree.invalidate_repetition_draws(rid, _cb(now)) == len(stale)
                     assert _draw_leaves(tree, rid) == draws - stale
-                    reverted += len(stale)
+                    reverted[len(now.move_stack) - before] += len(stale)
                     kept += len(draws - stale)
-    assert reverted > 15, reverted
+    assert min(reverted.values()) > 5, reverted
     assert kept > 15, kept
 
 

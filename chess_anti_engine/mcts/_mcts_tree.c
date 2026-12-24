@@ -3354,26 +3354,18 @@ static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
  * on allocation failure (tree untouched). */
 typedef struct { int32_t node; int32_t next_child; int8_t changed; } RepInvFrame;
 
-enum { REP_LINE_IN = 1, REP_LINE_OUT = 2 };  /* below root / not below it */
-
-/* Mark the lines from root to its visited, unexpanded DRAW leaves in
- * line[node_count] (zeroed by the caller). Returns whether there is one. */
-static int rep_mark_draw_lines(const TreeData *t, int32_t root, uint8_t *line) {
+/* Set line[k] (zeroed by the caller) for the visited, unexpanded DRAW leaves
+ * with an id above root's and for their ancestors down to root. A leaf of
+ * another subtree marks nodes that a walk from root never meets. */
+static void rep_mark_draw_lines(const TreeData *t, int32_t root, uint8_t *line) {
     const int32_t n = t->node_count;
-    int found = 0;
-    line[root] = REP_LINE_IN;
     for (int32_t i = root + 1; i < n; i++) {
         const int8_t *hit = (const int8_t *)memchr(t->solved + i, SOLVED_DRAW, (size_t)(n - i));
-        if (!hit) break;
+        if (!hit) return;
         i = (int32_t)(hit - t->solved);
         if (t->expanded[i] || t->N[i] <= 0) continue;
-        int32_t top = i;
-        while (top > root && !line[top]) top = t->parent[top];
-        const uint8_t where = top >= root ? line[top] : REP_LINE_OUT;
-        for (int32_t k = i; k != top; k = t->parent[k]) line[k] = where;
-        found |= where == REP_LINE_IN;
+        for (int32_t k = i; k > root && !line[k]; k = t->parent[k]) line[k] = 1;
     }
-    return found;
 }
 
 static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
@@ -3385,7 +3377,7 @@ static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
     if (t->node_count / 256 <= t->N[root]) {
         line = (uint8_t *)calloc((size_t)t->node_count, 1);
         if (!line) return -1;
-        if (!rep_mark_draw_lines(t, root, line)) { free(line); return 0; }
+        rep_mark_draw_lines(t, root, line);
     }
     CBoard *boards = (CBoard *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(CBoard));
     RepInvFrame *st = (RepInvFrame *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(RepInvFrame));
@@ -3403,7 +3395,7 @@ static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
             int32_t off = t->children_offset[node];
             int32_t cid = t->child_node[off + j];
             int32_t n = t->N[cid];
-            if (n <= 0 || (line && line[cid] != REP_LINE_IN)) continue;
+            if (n <= 0 || (line && !line[cid])) continue;
             boards[depth + 1] = boards[depth];
             cboard_push_index(&boards[depth + 1], t->child_action[off + j]);
             if ((int)boards[depth + 1].ply - boards[depth + 1].hash_stack_len >= root_ply)
