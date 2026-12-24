@@ -153,7 +153,7 @@ But the two nets of one seed see the same rows in the same order, and there they
 **The interval over three differences** is 4.303 times their standard deviation divided by √3, and 1.96 standard errors over whole games, added in squares. 4.303 is Student's t for three values at 95%. It holds whether or not the nets of a seed go together; only its width depends on that.
 The interval of the first rule is written down beside it.
 
-**A net that is in question alone trains its second and third seed beside each other,** because it needs both to win. Step 2 of the rule then has no reading of its own. The matches, their seeds and their lines stay.
+**A net that is in question alone trains its second and third seed beside each other,** because it needs both to win. If both end, they are read together with the first one, by step 3. If one of them fails, step 2 judges what is there: the net may lose by it, and cannot win. The matches, their seeds and their lines stay.
 
 **What the new rule can see** (400,000 made-up runs each, scatter 0.0043 as in BTS, value loss not worse). Chance that `flat` wins in loss:
 
@@ -167,14 +167,16 @@ By the first rule, a true lead of 0.010 won in 33% of cases and one of 0.015 in 
 ### `big` is not trained
 
 - **It needs a measured lead of 0.030:** 0.010 for the rule and the 0.020 that it starts behind. At a true lead of 0.010 or 0.020 it wins in 0.0% of cases, at 0.030 in 48%, at 0.035 in 99%.
-- **That is out of reach.** The small smolgen cost BTS's `k` 0.012. So the size of `big` alone would have to bring about 0.042. BN's larger net, just as wide, with 12 blocks and today's smolgen, brought 0.0365.
+- **By the scale below it would lead by about 0.012:** 0.024 for its size, less 0.012 for the small smolgen. That wins in 0.0% of cases.
+- **What it needs is out of reach.** The small smolgen cost BTS's `k` 0.012. So the size of `big` alone would have to bring about 0.042. BN's larger net, just as wide, with 12 blocks and today's smolgen, brought 0.0365.
 - **It is still timed on the card,** because its known cost checks the reading. Its rules stay in the tool. If `flat` wins, a larger net of that kind can get a record of its own.
 - If no shape of `flat` is cheap enough, nothing trains and the run ends with NO WINNER.
 
 ### Which row of the branch holds
 
-BTS's word for `k` is NOT SHOWN. **So row 5 holds: nets with the small smolgen, against `ours`.** The seed-by-seed reading would make `k` a loser (+0.0118 [+0.0054, +0.0181]), and that would be row 4, today's smolgen. But that reading was chosen after the numbers were known, and `k`'s cost and loss about cancel: its loss is worth about 12 Elo by
-BN's ratio, its lower cost 12 to 14. So the registered branch stays.
+BTS's word for `k` is NOT SHOWN. **So row 5 holds: nets with the small smolgen, against `ours`.** The seed-by-seed reading would make `k` a loser (+0.0118 [+0.0054, +0.0181]), and that would be row 4, today's smolgen. But that reading was chosen after the numbers were known, and `k`'s cost and loss about cancel. **So the registered branch stays.**
+
+"About cancel" depends on the ratio. `k`'s lower cost is worth about 12 Elo. Its loss is worth about 12 by BN's ratio and about 24 by VL2's, which BTS's verdict quotes beside it; then the saving makes up for half of the loss. The decision does not hang on this: the branch was registered before the losses were read.
 
 **`flat` therefore carries a handicap of about 0.012.** To win, its width has to bring about 0.022.
 
@@ -187,7 +189,7 @@ By a rough scale, `flat` leads by about 0.004: BN's loss against the logarithm o
 | If `flat` does not win | |
 |---|---|
 | **closed** | the design question of this run: a net 384 wide with 6 (or 5) blocks and the small smolgen, at about our cost of a generation, is no replacement for ours by the evidence of one pass at today's rates. Our shape stays, and no further net of this kind is tried by this rule |
-| **open: width with today's smolgen** | 384 × 5 is expected at 0.94 of our cost and has no handicap. If `flat` leads `k` by 0.010 or more and still does not win, this is the next net to ask about. If it does not even lead `k`, width at equal cost brings nothing here, and that question is closed too. In between, the lead is too small for a run of its own |
+| **open: width with today's smolgen** | 384 × 5 is expected at 0.94 of our cost and has no handicap. If `flat` leads `k` by 0.010 or more and still does not win, this is the next net to ask about. If it does not even lead `k`, this run gives no reason to ask it. That does not close the question: the two nets do not cost the same (about 1.00 and 0.93), and a difference near zero is uncertain by 0.006 or more. In between, the lead is too small for a run of its own |
 | **open in any case** | other learning rates for wide nets, more than one pass, nets that choose their own games, and links in place of smolgen (run LK) |
 
 ### Card time now
