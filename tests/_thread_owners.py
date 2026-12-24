@@ -40,8 +40,8 @@ from tests import _thread_origin
 #: design), ``deepfin-exit-write`` / ``uci-late-stderr`` (bounded writers that
 #: are abandoned by design when a stream blocks), ``deepfin-stdin`` /
 #: ``deepfin-quit-guard`` (the UCI process's own lifetime threads),
-#: ``uci-fresh-eval`` / ``uci-tb-fallback`` (bounded helpers the engine
-#: abandons by design when they overrun their budget).
+#: ``uci-fresh-eval`` / ``uci-tb-fallback`` / ``uci-retime`` (bounded helpers
+#: the engine abandons by design when they overrun their budget).
 #: `tests/test_thread_owner_names.py` builds each owner and checks that the
 #: threads it really starts match this pattern, so a rename cannot slip past.
 OWNED_THREAD = re.compile(
