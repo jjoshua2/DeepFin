@@ -262,22 +262,28 @@ class _Run:
         script.write_text(STAND_IN)
         monkeypatch.setenv("STAND_IN_PLAN", str(self.plan))
         monkeypatch.setattr(clock, "HERE", script)
+        self.free: dict[str, int] = {}          # least MiB of the machine's memory left while a cell played, else enough
+        monkeypatch.setattr(clock, "least_free", lambda *_: self.free.get(self.played()[-1], 40_000))       # not this machine's: the driver asks when a cell has ended
         monkeypatch.setattr(clock.Card, "EVERY_S", 0.05)
         monkeypatch.setattr(clock.signal, "signal", lambda *_: None)
         self.args = argparse.Namespace(out=str(self.out), code=str(ROOT), dry=str(tmp / "known.json"), minutes=45.0)
 
     def launch(self) -> tuple[str, list[str], dict[str, Any]]:
         """-> the verdict, the cells that this launch played, the decision"""
-        played = self.plan.with_name("played")
-        before = len(played.read_text().split()) if played.exists() else 0
+        before = len(self.played())
         self.clock.run(self.args)
         got = json.loads((self.out / "decision.json").read_text())
-        return got["verdict"], played.read_text().split()[before:], got
+        return got["verdict"], self.played()[before:], got
+
+    def played(self) -> list[str]:
+        file = self.plan.with_name("played")
+        return file.read_text().split() if file.exists() else []
 
     def games(self, name: str) -> list[str]:
         return sorted(p.read_text() for p in (self.out / "aside").glob(f"{name}.*/kept_{name}/games"))
 
 
+ANEW = {"compiled_forward": [{"programs": 7, "from_disk": 6}] * 8}
 ALL = ["fill", "S0", "E0", "E1", "S1", "S2", "E2", "E3", "S3", "A3"]
 
 
@@ -286,6 +292,7 @@ def test_a_whole_run_and_the_same_command_again(clock: Any, tmp_path: Path, monk
     assert run.launch()[:2] == ("GO", ALL)
     verdict, played, got = run.launch()
     assert (verdict, played, got["set_aside"]) == ("GO", [], [])
+    assert got["cells_made_by"] == clock.Driver(run.args).made_by
     # cells of other code are no cells of this run
     assert set(json.loads((run.out / "E2.json").read_text())["made_by"]) == {"code", "script", "timers"}
     for n, part in enumerate(("code", "script", "timers"), 1):
@@ -304,19 +311,53 @@ def test_a_whole_run_and_the_same_command_again(clock: Any, tmp_path: Path, monk
 
 
 def test_a_cell_with_a_problem_is_played_once_more_at_once_and_kept_under_a_new_name(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    anew = {"compiled_forward": [{"programs": 7, "from_disk": 6}] * 8}
-    run = _Run(clock, tmp_path, monkeypatch, {"E1": [anew], "E3": [{"openings": "others"}, {"openings": "others"}]})
+    run = _Run(clock, tmp_path, monkeypatch, {"E1": [ANEW], "E3": [{"openings": "others"}, {"openings": "others"}]})
     verdict, played, got = run.launch()
-    assert played == ["fill", "S0", "E0", "E1", "E1", "S1", "S2", "E2", "E3", "S3", "A3"]       # E3's fault shows only beside S3, which comes after it
+    assert played == ["fill", "S0", "E0", "E1", "E1", "S1", "S2", "E2", "E3", "S3", "E3"]       # E3's fault shows only beside S3, which comes after it
     assert verdict == "UNREAD"
     assert run.games("E1") == ["E1 0"]                  # its games are still there
     assert any(x.startswith("E1: E1 compiled programs anew") and "played again for it" in x for x in got["set_aside"])
     assert not any("E1" in x for x in got["problems"])
-    for _ in range(3):                                  # E3 keeps its problem: it is played once more in all, and then somebody has to look
-        verdict, played, got = run.launch()
-    assert (verdict, played) == ("UNREAD", [])
-    assert run.plan.with_name("played").read_text().split().count("E3") == 2
     assert "E3 and S3 did not start from the same openings" in got["problems"]
+    assert run.launch()[:2] == ("UNREAD", [])           # E3 kept its problem: it is played once more in all, and then somebody has to look
+
+
+def test_a_launch_that_cannot_begin_has_no_word_of_an_older_one(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {"fill": [None, "stop"]})
+    assert run.launch()[0] == "GO"
+    with (tmp_path / "timers.py").open("a") as f:
+        f.write("# changed\n")
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("UNREAD", ["fill"])
+    assert sorted(x[:2] for x in got["set_aside"]) == ["A3", "E0", "E1", "E2", "E3", "S0", "S1", "S2", "S3"]
+    assert run.launch()[:2] == ("GO", ALL)
+
+
+@pytest.mark.parametrize(("faults", "free", "word", "cells"), [
+    ({"E0": [ANEW]}, {"E0": 15_000}, "NOT USABLE", ["fill", "S0", "E0"]),                # no second try takes away that eight did not fit
+    ({"E0": ["stop"]}, {"E0": 15_000}, "NOT USABLE", ["fill", "S0", "E0"]),              # also of a cell that did not finish
+    ({"E0": [ANEW, ANEW]}, {}, "UNREAD", ["fill", "S0", "E0", "E0"]),                    # the problem came again
+    ({"S0": [{"digest": "others"}]}, {"S0": 15_000}, "UNREAD", ["fill", "S0"]),          # six players gave other games; that they left little memory is no word on eight
+], ids=["no-room", "no-room-unfinished", "problem-again", "other-games"])
+def test_the_run_ends_where_no_further_cell_can_change_its_word(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, faults: dict[str, Any],
+                                                                free: dict[str, int], word: str, cells: list[str]) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, faults)
+    run.free = free
+    assert run.launch()[:2] == (word, cells)
+    assert run.launch()[:2] == (word, [])               # and the same command plays nothing more
+    with (tmp_path / "timers.py").open("a") as f:
+        f.write("# changed\n")
+    assert run.launch()[:2] == ((word, []) if word == "NOT USABLE" else ("GO", ALL))        # what older code or scripts did is no word on these, but the room is the same
+
+
+def test_a_repeat_waits_for_the_next_launch_if_there_is_no_time(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {"E0": [ANEW]})
+    with monkeypatch.context() as m:
+        m.setattr(clock.Driver, "left", lambda _: 100.0 if "E0" in run.played() else 9999.0)
+        assert run.launch()[:2] == ("UNREAD", ["fill", "S0", "E0"])
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("GO", ALL[1:])         # both halves
+    assert ["played again for it" in x for x in got["set_aside"]] == [True, False]
 
 
 @pytest.mark.parametrize("how", ["stop", {"timing_independent": False}], ids=["stopped", "paused"])
@@ -326,9 +367,36 @@ def test_after_a_stop_inside_a_pair_both_halves_are_played_again(clock: Any, tmp
     assert (verdict, played) == ("UNREAD", ["fill", "S0", "E0", "E1", "S1"])
     verdict, played, got = run.launch()
     assert (verdict, played) == ("GO", ["E1", "S1", "S2", "E2", "E3", "S3", "A3"])
+    launch = {n: json.loads((run.out / f"{n}.json").read_text())["launch"] for n in ("S0", "E0", "E1", "S1")}
+    assert launch["S0"] == launch["E0"] < launch["E1"] == launch["S1"]
     assert run.games("E1") == ["E1 0"]                  # the lone half is kept and not counted
     assert ["other half" in x for x in got["set_aside"]] == [True, False]
     assert not any("played again for it" in x for x in got["set_aside"])
+
+
+@pytest.mark.parametrize(("left", "cells"), [(400.0, ["fill", "S0", "E0"]), (600.0, ALL)], ids=["one-half", "both"])
+def test_no_half_is_begun_without_time_for_the_other(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, left: float, cells: list[str]) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {})
+    monkeypatch.setattr(clock.Driver, "left", lambda _: left if "E0" in run.played() else 9999.0)
+    assert run.launch()[1] == cells
+
+
+def test_what_a_look_at_the_card_and_the_machine_says(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each column from its own source: the card's memory, the load, the machine's free memory; and only the looks of the cell itself count."""
+    free = iter((30_000, 21_000, 25_000))
+    monkeypatch.setattr(clock, "free_mib", lambda: next(free))
+    card = clock.Card(tmp_path / "card.csv", iter(("9000, 90, 400, 2700, 60", "3500, 40, 300, 2700, 60", "9800, 50, 300, 2700, 60")).__next__)
+    loads = []
+    for at in (10.0, 20.0, 21.0):
+        with monkeypatch.context() as m:
+            m.setattr(clock.time, "monotonic", lambda at=at: at)
+            card.look()
+        loads.append(float((tmp_path / "card.csv").read_text().splitlines()[-1].split(",")[-2]))
+    assert all(x == pytest.approx(os.getloadavg()[0], abs=5.0) for x in loads)
+    got = clock.peak(tmp_path / "card.csv", 20.0)
+    assert got == {"card_peak_mib": 9800, "card_before_mib": 3500, "looks": 2, "load": pytest.approx(sum(loads[1:]) / 2)}
+    assert clock.least_free(tmp_path / "card.csv", 20.0) == 21_000
+    assert clock.peak(tmp_path / "card.csv", 30.0) is None
 
 
 class _Collected(Exception):
@@ -431,7 +499,8 @@ def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> Non
         assert t["finishing games"] > 0
         assert sum(v for k, v in t.items() if k not in ("play", "own")) == pytest.approx(t["play"])
         assert t["own"] == pytest.approx(t["play"] - t["wait for the card"])
-        assert p["timers_s"] < 0.05 * p["seconds"]["play"]
+        assert p["timer_calls"] == sum(p["counts"].values()) - p["counts"]["board_plies"]        # the plies are rows, not calls
+        assert 0 < p["timers_s"] < 0.05 * p["seconds"]["play"]
 
 
 def test_a_wait_inside_a_call_is_counted_once(bank: Path) -> None:
@@ -476,19 +545,18 @@ def test_the_evaluators_calls_are_timed_where_a_real_player_makes_them(bank: Pat
             time.sleep(0.2)
     monkeypatch.setattr(torch.cuda, "Event", Event)
 
-    def roots(_self: Any, _rows: int) -> str:
-        torch.cuda.Event().synchronize()
-        return "roots"
-    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace", roots)
-    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace_async", lambda _self, _rows: "leaves")
+    def waits_for(what: str) -> Any:
+        return lambda _self, _rows: (torch.cuda.Event().synchronize(), what)[1]
+    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace", waits_for("roots"))
+    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace_async", waits_for("leaves"))
     timers = _load(bank, "timers")
     timers.install()
     evaluator = inference.DirectGPUEvaluator.__new__(inference.DirectGPUEvaluator)
     assert (evaluator.evaluate_inplace(1), evaluator.evaluate_inplace_async(1)) == ("roots", "leaves")
-    assert waits == ["wait"]
-    assert timers.N == {"wait": 1, "evaluator_roots": 1, "evaluator_leaves": 1}
-    assert timers.T["wait"] >= 0.2
-    assert timers.T["evaluator_roots"] < 0.1
+    assert waits == ["wait", "wait"]
+    assert timers.N == {"wait": 2, "evaluator_roots": 1, "evaluator_leaves": 1}
+    assert timers.T["wait"] >= 0.4
+    assert max(timers.T["evaluator_roots"], timers.T["evaluator_leaves"]) < 0.1
 
 
 def test_the_wait_is_not_a_players_own_time(bank: Path) -> None:

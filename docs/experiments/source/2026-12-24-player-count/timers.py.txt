@@ -97,7 +97,9 @@ def cost_of_a_timer() -> float:
     t0 = time.perf_counter()
     for _ in range(20000):
         Nothing.call()
-    return (time.perf_counter() - t0) / 20000
+    cost = (time.perf_counter() - t0) / 20000
+    del T["nothing"], N["nothing"]          # no part of a player's record
+    return cost
 
 
 def table(t: dict[str, float], n: dict[str, int]) -> dict[str, float]:
@@ -127,7 +129,7 @@ def player_main(spec: Any) -> None:
         card = {"allocated_mib": torch.cuda.max_memory_allocated() >> 20, "reserved_mib": torch.cuda.max_memory_reserved() >> 20} if torch.cuda.is_initialized() else None
         out = {"proc": s.proc, "seconds": T, "counts": N, "card_peak": card, "live_rows": int(T.get("search_live_leaves", 0)) + N.get("board_plies", 0), "us_a_row": table(T, N),
                "processor_s": [used.ru_utime, used.ru_stime], "largest_resident_mib": used.ru_maxrss >> 10, "page_faults": used.ru_minflt,
-               "timers_s": round(calls * cost_of_a_timer(), 4)}
+               "timer_calls": calls, "timers_s": calls * cost_of_a_timer()}
         path = Path(os.environ["CLOCK_TIMERS"]) / f"player_{s.proc}.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(out, indent=1))

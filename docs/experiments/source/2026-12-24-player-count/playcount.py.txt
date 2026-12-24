@@ -395,36 +395,52 @@ class Driver:
         name = f"{arm}{i}"
         return own_problems(name, cells[name], self.generations[i]) + (pair_problems(i, cells) if arm == "E" else []) if cells[name].get("finished") else []
 
+    def settled(self) -> list[str]:
+        """What no further cell can change: eight players that did not fit, and of this very code six players that gave other games than the known, or a cell
+        that kept its problem when it was played again. The run ends there, and the same command plays nothing more until somebody has looked."""
+        cells = {f"{arm}{i}": load(self.out / f"{arm}{i}.json") for arm, i in ORDER}
+        mine = {n: c for n, c in cells.items() if c.get("made_by") == self.made_by}
+        return (no_room(cells) + [f"{n} gave other games than the known" for n in other_games(mine, self.generations)]
+                + [f"{n} kept a problem when it was played again: {'; '.join(why)}" for n in mine if not self.may_repeat(n) and (why := self.wrong(n[0], int(n[1:])))])
+
     def whole_pairs(self) -> None:
-        """Before a launch goes on with what an earlier one left. The machine is another one hours later, so a pair counts only if it was played in one go: of a
-        pair that has only one good half, that half is set aside and both are played."""
+        """Before anything is played: only good pairs of this very code stay, so that a launch that cannot begin has no word of an older one. The machine is
+        another one hours later, so a pair counts only if it was played in one go: of a pair that has only one good half, that half is set aside too."""
         for i in range(4):
             pair = {f"{arm}{i}": load(self.out / f"{arm}{i}.json") for arm in ARMS}
-            bad = {}
+            bad, again = {}, set()
             for name, c in pair.items():
                 if not c.get("finished"):
                     bad[name] = "it did not finish"
                 elif c["made_by"] != self.made_by:
                     bad[name] = "made by other code or scripts"
                 elif why := self.wrong(name[0], i):
-                    if not self.may_repeat(name):
-                        bad = {}        # it was played again already: the reading names it, and somebody looks
-                        break
                     bad[name] = "; ".join(why)
+                    again.add(name)
             for name in (n for n, c in pair.items() if c and bad):
-                own = bad.get(name)
-                self.set_aside(name, own or "its other half is played again, and a pair counts only if it was played in one go",
-                               again=own is not None and bool(pair[name].get("finished")) and pair[name]["made_by"] == self.made_by)
+                self.set_aside(name, bad.get(name, "its other half is played again, and a pair counts only if it was played in one go"), again=name in again)
+        if (c := load(self.out / "A3.json")) and c["made_by"] != self.made_by:
+            self.set_aside("A3", "made by other code or scripts", again=False)
 
     def deciding(self, arm: str, i: int, need: float) -> bool:
-        """Play a cell of the pairs. One that finished with a problem is played once more at once, so that its pair is still played in one go."""
-        name = f"{arm}{i}"
-        if not self.collect(name, arm, i, need=need):
+        """Play a cell of the pairs. True if the run goes on. A cell that finished with a problem is played once more at once, so that its pair is still played
+        in one go. Some problems of the eight show only beside the six, which may come second."""
+        if not self.collect(f"{arm}{i}", arm, i, need=need):
             return False
-        if (why := self.wrong(arm, i)) and self.may_repeat(name) and self.left() >= need:
-            self.set_aside(name, "; ".join(why), again=True)
-            return self.collect(name, arm, i, need=0.0)
-        return True
+        while True:
+            if why := self.settled():
+                say("the run ends here:", "; ".join(why))
+                return False
+            wrong = {half: why for half in ARMS if (why := self.wrong(half, i))}
+            if not wrong:
+                return True
+            half, why = next(iter(wrong.items()))
+            if self.left() < need:
+                say(f"{half}{i} is to be played again, but there is no time left:", "; ".join(why))
+                return False
+            self.set_aside(f"{half}{i}", "; ".join(why), again=True)
+            if not self.collect(f"{half}{i}", half, i, need=0.0):
+                return False
 
     def collect(self, name: str, arm: str, index: int, *more: str, need: float = 0.0) -> bool:
         play = self.out / "play"
@@ -447,13 +463,16 @@ def run(a: argparse.Namespace) -> None:
         say("not started again, eight players did not fit:", "; ".join(full))
         return read(a)
     d = Driver(a)
+    if why := d.settled():
+        say("nothing is played:", "; ".join(why))
+        return read(a)
+    d.whole_pairs()
     say("start", d.out, f"{d.budget / 60:.0f} minutes")
     d.card.seen = time.monotonic()
     threading.Thread(target=d.card.run, daemon=True).start()
     if d.gate is not None:
         d.child("copy", [str(HERE.with_name("copytime.py")), str(d.out / "copy.json")], 60.0, 120.0, d.out / "none")     # a reading: without it the clock goes on
     if not d.card.over and d.collect("fill", "S", 0, "--fill"):
-        d.whole_pairs()
         for n, (arm, i) in enumerate(ORDER):
             if not d.deciding(arm, i, need=280.0 if n % 2 else 560.0):       # no half is begun without time for the other
                 break
@@ -547,7 +566,7 @@ def no_room(cells: dict[str, dict[str, Any]]) -> list[str]:
     out = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {CARD_LIMIT_MIB}" for n, c in sorted(cells.items())
            if n.startswith("E") and c.get("over_the_card_limit_mib")]
     return out + [f"{n}: only {c['least_free_mib']} MiB of the machine's memory were left free" for n, c in sorted(cells.items())
-                  if n.startswith("E") and c.get("finished") and c.get("least_free_mib") is not None and c["least_free_mib"] < HOST_LEAST_FREE_MIB]
+                  if n.startswith("E") and c.get("least_free_mib") is not None and c["least_free_mib"] < HOST_LEAST_FREE_MIB]
 
 
 def decide(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> dict[str, Any]:
@@ -611,6 +630,7 @@ def read(a: argparse.Namespace) -> None:
     cells = {p.stem: load(p) for p in out.glob("*.json")}
     res = decide(cells, given["generations"])
     res["set_aside"] = [f"{x['cell']}: {x['set_aside']}{' (played again for it)' if x['played_again_for_it'] else ''}" for x in asides(out)]
+    res["cells_made_by"] = next((c["made_by"] for n, i in ORDER if (c := cells.get(f"{n}{i}"))), None)       # a reading alone may be of an older run
     write(out / "decision.json", res)
     readings(cells)
     print(json.dumps(res, indent=1))

@@ -39,7 +39,9 @@ They say that more players help while the card has time and memory to spare, and
 - **The games of `S` are known.** Run FK sealed them for these four generations with this forward.
 - **The games of `E` cannot be the same.** A player's seed names the number of players. They start from the same openings, each once, which is checked.
 - **A pair counts only if it was played in one go.** After a stop between its halves both are played again. FK's five compiled collects took 199 to 250 s, and the same games took 250 and 223 s half an hour apart, so a half from another hour is no partner. The lone half is kept under a new name and not counted.
-- **A finished cell with a problem is played once more,** at once. The first one is kept under a new name with its games, and the verdict names it. If the problem comes again, the run is unread and somebody looks.
+- **A finished cell with a problem is played once more,** at once. The first one is kept under a new name with its games, and the verdict names it.
+- **The run ends where no further cell can change its word:** when a problem comes again, when six players gave other games than the known, or when eight did not fit. The last is never played again, so a second try cannot take NOT USABLE away.
+- **Cells of other code or scripts are set aside before anything is played,** so a launch that cannot begin has no word of an older one.
 - **A quiet processor, as far as it is ours.** Our agents start no side job during the run, and the start refuses while one of theirs is running. The owner's own jobs go on. The machine's mean load and the processors that every other program used are written down for each collect, as a reading.
 - **`E0` is also the proof of memory.** The card is looked at once a second. Above 24 GiB the cell is stopped, nothing more is played, and the answer is NOT USABLE. If another job is found on the card then, the run is only unread. If the card cannot be read for 20 s, the cell is stopped too, as unread.
 
@@ -96,7 +98,7 @@ The line pins six players in three places: the table of the parent's collect, th
 
 ## Changes before the start
 
-On 2026-12-24, after the first review and before any reading: whole pairs only, one repeat for a cell with a problem, the word NOT DECIDED, the quiet processor and the reading of other programs. The deciding number, its limits and the order of the cells are those of the first version.
+On 2026-12-24, after the reviews and before any reading: whole pairs only, one repeat for a cell with a problem, an end where the word is settled, no word of an older run, the word NOT DECIDED, the quiet processor and the reading of other programs. Too little free memory of the machine now counts in a cell of `E` that did not finish, too, as the table says. The deciding number, its limits and the order of the cells are those of the first version.
 
 ## Files
 
