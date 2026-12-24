@@ -22,7 +22,9 @@ from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
 from scripts.vp_checks import OFF, VpPhase
 
-SHARED_SPARE_MIB = 4096  # free GPU memory beside a foreign job, above what the collect's own check demands
+SHARED_SPARE_MIB = 4096  # free GPU memory beside a foreign job, above what the collect's fit demands
+# The same above the charge of players whose memory was measured. That check leaves 17% of the card free, 5,543 MiB of this one.
+SHARED_SPARE_MEASURED_MIB = 6144
 
 
 def card_mib() -> int:
@@ -170,7 +172,7 @@ class Checks:
             check(file.is_absolute() and sha(file) == p["decision"]["sha256"], "decision digest")
             chain = run_chain.with_reading(chain, recount(run, bank, file, p["end_sha256"], checks.RUN_PREFIX), p["decision"])
         bound = vp_checks.line_boundary(run, pst, end, line, checks)
-        self._base_as_claimed(bound, self.t.run_change if other is None else {})
+        self._base_as_claimed(bound, checks.t)
         self._limits_admit_the_base(bound)
         hours = self._ends_in_time(bound, end)
         self._openings(bank, None)
@@ -178,18 +180,24 @@ class Checks:
                 "chosen_by": "chain", "unread_arms": [], **self._from(bound, pst), "hours": hours, "lines": {x: dict(bound) for x in table},
                 "chain": chain}
 
-    def _base_as_claimed(self, bound: dict, already: dict[str, Any] | None = None) -> None:
-        """The base line's settings, and the probe of its drift reading, are what the table says. ``already``: the run's change, when an
-        earlier link of the table made the base line; every other base line must run its network otherwise than this run will."""
+    def _base_as_claimed(self, bound: dict, made: Table | None = None) -> None:
+        """The base line's settings, and the probe of its drift reading, are what the table says. ``made``: the table of the link that made
+        the base line, when a chain goes on from it. The first link of a table names how the network runs whenever that, or how the base
+        line ran it, is not the loaded net as it is: so no line changes it, or keeps it, without a word."""
         gen = Path(bound["loop"]) / f"gen_{bound['base']:04d}"
         recorded = {k: x for part in ("collect", "train") for k, x in read(gen / part / "manifest.json")["config"]["settings"].items()}
         want = {**self.t.base, **VALUE_TARGET}
+        own = made is not None and made.digest == self.t.digest
+        if own:  # an earlier link of its own already ran with the table's change
+            want |= {k: x for k, x in self.t.run_change.items() if k in want}
         realised = {k: recorded.get(k, OFF.get(k)) for k in want}
         other = {k: f"{realised[k]} and not {x}" for k, x in want.items() if realised[k] != x}
         check(not other, f"base_settings: {self.PARENT_KIND}'s line {self.PARENT_LINE} recorded {other}")
         for k in FORWARD:
             is_, new = recorded.get(k, OFF[k]), self.t.run_change.get(k)
-            check(is_ == (already or {}).get(k, OFF[k]) if already or new is None else is_ != new, f"{k}: the base line recorded {is_}, and the table changes it to {new}")
+            check(made is None or is_ == made.run_change.get(k, OFF[k]), f"{k}: the base line recorded {is_}, and not what its own table says")
+            due = is_ != OFF[k] or new not in (None, OFF[k])
+            check(own or due is (new is not None), f"{k}: the base line recorded {is_}, and the table changes it to {new}")
         if self.t.drift is not None:
             import numpy as np
 
@@ -264,21 +272,25 @@ class Checks:
         """VP's: the classes of this revision record every line's settings, and they give the value target of the table."""
         vp_checks.settings_round_trip(parent, table, self)
 
-    def collect_needs_mib(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
-        """The GPU memory that the collect's fit demands of each line. The collect itself, which knows the net, may ask for less (``compiled_players``)."""
+    def collect_needs_mib(self, parent: dict, table: dict[str, dict], net: bool = False) -> dict[str, float]:
+        """The GPU memory that the collect's fit demands of each line. ``net``: what the collect itself will ask for, which knows the net and
+        may have measured its players (``compiled_players``)."""
         from chess_anti_engine.simple_rl import collect
 
         need = {}
         for x, p in parent["lines"].items():
             c = read(Path(p["loop"]) / f"gen_{p['base']:04d}/collect/manifest.json")["config"]["settings"]
             own = collect.CollectSettings(**self.line_settings(table[x], c, {})[0])
-            need[x] = collect.vram_settings_detail(own)["need_gib"] * 1024
+            plays = Path(p["loop"]) / f"gen_{p['base']:04d}/train/model_avg.pt"
+            need[x] = (collect.players_need_gib(own, plays) if net else collect.vram_settings_detail(own)["need_gib"]) * 1024
         return need
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
         """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
-        job would pass the gate and be refused by the collect."""
-        return round(max(self.collect_needs_mib(parent, table).values())) + SHARED_SPARE_MIB
+        job would pass the gate and be refused by the collect. The learn step in the same job takes less (4.7 GiB at its peak,
+        docs/experiments/2026-12-18-rl-scratch-vk-katago-arms.md)."""
+        fit, asks = (max(self.collect_needs_mib(parent, table, net=x).values()) for x in (False, True))
+        return min(round(fit) + SHARED_SPARE_MIB, round(asks) + SHARED_SPARE_MEASURED_MIB)
 
     def fits_the_card(self, parent: dict, table: dict[str, dict]) -> None:
         """Every line's collect can run on this GPU with nothing beside it: the collect's own demand and its own limit. One that
@@ -287,7 +299,7 @@ class Checks:
 
         usable = VRAM_USABLE_FRACTION * card_mib()
         over = {x: f"{need / 1024:.1f} GiB with {self.t.lines[x].settings['collect_procs']} processes at {self.t.lines[x].settings['sims']} searches"
-                for x, need in self.collect_needs_mib(parent, table).items() if need > usable}
+                for x, need in self.collect_needs_mib(parent, table, net=True).items() if need > usable}
         check(not over, f"the collect can use {usable / 1024:.1f} GiB of this GPU, and these lines need more: {over}")
 
     # ── The run ──

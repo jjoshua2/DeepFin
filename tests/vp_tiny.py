@@ -93,7 +93,7 @@ def train_check(self: Any, games: dict) -> dict:
 
 def calls_a_ply(stats: dict) -> float:
     """In place of the CUDA graphs' counters, which the CPU evaluator has not: about what the real nets showed."""
-    return {1: 0.24, 4: 0.40}[len(stats["procs"])]  # by process count: the parent's, A's and B's; H's
+    return {1: 0.24, 2: 0.24, 4: 0.40}[len(stats["procs"])]  # by process count: the parent's, A's and B's; tests/test_run_players.py; H's
 
 
 def inventory(src: Path, b: int) -> dict[str, str]:
