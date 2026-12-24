@@ -294,7 +294,7 @@ At a spread of 0.0062 the amended rule sees less than its table says (400,000 ma
 ### What follows
 
 - **Closed:** a net 384 wide with 6 (or 5) blocks and the small smolgen is no replacement for ours by the evidence of one pass at today's rates.
-- **The next net to ask about is 384 × 5 with today's smolgen.** The registered condition is met: `flat` leads `k` by 0.010 or more on average and did not win. This starts nothing. By the scale above that net would lead ours by about 0.010, at an expected 0.94 of our cost. With three seeds it would win in loss in about one case in four, and
+- **The next net to ask about is 384 × 5 with today's smolgen.** (Added on 2026-12-24: priced with the compiled forward, it [gets no run of its own](2026-12-23-two-link-nets.md#why-no-net-trains).) The registered condition is met: `flat` leads `k` by 0.010 or more on average and did not win. This starts nothing. By the scale above that net would lead ours by about 0.010, at an expected 0.94 of our cost. With three seeds it would win in loss in about one case in four, and
   with this rule more seeds bring that to no more than one in two. So its record needs another rule before any net trains, for example one that asks for less because the net is cheaper.
 - **Open as before:** other learning rates for wide nets, more than one pass, nets that choose their own games, and links in place of smolgen (run LK). LK's opponent stays `ours`, because WF has no winner.
 
