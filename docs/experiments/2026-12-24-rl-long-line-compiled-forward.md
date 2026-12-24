@@ -4,6 +4,8 @@
 
 **Note of 2026-12-24: LM runs since 13:40.** It was claimed from the end seal of LL's link 1 at A-615, with the values below. [What the change took, the first generations and a correction](#the-start-on-2026-12-24) stand at the end.
 
+**Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward).
+
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
 self-play are faster when torch compiles the network (`--forward-form lean16_compiled`). LL allows no change on the way, so it ends at the seal of its first link, A-615, and LM goes on from there with the compiled forward.
 

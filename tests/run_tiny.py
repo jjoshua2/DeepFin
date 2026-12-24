@@ -157,7 +157,7 @@ def changed(table_: dict, path: tuple[str, ...], value: Any) -> dict:
 
 def _child() -> int:
     """The child's own command, whose gate lets it pass and whose exit is a return."""
-    with patch.object(rl_run_phase, "gate", lambda _run, share=True: print(Walk.LOG, end="", flush=True)), \
+    with patch.object(rl_run_phase, "gate", lambda _run, share=True, identity=False: print(Walk.LOG, end="", flush=True)), \
             patch("chess_anti_engine.simple_rl.common.exit_after_durable_outputs", lambda _code: None):
         return rl_run_phase.main()
 

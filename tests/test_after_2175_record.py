@@ -123,12 +123,17 @@ def _bridge(at: int) -> dict:
             "chain": {**lp["chain"], "links": links, "days": days, "readings": []}}
 
 
-def test_the_bridge_is_a_table_that_the_code_takes_only_after_a_low_reading():
-    old = run_table.Table(run_table.load("LM"))
+@pytest.mark.parametrize("name", ["LM", "LO"])
+def test_the_bridge_is_a_table_that_the_code_takes_only_after_a_low_reading(name):
+    """After LM, and after LO, if it takes the line over at A-855."""
+    old = run_table.Table(run_table.load(name))
+    begins = {"LM": 615, "LO": 855}[name]
+    text = RECORD.read_text()
     held = [{"reading": i + 1, "generation": g, "goes_on": True} for i, g in enumerate((975, 1455))]
     for at, (g, least) in enumerate(((975, 40.0), (1455, 30.0), (2175, 30.0))):
-        t = run_table.Table(_bridge(at))
-        assert t.parent_kind == f"LM-{(g - 615) // 120:02d}"
+        kind = f"{name}-{(g - begins) // 120:02d}"
+        t = run_table.Table({**_bridge(at), "parent": {**_bridge(at)["parent"], "kind": kind}})
+        assert _bridge(at)["parent"]["kind"] == kind if name == "LM" else f"`{kind}`" in text
         link = {"run": f"/o/{t.parent_kind}-20261230", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": g - 120, "n": 120, "closed": None, "resignations": None}
         ended = {"fork": {"run": "/o/VP-20261222", "base": 495}, "links": [link], "readings": held[:at]}
         assert run_chain.due(ended, old) == (at if at < 2 else None)

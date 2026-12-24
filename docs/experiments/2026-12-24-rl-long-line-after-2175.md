@@ -7,6 +7,11 @@
 - **Form A, if the line still grows:** it goes on unchanged, as `LP`, from A-2175 to A-4935. The table is registered here.
 - **Form B, if growth has died:** single changes on the line itself, one after the other. Each is a stage, read against its own start. The rule, the order and what each stage still lacks are registered here; each stage gets a table of its own.
 
+**LM may hand over to [LO](2026-12-24-rl-long-line-newer-pin.md) at A-855** (registered, not launched): the same recipe, readings, limits, days and end at A-2175, at a newer pin. All that is said here of LM then holds for LO.
+
+- **The links have other names:** LP begins at `LO-11`, and a bridge at `LO-01`, `LO-05` or `LO-11`. If LO starts only at A-975, the numbers are one lower and the first bridge begins at `LM-03`.
+- **`parent.kind` of the tables below is changed by a dated amendment** once LO has sealed a generation. If LO plays with eight players, so are `base_settings.collect_procs` and both rows of `measured_at` for it.
+
 **What it changes in LM: nothing** but the use of [LM's closing reading](2026-12-23-rl-scratch-long-line.md#the-closing-reading), which so far decides nothing.
 
 Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed. Elo is against Stockfish at 256 searches.
@@ -231,12 +236,12 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 
 | | The games | Expected, a generation [C] | State |
 |---|---|---|---|
-| **Blocks:** several generations after one start of the program | the same, bit for bit | 1.03 to 1.05 times as fast | not written |
+| **Blocks:** several generations after one start of the program | the same, bit for bit | 1.03 to 1.05 times as fast | not written. If that is proven they need no table: [LO's rule for later pins](2026-12-24-rl-long-line-newer-pin.md#later-pins) |
 | **Leaf cache:** answers of the same net are used again one or two moves later | the same recipe, other draws | about 1.04 | on main and off; never timed on the card |
-| **Eight players** in place of six ([P8](2026-12-24-player-count.md)) | the same recipe, other draws | GO asks for 1.065 in the collect | registered, not played |
+| **Eight players** in place of six ([P8](2026-12-24-player-count.md)) | the same recipe, other draws | GO asks for 1.065 in the collect | registered, not played. [LO has a place for it](2026-12-24-rl-long-line-newer-pin.md#the-place-for-eight-players) |
 | **Two lanes:** two generations at a time, half a generation apart | **the net that plays is one generation older,** so the recipe changes a little | about 1.3 to 1.6 | not written; a cell on the card has to come first |
 
-1. **Only at a change of link,** by a table that `continues` the chain, as LM did after LL. Fork, readings, limits, openings and days stay.
+1. **Only at a change of link.** What plays other games needs a table that `continues` the chain, as LM did after LL. Fork, readings, limits, openings and days stay.
 2. **The clock decides, never a reading.** What a faster loop could cost in strength is far below ±21. Two lanes should cost about 2% of the growth, so about 1 Elo at a reading [C].
 3. **Blocks** need the proof that a block gives the same games, rows and nets as single jobs, on the CPU and for one replayed generation on the card. **The leaf cache and eight players** need their own GO by the clock, and the opening list played whole. **Two lanes** need a record of their own that names the older net.
 4. **In form A at any change of link,** best right after a reading, so that one distance has one loop. **In form B only between two stages,** never inside one.
@@ -244,7 +249,7 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 6. **The verdict names each change with its first generation.** The way back is the next change of link.
 7. **The readings count generations,** so nothing in the rules moves. A faster loop only brings them earlier, and it fills the disk faster.
 
-**What the code lacks for it.** A table that `continues` may change only `forward_form` today, and it must change it. So the cache and the number of players need a change of the tool, which belongs to the record that proposes them. P8's record names three more places for eight players.
+**What the code lacks for it.** A table that `continues` may change how the network runs and the number of players, and nothing else. So the leaf cache and two lanes need a change of the tool, which belongs to the record that proposes them.
 
 ## Disk
 
@@ -311,7 +316,7 @@ A chain could go on under another table only as the same chain: with its fork, i
 
 - **`"anew"`:** the chain begins at the last link of another one. That link is its fork, and its days and readings count from there.
 - **`parent.last_reading`,** `[least, below]`: the claim recounts the last reading made at that link, a registered or a closing one, and refuses unless its point lies there. An UNREAD one is refused. Where the old table had a reading due, no closing one takes its place, so nobody can read twice and choose.
-- **`run_change.forward_form`** must say how the old chain ran its network, and it goes on so.
+- **`run_change.forward_form`** is named as in every table that goes on from a link: whenever the network runs otherwise than as it is loaded, here or in the old chain. LP names LM's.
 - **Only one chain goes on from a link.** The old line cannot go on beside the new one, and the new one is refused where the old one, or another new one, has sealed a generation. All that could go on from one link take the same lock for their claim, and they lie in the same folder as that link.
 - **What a closed last link leaves** (its count of wrong resignations, the pin that its `close` names) goes to the new chain's first link. A second close for the same cause needs an amendment, also when the first one was in an older chain or of a skipped link.
 
@@ -330,11 +335,11 @@ LL's and LM's tables keep their digests. Nothing in self-play or training change
 | LM's link 13 is sealed and its closing reading decided | the point is +30 or more. The claim checks it |
 | The pin: main after the merge | the compiled forward plays its known games, about six minutes of the card; two tiny generations give equal rows and weights at both pins, on the CPU; the claim's identity collect |
 | The line's permit | table, pin, folder, 23 links, 14 days |
-| The driver's kit | a copy of LM's with the new names, **and the closing reading's decision file named as the fork's decision.** LM's kit gives its fork none, and LP's first claim would then be refused. The packer takes all three names, in the order of the alphabet, with the first one's archive |
+| The driver's kit | a copy of LM's with the new names, **and the closing reading's decision file named as the fork's decision.** LM's kit gives its fork none, and LP's first claim would then be refused. The packer takes the names of all tables of the line, in the order of the alphabet, with the first one's archive |
 | Room | 146 GiB |
-| After the first sealed generation | `LM-REVOKED` lies beside the links |
+| After the first sealed generation | `LM-REVOKED` lies beside the links, or `LO-REVOKED` |
 
-If a faster loop has taken over from LM before A-2175, `parent.kind` names that table's last link, by a dated amendment.
+If LO or another table has taken over from LM before A-2175, `parent.kind` names that table's last link, by a dated amendment.
 
 ## What was checked again
 

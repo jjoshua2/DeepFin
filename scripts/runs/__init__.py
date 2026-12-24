@@ -18,12 +18,14 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
                         "continues": this chain goes on from a link of another one, by no decision. It takes over the fork, the links, the
                         days and the readings of that one, whose registered readings and panel must be its own too;
                         "anew": this chain begins at the last link of another one, which has ended. That link is its fork, and the
-                        days and the readings are its own. run_change says how that one ran its network, and it goes on so
+                        days and the readings are its own
     parent.last_reading only for "anew": [least, below], between which the point of the last reading at that link must lie, registered or
                         closing; null for no limit on that side
     base_settings       the six settings that a table can change, as that line's last generation recorded them
-    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing. And forward_form, how
-                        the network runs, which the base line must have run otherwise. A chain may change that alone, in all its links
+    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing. A chain may change
+                        neither. It may say how its games are played on the machine, in all its links: collect_procs, the number of
+                        players, and forward_form, how the network runs. That one is named whenever it, or the base line's, is not
+                        "module", also when it stays as it is
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
                         ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
                         recipe and panel.order is []
