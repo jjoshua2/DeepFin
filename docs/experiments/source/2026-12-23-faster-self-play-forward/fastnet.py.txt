@@ -1,0 +1,159 @@
+"""The same network, written for speed. Rewrites a loaded search network in place; no compiler, no new weights.
+
+Two forms, both for nets with today's design (one smolgen a block, bias centred and divided by its root mean square, norm after each part):
+
+``lean``    today's number formats (matrix products in bf16, the token stream in fp32), but fewer kernels: the relation term is folded into the
+            smolgen weights, the bias is normalised by one kernel in place of five, a block's tokens are cast once.
+``lean16``  everything in fp16: tokens, products, bias, heads. fp16 has 11 significant bits where bf16 has 8, and its range (65,504) is far above
+            anything in this net (``largest``). q, k and v come out of one product; the input's gate and position terms are one kernel.
+
+In exact arithmetic both give the outputs of the original; ``form="exact32"`` runs lean16's code in fp32 and shows it."""
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+
+
+def refuse_other_designs(model: Any) -> None:
+    c = model.cfg
+    bad = [name for name, ok in {
+        "one smolgen a block": model.layer_smolgens is not None and c.smolgen_mode == "per_layer" and c.smolgen_pooling == "flatten",
+        "bias norm and scale": (c.smolgen_bias_norm, c.smolgen_bias_scale) == ("center_rms", "layer_head"),
+        "plain relation term": (c.smolgen_relation_norm, c.smolgen_relation_coeff_norm, c.smolgen_relation_scale) == ("none", "none", "none"),
+        "split q, k, v": c.qkv_projection == "split" and not c.use_qk_rmsnorm and not c.use_nla,
+        "no dynamic or phase parts": not (c.use_dynamic_relations or c.phase_smolgen or model.phase_output_adapter is not None),
+        "no links": getattr(model, "pair_links", None) is None and getattr(model, "final_norm", None) is None,
+        "no repeated blocks, no width adapters": model.loop_gates is None
+        and all(isinstance(m, torch.nn.Identity) for m in model.width_adapters),
+        "input: linear, gates, position adapter": model.input_pos_encoding == "arc_adapter" and model.global_board_preprocess is None
+        and model.square_embed_gate_mul_raw is None and model.square_embed_gate_add is None,
+        "no other bias": model.arc_attention_weight is None and model.dynamic_relation_weight is None and model.policy_relation_weight is None,
+        "linear policy embedding": model.policy_embedding is not None and model.policy_embedding_mode == "linear",
+        "search heads only": model._inference_only is True,
+    }.items() if not ok]
+    if bad:
+        raise ValueError("fastnet: this net is of another design: not " + "; not ".join(bad))
+
+
+def _folded(s: Any) -> torch.Tensor:
+    """Smolgen's last weight with its relation term in it: gen(h) + relation(h) @ basis = h @ (gen + relation^T basis)^T."""
+    w = s.gen_weight.weight.float()
+    return w if s.relation_weight is None else w + s._buffers["relation_basis_flat"].to(w).t() @ s.relation_weight.weight.float()
+
+
+def make_lean(model: Any) -> Any:
+    refuse_other_designs(model)
+    with torch.no_grad():
+        for s in model.layer_smolgens:
+            own = torch.nn.Linear(s.gen_sz, 4096, bias=False, device=s.gen_weight.weight.device)
+            own.weight.copy_(_folded(s))
+            s.gen_weight = own
+    for m in model.modules():
+        if isinstance(m, torch.nn.Linear):
+            m.to(torch.bfloat16)
+
+    def run_block(self: Any, idx: int, blk: Any, t: torch.Tensor, *_: Any) -> torch.Tensor:
+        s, b, n, d = self.layer_smolgens[idx], t.shape[0], blk.num_heads, blk.head_dim
+        x = t.to(torch.bfloat16)
+        h = s.ln1(F.silu(s.dense1(s.compress(x).flatten(1))))
+        h = s.ln2(F.silu(s.dense2(h)))
+        bias = s.gen_weight(h.view(b, n, s.gen_sz)).view(b, n, 64, 64)
+        bias = torch.native_layer_norm(bias, (64,), None, None, 1e-6)[0]  # autocast knows layer_norm (fp32), not this name
+        bias = bias * self.smolgen_layer_head_scale[idx].to(bias.dtype).view(1, -1, 1, 1)
+        q, k, v = (p(x).view(b, 64, n, d).transpose(1, 2) for p in (blk.q_proj, blk.k_proj, blk.v_proj))
+        out = blk.out_proj(F.scaled_dot_product_attention(q, k, v, attn_mask=bias).transpose(1, 2).reshape(b, 64, n * d))
+        t = blk.ln1(torch.add(t, out, alpha=blk.residual_branch_scale))
+        return blk.ln2(torch.add(t, blk.ffn(t), alpha=blk.residual_branch_scale))
+    model._run_block = types.MethodType(run_block, model)
+    return model
+
+
+def _embedding(self: Any, x: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    w, b = self.fast_weights, x.shape[0]
+    t = torch.empty((b, 64, x.shape[1]), dtype=dtype, device=x.device).copy_(x.view(b, -1, 64).transpose(1, 2))
+    return torch.addcmul(w["add"], F.mish(F.linear(t, w["embed_w"], w["embed_b"])), w["gate"])
+
+
+def make_lean16(model: Any, *, dtype: torch.dtype = torch.float16) -> Any:
+    refuse_other_designs(model)
+    where = next(model.parameters()).device
+    keep = torch.nn.ParameterDict()  # parameters of the model, so that the evaluator's captured graphs are bound to them
+
+    def put(name: str, value: torch.Tensor) -> None:
+        keep[name] = torch.nn.Parameter(value.detach().to(device=where, dtype=dtype, copy=True), requires_grad=False)
+
+    def linear(name: str, m: Any, factor: float | torch.Tensor = 1.0) -> None:
+        put(name + "_w", m.weight.float() * factor)
+        if m.bias is not None:
+            put(name + "_b", m.bias.float() * factor)
+
+    def norm(name: str, m: Any) -> None:
+        assert m.eps == 1e-5
+        linear(name, m)
+
+    with torch.no_grad():
+        linear("embed", model.embed)
+        put("gate", F.softplus(model._embed_gate_mul_raw.float()))
+        put("add", model.embed_gate_add.float() + model.pos_adapter(model._buffers["arc_pos_encoding"].float().to(where))[0])
+        for i, (s, blk) in enumerate(zip(model.layer_smolgens, model.blocks, strict=True)):
+            for part in ("compress", "dense1", "dense2"):
+                linear(f"{part}{i}", getattr(s, part))
+            norm(f"sn1_{i}", s.ln1)
+            norm(f"sn2_{i}", s.ln2)
+            put(f"gen{i}", _folded(s))
+            put(f"scale{i}", model.smolgen_layer_head_scale[i].float().view(1, -1, 1, 1))
+            three = (blk.q_proj, blk.k_proj, blk.v_proj)
+            put(f"qkv{i}_w", torch.cat([p.weight for p in three]))
+            put(f"qkv{i}_b", torch.cat([p.bias for p in three]))
+            linear(f"out{i}", blk.out_proj)
+            linear(f"up{i}", blk.ffn[0])
+            linear(f"down{i}", blk.ffn[2])
+            norm(f"n1_{i}", blk.ln1)
+            norm(f"n2_{i}", blk.ln2)
+        head, value = model.policy_own, model.value_wdl
+        linear("pol", model.policy_embedding)
+        linear("pq", head.q, head.scale * float(torch.exp(head.log_temp.float())))  # the score's factor goes into q's weights
+        linear("pk", head.k)
+        linear("promo", head.underpromo)
+        linear("vt", value.token_proj)
+        linear("v1", value.net[0])
+        linear("v2", value.net[2])
+        full = head.compact_to_full
+        square, plane = full // 73, full % 73
+        assert bool(head.to_valid[square[plane < 64], plane[plane < 64]].all())
+        assert bool(head.promo_from[square[plane >= 64]].all())
+        source = torch.where(plane < 64, square * 64 + head.to_sq[square, plane.clamp(max=63)], 4096 + square * 9 + plane - 64)
+    model.fast_weights = keep
+    model.register_buffer("fast_source", source.to(where), persistent=False)
+    model.fast_start = types.MethodType(_embedding, model)       # planes to tokens; shapes.py puts convolutions here
+    model.fast_blocks = [(s.gen_sz, blk.num_heads, blk.head_dim, blk.residual_branch_scale) for s, blk in zip(model.layer_smolgens, model.blocks, strict=True)]
+    width = model.embed.out_features
+
+    def forward(self: Any, x: torch.Tensor) -> dict[str, torch.Tensor]:
+        with torch.autocast(x.device.type, enabled=False):
+            w, b = self.fast_weights, x.shape[0]
+
+            def lin(name: str, h: torch.Tensor) -> torch.Tensor:
+                return F.linear(h, w[name + "_w"], w[name + "_b"])
+
+            def ln(name: str, h: torch.Tensor) -> torch.Tensor:
+                return F.layer_norm(h, h.shape[-1:], w[name + "_w"], w[name + "_b"], 1e-5)
+            t = self.fast_start(x, dtype)
+            for i, (gen_sz, n, d, branch) in enumerate(self.fast_blocks):
+                h = ln(f"sn1_{i}", F.silu(lin(f"dense1{i}", F.linear(t, w[f"compress{i}_w"]).flatten(1))))
+                h = ln(f"sn2_{i}", F.silu(lin(f"dense2{i}", h)))
+                bias = F.layer_norm(F.linear(h.view(b, n, gen_sz), w[f"gen{i}"]).view(b, n, 64, 64), (64,), None, None, 1e-6) * w[f"scale{i}"]
+                q, k, v = lin(f"qkv{i}", t).view(b, 64, 3, n, d).permute(2, 0, 3, 1, 4).unbind(0)
+                a = F.scaled_dot_product_attention(q, k, v, attn_mask=bias).transpose(1, 2).reshape(b, 64, width)
+                t = ln(f"n1_{i}", torch.add(t, lin(f"out{i}", a), alpha=branch))
+                t = ln(f"n2_{i}", torch.add(t, lin(f"down{i}", F.mish(lin(f"up{i}", t))), alpha=branch))
+            p = lin("pol", t)
+            moves = torch.bmm(lin("pq", p), lin("pk", p).transpose(1, 2))
+            logits = torch.cat((moves.flatten(1), lin("promo", p).flatten(1)), 1).index_select(1, self.fast_source).float()
+            wdl = lin("v2", F.mish(lin("v1", F.mish(lin("vt", t)).flatten(1)))).float()
+        return {"policy_own": logits, "wdl": wdl}
+    model.forward = types.MethodType(forward, model)
+    return model

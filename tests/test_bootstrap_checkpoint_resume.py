@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import json
-from dataclasses import asdict, replace
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -9,20 +9,20 @@ from typing import Any
 import pytest
 import torch
 
-from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig
+from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, checkpoint_arch
 from chess_anti_engine.utils import sha256_file
 from scripts.bootstrap_checkpoint_resume import resume_bootstrap
 
 
-def donor(tmp_path: Path) -> tuple[Any, Path, dict[str, Any]]:
+def donor(tmp_path: Path, net: ModelConfig | None = None) -> tuple[Any, Path, dict[str, Any]]:
     model = torch.nn.Linear(2, 1)
     opt = torch.optim.AdamW(model.parameters(), lr=0.01)
     scheduler = torch.optim.lr_scheduler.StepLR(opt, step_size=2)
     model(torch.ones(1, 2)).sum().backward()
     opt.step()
     scheduler.step()
-    model_config = ModelConfig(kind='tiny')
-    state: dict[str, Any] = {'arch': {'_schema_version': ARCH_SCHEMA_VERSION, **asdict(model_config)},
+    model_config = net or ModelConfig(kind='tiny')
+    state: dict[str, Any] = {'arch': checkpoint_arch(model_config),
              'model': model.state_dict(), 'opt': opt.state_dict(),
              'scheduler': scheduler.state_dict(), 'step': 9, 'peak_lr': 0.01,
              'zclip': {'count': 9}, 'opt_param_names': ['weight', 'bias']}
