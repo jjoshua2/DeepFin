@@ -1,6 +1,6 @@
 # 2026-12-23 · LK · Two small nets with attention links: without weighting by the piece, and with BT6's own weighting
 
-**Registration, before any training. Not launched, and not before run WF has ended.** Before a launch these must be on `main`: the options of `bt6w` (#2162), the tool with its tests, and the cost of the nets on the card.
+**Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below. The cost of the nets on the card is still to be read, and it must be on `main` too before the run is launched.
 It trains new nets on rows that are already banked. It changes no run and plays no training games.
 
 ## Why
@@ -58,7 +58,7 @@ Compared term by term with BT6's public code (lepned/CeresTrain, `bt6_net.py`) b
 
 ## Before the training: cost on the card
 
-One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes.md), about two minutes: `ours`, `k`, `b7`, and `free` and `bt6w` with both numbers of blocks. The costs above are counts, and such counts were up to 6% too low or too high before. `c = 0.82 × search + 0.18 × update`, as in BTS.
+One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes.md), about two minutes: `ours`, `k`, `b7`, and `free` and `bt6w` with both numbers of blocks. The costs above are counts, and such counts were up to 6% off for a generation before, and up to 9% for a search. `c = 0.82 × search + 0.18 × update`, as in BTS.
 
 - **Each net gets the larger number of blocks if its `c` is at most 1.05, else the smaller one.** A net whose smaller form is above 1.05 does not train, and the other goes on alone. There is no second reading because the first came out just above.
 - **The reading counts only if** `k` and `b7` come out within 3% of BTS's 0.914 and 1.226 for a search, the rounds of each net agree within 3%, its two training passes within 6%, and the captured graphs of the nets with links give the plain outputs. If it does not count, the cause is looked for and the cell runs once more. If that fails too, the run is INVALID and nothing trains.
@@ -67,9 +67,10 @@ One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes
 
 Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 
-- **The controls are BTS's nets, not trained again:** `ours_1`, and `ours_2` and `ours_3` where BTS has trained them. A missing one is trained here. The seeds are the same (2026122301, 2026122311, 2026122312), so nets of one seed see the same rows in the same order.
-- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of `ours_1`, trained again on this run's
-  code, must end on the hash that BTS sealed, and `ours_1` scored again must give BTS's scores, both to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
+- **The controls are BTS's nets, not trained again:** `ours_1`, `ours_2` and `ours_3`. BTS has trained all three. The seeds are the same (2026122301, 2026122311, 2026122312), so nets of one seed see the same rows in the same order.
+- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of each control, trained again on this run's
+  code, must end on the hash that their own run sealed (BN's for `ours_1`, BTS's for the other two; BN and BTS ran on different commits), and `ours_1` scored again must give BTS's scores, all to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
+  The hash is that of the averaged net after the first generation: `a2885a69f7b965a5…` for `ours_1`, `8c88786eb0d3a814…` for `ours_2`, `03ada2080dc7ef17…` for `ours_3`. The file of the raw weights holds the number of the process that wrote it, so its hash never repeats.
 - **`free` and `bt6w` of one seed train beside each other,** by the rules of [`side_by_side.py`](2026-12-23-nets-side-by-side.md).
 
 **The rule in loss** is BTS's, except that each net goes by itself. D = the net's held-out policy loss minus ours, on the held-out rows of generations 488 to 495, averaged over the seeds.
@@ -79,25 +80,31 @@ Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 3. A net in between gets a third seed, also when the other has won. Then WINS or LOSES by the same rule, or **NOT SHOWN**.
 4. When both words stand: if a net has won, the one with the lowest D plays the match.
 
-**The match decides,** with BTS's settings: 256 searches each, 400 opening pairs with both colours, both nets from the first seed, a seed of its own.
+**The match decides,** with BTS's settings: 256 searches each, 400 opening pairs with both colours, both nets from the first seed, a seed of its own (2026122341).
 
 | Outcome | When | What follows |
 |---|---|---|
 | **GO ON** | at least +30 Elo, and more for a net that costs more than ours: 30 + 160 ln `c` | a take-out run (which parts matter), and a record for catching up with the main line |
 | **STOP** | below that | the lead in loss is not shown in play. It does not show that the net is no better: see the limits |
 | **NO WINNER** | no net has won in loss | by the words of the two nets, see below |
-| **INVALID** | a check fails | no reading; find the cause first |
+| **INVALID** | a check fails, the cost could not be read twice, or two matches ended without a result | no reading; find the cause first |
+| **TOO DEAR** | both nets are above 1.05 with the smaller number of blocks | nothing trains, and nothing is said about either form |
 
 **What NO WINNER means for the links**
 
 - **Both nets trained, and both LOSE without a warning** (below): links are dropped at our size and time. The next try would need BT6's memory and a faster kernel for it.
+- **Only one net LOSES without a warning,** and the other stays open or was too dear: that one form is dropped at our size and time, the other is not.
 - **A net LOSES with a warning, or its training broke:** this form, with links as large as they grew here, is no better. The form stays open. A way to keep the links small needs a record of its own.
 - **NOT SHOWN:** open. The interval is quoted, and there are no more seeds in this run.
 - **`bt6w` was too dear to train:** nothing is said about BT6's weighting.
 
 **Chance of a false win.** For two nets that are truly as good as ours, some net wins in loss in 0.0, 0.1, 1.2 and 4.2% of cases, for a scatter between seeds of 0.002, 0.003, 0.005 and 0.008 (6,000 made-up runs each). The match is new evidence.
 
-**The deciding command** will be `python -IBu lk_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json`. The tool is BTS's with these two nets, the controls by hash and the readings below.
+**The deciding command** is `python -IBu lk_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json`. [The tool](source/2026-12-23-two-link-nets/lk_tool.py.txt) loads BTS's and adds these two nets, the controls by hash and the readings below;
+its tests are in `tests/test_two_link_nets_record.py`.
+
+**The run ends by itself.** BTS could not have ended while the rule still asked for a net that nobody would train. Here one function says where the run stands: the one step that is owed, or the outcome. The driver does that step and asks again; the deciding command prints what the same function says.
+A failed step is owed again. When a step is owed a third time without any progress, the driver ends, and the reading says NOT FINISHED and which step it was.
 
 **Reported, no verdict:** `bt6w` minus `free`, seed by seed. It says what the weighting is worth at equal time. The gap between new and trained rows, as in BTS.
 
@@ -118,7 +125,8 @@ After every generation, for each block, on the same 256 held-out rows:
 - **Warning:** a block under 10 squares or above 3% saturated, in the weight averages. All readings are written down. **Only the one after a net's last generation counts for its word,** in any of its seeds, because no healthy net was read before window 18.
   A warning stops nothing, because nobody knows whether sharp attention costs strength.
 - **Stop, only for a burst.** For each block, the largest absolute score of the live weights on 512 held-out rows, as in BTS. A net stops when a block is above 100 and also above three times its value in any of the three generations before, from the sixth
-  generation on; or, in any generation, when a score is not a number. It has then lost, and the record says "broke". The largest rise over three generations was under 2 times in `b6` and in `k`. The net that broke in CeresTrain went from 26 to 12,277.
+  generation on; or, in any generation, when a score is not a number. The trainer itself fails on a gradient that is not a number. The generation is then trained once more, and a second time in the same place stops the net too.
+  It has then lost, and the record says "broke". The largest rise over three generations was under 2 times in `b6` and in `k`. The net that broke in CeresTrain went from 26 to 12,277.
 - **BTS's limit of 60 no longer holds.** The tool gets a test that a net with a score of 80 trains on.
 
 ## Price
@@ -145,5 +153,5 @@ After every generation, for each block, on the same 256 held-out rows:
 - **`ours_1` is the control in BN, BTS and here,** also in the match. Its luck is in all of them.
 - **The rates are tuned for our net,** which has its norms after each part.
 - **The nets differ in two things at once,** blocks and weighting, because the comparison is at equal time.
-- **If WF changes our net first,** these controls are no longer the net to beat. The rule in loss stays; the opponent of the match would need an amendment before anything trains.
+- **If WF changes our net first,** these controls are no longer the net to beat. The rule in loss stays; the opponent of the match would need an amendment before anything trains. The same holds if BTS ends with GO ON for `k`.
 - The nets are far weaker than the main line. A GO ON is no claim about it.
