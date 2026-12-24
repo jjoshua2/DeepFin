@@ -1,0 +1,205 @@
+# 2026-12-24 · CU · Does a larger net that has caught up on the long line's rows lead the line's net by enough to take its place?
+
+**Registration, before any training. Not launched, and not due yet.** Whether the test is due is decided by the long line's reading at generation 975, and the threshold for it, **+70**, was fixed in this record before that panel was played. A coordinator who did not write it
+starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) of about half an hour before the reading, and [the test](#the-test) itself, only if it is due.
+
+**In short:** the compiled forward makes a larger net much cheaper than run BN measured. Our measured lead still does not pay for one while the line grows as it has. If the line slows down, it may.
+
+Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed.
+
+## Why: when should the long line move to a larger net?
+
+### Two currencies
+
+The growth law counts Elo in matches **against Stockfish**: about 160 for each factor of 2.72 in generations [C, fitted to the line's matches]. The +38 of 384 × 12 in [run BN](2026-12-23-bigger-net-stage1.md#verdict-on-2026-12-23) came from a **direct** match between our nets [M], and those show about twice as much (slope 0.50 [0.26, 0.73]) [M].
+So +38 is worth about **19 against Stockfish** (10 to 28) [C]. For 384 × 8, which has not been trained, about **13** is expected: BN's lead scaled by the logarithm of the numbers in the blocks [G].
+
+### What a generation costs, ours = 1
+
+| | Today's forward [C] | Compiled forward [C] |
+|---|---:|---:|
+| 384 × 12 | 1.83 (BN measured 1.56 on a full machine [M]) | **1.32 to 1.45** |
+| 384 × 8, today's smolgen | 1.32 | **1.10 to 1.16** |
+| 384 × 6, small smolgen ([run WF](2026-12-23-wide-flat-net.md)) | 1.02 | 0.99 to 1.01 |
+
+- **Why it falls:** with today's forward the card is busy for most of play, with the compiled one for about 60% of it [C]. The players' own work then sets much of the time, and it is the same for every net.
+- **Method:** a queue of six players and one card, set to [the proof by the clock](2026-12-24-compiled-forward-clock.md). The model gives 1.28 times as many generations a day with the compiled forward; the proof measured 1.259 [1.118, 1.411] [M].
+- **On a fuller machine** the players are slower and a larger net costs less still: 1.15 to 1.27 for 384 × 12 and 1.04 to 1.09 for 384 × 8 [C].
+- **No net of width 384 has been timed compiled.** The low number assumes that a wide net gains as much from compiling as ours, the high one that its time follows the arithmetic. The cost cell settles this.
+
+### When a switch pays
+
+Assumed: 222 generations a day (the median of the line's log times 1.259) [C], a switch that takes 6 hours [G], and a gain that stays the same at equal generations [G]. The table gives the generation from which on a switch is ahead 14 days later [C]:
+
+| Gain against Stockfish | 384 × 8 at 1.13 | 384 × 12 at 1.39 | 384 × 12 at 1.56 |
+|---|---|---|---|
+| 20 | 353, so about even from now on | 4,653 | 6,690 |
+| 38 | any | 1,206 | 2,338 |
+| 60 | any | any | 574 |
+
+- **To stay ahead for good** the gain has to reach 160 × ln(cost): 20 for 384 × 8 and 53 for 384 × 12 [C]. The expected 13 and 19 fall short. The lead would have to grow while the net catches up. BN's lead in loss did not grow over its one pass [M].
+- **A wrong switch,** given up after 480 generations, loses 2.4 days (384 × 8) or 3.0 days (384 × 12): 71 or 83 Elo of growth at that moment, of which 23 or 29 are still missing two weeks after the switch [C]. That is why a test comes first.
+- **If the growth slows, a larger net pays sooner,** because lost generations are worth less. With the expected gains 384 × 8 breaks even at a day-two reading of +72 and 384 × 12 at +39 [C]. These are soft numbers: over the ranges of gain and cost they run from about +30 to +200 and from about +20 to +100.
+
+### How to switch
+
+**Retrain from new weights on the line's rows; do not grow the present net.**
+
+- **Growing brought nothing, twice [M]:** four more blocks on a trained net gave +0.3 [−12, +12] Elo at equal cost ([VGR](2026-12-13-rl-scratch-gumbel-vgr-depth-growth.md#verdict-on-2026-12-15)) and a loss worse by 0.0041 ([GR](2026-12-21-grow-12-blocks-replay.md#verdict-on-2026-12-23)). Growing in width is untested, and the code refuses it.
+- **New weights gave the only gain [M],** in BN: one pass over 4.9M rows. [VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) showed 2.6M rows twice and ended 51 and 84 Elo short of the line; our own size by the same route ended just as short. So the net needs one pass over many more rows.
+- **The rows** have to carry today's targets. Those of generations 400 on do; the older ones in the archive have much sharper targets from the old Q scale, and the tool that rebuilds targets does not offer today's scale.
+
+## The long line
+
+The line runs as [LL](2026-12-23-rl-scratch-long-line.md) up to generation 615 and is to go on from there as LM with the compiled forward, by a record of its own from another author (#2188). If LM cannot start, LL goes on, and nothing changes here but the first condition [below](#conditions). **Its reading of day two stays what it was:** the mean strength of generations 972 to 975 minus that of 492 to 495, against Stockfish at 256 searches, as a
+point estimate. The law forecasts +104, a dying rate +42.
+
+## When the test is due
+
+| Reading at generation 975 | Growth for each e-fold | What follows |
+|---|---:|---|
+| **+70 or more** | 103 or more | **no test and no switch.** The word is NOT DUE |
+| **below +70** | below 103 | the test is due. It starts only on the coordinator's word |
+| UNREAD | | nothing. The test waits for the repeated reading |
+
+- **The threshold does not move after a reading,** neither that of 975 nor the cost cell's. +70 is where 384 × 8 about breaks even with the expected gain.
+- **If the reading spans other generations** than 480, the same growth counts: 103 × ln(later / earlier), taken between the middles of the two fours.
+- **Below +40 the line ends by its own rule.** Then a switch means that the next line starts with the larger net. Nothing else changes here.
+
+## The cost cell
+
+**Question:** how long does a generation take with 384 × 8 and with 384 × 12, both with today's smolgen, compiled, by the clock?
+
+| Net | Trained? | Play |
+|---|---|---|
+| 256 × 8, 384 × 8, 384 × 12 | no | 1,536 games each, cut at 48 plies, so that all six processes stay full and strength does not matter (as in BN) |
+| 256 × 8, 384 × 12: BN's `small` and `large` | yes | 1,536 whole games each |
+
+- Everything else is the line's own setting. Every net plays twice, first in this order and then backwards.
+- **The deciding number is the time a search,** from the moment when the last process has its net ready, over that of 256 × 8.
+- **The trained nets decide for 384 × 12.** Untrained nets overstated its cost in BN (1.75 against 1.58 for a search [M]). There is no trained 384 × 8, so its excess over 1 is scaled by the same factor.
+- **A generation in seconds** = 190 × time a search + start + 41 × time an update + 45. 190 s is the play of our net in the proof [M], 41 and 45 s are the line's training and the rest [M]. The start is measured here. An update is counted by its launches: 1 for 8 blocks, 1.33 for 12 [M].
+- **The two rounds of a ratio are averaged.** A slow drift of the machine moves them in opposite directions and cancels. If they differ by more than 7%, the one that makes the larger net dearer counts.
+- **UNREAD** if a cell is missing, was paused, ran another forward or compiled programs anew; then the same command plays what is missing. Also if the nets do not take longer in the order of their size; then the upper bounds of the study count.
+
+```bash
+python -B costcell.py run  --out <bank>/run --pin <worktree>      # the driver; it reads at its end
+python -B costcell.py read --out <bank>/run                       # the deciding command
+```
+
+**Price:** about 27 minutes of the card [G], 45 at most. About 5 of them make the programs for three shapes once, about 8 go to the starts of the processes.
+
+### What each cost would change
+
+Written before the cell. The first columns replace those of the table under "When a switch pays"; the last two set the test.
+
+| Cost of 384 × 8 | Gain needed for good, by the law | Breaks even at a reading of | Lead after 14 days if the gain is 20 / 38 / 60 | Line of the match | The test |
+|---:|---:|---:|---|---:|---|
+| 1.05 | 8 | +181 | +12 / +30 / +52 | +40 | as registered |
+| 1.10 | 15 | +93 | +6 / +24 / +46 | +40 | as registered |
+| **1.13, as assumed** | 20 | +72 | +3 / +21 / +43 | **+40** | as registered |
+| 1.16 | 24 | +60 | +0 / +18 / +40 | +50 | as registered |
+| 1.20 | 29 | +48 | −4 / +14 / +36 | +60 | as registered |
+| above 1.206 | over 30 | below +48 | | over +60 | not without an amendment made before the reading at 975 |
+
+| Cost of 384 × 12 | Gain needed for good, by the law | Breaks even at a reading of | Lead after 14 days if the gain is 20 / 38 / 60 |
+|---:|---:|---:|---|
+| 1.20 | 29 | +71 | −4 / +14 / +36 |
+| 1.32 | 44 | +46 | −15 / +3 / +25 |
+| **1.39, as assumed** | 53 | +39 | −20 / −2 / +20 |
+| 1.45 | 59 | +35 | −25 / −7 / +15 |
+| 1.56 | 71 | +29 | −33 / −15 / +7 |
+
+- **The line of the match** is twice the need by the law, because it is a direct match, in steps of 5 and at least +40.
+- **384 × 12 takes the place of 384 × 8** if it costs at most 1.06 times as much as 384 × 8. Then its larger expected gain (6 Elo more) outweighs the cost at the growth of the threshold. The line of the match then comes from its own cost.
+- **The costs are written into this record before the panel of generation 975 is played.** If there are none by then, the upper bounds of the study count: 384 × 8 at 1.16, so a line of +50.
+
+### Checked on the CPU, before the card
+
+- **The whole cell with tiny nets,** in a sandbox without the card: the real compiler and the driver of the clock proof, programs for three shapes, ten cells of 16 short games, the reading. Every cell ended well, ran compiled, and found its programs on disk. On the busy processor two readings of one net lay 8 and 13% apart. The first form of
+  the rule called that UNREAD, and a second start could not have repaired it; hence the rule above.
+- **The five real nets fit the fast forward:** finite in fp16, and at most 0.0013 (prior) and 0.0007 (value) from the exact network at 64 positions, where 0.010 and 0.006 are allowed.
+- **Not checked, because no CPU can:** the time and the memory of the wide nets' programs on the card.
+
+## The test
+
+**Hypothesis.** A net of 384 × 8 with today's smolgen, trained from new weights on the line's last 400 generations, leads the line's net at equal searches by at least the line of the match.
+
+| | |
+|---|---|
+| Net | 384 × 8, 12 heads, today's smolgen, 23.3M learned numbers. New weights |
+| Rows | the line's generations 576 to 975, each row once: about 28M rows and 54,000 updates of 512 [C]. A generation that shares a game with a later one is left out, as in BN |
+| Learning rate | BN's schedule, stretched: 1e-3 with 500 updates of warm-up, and 2.5e-4 for the last 100 generations |
+| Everything else | the line's own training settings, by BN's tool |
+| Control | the line's own averaged net after generation 975 |
+| Seeds | weights and order of the rows 2026122401, match 2026122402 |
+
+1. **Has it caught up?** The held-out policy loss on generations 968 to 975, averaged nets. If the new net's is more than **0.015** above the line's, no match is played. In VL2 a gap of 0.033 went with about 68 Elo [M], so 0.015 is about 30 [C]. The rows carry the line's own judgement and favour it, so the limit is not zero.
+2. **The match:** 256 searches each, the line's play settings, openings that meet neither the training books nor those of the panels, both colours. **First 400 opening pairs; below +10 the test ends.** Otherwise 1,200 more, and all 1,600 count together.
+
+| Word | When | What follows |
+|---|---|---|
+| **SWITCH MAY BE REGISTERED** | the 1,600 pairs give at least the line of the match (+40 at the assumed cost), and their interval lies above zero | a record of its own for a line that goes on with this net |
+| **STRONGER, BUT DOES NOT PAY** | their interval lies above zero, but the point is below the line | the line keeps its net. This one is kept as a candidate for the engine, where a match at equal time decides |
+| **STOP** | the first 400 pairs below +10, or the interval holds zero or lies below | the line keeps its net |
+| **NOT CAUGHT UP** | step 1 | no match. It says nothing about size, only that 400 generations were not enough |
+| **NOT DUE** | the reading was +70 or more | nothing is trained. Asking again needs a new record |
+| **INVALID** | a check of BN's tool fails | no reading; find the cause first |
+
+**The deciding command,** from the test's own tool: `python -IBu cu_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json`. **The tool is not written yet.** It takes BN's tool as it is, with this plan and this rule. It comes with its tests and a review of its own if the test is due, and nothing starts without it.
+
+**What the match can see.** 1,600 pairs have a standard error of 5.5 Elo, and the luck of one training is taken as 10 [G]. Chance of SWITCH MAY BE REGISTERED [C]:
+
+| True lead in direct matches | 0 | 10 | 25 | 40 | 55 | 70 |
+|---|---:|---:|---:|---:|---:|---:|
+| line at +40 | 0% | 0% | 9% | 50% | 91% | 100% |
+| line at +50 | 0% | 0% | 1% | 19% | 67% | 96% |
+| line at +60 | 0% | 0% | 0% | 4% | 33% | 81% |
+
+**Price:**
+
+| | Card hours [C] |
+|---|---:|
+| Training, 400 generations at 47 s (quiet) to 80 s (full machine) | 5.2 to 8.9 |
+| Losses | 0.1 |
+| The first 400 pairs | 0.5 |
+| 1,200 more | 1.3 to 1.6 |
+| **All** | **5.8 to 11.1** |
+
+The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at once and 3 after two weeks [C]. The training can be stopped between any two generations and goes on there.
+
+**My expectation [G]:** the test becomes due in 40% of cases, and if it is played, the net passes in 20%.
+
+## Conditions
+
+- **The compiled forward is on the line.** Without it 384 × 8 costs 1.32, needs 44 Elo instead of 20, and this test is not due.
+- **The rows of generations 576 to 975 stay on the run's disk** until the test is decided or not due: about 51 GB. The thinning of the line would remove them.
+- **The line's own record allows no change of net.** So nothing here changes the running line, and a switch needs a new record.
+
+## What may mislead
+
+- **The factor of two** between direct matches and matches against Stockfish is rough, and it stands in the line of the match.
+- **The gain of 384 × 8 is scaled, not measured,** and one seed stands behind the +38 it comes from.
+- **The growth law** cannot be told from a dying rate after generation 187. That is why the reading decides whether the test is due.
+- **Off-policy rows.** The new net learns from games that another net chose. VL2 showed that this route can fall short for reasons that have nothing to do with size. NOT CAUGHT UP is therefore no word on size.
+- **One pass, one seed, one shape,** and learning rates that are today's net's.
+- **Speed at play.** The match is at equal searches. The switch is about self-play, where the cost is counted in generations. For the engine a match at equal time would have to follow.
+- **The cost cell runs on the machine as it is.** With slower players a larger net looks cheaper. The load is written down with every cell.
+
+**Confounds:** from generation 616 on the line's rows come from the compiled forward, the same network with other rounding. Both sides of every comparison here see the same rows.
+
+**Recovery:** both parts write only into banks of their own. The line is held and goes on from its last generation.
+
+## Files
+
+- [`costcell.py`](source/2026-12-24-catch-up-larger-net/costcell.py.txt): the cost cell, the rule for what a cost changes, and the rule of the test (`due` and `word`), which the test's tool will use. Its driver is that of [the proof by the clock](source/2026-12-24-compiled-forward-clock/clocktest.py.txt), unchanged.
+- [`study.py`](source/2026-12-24-catch-up-larger-net/study.py.txt): every calculated number above. It reads only what lies in this repository.
+- `tests/test_catch_up_record.py` ties both to the text.
+
+## The costs, read
+
+Open.
+
+## Verdict
+
+Open.

@@ -1,0 +1,246 @@
+"""What does a generation of the long line cost with a larger net, once the forward is compiled? Self-play by the clock, nothing trained.
+
+    costcell.py run  --out <folder> --pin <worktree> [--minutes 45]     the driver (never imports torch); ends with the reading
+    costcell.py read --out <folder>                                     the reading alone
+    costcell.py cell ...                                                the driver's child: one collect
+
+Three untrained nets play short games: today's 256 x 8, 384 x 8 and 384 x 12, all with today's smolgen. Two trained nets of run BN, 256 x 8 and 384 x 12,
+play whole games beside them and show how far untrained nets mislead. All with the line's settings and --forward-form lean16_compiled.
+The driver's machinery (one child at a time, the GPU gate before and after each, the clock) is that of clocktest.py, which lies beside this file.
+
+The rule at the end (``follows``) is that of the catch-up test's record, docs/experiments/2026-12-24-catch-up-larger-net.md."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import signal
+import statistics
+import sys
+import threading
+import time
+from pathlib import Path
+from typing import Any
+
+import clocktest as ck
+
+HERE = Path(__file__).resolve()
+FORM = "lean16_compiled"
+#: name -> (shape, how it plays). Nets of one shape share a folder, and so their programs.
+NETS = {"ours": ("256x8", "short"), "x8": ("384x8", "short"), "x12": ("384x12", "short"), "small": ("256x8", "whole"), "large": ("384x12", "whole")}
+SHAPES = ("256x8", "384x8", "384x12")
+#: 1,536 games are two a board. Cut at 48 plies, every process stays full to the end, and an untrained net's play does not matter (as in run BN).
+PLAY: dict[str, dict[str, Any]] = {"short": {"games": 1536, "max_plies": 48, "resign_threshold": None}, "whole": {"games": 1536}}
+#: Forwards, then backwards, so that a steady drift of the machine cancels.
+ORDER = tuple((n, 1) for n in NETS) + tuple((n, 2) for n in reversed(NETS))
+NEED_S, LIMIT_S = 240.0, 600.0
+AGREE = 0.07                            # if the two rounds of a ratio differ by more, the one that makes the larger net dearer counts
+
+# ---- a generation of the line with the compiled forward, in seconds: play and the rest as the proof by the clock and the line's log give them
+PLAY_S, UPDATES_S, REST_S = 190.0, 41.0, 45.0
+UPDATES = {"256x8": 1.0, "384x8": 1.0, "384x12": 1.33}     # time of an update by the number of launches
+
+# ---- the catch-up test's rule, fixed before the reading of the long line at generation 975
+READING, LAW, SPAN = 70.0, 160.0, math.log(973.5 / 493.5)   # Elo: no test from this reading on; Elo an e-fold; e-folds between the reading's two fours
+GAIN = {"384x8": 13.0, "384x12": 19.0}  # expected against Stockfish: half of run BN's +38, and for 384 x 8 scaled by the loss
+LEAST, MOST, INSTEAD = 40.0, 60.0, 1.06
+#: The test itself: the line's generations that it trains on; nats that the new net's held-out policy loss may lie above the line's; opening pairs and Elo
+TEST = {"generations": (576, 975), "behind": 0.015, "first_pairs": 400, "first_least": 10.0, "pairs": 1600}
+
+
+def need(c: float, slope: float = LAW) -> float:
+    """Elo against Stockfish that make up for a generation ``c`` times as dear."""
+    return slope * math.log(c)
+
+
+def switch_line(c: float) -> float:
+    """The lead in a direct match from which on a switch may be registered: twice the need by the law, in steps of 5, at least +40."""
+    return max(LEAST, 5.0 * math.ceil(2 * need(c) / 5 - 1e-9))
+
+
+def breaks_even(c: float, gain: float) -> float:
+    """The day-two reading at which a net with this gain just pays in the long run; infinite if it costs nothing more."""
+    return gain * SPAN / math.log(c) if c > 1 else math.inf
+
+
+def follows(cost: dict[str, float]) -> dict[str, Any]:
+    """What the measured costs mean for the catch-up test. They choose the net and the match's line, never the reading from which on a test is due."""
+    shape = "384x12" if cost["384x12"] <= INSTEAD * cost["384x8"] else "384x8"
+    line = switch_line(cost[shape])
+    return {"no_test_from_reading": READING, "net": shape, "line_of_the_match": line, "test": "as registered" if line <= MOST else "NOT WITHOUT AN AMENDMENT",
+            "need_by_the_law": {s: round(need(c), 1) for s, c in cost.items()}, "breaks_even_at_reading": {s: round(breaks_even(c, GAIN[s]), 1) for s, c in cost.items()}}
+
+
+def due(reading: float, earlier: float = 493.5, later: float = 973.5) -> bool:
+    """Is the test due after the long line's reading between these two generations (the middles of its fours)?"""
+    return reading < READING * math.log(later / earlier) / SPAN
+
+
+def word(behind: float, line: float, first: float | None = None, whole: tuple[float, float] | None = None) -> str:
+    """The test's word. ``first``: Elo of the first 400 pairs; ``whole``: of all 1,600 the point and the lower end of the interval."""
+    if behind > TEST["behind"]:
+        return "NOT CAUGHT UP"
+    if first is None:
+        return "MATCH OWED"
+    if first < TEST["first_least"]:
+        return "STOP"
+    if whole is None:
+        return "MORE PAIRS OWED"
+    point, low = whole
+    return "STOP" if low <= 0 else "SWITCH MAY BE REGISTERED" if point >= line else "STRONGER, BUT DOES NOT PAY"
+
+
+# ---------------------------------------------------------------- the child: one collect
+
+def cell(a: argparse.Namespace) -> None:
+    ck.tie_to_driver()
+    from dataclasses import replace
+
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+    path = Path(a.dry) if a.dry else ck.BANK / "inputs/generations.json"
+    given, (shape, how) = ck.load(path), NETS[a.net]
+    checkpoint = path.parent / given["nets"][a.net]["file"]
+    names = dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed"))
+    settings = replace(load_settings(argparse.Namespace(settings_json=str(path.parent / given["manifest"]), **names)),
+                       **{**PLAY[how], "forward_form": FORM, **given.get("change", {})})
+    run = Path(a.out).parent / shape
+    if a.fill:      # only the programs, which a run pays once: the clock does not count them
+        def stop(_: list[Any]) -> Any:
+            ck.write(Path(a.out), {"cell": a.name, "seconds": time.monotonic() - t0, "finished": True, "filled": ck.load(run / "forward-cache/filled.json")})
+            sys.stdout.flush()
+            os._exit(0)
+        collect._run_procs = stop
+    t0 = time.monotonic()
+    s = collect.collect_generation(gen_dir=run / "gen_0001/collect", generation=1, checkpoint=checkpoint, train_jsonl=path.parent / "train.jsonl", settings=settings)
+    budget = settings.full_prob * settings.sims + (1 - settings.full_prob) * settings.fast_sims
+    keep = ("rows", "games", "mean_plies_after_book", "wall_seconds", "paused_seconds", "timing_independent", "cuda_graph_stats", "forward_form_realised",
+            "gumbel_search_calls", "gumbel_leaf_batches")
+    ck.write(Path(a.out), {"cell": a.name, "seconds": time.monotonic() - t0, **{k: s[k] for k in keep if k in s}, "searches": s["games"] * s["mean_plies_after_book"] * budget,
+                           "compiled_forward": [p.get("compiled_forward") for p in s["procs"]], "net": hashlib.sha256(checkpoint.read_bytes()).hexdigest(),
+                           "load": os.getloadavg()[0], "finished": True})
+
+
+# ---------------------------------------------------------------- the driver
+
+class Driver(ck.Driver):
+    def __init__(self, a: argparse.Namespace) -> None:
+        super().__init__(a)             # it reads inputs/generations.json, whose list of generations is empty here
+        self.made_by["script"] = hashlib.sha256(HERE.read_bytes() + ck.HERE.read_bytes()).hexdigest()
+
+    def play(self, name: str, net: str, *more: str) -> bool:
+        cmd = [str(HERE), "cell", "--name", name, "--net", net, "--out", str(self.out / f"{name}.json"), *(["--dry", self.dry] if self.dry else []), *more]
+        return self.child(name, cmd, NEED_S, LIMIT_S, self.out / NETS[net][0] / "gen_0001")
+
+
+def run(a: argparse.Namespace) -> None:
+    if not a.dry and (ck.BANK / "HOLD").exists():
+        ck.say("HOLD present: not started")
+        raise SystemExit(1)
+
+    def stopped(num: int, _frame: Any) -> None:
+        ck.say("signal", num, ": stopped, with the running cell")
+        raise SystemExit(128 + num)
+    for s in (signal.SIGTERM, signal.SIGINT):
+        signal.signal(s, stopped)
+    d = Driver(a)
+    ck.say("start", d.out, f"{d.budget / 60:.0f} minutes")
+    stop = threading.Event()
+    if d.gate is not None:
+        threading.Thread(target=ck.sampler, args=(d.out / "card.csv", stop), daemon=True).start()
+    first = {shape: next(n for n in NETS if NETS[n][0] == shape) for shape in SHAPES}
+    if all(d.play(f"fill_{shape}", net, "--fill") for shape, net in first.items()):
+        all(d.play(f"{net}_{k}", net) for net, k in ORDER)       # ends at the first cell that did not finish
+    stop.set()
+    read(a)
+    ck.say("done")
+
+
+# ---------------------------------------------------------------- the reading
+
+def play_seconds(c: dict[str, Any]) -> float:
+    """From the moment when the last process has its net ready."""
+    return c["wall_seconds"] - max(c["ready_s"])
+
+
+def problems(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> list[str]:
+    bad = []
+    for net, k in ORDER:
+        name = f"{net}_{k}"
+        c = cells.get(name, {})
+        if not c.get("finished"):
+            bad.append(f"{name} did not finish ({c.get('why', 'not started')})")
+            continue
+        if c["net"] != given["nets"][net]["sha256"]:
+            bad.append(f"{name} played another net")
+        if c.get("forward_form_realised") != FORM:
+            bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
+        if not c["timing_independent"] or c["paused_seconds"]:
+            bad.append(f"{name} was paused or resumed")
+        if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
+            bad.append(f"{name} compiled programs anew")
+    return bad
+
+
+def decide(cells: dict[str, dict[str, Any]], given: dict[str, Any]) -> dict[str, Any]:
+    if bad := problems(cells, given):
+        return {"problems": bad, "verdict": "UNREAD"}
+
+    def against(net: str, base: str) -> list[float]:
+        """Time a search over the base's, in each of the two rounds. A slow drift of the machine moves the two in opposite directions."""
+        each = {n: [play_seconds(cells[f"{n}_{k}"]) / cells[f"{n}_{k}"]["searches"] for k in (1, 2)] for n in (net, base)}
+        return [x / y for x, y in zip(each[net], each[base], strict=True)]
+
+    rounds = {"384x8": against("x8", "ours"), "384x12": against("x12", "ours"), "384x12, trained": against("large", "small")}
+    apart = [n for n, r in rounds.items() if max(r) / min(r) - 1 > AGREE]
+    dearer = {"384x12": min}            # the untrained 384 x 12 only divides (``scale``), so there the lower round is the cautious one
+    raw = {n: dearer.get(n, max)(r) if n in apart else math.sqrt(math.prod(r)) for n, r in rounds.items()}
+    if not 1 < raw["384x8"] < raw["384x12"] or raw["384x12, trained"] <= 1:
+        return {"problems": ["the nets do not take longer in the order of their size"], "time_per_search": raw, "verdict": "UNREAD"}
+    # Trained nets decide. There is none of 384 x 8, so its excess is scaled as the excess of 384 x 12 changes from untrained to trained.
+    scale = (raw["384x12, trained"] - 1) / (raw["384x12"] - 1)
+    t = {"256x8": 1.0, "384x8": 1 + (raw["384x8"] - 1) * scale, "384x12": raw["384x12, trained"]}
+    start = {s: statistics.median(max(cells[f"{n}_{k}"]["ready_s"]) for n in NETS if NETS[n][0] == s for k in (1, 2)) for s in SHAPES}
+    seconds = {s: PLAY_S * t[s] + start[s] + UPDATES_S * UPDATES[s] + REST_S for s in SHAPES}
+    cost = {s: seconds[s] / seconds["256x8"] for s in SHAPES if s != "256x8"}
+    return {"problems": [], "time_per_search_by_round": rounds, "one_round_counts": apart, "time_per_search_as_measured": raw, "trained_over_untrained_excess": scale, "time_per_search": t, "start_s": start, "generation_s": seconds,
+            "cost_of_a_generation": cost, "follows": follows(cost), "verdict": "READ"}
+
+
+def read(a: argparse.Namespace) -> None:
+    out = Path(a.out).resolve()
+    given = ck.load(Path(a.dry) if a.dry else ck.BANK / "inputs/generations.json")
+    cells = {p.stem: ck.load(p) for p in out.glob("*.json")}
+    res = decide(cells, given)
+    ck.write(out / "decision.json", res)
+    print("\ncell       play s   searches/s  last process ready, s   load")
+    for net, k in ORDER:
+        c = cells.get(f"{net}_{k}", {})
+        if c.get("finished"):
+            print(f"{net + '_' + str(k):8} {play_seconds(c):8.1f} {c['searches'] / play_seconds(c):12.0f} {max(c['ready_s']):22.1f} {c['load']:6.1f}")
+    print(json.dumps(res, indent=1))
+    ck.say("==", res["verdict"])
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r, q, c = (sub.add_parser(n) for n in ("run", "read", "cell"))
+    for x in (r, q, c):
+        x.add_argument("--out", required=True)
+        x.add_argument("--dry", default="", metavar="GENERATIONS.json", help="a rehearsal on the CPU with these tiny nets; HOLD and the gate are not asked")
+    r.add_argument("--pin", required=True)
+    r.add_argument("--minutes", type=float, default=45.0)
+    c.add_argument("--name", required=True)
+    c.add_argument("--net", choices=list(NETS), required=True)
+    c.add_argument("--fill", action="store_true")
+    a = p.parse_args()
+    if a.dry and Path("/dev/dxg").exists():
+        raise SystemExit("not started: a rehearsal runs only where the card does not exist (rehearse.py)")
+    {"run": run, "read": read, "cell": cell}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()
