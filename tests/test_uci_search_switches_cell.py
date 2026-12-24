@@ -275,7 +275,7 @@ def test_the_options_are_those_of_the_record(reader: ModuleType) -> None:
     rule = {"RepetitionDraw": "in_tree_twofold"}
     record = {"R": rule, "S": {**rule, "QSpreadFloor": "2.0"},
               "T": {**rule, "QSpreadFloor": "2.0", "CScale": "0.17", "CScaleRoot": "14"}}
-    assert reader.OPTIONS == record
+    assert record == reader.OPTIONS
     assert set(reader.CANDIDATES) == {"S", "T"}
 
 
