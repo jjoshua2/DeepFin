@@ -237,7 +237,7 @@ We had expected 1.9 to 3.0, 1.6 to 2.6 and 1.3 to 2.4 for the card alone. The fi
 | Forward | Play | Generations a day |
 |---|---:|---:|
 | × 2.3 (about the compiled `lean16`) | × 1.08 to 1.31 | × 1.06 to 1.23 |
-| **× 2.92 (6 × 224)** | × 1.10 to 1.36 | **× 1.07 to 1.26** |
+| **× 2.92 (6 × 224)** | × 1.10 to 1.36 | **× 1.08 to 1.26** |
 | infinitely fast | × 1.16 to 1.49 | × 1.12 to 1.35 |
 
 - The lower ends are for players who all work in step, the upper ends for work of random length.
