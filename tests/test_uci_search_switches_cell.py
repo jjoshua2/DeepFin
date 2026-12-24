@@ -89,8 +89,9 @@ def test_a_seat_answers_as_the_engine_does_and_the_switches_change_its_answers(t
                               "--no-compile"], options)
             assert got[name] == alone
         assert got["default"] != got["T"]
-        # Setting an option changes nothing by itself: at today's values the answers are today's.
-        today = {"QSpreadFloor": "1e-8", "RepetitionDraw": "any_twofold", "CScale": "0.025", "CScaleRoot": "7"}
+        # Setting an option changes nothing by itself: at today's values the answers are today's. (The run was played before
+        # `in_tree_twofold` became the default; then the default seat had `any_twofold`.)
+        today = {"QSpreadFloor": "1e-8", "RepetitionDraw": "in_tree_twofold", "CScale": "0.025", "CScaleRoot": "7"}
         assert set(today) == set(reader.CANDIDATES["T"])
         assert got["default"] == _answers(seat, today)
         assert owner.wait(60) == 0      # it leaves by itself after its last engine
@@ -240,6 +241,7 @@ BOTH = {"64__T": 30, "64__S": 30, "64__R": 0, "256__T": 30, "256__S": 40}      #
     ({**BOTH, "final1__S": -60, "final2__S": 30, "final3__S": 20}, "decide", "decide", "THE DEFAULT STAYS"),
     # An UNREAD cell of a candidate holds the verdict back, whatever the other one shows; the repetition rule's cell does not.
     ({**BOTH, "64__S": None}, "decide", "decide", "UNREAD"),
+    ({"64__T": None, "64__S": 30, "64__R": 0}, "256__S", "decide", "NOT FINISHED"),      # and it gets no cell at 256 nodes
     ({**BOTH, "final1__S": None}, "decide", "decide", "UNREAD"),
     ({**BOTH, "64__R": None}, "decide", "final1__S", "FINALIST S: PLAY THE FINAL"),
 ])
