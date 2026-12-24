@@ -465,6 +465,13 @@ def test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs(
         stats, gen = _collect(tmp_path, settings, generation)
         assert stats["games"] == 4
         assert stats["forward_form_realised"] == cf.LEAN16_COMPILED
+        assert (stats.get("forward_fill") or {}).get("why") == ("there was none" if generation == 1 else None)
+        assert stats["timing_independent"]
+        if generation == 1:         # the filling is named, and is no part of the collect's own clock
+            begun = json.loads((folder / cf.FILLED).read_text())["at"]
+            assert min(p["started_at"] for p in stats["procs"]) >= begun
+            assert stats["forward_fill"]["seconds"] > 1.0
+            assert stats["forward_fill"]["paused_seconds"] == 0.0
         assert json.loads((gen / "manifest.json").read_text())["config"]["settings"]["forward_form"] == cf.LEAN16_COMPILED
         assert len(stats["procs"]) == 2
         for p in stats["procs"]:
@@ -493,6 +500,33 @@ def test_a_collect_whose_compiler_is_switched_off_plays_nothing(tmp_path: Path, 
     assert cf.why_fill(tmp_path / "run" / cf.CACHE) == "the last fill did not finish"
 
 
+def test_a_pause_holds_the_filling_and_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    marker, folder, held = tmp_path / "PAUSE", tmp_path / cf.CACHE, []
+
+    class Child:
+        exitcode, pid = 0, None
+
+        def __init__(self, **_: Any) -> None:
+            assert not marker.exists()      # nothing starts while the pause lasts
+
+        def start(self) -> None: ...
+        def join(self) -> None: ...
+
+    def sleep(_: float) -> None:
+        held.append((folder / collect_mod.PAUSED_ACK).exists())
+        marker.unlink()
+    marker.touch()
+    monkeypatch.setattr(collect_mod.time, "sleep", sleep)
+    monkeypatch.setattr("multiprocessing.get_context", lambda _: SimpleNamespace(Process=Child))
+    spec: Any = SimpleNamespace(run_dir=str(tmp_path), pause_markers=(), generation=1, settings=_settings())
+    record = collect_mod._fill_forward_cache(spec)
+    assert held == [True]
+    assert record is not None
+    assert set(record) == {"why", "seconds", "paused_seconds"}
+    assert not (folder / collect_mod.PAUSED_ACK).exists()
+    assert collect_mod._fill_forward_cache(spec) is None        # filled: neither a child nor a record
+
+
 def test_a_fault_that_shows_after_play_is_not_sealed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seen: list[int]) -> None:
     """The process counts its programs again after its last game, with the evaluator that played."""
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
@@ -507,6 +541,7 @@ def test_a_fault_that_shows_after_play_is_not_sealed(tmp_path: Path, monkeypatch
         played.append((ev.compiled_sizes, sizes))
         raise cf.NotCompiled("after play")
     monkeypatch.setattr(collect_mod, "_own_network", network)
+    monkeypatch.setattr(collect_mod, "_fill_forward_cache", lambda _: None)
     monkeypatch.setattr(collect_mod, "_run_procs", lambda specs: [collect_mod._play_proc(specs[0])])
     monkeypatch.setattr(cf, "finish", finish)
     with pytest.raises(cf.NotCompiled, match="after play"):

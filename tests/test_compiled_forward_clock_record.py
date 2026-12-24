@@ -1,8 +1,10 @@
 """docs/experiments/2026-12-24-compiled-forward-clock.md: its rule reads made-up runs as the record says."""
 from __future__ import annotations
 
+import argparse
 import copy
 import importlib.util
+import json
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -63,6 +65,9 @@ def test_the_deciding_number_is_the_records(clock: Any) -> None:
     assert "360 / (76 + 284 · x)" in text
     assert "the middle is at least 1.10 and the lower end at least 1.05. With four pairs this also means that F is faster in each of them" in text
     assert "if the lower end is at least 1.03" in text
+    assert "if the middle is at least 1.03" in text
+    assert set(clock.FOLLOWS) == {"GO", "SMALLER GAIN", "UNCLEAR", "NO", "UNREAD"}
+    assert all(f"| **{word}** |" in text for word in clock.FOLLOWS)
     cells = " ".join(f"{form}{i}" for form, i in clock.ORDER)
     assert f"`{cells}`" in text
     assert [form for form, _ in clock.ORDER] == list("MFFMMFFM")
@@ -72,7 +77,7 @@ def test_the_deciding_number_is_the_records(clock: Any) -> None:
 @pytest.mark.parametrize(("shares", "word"), [
     ((0.86, 0.87, 0.86, 0.87), "GO"), ((0.88, 0.885, 0.88, 0.885), "GO"),
     ((0.89, 0.895, 0.89, 0.895), "SMALLER GAIN"),       # the middle just under 1.10
-    ((0.80, 0.80, 0.80, 1.01), "NO"),                   # a good middle, but one pair the other way and a wide range
+    ((0.80, 0.80, 0.80, 1.01), "UNCLEAR"),              # a good middle, but one pair the other way and a wide range
     ((0.93, 0.95, 0.94, 0.95), "SMALLER GAIN"), ((0.97, 0.99, 0.98, 0.98), "NO"), ((1.02, 1.01, 1.02, 1.03), "NO")])
 def test_the_words(clock: Any, shares: tuple[float, ...], word: str) -> None:
     for more_rows in (1.0, 1.04):
@@ -91,13 +96,13 @@ def test_go_means_that_every_pair_was_faster(clock: Any) -> None:
         for spread in (0.0, 0.05, 0.1):
             x = (rest, rest + spread * (1.0 - rest), rest, 1.0)
             assert clock.middle_and_range(x)[2] > 1.0
-            assert clock.decide(_cells(x), KNOWN)["verdict"] == "NO"
+            assert clock.decide(_cells(x), KNOWN)["verdict"] in ("UNCLEAR", "NO")
 
 
 def test_a_wide_range_is_no_go(clock: Any) -> None:
     got = clock.decide(_cells((0.78, 0.94, 0.80, 0.93)), KNOWN)
     assert got["generations_a_day"][1] > 1.10
-    assert got["verdict"] != "GO"
+    assert got["verdict"] == "UNCLEAR"
 
 
 def _change(name: str, **what: Any) -> Any:
@@ -147,6 +152,47 @@ def test_numbers_to_look_at_are_no_part_of_the_verdict(clock: Any) -> None:
         cells[f"F{i}"].update(gumbel_leaf_batches=210, gumbel_search_calls=10, draw_rate=0.14 if i else 0.30)
     got = clock.outside(cells, {"draw_rate": [0.13, 0.15], "batches_a_search": [20.4, 22.8]})
     assert got == ["F0: draw_rate 0.3, usual 0.13 to 0.15"]
+
+
+@pytest.mark.parametrize("fault", ["stopped", "resumed", "another job"])
+def test_a_cell_that_does_not_count_is_played_again_from_its_beginning(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    """A collect goes on in a stopped folder and refuses a sealed one: either would leave the verdict UNREAD for good."""
+    known = tmp_path / "generations.json"
+    known.write_text(json.dumps({"generations": KNOWN}))
+    driver = clock.Driver(argparse.Namespace(out=str(tmp_path / "run"), pin=str(DOCS.parents[1]), dry=str(known), minutes=75.0))
+    place, found, bad = tmp_path / "run/M/gen_0534/collect", [], [True]
+
+    class Cell:
+        """Stands for the child: leaves a folder, writes its result, ends."""
+
+        def __init__(self, cmd: list[str], **_: Any) -> None:
+            found.append(place.exists())
+            place.mkdir(parents=True, exist_ok=True)
+            self.rc = 1 if bad[0] and fault == "stopped" else 0
+            if self.rc == 0:
+                Path(cmd[cmd.index("--out") + 1]).write_text(json.dumps({"finished": True, "timing_independent": not (bad[0] and fault == "resumed")}))
+
+        def wait(self, _: Any = None) -> int:
+            return self.rc
+
+        def poll(self) -> int:
+            return self.rc
+    monkeypatch.setattr(clock.subprocess, "Popen", Cell)
+    monkeypatch.setattr(driver, "ask_gate", lambda: ["another job"] if bad[0] and fault == "another job" and found else [])
+    if fault == "another job":
+        with pytest.raises(SystemExit):
+            driver.collect("M1", "M", 1, "M")
+    else:
+        assert not driver.collect("M1", "M", 1, "M")
+    first = clock.load(tmp_path / "run/M1.json")
+    assert not first["finished"]
+    assert {"stopped": "exit 1", "resumed": "paused or resumed", "another job": "another job"}[fault] in first["why"]
+    bad[0] = False
+    assert driver.collect("M1", "M", 1, "M")
+    assert found == [False, False]          # both began in an empty place
+    assert driver.collect("M1", "M", 1, "M")
+    assert len(found) == 2                  # and a good one is kept
+    assert place.exists()
 
 
 def test_the_driver_waits_for_a_test_that_exists(clock: Any) -> None:

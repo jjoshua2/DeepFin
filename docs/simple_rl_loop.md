@@ -1240,6 +1240,10 @@ the code and not on the weights. One process fills the folder before any game is
 torch, CUDA, Python or the network's code is another one, or when the folder is over 2 GiB. The folder can be deleted
 at any time between two collects.
 
+The filling comes before the collect's clock. `stats.json` of that generation names it in `forward_fill` (reason,
+seconds, pause), and `wall_seconds` and `paused_seconds` do not contain it. A pause holds it as well; the
+acknowledgement is then `forward-cache/PAUSED`.
+
 ## Forward chunking (`--eval-chunk-rows`)
 
 Peak GPU memory follows the rows of the largest network forward, about

@@ -96,13 +96,12 @@ def cell(a: argparse.Namespace) -> None:
         before.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(base / gen["previous_manifest"], before)
         before.with_name("games.jsonl").touch()      # the collect counts openings played before: here none, which changes no game
-    if a.fill:      # only the programs: the clock does not count what a run pays once
-        def fill(specs: list[Any]) -> Any:
-            collect._fill_forward_cache(specs[0])
+    if a.fill:      # only the programs, which the collect makes before it starts its processes: the clock does not count what a run pays once
+        def stop(_: list[Any]) -> Any:
             write(Path(a.out), {"cell": a.name, "seconds": time.monotonic() - t0, "finished": True, "filled": load(run / "forward-cache/filled.json")})
             sys.stdout.flush()
             os._exit(0)
-        collect._run_procs = fill
+        collect._run_procs = stop
     t0 = time.monotonic()
     folder = run / f"gen_{g:04d}/collect"
     stats = collect.collect_generation(gen_dir=folder, generation=g, checkpoint=base / gen["net"], train_jsonl=base / "train.jsonl", settings=settings)
@@ -127,12 +126,21 @@ def smi() -> str:
     return subprocess.run(["nvidia-smi", f"--query-gpu={q}", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=20).stdout.strip()
 
 
+def free_mib() -> int:
+    return next(int(x.split()[1]) >> 10 for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
+
+
+def least_free(path: Path, since: float) -> int | None:
+    rows = [r.split(",") for r in path.read_text().splitlines()] if path.exists() else []
+    return min((int(r[-1]) for r in rows if float(r[0]) >= since), default=None)
+
+
 def sampler(path: Path, stop: threading.Event) -> None:
-    """Every two seconds: clock, the card's state, the machine's load."""
+    """Every two seconds: clock, the card's state, the machine's load, its free memory in MiB (torch starts up to 32 helpers for each process)."""
     with path.open("a") as f:
         while not stop.wait(2.0):
             with contextlib.suppress(OSError, subprocess.SubprocessError):
-                f.write(f"{time.monotonic():.1f},{smi()},{Path('/proc/loadavg').read_text().split()[0]}\n")
+                f.write(f"{time.monotonic():.1f},{smi()},{Path('/proc/loadavg').read_text().split()[0]},{free_mib()}\n")
                 f.flush()
 
 
@@ -143,6 +151,7 @@ class Driver:
         (self.out / "tmp").mkdir(exist_ok=True)
         head = subprocess.run(["git", "--no-optional-locks", "-C", str(self.pin), "rev-parse", "HEAD"], capture_output=True, text=True, check=True)
         self.made_by = {"script": script_digest(), "pin": head.stdout.strip()}
+        self.generations = load(Path(a.dry) if a.dry else BANK / "inputs/generations.json")["generations"]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE"))}
         self.env.update(PYTHONPATH=str(self.pin), CLOCK_DRIVER=str(os.getpid()), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", TMPDIR=str(self.out / "tmp"))
         self.gate = None
@@ -183,8 +192,9 @@ class Driver:
             say("the GPU gate refuses", name, ":", "; ".join(why))
             raise SystemExit(8)
 
-    def child(self, name: str, cmd: Sequence[str], need: float, limit: float, **env: str) -> bool:
-        """Run one cell alone on the card. True if it finished; a finished cell of this very code is kept."""
+    def child(self, name: str, cmd: Sequence[str], need: float, limit: float, place: Path | None = None, **env: str) -> bool:
+        """Run one cell alone on the card. True if it finished; a finished cell of this very code is kept. Any other starts anew in an empty ``place``:
+        a collect would go on in the folder of a stopped one, which is no measurement, and would refuse a sealed one."""
         path = self.out / f"{name}.json"
         was = load(path)
         if was.get("finished") and was.get("made_by") == self.made_by:
@@ -195,6 +205,8 @@ class Driver:
             return False
         self.may_start(name)
         path.unlink(missing_ok=True)
+        if place is not None and place.exists():
+            shutil.rmtree(place)
         t0 = time.monotonic()
         with (self.out / f"logs/{name}.log").open("w") as log:
             p = subprocess.Popen([sys.executable, "-B", *cmd], env={**self.env, **env}, cwd=self.pin, stdout=log, stderr=subprocess.STDOUT)
@@ -212,7 +224,9 @@ class Driver:
             r = {"cell": name, "finished": True}        # the tests write nothing
         if beside or rc != 0:
             r = {**r, "cell": name, "finished": False, "why": "; ".join(beside) or f"exit {rc}, see logs/{name}.log"}
-        write(path, {**r, "made_by": self.made_by, "ready_s": ready_after((self.out / f"logs/{name}.log").read_text(errors="replace"))})
+        elif r.get("timing_independent") is False:
+            r = {**r, "finished": False, "why": "it was paused or resumed"}
+        write(path, {**r, "made_by": self.made_by, "least_free_mib": least_free(self.out / "card.csv", t0), "ready_s": ready_after((self.out / f"logs/{name}.log").read_text(errors="replace"))})
         say(name, "exit", rc, f"{time.monotonic() - t0:.0f} s, {self.left():.0f} s left", r.get("why", ""))
         if beside:
             raise SystemExit(8)
@@ -220,7 +234,8 @@ class Driver:
 
     def collect(self, name: str, form: str, index: int, run: str, *more: str, need: float = 0.0, **env: str) -> bool:
         return self.child(name, [str(HERE), "cell", "--name", name, "--form", form, "--index", str(index), "--run", str(self.out / run),
-                                 "--out", str(self.out / f"{name}.json"), *(["--dry", self.dry] if self.dry else []), *more], need, CELL_LIMIT_S, **env)
+                                 "--out", str(self.out / f"{name}.json"), *(["--dry", self.dry] if self.dry else []), *more], need, CELL_LIMIT_S,
+                          self.out / run / f"gen_{self.generations[index]['generation']:04d}" / "collect", **env)
 
 
 def run(a: argparse.Namespace) -> None:
@@ -247,10 +262,7 @@ def run(a: argparse.Namespace) -> None:
             if not d.collect(f"{form}{i}", form, i, form, need=420.0):
                 break
         else:
-            first = d.out / "F" / f"gen_{load(d.out / 'F0.json')['generation']:04d}" / "collect"
-            if not load(d.out / "again.json").get("finished") and first.exists():       # the same place again: it shares the programs on disk
-                shutil.rmtree(first)
-            d.collect("again", "F", 0, "F", need=330.0, TORCHINDUCTOR_COMPILE_THREADS="1")
+            d.collect("again", "F", 0, "F", need=330.0, TORCHINDUCTOR_COMPILE_THREADS="1")      # in F0's place: it shares the programs on disk
     stop.set()
     read(a)
     say("done")
@@ -322,7 +334,7 @@ def decide(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) ->
     if got[1] >= GO and got[0] >= GO_LOW:
         word = "GO"
     else:
-        word = "SMALLER GAIN" if got[0] >= SMALLER_LOW else "NO"
+        word = "SMALLER GAIN" if got[0] >= SMALLER_LOW else "UNCLEAR" if got[1] >= SMALLER_LOW else "NO"
     blocked = [s for s, no in (("the default forward no longer gives the line's games", len(same) < 4),
                                ("the compiled forward does not give the same games twice", out["the_same_games_twice"] is not True)) if no]
     return {**out, "verdict": word, "not_into_the_line_before_it_is_explained": blocked}
@@ -330,6 +342,7 @@ def decide(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) ->
 
 FOLLOWS = {"GO": "a record of its own takes the compiled forward into the long line at the end of its running link",
            "SMALLER GAIN": "the switch stays off; it goes into the line together with the next change that needs a new record anyway, never for its own sake",
+           "UNCLEAR": "the pairs scatter too much: four more, on the line's next sealed generations, are added to the record, and all eight are judged once",
            "NO": "the switch stays off and no more time goes into it",
            "UNREAD": "the same command again plays what is missing"}
 
@@ -340,11 +353,11 @@ def read(a: argparse.Namespace) -> None:
     cells = {p.stem: load(p) for p in out.glob("*.json")}
     res = {**decide(cells, given["generations"]), "to_look_at": outside(cells, given.get("range_of_the_last_twelve", {}))}
     write(out / "decision.json", res)
-    print("\ncell   seconds    rows  s for 1000 rows  last process ready, s")
+    print("\ncell   seconds    rows  s for 1000 rows  last process ready, s  least free memory, MiB")
     for name in [f"{f}{i}" for f, i in ORDER] + ["again"]:
         c = cells.get(name, {})
         if c.get("finished"):
-            print(f"{name:6} {c['seconds']:7.1f} {c['rows']:7} {1000 * c['seconds'] / c['rows']:8.3f} {max(c['ready_s'], default=0):18.1f}")
+            print(f"{name:6} {c['seconds']:7.1f} {c['rows']:7} {1000 * c['seconds'] / c['rows']:8.3f} {max(c['ready_s'], default=0):18.1f} {c.get('least_free_mib') or 0:18}")
     print(json.dumps(res, indent=1))
     say("==", res["verdict"], "->", FOLLOWS[res["verdict"]])
 

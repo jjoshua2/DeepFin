@@ -27,8 +27,9 @@
 |---|---|---|
 | **GO** | the middle is at least 1.10 and the lower end at least 1.05. With four pairs this also means that F is faster in each of them | a record of its own takes the forward into the long line, at the end of its running link |
 | **SMALLER GAIN** | otherwise, if the lower end is at least 1.03 | the switch stays off. It goes into the line together with the next change that needs a new record anyway, never for its own sake |
+| **UNCLEAR** | otherwise, if the middle is at least 1.03: the pairs scatter too much | four more pairs, on the line's next sealed generations, are added to this record. All eight are judged once by the same rule, and UNCLEAR then counts as NO |
 | **NO** | otherwise | the switch stays off, and no more time goes into it |
-| **UNREAD** | a cell did not finish, was paused, had another job beside it, ran another forward than its name says, or compiled programs anew | the same command plays what is missing |
+| **UNREAD** | a cell did not finish, was paused or resumed, had another job beside it, ran another forward than its name says, or compiled programs anew | the same command plays what is missing, each such cell from its beginning |
 
 **So a result just under 1.10 is a SMALLER GAIN.** The code is there by then, but taking it into the line ends the line's record and costs a closing reading of 1.3 to 3.8 GPU hours. A gain of 5% pays that back in one to three days. It does not pay for the risk of a new rounding in the middle of a comparison.
 
@@ -39,7 +40,7 @@
 
 To be looked at, no part of the rule: game length, draws, false resignations, target entropy and network calls a search, against the range of the line's last twelve generations.
 
-**My expectation:** the middle at 1.10 to 1.13. GO is a little more likely than SMALLER GAIN, and NO one in twenty.
+**My expectation:** the middle at 1.10 to 1.13. GO is a little more likely than SMALLER GAIN, and UNCLEAR or NO one in twenty.
 
 ## What is not measured
 
@@ -49,7 +50,7 @@ To be looked at, no part of the rule: game length, draws, false resignations, ta
 
 ## Can the 14 s start be shortened cheaply?
 
-- **One compile thread.** The programs are on disk, so torch's helper processes have nothing to compile, but every collect process starts them. An environment variable switches them off. `again` measures it.
+- **One compile thread.** The programs are on disk, so torch's helper processes have nothing to compile, but every collect process starts them. An environment variable switches them off. `again` measures it, and also what the helpers cost in memory.
 - **One program for all sizes** might save about 7 s. It needs a few lines of code and a cell on the card, because torch's question about padding is only asked there. Not planned.
 - **Keeping the processes from one generation to the next** would save nearly all of it: run FC showed that weights can be swapped into running programs in 0.01 s. That is a change of the collect's process model, so a project of its own. Not planned.
 

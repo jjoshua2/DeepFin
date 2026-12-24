@@ -2946,25 +2946,26 @@ def _fill_main(spec: ProcSpec) -> None:
     """Entry point of the process that makes the compiled forward's programs, so that the collect processes find them.
     It starts the network exactly as they do, plays nothing and writes nothing else."""
     _enter_proc(spec)
-    folder = Path(spec.run_dir) / compiled_forward.CACHE
-    PauseGate(Path(spec.run_dir), spec.pause_markers, folder / PAUSED_ACK).wait()
     _own_network(spec, build_configs(spec.settings, _arch(Path(spec.checkpoint)), Path(spec.starts_path))["search"])
     from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
 
     exit_after_durable_outputs(0)  # every program has run, so its files are written: no teardown, as _proc_main
 
 
-def _fill_forward_cache(spec: ProcSpec) -> None:
-    """Have the programs of the compiled forward on disk before the collect processes start (``compiled_forward`` says
-    when they are made anew). One process makes them; six at once would each start torch's compile workers."""
+def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
+    """Have the programs of the compiled forward on disk before the collect's clock and its processes start
+    (``compiled_forward`` says when they are made anew). One process makes them; six at once would each start torch's
+    compile workers. Returns what stats.json says of it, None if they were there."""
     import multiprocessing as mp
 
     folder = Path(spec.run_dir) / compiled_forward.CACHE
     why = compiled_forward.why_fill(folder)
     if why is None:
-        return
+        return None
     print(f"[simple_rl] generation {spec.generation}: compiling the forward into {folder} ({why})", flush=True)
     compiled_forward.empty_cache(folder)
+    gate = PauseGate(Path(spec.run_dir), spec.pause_markers, folder / PAUSED_ACK)
+    gate.wait()
     t0 = time.monotonic()
     child = mp.get_context("spawn").Process(target=_fill_main, args=(spec,), name="simple_rl_collect_fill")
     try:
@@ -2976,7 +2977,9 @@ def _fill_forward_cache(spec: ProcSpec) -> None:
         raise RuntimeError(f"generation {spec.generation}: --forward-form {spec.settings.forward_form} did not compile (exit "
                            f"code {child.exitcode}, its error is above). Nothing was played, and nothing falls back to the "
                            "uncompiled forward")
-    compiled_forward.mark_filled(folder, why, time.monotonic() - t0)
+    seconds = time.monotonic() - t0
+    compiled_forward.mark_filled(folder, why, seconds)
+    return {"why": why, "seconds": round(seconds, 1), "paused_seconds": round(gate.paused_seconds, 1)}
 
 
 def _proc_main(spec: ProcSpec) -> None:
@@ -3039,9 +3042,8 @@ def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
     Ctrl-C, and each child's parent-death signal covers a driver SIGKILL/SIGTERM.
     The compiled forward always runs in a spawned child: it sets torch's compiler
     up for the whole process, and the CUDA driver reads its cache folder once."""
-    if specs[0].settings.forward_form != compiled_forward.MODULE:
-        _fill_forward_cache(specs[0])
-    elif len(specs) == 1 and int(specs[0].settings.collect_procs) == 1:
+    if (specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
+            and int(specs[0].settings.collect_procs) == 1):
         return [_play_proc(specs[0])]
     import multiprocessing as mp
     from multiprocessing.connection import wait
@@ -3743,6 +3745,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                   "openings", flush=True)
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
+    fill = (_fill_forward_cache(specs[0])
+            if settings.forward_form != compiled_forward.MODULE and len(done) < len(specs) else None)
     stamp("collect_started", generation=generation)
     t0 = time.perf_counter()
     trajectory = []
@@ -3832,6 +3836,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                                                 if p != gen_dir and _gen_number(p) < generation],
                              generation=generation, settings=settings, banked=banked)
     stats["opening_sampling"] = settings.opening_sampling
+    if fill is not None:
+        stats["forward_fill"] = fill        # before this collect's clock: no part of wall_seconds or paused_seconds
     if slow := [r["proc"] for r in records if (c := r.get("compiled_forward")) and c["from_disk"] < c["programs"]]:
         print(f"[simple_rl] WARNING generation {generation}: collect process(es) {slow} did not find all programs of the "
               f"compiled forward in {run_dir / compiled_forward.CACHE} and compiled them anew: the games are right, their "
