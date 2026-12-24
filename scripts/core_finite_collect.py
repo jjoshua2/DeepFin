@@ -568,7 +568,7 @@ def build_configs(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> tup
     from chess_anti_engine.selfplay.config import DiffFocusConfig, GameConfig, OpponentConfig, SearchConfig, TemperatureConfig
     from chess_anti_engine.selfplay.opening import OpeningConfig, resolve_slot_opening
     from chess_anti_engine.uci.model_loader import model_config_from_arch
-    from chess_anti_engine.model import ARCH_SCHEMA_VERSION
+    from chess_anti_engine.model import checkpoint_arch
     from chess_anti_engine.utils.syzygy_config import validate_selfplay_syzygy
     import numpy as np
 
@@ -607,7 +607,7 @@ def build_configs(protocol: dict[str, Any], roster: list[dict[str, Any]]) -> tup
                 [m.uci() for m in start.board.move_stack] == planned['opening_moves'], 'opening consumer lost planned history')
     require(not queue, 'opening consumer left planned starts')
     model_config = model_config_from_arch(protocol['actor']['architecture'])
-    require(canonical({'_schema_version': ARCH_SCHEMA_VERSION, **asdict(model_config)}) ==
+    require(canonical(checkpoint_arch(model_config)) ==
             canonical(protocol['actor']['architecture']), 'architecture fields would be defaulted or dropped')
     return cfg, {'game': asdict(game), 'search': asdict(search), 'temp': asdict(cfg['temp']),
                  'opening': asdict(opening), 'opponent': asdict(cfg['opponent']),
