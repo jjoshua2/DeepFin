@@ -282,12 +282,16 @@ def test_it_refuses_whatever_could_reach_the_card(links: Path, tmp_path: Path, c
     assert err.count("start me with a CPU build") == 1
 
 
-def test_it_writes_into_no_link(links: Path, cpu: list[int]) -> None:
+@pytest.mark.parametrize("books", [f"{RUN}/answers", ".", "beside"])
+def test_it_writes_into_no_link(links: Path, tmp_path: Path, cpu: list[int], books: str) -> None:
+    """Also not when B is the folder of the links itself, or leads there: B/<link> is the link then."""
     del cpu
+    (tmp_path / "beside").symlink_to(links)
+    before = _tree(links)
     with pytest.raises(SystemExit) as e:
-        _call(links, links / RUN / "answers")
+        _call(links, tmp_path / books if books == "beside" else links / books)
     assert e.value.code == 2
-    assert not (links / RUN / "answers").exists()
+    assert _tree(links) == before
 
 
 def test_a_net_that_is_not_the_named_one_is_refused(links: Path, monkeypatch: pytest.MonkeyPatch) -> None:

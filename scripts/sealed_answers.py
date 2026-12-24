@@ -22,8 +22,9 @@ line's, and the end of this loop is the signal. It ends with this program's exit
 
     (while :; do CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 nice -n 19 python -B scripts/sealed_answers.py --links DIR --name LM --books B || exit; sleep 300; done)
 
-It writes only into B, which may not lie in a link, and opens the run's files for reading alone. It never comes near the card: it refuses a
-build of torch with CUDA, and an environment without ``CUDA_VISIBLE_DEVICES=`` (empty), by which the GPU gate knows that it is no GPU work.
+It writes only into B, which may be neither in a link nor the folder of the links, and opens the run's files for reading alone. It never comes
+near the card: it refuses a build of torch with CUDA, and an environment without ``CUDA_VISIBLE_DEVICES=`` (empty), by which the GPU gate knows
+that it is no GPU work.
 About 40 seconds on two threads at the lowest priority. No link's folder is named on the command line, because a resume waits for whoever does that.
 """
 
@@ -258,12 +259,13 @@ def main(argv: list[str] | None = None) -> int:
     links, books = a.links.resolve(), a.books.resolve()
     if a.every < 1 or a.threads < 1:
         p.error("--every and --threads are at least 1")
-    if in_a_link(books, links):
-        p.error("--books lies in a link: nothing is written there")
     link = newest(links, a.name, a.generation)
     if link is None:  # silence would look like a line that is well
         p.error(f"no claimed link of {a.name} lies in {links}" + ("" if a.generation is None else f" that made and sealed generation {a.generation}"))
     run, line, made = link
+    shelf = (books / run.name).resolve()
+    if in_a_link(shelf, links):  # also when --books is the folder of the links
+        p.error("with these --books the numbers would go into a link: nothing is written there")
     if a.generation is None and not due(links, a.name, books, a.every, run, line, made):
         return GOOD
     g = a.generation or made[-1]
@@ -277,7 +279,7 @@ def main(argv: list[str] | None = None) -> int:
         return UNKNOWN
     word = "FAULT" if found["faults"] else "GOOD"
     book = {"run": run.name, "line": line, "generation": g, "word": word, **found, "seconds": round(time.monotonic() - t0, 1), "at": time.time()}
-    put(books / run.name / f"{line}-{g}.json", book)
+    put(shelf / f"{line}-{g}.json", book)
     if found["faults"]:
         print(f"{said} FAULT: {'; '.join(found['faults'])}", file=sys.stderr, flush=True)
     if a.generation is not None:
