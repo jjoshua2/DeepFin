@@ -1,6 +1,6 @@
 # 2026-12-23 · LK · Two small nets with attention links: without weighting by the piece, and with BT6's own weighting
 
-**Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below. The cost of the nets on the card is still to be read, and it must be on `main` too before the run is launched.
+**Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below. **The cost of the nets on the card was read on 2026-12-24: [`free` with 8 blocks and `bt6w` with 6 train](#the-reading-2026-12-24-free8-and-bt6w6-train).**
 It trains new nets on rows that are already banked. It changes no run and plays no training games.
 
 ## Why
@@ -62,6 +62,27 @@ One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes
 
 - **Each net gets the larger number of blocks if its `c` is at most 1.05, else the smaller one.** A net whose smaller form is above 1.05 does not train, and the other goes on alone. There is no second reading because the first came out just above.
 - **The reading counts only if** `k` and `b7` come out within 3% of BTS's 0.914 and 1.226 for a search, the rounds of each net agree within 3%, its two training passes within 6%, and the captured graphs of the nets with links give the plain outputs. If it does not count, the cause is looked for and the cell runs once more. If that fails too, the run is INVALID and nothing trains.
+
+### The reading, 2026-12-24: `free8` and `bt6w6` train
+
+**Both forms train, each with its smaller number of blocks.** The reading counts, and the choice is the registered rule's.
+
+| Against `ours` | GPU time of a search | time of an update | **`c`** | by a count before | 1.05 or less? |
+|---|---:|---:|---:|---:|---|
+| **`free8`** | 1.013 | 0.79 | **0.972** | 0.97 | **yes, it trains** |
+| `free9` | 1.098 | 0.84 | 1.051 | 1.07 | no |
+| **`bt6w6`** | 1.111 | 0.77 | **1.049** | 1.00 | **yes, it trains** |
+| `bt6w7` | 1.243 | 0.83 | 1.169 | 1.12 to 1.13 | no |
+| `k` (BTS: 0.914 for a search) | 0.917 | 1 | 0.932 | | |
+| `b7` (BTS: 1.226 for a search) | 1.229 | 0.78 | 1.148 | | |
+
+- **Why it counts:** `k` and `b7` came out within 0.4% of BTS. The rounds of each net agree within 0.4%, its two training passes within 1.2%. No reading had launch gaps. The captured graphs of all five nets with links give exactly the plain outputs.
+- **Two nets lie close to the limit.** `bt6w6` is 0.0005 under it and `free9` 0.0011 above. Single rounds fall on both sides: three of six put `bt6w6` above 1.05, and one of six puts `free9` below. The median of the rounds decides, and there is no second reading.
+- **The count beforehand** was within 2% for `free` and 4 to 5% too low for `bt6w`.
+- **The match,** if it comes to one, goes on from +30 Elo for `free8` and from +37.7 for `bt6w6`.
+- **Memory:** a plain training pass takes at most 4,510 MiB for `free8` and 3,984 for `bt6w6` (`ours`: 4,540).
+
+**Evidence:** [`cost.json`](source/2026-12-23-two-link-nets/cost.json), as the cell wrote it, with every single time. The run starts only if this file equals the one in its bank.
 
 ## Design
 
