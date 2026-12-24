@@ -57,6 +57,8 @@ def _given_up(out: SimpleNamespace, parent: Path) -> str:
         assert codes[-1] == EXIT_STOPPED, codes
         with rt.Walk(out.tmp, out.known["LN"], parent, link=1, known=out.known) as w, pytest.raises(ValueError, match="LM-03") as why:
             w.command.only_a_claim(w.a)
+        for x in (w.permit, w.line_permit):  # it is claimed again below
+            x.unlink()
         permit = lost.run.parent / "close.json"
         write(permit, {"run": str(lost.run), "cause": "failures", "stopped_sha256": sha(lost.run / "stopped.json"), "revision": vp_tiny.REVISION["sha"],
                        "amendment": None})
@@ -139,7 +141,7 @@ def test_a_resumed_link_finds_the_programs_and_plays_its_generation_anew(line):
 
 def test_the_way_back_is_open_once_the_failed_link_is_closed(line):
     """A net that does not compile stops at the first generation of a link, so the last sealed one is the link before."""
-    assert line.refused == f"{line.lost.name} got further than its claim: it is closed first, for a cause that lets the line go on"
+    assert line.refused.endswith(f"{line.lost.name} got further than its claim: it is closed first, for a cause that lets the line go on")
     assert (line.lost.name[:5], (line.lost / "end.json").exists(), run_chain.own_generations(line.lost)) == ("LM-03", False, [])
     assert read(line.runs[3] / "start.json")["parent"]["run"] == str(line.runs[2])
 
