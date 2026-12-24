@@ -271,7 +271,7 @@ He has declined these before, or they act like something he declined. They stand
 
 1. **If a reading ends the line, may the training step be halved once more?** Two halvings gave +34 and +29, each ±20 [M]. A third should give about +12, 0 to +30 [G]. It costs no time, and it is one step up and no new growth. **A larger batch** acts in the same way.
 2. **May each row be shown once instead of twice?** About +15, −20 to +35 [G]. It calms the training step much like a smaller rate, so it falls under the same word. A replay of about an hour comes first.
-3. **Does the start from the supervised base stay closed, and new supervised training with it?** It would be the largest step by far, about +150 to +270 over 14 days after a low reading, give or take 170 [C from studies of today]. Self-play from that base has not gained at 256 searches so far.
+3. **Does the start from the supervised base stay closed, and new supervised training with it?** It would be the largest step by far, about +150 to +270 over 14 days after a low reading, give or take 170 [C from studies of today]. [UL](2026-12-24-unit-link.md), registered and not played yet, would measure its lead against Stockfish. Self-play from that base has not gained at 256 searches so far.
 
 ## The change of the tool
 
