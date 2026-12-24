@@ -607,6 +607,13 @@ How a generation is split:
   `seeds.collect_procs` lists every process's seed and `stats.procs` every
   process's record. The process directories are removed once the manifest is
   written.
+- **Large pages:** every process turns all its rows into arrays at its end, at
+  about the same time as the others. numpy asks the kernel for 2 MiB pages for
+  such arrays, and on a machine whose memory is full of page cache each page
+  fault then stalls in memory compaction. The supervisor starts a job, and with it
+  the collect processes, under `NUMPY_MADVISE_HUGEPAGE=0`
+  (`vn_control.Run.launch`). For a run started by hand set it before Python
+  starts: numpy reads it at import. It changes no value.
 - **Gates over the merge:** `buffer_full_flushes` is the sum over processes (any
   flush refuses the seal). `eval_max_batch_realised` and `evaluator_mode` are the
   processes' common value; if they disagree the field is null (`"mixed"` for the
@@ -826,9 +833,12 @@ granularity from its verified shards:
   source and compiled-extension file of the package): a deploy between a kill
   and its resume refuses instead of mixing versions (redo it with `--redo`,
   which moves the attempt aside; see below).
-- Durability: games.jsonl lines are fsynced. At each flush the zarr store, the
-  meta file and games.jsonl are made durable (one syncfs) before the commit
-  record is written; the record is fsynced and so is its directory. At the seal
+- Durability: a games.jsonl line is handed to the kernel when its game ends, not
+  synced: a resume keeps only lines that a commit record covers. At each flush the
+  zarr store, the meta file and games.jsonl are made durable (one syncfs) before
+  the commit record is written; the record is fsynced and so is its directory.
+  games.jsonl is synced once more before `done.json`, whose digest also covers
+  games without a row after the last commit. At the seal
   the merged games.jsonl, shard links, stats.json and starts.txt are made
   durable before the manifest, and the manifest's directory after it. A resume
   verifies every committed shard against its record's digests, so data lost to

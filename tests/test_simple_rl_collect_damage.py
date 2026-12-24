@@ -434,7 +434,7 @@ def test_the_seal_makes_what_it_vouches_for_durable_before_the_manifest(
         tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
     events: list[tuple[str, str]] = []
-    real_durable, real_manifest, real_fsync = collect_mod._make_durable, collect_mod.write_manifest, collect_mod._fsync_path
+    real_durable, real_manifest, real_fsync = collect_mod._make_durable, collect_mod.write_manifest, collect_mod.fsync_path
 
     def durable(root: Path, paths: Any) -> str:
         events.append(("durable", Path(root).name + ":" + ",".join(sorted(Path(p).name for p in paths))))
@@ -450,7 +450,7 @@ def test_the_seal_makes_what_it_vouches_for_durable_before_the_manifest(
 
     monkeypatch.setattr(collect_mod, "_make_durable", durable)
     monkeypatch.setattr(collect_mod, "write_manifest", manifest)
-    monkeypatch.setattr(collect_mod, "_fsync_path", fsync)
+    monkeypatch.setattr(collect_mod, "fsync_path", fsync)
     _collect(tmp_path, "s")
     at = events.index(("manifest", "collect"))
     assert events[at - 1] == ("durable", "collect:games.jsonl,shards,starts.txt,stats.json")

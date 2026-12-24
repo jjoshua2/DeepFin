@@ -46,6 +46,7 @@ from chess_anti_engine.simple_rl.common import (
     SF_OPPONENT_PID_TUNING_DEFAULTS,
     UNION,
     append_jsonl,
+    fsync_path,
     input_ref,
     resolve_collect_dir,
     seed_for,
@@ -2021,7 +2022,7 @@ def _move_aside(gen_dir: Path, reason: str, kind: str) -> dict[str, Any]:
     dst, stamp = _aside_dir(gen_dir, kind)
     earlier = _earlier_moves(gen_dir)
     gen_dir.rename(dst)
-    _fsync_path(dst.parent)
+    fsync_path(dst.parent)
     return {"moved_aside": [*earlier, {"moved_to": dst.name, "reason": reason, "utc": stamp}]}
 
 
@@ -2041,8 +2042,8 @@ def _rename_aside(src: Path, gen_dir: Path, kind: str, reason: str, tag: str = "
                 if exc.errno not in (errno.EEXIST, errno.ENOTEMPTY):  # else taken since the check: next suffix
                     raise
         dst = gen_dir.with_name(f"{gen_dir.name}.{kind}_{stamp}{tag}-{n}")
-    _fsync_path(dst.parent)
-    _fsync_path(src.parent)
+    fsync_path(dst.parent)
+    fsync_path(src.parent)
     write_json_atomic(dst / ASIDE_NOTE, {"reason": reason, "utc": stamp, "from": str(src.relative_to(gen_dir))})
     return dst.name
 
@@ -2081,14 +2082,6 @@ def _write_shard_meta(path: Path, arrays: dict[str, Any]) -> None:
     np.savez(path, **arrays)  # not atomic: a torn file has no commit record and is discarded on resume
 
 
-def _fsync_path(path: Path) -> None:
-    fd = os.open(path, os.O_RDONLY)
-    try:
-        os.fsync(fd)
-    finally:
-        os.close(fd)
-
-
 def _make_durable(root: Path, paths: Sequence[Path]) -> str:
     """Put every byte of ``paths`` (files or directory trees) and their directory
     entries on disk before a record that commits them is written.
@@ -2118,10 +2111,10 @@ def _make_durable(root: Path, paths: Sequence[Path]) -> str:
     for path in paths:
         tree = [path] if path.is_file() else [*path.rglob("*"), path]
         for q in tree:
-            _fsync_path(q)
+            fsync_path(q)
             dirs.add(q.parent)
     for d in dirs:
-        _fsync_path(d)
+        fsync_path(d)
     return "fsync"
 
 
@@ -2629,7 +2622,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
         write_json_atomic(_commit_path(shards, shard_index), {
             "rows": len(buffered), "games_lines": games_bytes.count(b"\n"),
             "games_sha256": hashlib.sha256(games_bytes).hexdigest(), **digests})
-        _fsync_path(shards)  # the record's directory entry
+        fsync_path(shards)  # the record's directory entry
         stats_arrays = {k: arrays[k] for k in GENERATION_STATS_KEYS if k in arrays}
         if last:
             held_last[shard_index] = stats_arrays
@@ -2882,6 +2875,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     if resign_on:
         # Games of THIS attempt only (kept games of a resumed process are not re-counted).
         done["resign"] = resign_seen
+    fsync_path(proc_dir / GAMES)  # done.json vouches for all its lines: a game that kept no row can follow the last commit
     write_json_atomic(proc_dir / PROC_DONE, done)
     try:
         _bank_row_stats(proc_dir, shard_index, written_stats, held_last)
@@ -3056,7 +3050,7 @@ def _proc_main(spec: ProcSpec) -> None:
     """Entry point of a spawned collect process."""
     _enter_proc(spec)
     _play_proc(spec)
-    # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit), and
+    # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit and by done.json), and
     # done.json with row_stats.json, or (a drained process, which banks no statistics) drained.json -- each written
     # and fsynced. Leave without the interpreter's teardown; a failure above raises as before and exits non-zero.
     from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
@@ -4052,7 +4046,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                    "dup_sketch": input_ref(sketch_path(run_dir, generation)),
                    "openings_seen": input_ref(_seen_path(run_dir, generation))}},
     )
-    _fsync_path(gen_dir)
+    fsync_path(gen_dir)
     # Sealed: the process directories only duplicate (hard links to) the merged shards.
     shutil.rmtree(gen_dir / PROCS_DIR, ignore_errors=True)
     (gen_dir / PLAN).unlink(missing_ok=True)
