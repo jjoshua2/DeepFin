@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
+import time
+import types
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -503,3 +506,125 @@ def test_each_arm_plays_once_in_each_round(made: Run) -> None:
         order = made.fwd.shape_order(arms)
         assert [sorted(order[k:k + n]) for k in (0, n, 2 * n)] == [arms] * 3
         assert all(len({order[k + i] for k in (0, n, 2 * n)}) >= 2 for i in range(n) if n > 3)
+
+
+@pytest.mark.parametrize("hangs", ["a window", "the end"])
+def test_a_real_crew_is_ended_at_its_limit(made: Run, tmp_path: Path, hangs: str) -> None:
+    """Real processes: one that gives no answer to a window, and one that does not end when it is told to."""
+    worker = tmp_path / "worker.py"
+    worker.write_text("import sys, time\nprint('{\"ready_s\": 0}', flush=True)\nsys.stdin.readline()\ntime.sleep(60)\n")
+    (made.out / "logs").mkdir()
+    crew = made.fwd.Crew(types.SimpleNamespace(out=made.out, python=[sys.executable, str(worker)], device="cpu", dry=False, env=None), "today", (4,), 2, 4)
+    try:
+        assert len(crew.lines(30.0)) == 2
+        begun = time.monotonic()
+        if hangs == "a window":
+            with pytest.raises(TimeoutError):
+                crew.window([[4]], 0.1, 0.5)
+        else:
+            crew.close(0.5)
+            assert all(p.poll() is not None for p in crew.procs)
+        assert time.monotonic() - begun < 10
+    finally:
+        crew.kill()
+
+
+# ---------------------------------------------------------------- the verdict, from the readings
+
+READINGS = json.loads((SOURCE / "readings.json").read_text())
+
+
+def _crews(part: str, arm: str) -> list[float]:
+    return [(a + b) / 2 for name, a, b in READINGS[part] if name == arm]
+
+
+@pytest.mark.parametrize(("arm", "want", "word"), [("lean", (1.04, 1.06, 1.09), "NO"), ("lean16", (1.09, 1.12, 1.14), "NO")])
+def test_the_verdict_of_the_first_part(made: Run, arm: str, want: tuple[float, ...], word: str) -> None:
+    got = made.fwd.interval(_crews("crews_first_part", arm), _crews("crews_first_part", "today"))
+    assert tuple(round(x, 2) for x in got) == want
+    assert made.fwd.judge(got[0], got[2], 1) == word == READINGS["words"][arm]
+
+
+@pytest.mark.parametrize(("arm", "today", "form"), [
+    ("conv6x224:tuned", (2.82, 2.92, 3.02), (2.50, 2.59, 2.69)),
+    ("conv12x160", (2.49, 2.55, 2.61), (2.21, 2.26, 2.31)),
+    ("conv4x256+2", (2.12, 2.17, 2.22), (1.88, 1.92, 1.97))])
+def test_the_verdict_of_the_second_part(made: Run, arm: str, today: tuple[float, ...], form: tuple[float, ...]) -> None:
+    f, mine = made.fwd, _crews("crews_second_part", arm)
+    a, b = (f.interval(mine, _crews("crews_second_part", x)) for x in ("today", "lean16"))
+    assert (tuple(round(x, 2) for x in a), tuple(round(x, 2) for x in b)) == (today, form)
+    assert ("GO ON" if a[0] >= f.SHAPE_TODAY and b[0] >= f.SHAPE_BEST else "STOP") == READINGS["words"][arm.split(":")[0]]
+
+
+def test_the_compiled_form_takes_most_of_the_shapes_lead() -> None:
+    """On one scale: the captured lean16 was timed in both ways, and tells by how much the way of the compiled ones reads lower."""
+    card, other = READINGS["card_ms_by_rows"], READINGS["compiled_ms_by_rows"]
+    scale = {n: card["lean16"][n] / other["lean16, captured"][n]["ms"] for n in ("170", "512")}
+    ms = {k: {n: other[k][n]["ms"] * scale[n] for n in scale} for k in ("lean16, compiled", "today, compiled")}
+    assert [round(100 * (1 - 1 / x)) for x in scale.values()] == [4, 7]
+    assert {k: [round(x, 2) for x in v.values()] for k, v in ms.items()} == {"lean16, compiled": [1.50, 3.75], "today, compiled": [1.83, 5.98]}
+
+    def times(over: dict[str, float], under: dict[str, float]) -> list[float]:
+        return [round(over[n] / under[n], 2) for n in scale]
+    compiled = ms["lean16, compiled"]
+    assert times(card["today"], compiled) == [2.18, 2.45]
+    assert times(card["lean16"], compiled) == [1.92, 1.79]
+    assert times(compiled, card["conv6x224"]) == [1.48, 1.31]
+    assert times(compiled, card["conv12x160"]) == [1.13, 1.25]
+
+
+@pytest.mark.parametrize(("arm", "fixed", "rows", "waiting", "launch"), [("today", 0.74, 1.65, 1.0, 1.1), ("lean", 0.40, 1.75, 1.0, 1.1), ("lean16", 1.11, 1.10, 0.37, 2.0)])
+def test_the_fixed_part_of_a_forward(arm: str, fixed: float, rows: float, waiting: float, launch: float) -> None:
+    ms = READINGS["card_ms_by_rows"][arm]
+    slope = (ms["512"] - ms["64"]) / 448
+    assert (round(ms["64"] - 64 * slope, 2), round(100 * slope, 2)) == (fixed, rows)
+    still = READINGS["share_of_replays_still_waiting_when_the_last_was_launched"][arm]
+    assert min(still[n] for n in ("64", "96", "128", "170", "256")) == waiting
+    assert round(READINGS["launch_ms_a_call_with_six_processes"][arm], 1) == launch
+
+
+def _in_step(card: float, own: float) -> float:
+    """Forwards of six players in a unit of time, all of whose work has a fixed length."""
+    return 6 / max(6 * card, card + own)
+
+
+def _at_random(card: float, own: float) -> float:
+    """The same when every piece of work has a random length (exponential; mean value analysis of a closed queue)."""
+    waiting = rate = 0.0
+    for n in range(1, 7):
+        here = card * (1 + waiting)
+        rate = n / (here + own)
+        waiting = rate * here
+    return rate
+
+
+def _own_work(rate: Any, used: float) -> float:
+    """The players' own work between two forwards at which the card is used as much as ``used``; a forward of today's takes 1."""
+    low, high = 0.0, 100.0
+    while high - low > 1e-9:
+        own = (low + high) / 2
+        low, high = (own, high) if rate(1.0, own) > used else (low, own)
+    return low
+
+
+def _play(forward: float, used: float) -> list[float]:
+    """How many times as fast play is with a forward ``forward`` times as fast: players in step, and at random."""
+    return [rate(1 / forward, own) / rate(1.0, own) for rate in (_in_step, _at_random) for own in (_own_work(rate, used),)]
+
+
+@pytest.mark.parametrize(("forward", "want"), [(2.3, (1.08, 1.31, 1.06, 1.23)), (2.92, (1.10, 1.36, 1.08, 1.26)), (1e9, (1.16, 1.49, 1.12, 1.35))])
+def test_what_a_faster_forward_brings_when_the_players_queue(forward: float, want: tuple[float, ...]) -> None:
+    play = _play(forward, 0.81)
+    days = [360 / (360 - 284 + 284 / x) for x in play]
+    assert all(math.isclose(a, b, abs_tol=0.00501) for a, b in zip((*play, *days), want, strict=True)), (play, days)
+
+
+def test_the_queue_against_the_clock() -> None:
+    """Slower nets, by the clock: 1.21 and 1.26 on a quiet machine for 1.46 times the card's time, 1.30 on a full one for 1.50 times."""
+    assert [round(1 / x, 2) for x in _play(1 / 1.46, 0.81)] == [1.18, 1.28]
+    assert [round(1 / x, 2) for x in _play(1 / 1.50, 0.62)] == [1.05, 1.17]
+    full = []
+    for i, used in ((0, 0.87), (1, 0.80)):                   # the use of the card that gives the clock's 1.30
+        assert abs(1 / _play(1 / 1.50, used)[i] - 1.30) < 0.012
+        full.append(round(616 / (616 - 416 + 416 / _play(2.92, used)[i]), 2))
+    assert full == [1.07, 1.21]
