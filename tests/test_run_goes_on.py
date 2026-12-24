@@ -257,13 +257,18 @@ def test_only_the_named_link_is_continued(line, tmp_path):
 
 @pytest.mark.parametrize(("name", "at", "form", "why"), [
     ("LM", 0, "module", "the base line recorded module, and the table changes it to module"),
-    ("LN", 2, COMPILED, "the base line recorded lean16_compiled, and the table changes it to lean16_compiled"),
     ("LN", 2, None, "the base line recorded lean16_compiled, and the table changes it to None")])
 def test_a_table_says_what_it_changes(line, tmp_path, name, at, form, why):
     """So a line never falls back to the loaded net, or stays with the compiled one, without a word."""
     table = {**line.known[name], "run_change": {} if form is None else {"forward_form": form}}
     with pytest.raises(ValueError, match=re.escape(f"forward_form: {why}")):
         _claim(line, table, line.runs[at], tmp=tmp_path)
+
+
+def test_a_table_may_keep_the_forward_of_the_one_before(line, tmp_path):
+    """It says so."""
+    w = _claim(line, _table("LO", "LM-02", COMPILED, line.known["LL"]), line.runs[2], tmp=tmp_path)
+    assert w.a["parent"]["lines"]["A"]["base"] == FIRST + 2
 
 
 BEGAN, PIN, NEXT = 10**18, "d" * 40, "f" * 40
@@ -366,7 +371,7 @@ def test_a_closed_and_skipped_first_link_still_binds_the_pin(line, tmp_path):
 
 
 @pytest.mark.parametrize(("path", "value", "why"), [
-    (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing but how the network runs"),
+    (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing but the number of players and how the network runs"),
     (("run_change",), {"forward_form": "lean16"}, "run_change.forward_form"),
     (("parent", "chosen_by"), "rule", "is continued without a panel"), (("parent", "kind"), "LL", "is continued without a panel"),
     (("parent", "kind"), "LM-01", "a run cannot continue itself")])

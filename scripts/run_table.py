@@ -69,8 +69,11 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "gumbel_leaf_cache_entries": _whole(0), "resign_threshold": lambda x: type(x) is float and -1 < x < 0,
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
-# How the network runs, which is no part of the recipe: the only change that a chain may make, in all its links. No base settings name it,
-# so that the tables before it keep their digests; the claim reads the base line's own from its manifest (run_checks._base_as_claimed).
+# What a chain may change, in all its links: how its games are played on the machine, which is no part of the recipe. That is the number of
+# players, among whom the same openings are shared out otherwise (so the games are other draws), and how the network runs. No base settings
+# name the second, so that the tables before it keep their digests; the claim reads the base line's own from its manifest
+# (run_checks._base_as_claimed).
+PLAYERS = ("collect_procs",)
 FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled")}
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
 # A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
@@ -165,8 +168,8 @@ class Table:
         self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner", "continues"))
         check((self.chosen_by == "continues") is ("-" in self.parent_kind), "a link of another chain, and nothing else, is continued without a panel")
         self.base: dict[str, Any] = self._settings(r, "base_settings")
-        self.run_change: dict[str, Any] = {k: r.take("run_change", k, of={**SETTINGS, **FORWARD}[k])
-                                           for k in self._known(r, (*RUN_LEVEL, *FORWARD), "run_change")}
+        allowed = (*RUN_LEVEL, *FORWARD, *(() if r._at(("chain",)) is None else PLAYERS))
+        self.run_change: dict[str, Any] = {k: r.take("run_change", k, of={**SETTINGS, **FORWARD}[k]) for k in self._known(r, allowed, "run_change")}
         changed = {k: x for k, x in self.run_change.items() if k in SETTINGS}
         self._differs(changed, self.base, "run_change")
         self.control: str = r.take("control", of=_text("[A-Z]"))
@@ -178,7 +181,7 @@ class Table:
             check(self.chosen_by != "continues", "only a chain goes on from a link of another one")
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
-            check(not changed, "run_change: a chain changes nothing but how the network runs")
+            check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players and how the network runs")
         check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", *(() if self.chain else self.parent_line)) for x in names),
               "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
         self.drift: SimpleNamespace | None = self._drift(r)
