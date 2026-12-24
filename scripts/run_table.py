@@ -1,9 +1,9 @@
 """The table of a run: every value that differs from one supervised run to the next, in one file (scripts/runs/<name>.py).
 
 ``Table`` reads one. It takes every value by its name; one it does not take refuses, and so does one that is missing. Nothing has a
-default. What the lines realise follows from the base line's settings, the run's change and the line's own change, in that
-order: whether a line has the value blend, which searches it plays, which limits it therefore needs. A line's own change alone
-says nothing of that, because the control may inherit what the last run's winner changed.
+default; one group, ``block``, may be left out, and is off then. What the lines realise follows from the base line's settings, the
+run's change and the line's own change, in that order: whether a line has the value blend, which searches it plays, which limits it
+therefore needs. A line's own change alone says nothing of that, because the control may inherit what the last run's winner changed.
 
 The limits of a line hold for the settings they were measured at. The table names those settings (``measured_at``), for the
 fork's generation and for the line's own, and they must be the ones that the two realise. Limits measured with another number of
@@ -182,6 +182,8 @@ class Table:
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
             check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players and how the network runs")
+        self.block: dict[str, int] | None = self._block(r)
+        check(self.block is None or self.chain is not None, "block: only a chain's generations are made in blocks")
         check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", *(() if self.chain else self.parent_line)) for x in names),
               "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
         self.drift: SimpleNamespace | None = self._drift(r)
@@ -238,6 +240,16 @@ class Table:
             links=r.take("chain", "links", of=lambda x: _whole(2)(x) and x < 100), days=r.take("chain", "days", of=_whole(1)),
             readings=r.take("chain", "readings", of=readings),
             band=r.take("chain", "band", of=lambda x: isinstance(x, list) and len(x) == 2 and all(map(SHARE, x)) and 0.25 < x[0] < 0.5 < x[1] < 0.75))
+
+    @staticmethod
+    def _block(r: Reader) -> dict[str, int] | None:
+        """How many generations at most share one pass of the GPU gate, and in how many lanes they are made (scripts/run_block.py). A table may
+        leave the group out: each generation then passes the gate for itself, as in every table before it, which keep their digests."""
+        if "block" not in r.table:
+            return None
+        lanes = r.take("block", "lanes", of=lambda x: _whole(1)(x) and x <= 2)
+        check(lanes == 1, "block.lanes: the second lane is not built. In one lane a generation begins when the one before it is sealed and checked")
+        return {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
 
     @staticmethod
     def _drift(r: Reader) -> SimpleNamespace | None:

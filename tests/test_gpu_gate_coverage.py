@@ -49,6 +49,7 @@ GATED_PY = {
     "scripts/rl_vo_phase.py": False,
     "scripts/rl_vp_phase.py": False,
     "scripts/rl_run_phase.py": False,
+    "scripts/rl_run_block.py": False,
     "scripts/head_timing.py": False,
     "scripts/side_by_side.py": False,  # one run with several trainers; the trainers inherit its pass
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
@@ -144,7 +145,8 @@ def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
         if "shared_need_mib" in text:
             asks[str(path.relative_to(REPO))] = re.findall(r"require_gpu_idle\((?:[^()]|\([^()]*\))*shared_need_mib=([\w.]+)", text)
     assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"],
-                    "scripts/rl_run_phase.py": ["need"], "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
+                    "scripts/rl_run_phase.py": ["need"], "scripts/rl_run_block.py": ["need"],
+                    "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
     flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
     # run_reading.py for a chain's readings, vp_panel.py for a run with a table, unit_link.py for the distance of the SL base (one net
     # of the size of which two were on the card when the need was measured): all play at fixed nodes. Not for VP.
@@ -155,7 +157,8 @@ def test_only_vps_child_and_the_tables_take_a_shared_card_of_those_that_ask_for_
     """Every other supervised child, and the timing tools that read the decision's status, take a card of their own only."""
     asks = {Path(path).stem: re.findall(r"\b(?:result|gate)\.status (==|!=|in) ([\w.\"]+)", (REPO / path).read_text()) for path in GATED_PY}
     assert asks.pop("rl_vp_phase") == [("in", "vp_checks.GATE_PASSES")]
-    assert asks.pop("rl_run_phase") == [("in", "run_checks.Checks.GATE_PASSES")]
+    assert asks.pop("rl_run_phase") == [("==", '"OK'), ("in", "run_checks.Checks.GATE_PASSES")]  # "OK inherited" from a block's conductor
+    assert asks.pop("rl_run_block") == [("in", "vp_checks.GATE_PASSES")]
     children = {name for name in asks if re.fullmatch(r"rl_\w+_phase", name)}
     assert len(children) == 6
     assert {name for name, said in asks.items() if said} == children | {"head_timing", "side_by_side", "bench_optional_width", "value_game_weighting_screen"}

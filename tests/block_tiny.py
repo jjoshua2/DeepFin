@@ -1,0 +1,443 @@
+"""A tiny line (tests/run_tiny.py) made by real processes on the CPU: the supervisor's own command, the conductors of its blocks and the jobs of
+its generations, which find each other, stop each other and outlive each other as in a real run.
+
+Each of the three is started from a small program file with a name of its own (``World``), because the GPU gate of a real run on the
+same host goes by the names of the real ones. It puts the stand-ins of run_tiny and vp_tiny in place in its process and calls the real
+program's ``main``. Replaced beside those: the card (a device that every host has, and numbers from a file in place of nvidia-smi's), the
+part of the process table that the gate looks at (this test's own processes), and the identity collect. Real are the gate's rules, the
+checks of a job on its parents, every start, every signal and every wait."""
+
+from __future__ import annotations
+
+import argparse
+import contextlib
+import hashlib
+import json
+import multiprocessing
+import os
+import re
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+from chess_anti_engine.simple_rl import phase_stamps
+from chess_anti_engine.utils import gpu_gate
+from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
+from scripts.simple_rl_collect_gates import content_digest
+from scripts.tied_prepare import read, sha, write
+from tests import run_tiny as rt
+from tests import vp_tiny
+
+ROOT = Path(__file__).resolve().parents[1]
+WORLD = "BLOCK_TINY_WORLD"  # the environment's name for the world's file
+DEVICE = "/dev/full"
+ROOM = SimpleNamespace(total=2**50, used=0, free=2**50)
+CARD = {"memory.used": 3000, "memory.free": 29000, "memory.total": 32607, "utilization.gpu": 0}
+PROGRAM = '''import sys
+
+sys.path.insert(0, {root!r})
+from tests import block_tiny
+
+if __name__ in ("__main__", "__mp_main__"):  # also in the processes that a job's collect starts
+    block_tiny.{place}()
+if __name__ == "__main__":
+    sys.exit(block_tiny.{role}())
+'''
+
+
+def programs(here: Path, **roles: tuple[str, str]) -> dict[str, str]:
+    """The program files in ``here``, one for each of ``roles``: what it is, and the two functions of this module that it calls, first the one that puts
+    the stand-ins in place."""
+    for place, role in roles.values():
+        (here / f"{role}.py").write_text(PROGRAM.format(root=str(ROOT), place=place, role=role))
+    return {what: str(here / f"{role}.py") for what, (_, role) in roles.items()}
+
+
+# ── In the processes ───────────────────────────────────────────────────────
+
+HELD: list[Any] = []  # the replacements of vp_tiny end with their context manager
+
+
+def _world() -> dict:
+    return json.loads(Path(os.environ[WORLD]).read_text())
+
+
+def _targets(who: str, pids: dict[str, int]) -> list[int]:
+    """The named process, or all three with what the job started; this one last. Each is looked at first: it must run one of this world's programs."""
+    names, out = set(_world()["programs"].values()), []
+    for x in ("supervisor", "conductor", "job") if who == "all" else (who,):
+        pid = pids.get(x, 0)
+        if pid > 1 and names & set(Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")):
+            below = gpu_gate.descendants({pid}, gpu_gate.process_table(Path("/proc"))) if (x, who) == ("job", "all") else set()
+            out += [*sorted(below - {pid}), pid]
+    return sorted(out, key=lambda pid: pid == os.getpid())
+
+
+def _at(stage: str, g: int, pids: dict[str, int]) -> None:
+    """The kill that the world has for this moment, once. Its file holds whom it was sent to."""
+    for i, x in enumerate(_world().get("kills", [])):
+        done = Path(os.environ[WORLD]).with_name(f"killed-{i}")
+        if (x["stage"], x["generation"]) == (stage, g) and not done.exists():
+            targets = _targets(x["who"], pids)
+            done.write_text(json.dumps(targets))
+            for pid in targets:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, signal.SIGKILL)
+
+
+def _parents() -> dict[str, int]:
+    """The processes above a job, by the names of their programs."""
+    table, out, pid = gpu_gate.process_table(Path("/proc")), {"job": os.getpid()}, os.getppid()
+    names = {Path(p).name: role for role, p in _world()["programs"].items()}
+    while pid > 1 and pid in table:
+        said = Path(f"/proc/{pid}/cmdline").read_bytes().decode().split("\0")
+        role = next((names[Path(x).name] for x in said if Path(x).name in names), None)
+        if role is None:
+            break
+        out[role], pid = pid, table[pid][1]
+    return out
+
+
+def card() -> None:
+    """The gate's card, in this process: a device that every host has, the numbers of a file, and of the processes this test's own. The suite hides
+    the real card from its processes, and the gate would let such a one pass without a look."""
+    here, top, check, processes = Path(os.environ[WORLD]).parent, _world()["top"], gpu_gate.check, gpu_gate.process_table
+    foreign = _world().get("foreign")  # a process that the test started, and that nobody of this repository did
+
+    def smi(args: Any) -> str:
+        return f"{read(here / 'card.json')[args[0].removeprefix('--query-gpu=')]}\n"
+
+    def ours(proc_root: Path) -> dict[int, tuple[int, int]]:
+        table = processes(proc_root)
+        mine = gpu_gate.descendants({top}, table) | gpu_gate.ancestors(os.getpid(), table)
+        return {p: (x[0], 1) if p == foreign else x for p, x in table.items() if p in mine}
+
+    gpu_gate.check = lambda tool, **kw: check(tool, env={k: x for k, x in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **kw)
+    gpu_gate.process_table, gpu_gate._run_smi, gpu_gate.UTIL_SAMPLES = ours, smi, 1
+    gpu_gate._gpu_devices = lambda dev_root: {DEVICE: os.stat(DEVICE).st_rdev}
+
+
+def alone() -> None:
+    """For the conductors and the jobs of a supervisor that runs in a test's own process: its command line is the test runner's."""
+    card()
+    top = _world()["top"]
+
+    def supervisor(run: Path, pid: int) -> tuple[dict, dict]:
+        att = vn_control.current_attempt(run)
+        vn_control.check(att["pid"] == pid == top, "wrong supervisor")
+        return read(run / "start.json"), att
+
+    vn_control.require_supervisor = supervisor
+    run_block.PROGRAM = Path(_world()["programs"]["conductor"])
+    vn_control.shutil.disk_usage = lambda path: ROOM
+    vn_control.mem_available_kib = lambda: 2**40
+
+
+def stand_in() -> None:
+    """For the supervisor and the jobs of a ``World``, until the process ends."""
+    w = _world()
+    card()
+    HELD.append(vp_tiny.replaced(w["n"]))
+    HELD[0].__enter__()
+    vp_values.DRIFT_PROBE, vo_search.SPREAD_MIN, vo_search.BEHIND_LEGACY_MIN = w["probe"], 1e-4, 0.0  # tests/test_run_goes_on.py says why
+    run_table.N_MIN, run_table.load, run_table.check_record = 1, w["tables"].__getitem__, lambda *a: None
+    run_checks.card_mib = lambda: CARD["memory.total"]
+    run_control.recount_decision = lambda *a: w["said"]
+    run_control.CONTROL = run_control.Run.CONTROL = Path(w["programs"]["supervisor"])
+    run_control.Run.PHASE, run_block.PROGRAM = Path(w["programs"]["job"]), Path(w["programs"]["conductor"])
+    vn_control.shutil.disk_usage = lambda path: ROOM
+    vn_control.mem_available_kib = lambda: 2**40
+    vn_control.VSC_NAME, vn_control.VSC_END = "VSC", w["vsc_end"]
+    vn_control.tc.source = vn_control.tc.verify_actor = lambda *a: None
+    vn_control.identity_compare = lambda si: {"same": True, "differences": []}
+
+
+def walks() -> int:
+    """The supervisor's command. The moments of its own: a job that made its generation has ended and has no record; it has one; it is validated."""
+    def moment(name: str, stage: str) -> Any:
+        real = getattr(run_control.Run, name)
+
+        def then(run: Any, spec: dict, *a: Any) -> Any:
+            if run.live and (run.dest(spec) / "phase.json").exists():
+                _at(stage, spec["generation"], {"supervisor": os.getpid(), **({"conductor": run.block.process.pid} if run.block else {})})
+            return real(run, spec, *a)
+
+        return patch.object(run_control.Run, name, then)
+
+    with moment("classify", "ended"), moment("post", "recorded"), moment("report", "validated"):
+        return run_control.main()
+
+
+def holds() -> int:
+    """A conductor's command. Its own moment is ``gate``, before it asks for the card."""
+    def gate(start: dict, share: bool = True) -> Any:
+        g = read(Path(start["run"]) / "active.json")["label"].partition("-")[2]
+        _at("gate", int(g), {"conductor": os.getpid(), "supervisor": os.getppid()})
+        return real(start, share)
+
+    real = rl_run_block.gate
+    with patch.object(rl_run_block, "gate", gate if "kills" in _world() else real):
+        return rl_run_block.main()
+
+
+def _identity(run: Path) -> None:
+    done = vm_control.job_dest(run, {"label": "I", "kind": "identity"}) / vm_control.completion_file({"kind": "identity"})
+    done.parent.mkdir(parents=True)
+    done.write_text("{}")
+
+
+def makes() -> int:
+    """A job that looks at its parents and at the gate as a real one does, and makes its generation up. Its moments: ``begun``, before the gate;
+    ``played``, after a first move; ``done``, with its completion file written."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("job")
+    for name in ("--run", "--start-sha", "--line", "--generation"):
+        parser.add_argument(name)
+    parser.add_argument("--skip-resume-files", action="store_true")
+    a = parser.parse_args()
+    run, label, g = Path(a.run), "I" if a.job == "identity" else f"{a.line}-{a.generation}", int(a.generation or 0)
+    _at("begun", g, _parents())
+    rl_vn_phase._controls(run, label)
+    rl_run_phase.gate(run, identity=label == "I")
+    rl_vn_phase._controls(run, label)
+    if label == "I":
+        _identity(run)
+        return 0
+    d = run / a.line / f"loop/gen_{g:04d}"
+    (d / "collect").mkdir(parents=True)
+    (d / "collect/games.jsonl").write_text(json.dumps({"g": g}) + "\n")
+    print(phase_stamps.format_stamp(phase_stamps.Stamp("collect_first_move", g, 1, 1, os.getpid(), 0, 1)), flush=True)
+    _at("played", g, _parents())
+    rl_vn_phase._controls(run, label)
+    (d / "phase.json").write_text(json.dumps({"line": a.line, "g": g}))
+    _at("done", g, _parents())
+    return 0
+
+
+def plays() -> int:
+    """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on."""
+    real, real_gate = phase_stamps.format_stamp, rl_run_phase.gate
+
+    def gate(*a: Any, **kw: Any) -> None:
+        """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
+        with patch.dict(sys.modules):
+            del sys.modules["torch"]
+            real_gate(*a, **kw)
+
+    def in_play(run: Path, line: str, g: int) -> None:
+        games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
+        while not (games.parent / "manifest.json").exists():
+            if any(p.stat().st_size for p in games.glob("*/games.jsonl")):
+                return _at("in play", g, _parents())
+            time.sleep(0.002)
+
+    def stamped(s: phase_stamps.Stamp) -> str:
+        if multiprocessing.parent_process() is None:
+            _at(s.phase, s.generation, _parents())
+            if s.phase == "collect_started":
+                threading.Thread(target=in_play, args=(Path(sys.argv[sys.argv.index("--run") + 1]), sys.argv[sys.argv.index("--line") + 1], s.generation),
+                                 daemon=True).start()
+        return real(s)
+
+    def identity(run: Path, admit: Any) -> int:
+        admit()
+        rl_vn_phase._controls(run, "I")
+        _identity(run)
+        return 0
+
+    host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})  # for the command's check of its interpreter
+    with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
+            patch.object(rl_run_phase, "gate", gate):
+        return rl_run_phase.main()
+
+
+# ── From outside ───────────────────────────────────────────────────────────
+
+
+def shows(path: Path, **card: int) -> None:
+    """What nvidia-smi says from now on."""
+    new = path.with_suffix(".new")
+    new.write_text(json.dumps({**CARD, **{k.replace("_", "."): x for k, x in card.items()}}))
+    new.replace(path)
+
+
+def left(run: Path) -> list[int]:
+    """The processes that work in the run's folder: conductors, jobs and what those started, whoever is their parent by now."""
+    found = []
+    for p in Path("/proc").glob("[0-9]*"):
+        with contextlib.suppress(OSError):
+            if os.readlink(p / "cwd") == str(run):
+                found.append(int(p.name))
+    return found
+
+
+class World:
+    """The first link of ``table``, continued from the sealed tiny VP run, in a folder of its own."""
+
+    def __init__(self, at: Path, vp: SimpleNamespace, table: dict) -> None:
+        self.at, self.line = at.resolve(), table["control"]
+        self.base = max(int(d.name[4:]) for d in (vp.run / self.line / "loop").glob("gen_*"))
+        with patch.object(run_table, "N_MIN", 1), rt.around(vp):
+            self.walk = rt.Walk(self.at, table, vp.run, link=1)
+        self.run, self.permit = self.walk.run, self.walk.permit
+        permit = {**read(self.permit), "gpu_python": sys.executable}
+        self.permit.unlink()
+        write(self.permit, permit)
+        here = self.at / "programs"
+        here.mkdir()
+        (self.at / "home").mkdir()
+        self.file, self.card = here / "world.json", here / "card.json"
+        shows(self.card)
+        made = programs(here, supervisor=("stand_in", "walks"), conductor=("card", "holds"), job=("stand_in", "plays"))
+        said = {"next_main_line": table["parent"]["line"], "owner_decides": [], "unread_arms": [],
+                "openings": ["openings/theirs.jsonl", sha(self.at / "bank/openings/theirs.jsonl")]}
+        self.file.write_text(json.dumps({  # not sorted: the digest of a table goes by its order
+            "top": os.getpid(), "tables": {table["name"]: table}, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(self.at / "VSC/end.json"),
+            "programs": made}))
+        self.command = [sys.executable, "-IB", made["supervisor"]]
+        self.env = {**os.environ, WORLD: str(self.file), "HOME": str(self.at / "home"), "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
+                    run_ahead.SETTING: "2"}
+        for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+            self.env.pop(name, None)
+        self.words, self.most = self.at / "said.txt", 900.0
+        self.words.touch()
+
+    def kills(self, what: list[dict]) -> None:
+        """What the run will lose: {stage, generation, who}, each once."""
+        self.file.write_text(json.dumps({**read(self.file), "kills": what}))
+
+    @property
+    def said(self) -> str:
+        """All that the supervisor's commands have said."""
+        return self.words.read_text()
+
+    def begins(self, action: str, *more: str) -> subprocess.Popen:
+        """The supervisor's command, as a person gives it."""
+        argv = [*self.command, action, "--permit", str(self.permit), "--sha256", sha(self.permit), *more]
+        with self.words.open("ab") as to:
+            return subprocess.Popen(argv, env=self.env, cwd=self.at, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def waits(self, process: subprocess.Popen) -> int:
+        """Its exit code. One that is not there after ``most`` seconds fails the test, and nothing of the run is left then."""
+        try:
+            return process.wait(self.most)
+        finally:
+            if process.returncode is None:
+                self.ends(process)
+
+    def ends(self, process: subprocess.Popen) -> None:
+        """Every process of this run, and what those started."""
+        table = gpu_gate.process_table(Path("/proc"))
+        for pid in sorted(gpu_gate.descendants({process.pid, *vm_control.survivors(self.run)}, table)):
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(pid, signal.SIGKILL)
+        process.wait()
+
+    def until(self, there: Callable[[], bool], process: subprocess.Popen) -> None:
+        """Waits for something that the run does."""
+        deadline = time.monotonic() + self.most
+        while not there():
+            if process.poll() is not None or time.monotonic() > deadline:
+                self.ends(process)
+                raise AssertionError(self.said[-4000:])
+            time.sleep(0.05)
+
+    def does(self, action: str, *more: str) -> int:
+        return self.waits(self.begins(action, *more))
+
+    def resumes(self) -> int:
+        """As the command wants it: once no process of an earlier attempt names the run."""
+        deadline = time.monotonic() + self.most
+        while left := vm_control.survivors(self.run):
+            if time.monotonic() > deadline:
+                for pid in left:
+                    os.kill(pid, signal.SIGKILL)
+                raise AssertionError(f"processes of the run did not end: {left}")
+            time.sleep(0.2)
+        return self.does("resume", "--start-sha256", sha(self.run / "start.json"))
+
+    def to_its_end(self, most: int = 20) -> list[int]:
+        """The run and as many resumes as it takes: the exit codes."""
+        codes = [self.does("run")]
+        while codes[-1] not in (0, vm_control.EXIT_STOPPED) and len(codes) < most:
+            codes.append(self.resumes())
+        return codes
+
+    def verified(self) -> dict:
+        assert self.does("verify", "--end-sha256", sha(self.run / "end.json")) == 0, self.said
+        return json.loads(self.said.splitlines()[-1])
+
+    def killed(self) -> list[list[int]]:
+        """Whom each kill was sent to; one that was not is missing here."""
+        return [json.loads(p.read_text()) for p in sorted(self.file.parent.glob("killed-*"), key=lambda p: int(p.name.partition("-")[2]))]
+
+    # What a run made
+    def jobs(self) -> list[dict]:
+        """The trace of the end seal, the generations' part."""
+        return [j for j in read(self.run / "end.json")["jobs"] if not j["name"].startswith("I_")]
+
+    def broken_off(self) -> list[tuple[int, str]]:
+        """(generation, why) of every job record of one that was interrupted or failed, in their order."""
+        found = [(r["attempt"], int(p.stem.split("_")[0].partition("-")[2]), r["interrupted"]) for p in (self.run / "jobs").glob(f"{self.line}-*.json")
+                 if (r := read(p))["interrupted"] is not None]
+        return [(g, why) for _, g, why in sorted(found)]
+
+    def folder(self, g: int) -> Path:
+        """Of the link's ``g``th generation, counted from 1."""
+        return self.run / f"{self.line}/loop/gen_{self.base + g:04d}"
+
+    def generations(self) -> list[Path]:
+        """The folders of those that there are."""
+        return [d for d in sorted((self.run / self.line / "loop").glob("gen_*")) if int(d.name[4:]) > self.base]
+
+    def in_play(self, g: int) -> bool:
+        return any("stamp collect_first_move " in p.read_text() for p in (self.run / "jobs").glob(f"{self.line}-{self.base + g}_*.log"))
+
+    def bits(self) -> dict[str, str]:
+        """What those generations hold, by its content: the games, their openings and rows, the nets with the optimizer's state, what was presented, the reports.
+        The files of the rows and of the raw net differ from one run to the next with the same content. What a clock or the run's own path reaches is left out."""
+        out = {}
+        for d in self.generations():
+            out[f"{d.name}/rows"] = str(content_digest(d / "collect")["content_sha256"])
+            for p in sorted(q for q in d.rglob("*") if q.is_file() and ".zarr/" not in str(q) and not q.name.startswith("events.out")):
+                out[f"{d.name}/{p.relative_to(d)}"] = {".json": _report, ".pt": _net}.get(p.suffix, sha)(p)
+        return out
+
+
+CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha", re.I)
+
+
+def _report(p: Path) -> str:
+    def steady(x: Any) -> Any:
+        if isinstance(x, dict):
+            return {k: steady(v) for k, v in x.items() if not CLOCKED.search(k)}
+        return [steady(v) for v in x] if isinstance(x, list) else x
+
+    return json.dumps(steady(json.loads(p.read_text())), sort_keys=True)
+
+
+def _net(p: Path) -> str:
+    import torch
+
+    h = hashlib.sha256()
+
+    def add(x: Any) -> None:
+        if isinstance(x, dict):
+            for k in sorted(x, key=repr):
+                h.update(repr(k).encode())
+                add(x[k])
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                add(v)
+        else:
+            h.update(f"{x.dtype} {tuple(x.shape)}".encode() + x.contiguous().numpy().tobytes() if torch.is_tensor(x) else repr(x).encode())
+
+    add(torch.load(p, map_location="cpu", weights_only=False))
+    return h.hexdigest()

@@ -17,6 +17,8 @@ What waits and what ends, beside VP's rules:
   - A child that ended before its first move (no GPU, no memory) is a pause and no failure, NOT_PLAYED_TRIES times a job. The next
     one is the job's last. So is one that ended before the gate let it in and left nothing (a kill, a failed import). A child that
     fails after it has played is counted as in every run before.
+  - In a run whose table has a ``block`` the generations are started by the conductor of one, which has passed the gate
+    (scripts/run_block.py). A conductor that is lost counts as its child would. When the child had finished, its generation is sealed.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import contextlib
 import fcntl
+import functools
 import os
 import sys
 import time
@@ -48,8 +51,8 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chess_anti_engine.simple_rl.phase_stamps import PREFIX
-from scripts import run_ahead, run_chain, run_checks, run_close, run_panel, run_reading, run_table, vm_control, vn_checks, vn_control
-from scripts import vp_checks, vp_control, vp_panel
+from scripts import run_ahead, run_block, run_chain, run_checks, run_close, run_panel, run_reading, run_table, vm_control, vn_checks
+from scripts import vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
 from scripts.vlc_checks import EXIT_INVALID
@@ -61,6 +64,7 @@ PHASE = ROOT / "scripts/rl_run_phase.py"
 TOOL, TAG = "rl_run_phase", "RUN"
 NOT_PLAYED = "no move played"  # the job record's word for a child that ended before its first move
 NOT_PLAYED_TRIES = 3  # so many of them are pauses
+CONDUCTOR = "conductor"  # and for a job in a block that had finished when the block's conductor was lost
 SAY_EVERY_NS = 600 * NS
 
 
@@ -83,11 +87,15 @@ class Run(vp_control.Run):
     CONTROL, PHASE, TOOL, TAG = CONTROL, PHASE, TOOL, TAG
     ahead: run_ahead.Ahead | None = None
     GATE_WAIT_S = None
+    block: run_block.Block | None = None  # the open one, whose conductor may start the next generation
+    playing: run_block.Job | None = None  # the last job that a conductor was asked for
 
     def __init__(self, si: dict, live: bool) -> None:
         super().__init__(run_chain.counted(si, Path(si["run"])), live)
         self.resumable = (*self.resumable, NOT_PLAYED)
         self.out_of_tries: str | None = None  # the job whose child ended before its first move once too often
+        if "block" in si:
+            self.resumable = (*self.resumable, CONDUCTOR)
         self.said_ns = 0  # how long the present wait had lasted when the log last spoke of it
         self.closing = False  # run_close.close checks what it seals, with this walk
 
@@ -122,6 +130,8 @@ class Run(vp_control.Run):
         self.end_ahead()  # a wait may last for days, and the rows before this job are all taken
         marker, begun = self.run.parent / f"{self.CHECKS.t.name}-HOLD", time.monotonic_ns()
         first = True
+        if os.path.lexists(marker):
+            self.end_block(f"{marker.name} lies beside the run")  # its conductor holds the card
         while os.path.lexists(marker):
             reason = vn_control.stop_reason(self.si, self.att, reserve)
             if reason:
@@ -143,6 +153,10 @@ class Run(vp_control.Run):
 
     def classify(self, spec: dict, rec: dict, log_text: str) -> None:
         super().classify(spec, rec, log_text)
+        if "block" in self.si and (at := run_block.place(log_text, self.TAG)) is not None:
+            rec["block"] = at
+        if rec["interrupted"] == "failed" and rec["complete"] and self.playing is not None and self.playing.code is None:
+            rec["interrupted"] = CONDUCTOR  # the exit code is not the job's, which had finished: sealed from its output, as after a stop
         if rec["interrupted"] is None and rec["code"] not in (0, 8, EXIT_INVALID) and not self.admitted(log_text) and not os.path.lexists(self.dest(spec)):
             rec.update(interrupted="failed", output=False, complete=False)  # it ended before the gate let it in, and left nothing
         if rec["interrupted"] != "failed" or rec["complete"] or played(log_text):
@@ -159,6 +173,8 @@ class Run(vp_control.Run):
 
     def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
         done = super().accept(spec, path, rec, reserve, refusals)
+        if "block" in self.si:
+            self.in_its_place(spec, rec, path.with_suffix(".log").read_text())
         if rec["interrupted"] == NOT_PLAYED:
             text = path.with_suffix(".log").read_text()
             check((self.admitted(text) or rec["output"] is False) and not played(text) and rec["complete"] is False
@@ -215,6 +231,7 @@ class Run(vp_control.Run):
         finally:
             if self.ahead is not None:
                 self.ahead.end()
+            self.end_block("the walk is at its end")
         return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
 
     def end_ahead(self) -> None:
@@ -223,10 +240,60 @@ class Run(vp_control.Run):
             ahead.close()
             print(f"the parallel audit took {ahead.took():.0f} s, and all its processes have ended", flush=True)
 
-    def launch(self, request: dict, log: Path, reserve: int, need: int) -> dict:
-        """VN's, the only place that starts a GPU job: nothing of the audit is left by then."""
+    def launch(self, request: dict, log: Path, reserve: int, need: int, popen: Any = None) -> dict:
+        """VN's, the only place that starts a GPU job: nothing of the audit is left by then. In a run with blocks a block's conductor
+        starts the generations."""
         self.end_ahead()
-        return super().launch(request, log, reserve, need)
+        if popen is None and "block" in self.si and request["label"] != "I":
+            popen = functools.partial(self.begin, request["label"])
+        try:
+            return super().launch(request, log, reserve, need, *(() if popen is None else (popen,)))
+        finally:
+            if self.block is not None and not self.block.goes_on:
+                self.end_block(f"{request['label']} was refused, stopped or failed")
+
+    # Blocks (scripts/run_block.py)
+    def begin(self, label: str, argv: list[str], **popen: Any) -> run_block.Job:
+        """The job in the open block, or in a new one when there is none or that one is over."""
+        self.playing, log = None, str(popen["stdout"].name)
+        if self.block is not None:
+            job = self.block.begins(label, argv, log)
+            if isinstance(job, run_block.Job):
+                self.playing = job
+                return job
+            self.end_block(job)
+        self.block = run_block.Block(run_block.argv(self.si, self.start_hash, "--own-gpu" in argv), **popen)
+        self.playing = self.block.first(label, argv, log)
+        return self.playing
+
+    def end_block(self, why: str) -> None:
+        if self.block is not None:
+            block, self.block = self.block, None
+            block.end()
+            print(f"the block is over after {block.made} of at most {self.si['block']['generations']} generations: {why}", flush=True)
+
+    def admission(self, log_text: str, code: int) -> None:
+        if "block" in self.si and run_block.told(log_text, self.TAG):
+            run_block.admission(log_text, code, self.TOOL, self.TAG, self.GATE_PASSES)
+        else:
+            super().admission(log_text, code)
+
+    def admitted(self, log_text: str) -> bool:
+        with contextlib.suppress(ValueError):
+            self.admission(log_text, 0)
+            return True
+        return False
+
+    def in_its_place(self, spec: dict, rec: dict, log_text: str) -> None:
+        """Every generation of a run with blocks was made inside one, and none was made there out of its turn."""
+        at = run_block.place(log_text, self.TAG) if spec["kind"] == "generation" else None
+        check(rec.get("block") == at or rec.get("recovered") is not None, "the job's place in its block")
+        if at is None:
+            check(spec["kind"] != "generation" or not self.admitted(log_text), "a generation outside a block")
+            return
+        self.trace[-1]["block"] = at
+        before = self.trace[-2] if len(self.trace) > 1 else {}
+        check(run_block.follows(self.trace[-1], before, spec["label"], self.si["block"]["generations"]), f"{spec['label']} says {at}, which follows on nothing")
 
     def audit(self, spec: dict) -> dict:
         key = (run_ahead.audit, spec["line"], spec["generation"])
@@ -281,6 +348,8 @@ class Command:
             more = {"line_permit": a["line_permit"]}
         with _hidden_card(self.offline):
             start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
+        if checks.t.block is not None:
+            more["block"] = dict(checks.t.block)
         return {**start, **more, "definition": dict(checks.definition), "shared_need_mib": checks.shared_need_mib(start["parent"], start["table"])}
 
     def plan_of(self, si: dict) -> list[dict]:

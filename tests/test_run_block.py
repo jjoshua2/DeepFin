@@ -1,0 +1,607 @@
+"""Blocks (scripts/run_block.py) without a net: the supervisor's own ``launch`` and the real conductor, whose jobs are a few lines of Python and end in
+a moment; what a log must show; the table's group; the gate's look between two jobs. The tiny line by blocks is in tests/test_run_block_line.py.
+No GPU: the card is block_tiny's."""
+
+from __future__ import annotations
+
+import contextlib
+import datetime
+import io
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator, Sequence
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import patch
+
+import pytest
+
+from chess_anti_engine.utils import gpu_gate
+from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vn_control
+from scripts.run_checks import Checks
+from scripts.tied_prepare import read, sha, write
+from tests import block_tiny as bt
+from tests import run_tiny as rt
+from tests import vp_tiny
+from tests.test_run_table import Made
+
+ADMITTED = "print('gpu_gate: rl_run_phase: OK inherited', 'RUN_ADMITTED', sep=chr(10), flush=True)\n"
+SEES = """import json, os, sys, time
+stat = {k: v.strip() for k, _, v in (x.partition(':') for x in open('/proc/self/status')) if k in ('SigBlk', 'SigIgn', 'SigCgt', 'Umask', 'NoNewPrivs')}
+fds = {fd: os.readlink('/proc/self/fd/' + fd) for fd in sorted(os.listdir('/proc/self/fd')) if os.path.exists('/proc/self/fd/' + fd)}
+print('SEES ' + json.dumps({'env': dict(os.environ), 'cwd': os.getcwd(), 'argv': sys.orig_argv[1:3], 'stat': stat, 'fds': fds, 'parent': os.getppid()}), flush=True)
+"""
+
+
+class Bench:
+    """A run whose supervisor is this process: its directory as far as ``launch``, the conductor and a job read it."""
+
+    def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, most: int = 3, block: bool = True) -> None:
+        self.at, self.run = at, at / "TB-01-20261231"
+        for x in ("attempts", "jobs", "programs", "home"):
+            (self.run / x if x in ("attempts", "jobs") else at / x).mkdir(parents=True)
+        permit = at / "permit.json"
+        permit.write_text("{}")
+        me = Path("/proc/self/cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
+        si: dict[str, Any] = {"run": str(self.run), "permit": str(permit), "pin": sha(permit), "gpu_python": sys.executable, "shared_need_mib": 7000}
+        if block:
+            si["block"] = {"generations": most, "lanes": 1}
+        write(self.run / "start.json", si)
+        write(self.run / "attempts/00.json", {"k": 0, "pid": os.getpid(), "argv": me[1:]})
+        self.card = at / "programs/card.json"
+        self.shows()
+        made = bt.programs(at / "programs", conductor=("card", "holds"))
+        write(at / "programs/world.json", {"top": os.getpid(), "programs": made})
+        monkeypatch.setenv(bt.WORLD, str(at / "programs/world.json"))
+        monkeypatch.setenv("HOME", str(at / "home"))
+        monkeypatch.setattr(run_block, "PROGRAM", Path(made["conductor"]))
+        for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+            monkeypatch.delenv(name, raising=False)
+        monkeypatch.setattr(vn_control, "stop_reason", lambda *a: None)
+        walk: Any = object.__new__(run_control.Run)
+        walk.si, walk.att, walk.run, walk.start_hash = si, {"k": 0}, self.run, sha(self.run / "start.json")
+        walk.ahead = walk.block = walk.playing = walk.pending = None
+        walk.CHECKS = SimpleNamespace(t=SimpleNamespace(name="TB"))
+        self.walk, self.n = walk, 0
+
+    def shows(self, **card: int) -> None:
+        bt.shows(self.card, **card)
+
+    def launch(self, says: str, more: Sequence[str] = ()) -> SimpleNamespace:
+        """The next generation, whose job runs these lines: its record, its log, and the place that it says."""
+        self.n += 1
+        label = f"A-{self.n}"
+        log = self.run / f"jobs/{label}_a00_0.log"
+        rec = self.walk.launch({"label": label, "argv": [sys.executable, "-c", says, *more], "attempt": 0}, log, 0, 0)
+        text = log.read_text()
+        return SimpleNamespace(**rec, text=text, place=run_block.place(text, "RUN"), file=log)
+
+    def alone(self) -> bool:
+        """Nothing of a block is left."""
+        return self.walk.block is None and not bt.left(self.run)
+
+
+@pytest.fixture
+def bench(tmp_path, monkeypatch) -> Iterator[Any]:
+    made: list[Bench] = []
+
+    def make(**more: Any) -> Bench:
+        made.append(Bench(tmp_path / str(len(made)), monkeypatch, **more))
+        return made[-1]
+
+    yield make
+    for b in made:
+        b.walk.end_block("the test ends")
+    assert all(b.alone() for b in made)
+
+
+# ── The conductor ──────────────────────────────────────────────────────────
+
+
+def test_a_job_in_a_block_starts_as_it_does_without_one(bench, capsys):
+    """The same command, folder, input, output, signals and environment. Only its parent is another, and that it has the gate's pass."""
+    single, block = bench(block=False), bench(most=2)
+    alone = json.loads(single.launch(ADMITTED + SEES).text.partition("SEES ")[2])
+    made = [block.launch(ADMITTED + SEES) for _ in range(3)]
+    assert [r.code for r in made] == [0, 0, 0]
+    first, second, third = (r.place["conductor"] for r in made)
+    assert (first == second, first == third) == (True, False)
+    assert [r.place for r in made] == [{"first": "A-1", "index": 0, "conductor": first}, {"first": "A-1", "index": 1, "conductor": first},
+                                       {"first": "A-3", "index": 0, "conductor": third}]
+    assert capsys.readouterr().out == "the block is over after 2 of at most 2 generations: it has made its 2 generations\n"
+    for r in made:
+        seen = json.loads(r.text.partition("SEES ")[2])
+        assert seen["parent"] == r.place["conductor"] != alone["parent"] == os.getpid()
+        assert seen["env"].pop(gpu_gate.ENV_PASSED) == f"{seen['parent']}:rl_run_block"
+        assert seen["fds"].pop("1") == seen["fds"].pop("2") == str(r.file)
+        worlds = {bt.WORLD, "HOME"}
+        assert {k: x for k, x in seen["env"].items() if k not in worlds} == {k: x for k, x in alone["env"].items() if k not in worlds}
+        assert seen["cwd"] == str(block.run)
+        assert (seen["argv"], seen["stat"]) == (alone["argv"], alone["stat"])
+        assert seen["fds"]["0"] == "/dev/null"
+        assert len(seen["fds"]) == len(alone["fds"]) - 2  # the two that were taken out: nothing else is open
+
+
+def test_only_the_first_job_of_a_block_waits_for_the_gate(bench):
+    b = bench()
+    first, second = (b.launch(ADMITTED) for _ in range(2))
+    assert [x for x in first.text.splitlines() if "note:" not in x and not x.startswith("RUN_BLOCK")] == [
+        "gpu_gate: rl_run_block: OK", 'RUN_GPU {"foreign": [], "memory_used_mib": 3000, "status": "OK", "utilisation_pct": 0}',
+        "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED"]
+    assert second.text.splitlines()[1:] == ['RUN_GPU {"foreign": [], "memory_used_mib": 3000, "status": "OK", "utilisation_pct": null}',
+                                            "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED"]
+    for r in (first, second):
+        b.walk.admission(r.text, 0)
+        assert b.walk.admitted(r.text)
+
+
+@pytest.mark.parametrize(("says", "code"), [
+    ("import sys; sys.exit(3)", 3), ("import os, signal; os.kill(os.getpid(), signal.SIGKILL)", -9),
+    ("import subprocess, sys; subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(60)'])", 0)])
+def test_a_job_that_did_not_end_well_ends_its_block(bench, capsys, says, code):
+    """It failed, it was killed, or it left a process behind, which is ended as it is without a block."""
+    b = bench()
+    r = b.launch(ADMITTED + says)
+    assert (r.code, r.interrupted, r.place["index"]) == (code, None, 0)
+    assert b.alone()
+    assert capsys.readouterr().out == "the block is over after 1 of at most 3 generations: A-1 was refused, stopped or failed\n"
+    again = b.launch(ADMITTED)
+    assert (again.code, again.place["first"], again.place["index"]) == (0, "A-2", 0)
+
+
+@pytest.mark.parametrize("how", ["memory", "process"])
+def test_a_card_that_is_no_longer_the_blocks_own_ends_the_block_and_the_gate_decides(bench, capsys, how):
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    most = gpu_gate.DEFAULT_MEMORY_CEILING_MIB
+    b.shows(memory_used=most + 1 if how == "memory" else most)
+    other = subprocess.Popen([sys.executable, "-c", f"import time\nf = open({bt.DEVICE!r})\nprint(flush=True)\ntime.sleep(60)"], stdout=subprocess.PIPE) if how == "process" else None
+    try:
+        if other is not None:
+            assert other.stdout is not None
+            other.stdout.readline()
+        r = b.launch(ADMITTED)
+        why = f"GPU memory.used {most + 1} MiB > ceiling {most} MiB" if other is None else f"a process holds the GPU device: pid {other.pid}"
+        assert (r.code, r.place, r.interrupted) == (8, None, None)
+        assert f"gpu_gate: rl_run_block: REFUSED: {why}" in r.text
+        assert "RUN_GATE_REFUSED" in r.text.splitlines()
+        b.walk.admission(r.text, 8)
+        said = capsys.readouterr().out.splitlines()
+        assert said[0].startswith(f"the block is over after 1 of at most 3 generations: {why}")
+        assert said[1] == "the block is over after 1 of at most 3 generations: A-2 was refused, stopped or failed"
+        assert b.alone()
+    finally:
+        if other is not None:
+            other.kill()
+            other.wait()
+    b.shows()
+    assert b.launch(ADMITTED).place["index"] == 0
+
+
+def test_a_stop_reaches_the_job_and_waits_for_its_answer(bench, monkeypatch):
+    """The job answers a SIGTERM for as long as it may without a block: the group's leader, now the conductor, does not end before it."""
+    b = bench()
+    ready = b.run / "ready"
+    monkeypatch.setattr(vn_control, "stop_reason", lambda *a: "marker" if ready.exists() else None)
+    r = b.launch("import signal, sys, time\n" + ADMITTED + "def ends(*_):\n    time.sleep(3)\n    print('put away', flush=True)\n    sys.exit(5)\n"
+                 "signal.signal(signal.SIGTERM, ends)\nopen('ready', 'w').close()\ntime.sleep(60)\n")
+    assert (r.code, r.interrupted, r.text.splitlines()[-1]) == (5, "marker", "put away")
+    assert b.alone()
+
+
+def test_a_conductor_that_is_lost_takes_its_job_with_it(bench):
+    b = bench()
+    r = b.launch(ADMITTED + "import os, signal, time\nos.kill(os.getppid(), signal.SIGKILL)\ntime.sleep(60)\n")
+    assert (r.code, r.interrupted, b.walk.playing.code) == (-9, None, None)
+    assert b.alone()
+
+
+@pytest.mark.parametrize("how", [signal.SIGKILL, signal.SIGSTOP])
+def test_a_conductor_that_is_lost_between_two_jobs_costs_a_pass_of_the_gate(bench, monkeypatch, capsys, how):
+    """It has ended, or it does not answer: the next generation begins a new block."""
+    monkeypatch.setattr(run_block, "ANSWER_S", 1)
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    lost = b.walk.block.process
+    lost.send_signal(how)
+    r = b.launch(ADMITTED)
+    assert (r.code, r.place["first"], r.place["index"]) == (0, "A-2", 0)
+    assert lost.returncode == -signal.SIGKILL
+    assert capsys.readouterr().out.startswith("the block is over after 1 of at most 3 generations: its conductor has ended")
+
+
+def test_a_conductor_without_its_supervisor_starts_nothing_more(bench):
+    """The end of its input is the end of the block, and a job that runs is not disturbed: it looks at its parents itself."""
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    block, log = b.walk.block, b.run / "jobs/A-2_a00_0.log"
+    log.touch()
+    job = {"label": "A-2", "argv": [sys.executable, "-c", "import time; time.sleep(1); print('made')"], "log": str(log)}
+    block.link.sendall(json.dumps(job).encode() + b"\n")
+    assert block.hears(60) == {"over": None}
+    block.link.close()
+    assert block.process.wait(60) != 0  # it had nobody to tell how the job ended
+    assert log.read_text().splitlines()[2:] == ["made"]  # and says nothing of that where the job's words stand
+
+
+def test_a_hold_and_the_end_of_the_walk_let_the_card_go(bench, monkeypatch, capsys):
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    b.walk.hold("A-2", 0)  # no marker: the block stays open
+    assert b.walk.block is not None
+    marker = b.at / "TB-HOLD"
+    marker.touch()
+    free: list[bool] = []
+
+    def waits(_s: float) -> None:
+        free.append(b.alone())
+        marker.unlink()
+
+    monkeypatch.setattr(run_control, "time", SimpleNamespace(sleep=waits, monotonic_ns=time.monotonic_ns))
+    b.walk.hold("A-2", 0)
+    assert free == [True]
+    assert "the block is over after 1 of at most 3 generations: TB-HOLD lies beside the run" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("fault", ["start", "parent", "lanes", "set"])
+def test_a_conductor_that_no_supervisor_of_the_run_started_asks_nothing_of_the_gate(bench, fault):
+    b = bench()
+    command = run_block.argv(b.walk.si, "0" * 64 if fault == "start" else b.walk.start_hash, False)
+    if fault == "parent":
+        command = [sys.executable, "-c", f"import subprocess, sys; sys.exit(subprocess.Popen({command!r}, start_new_session=True).wait())"]
+    if fault == "lanes":
+        path = b.run / "start.json"
+        path.write_text(path.read_text().replace('"lanes": 1', '"lanes": 2').replace('"lanes":1', '"lanes":2'))
+        command = run_block.argv(b.walk.si, sha(path), False)
+    env = {**os.environ, **({gpu_gate.ENV_PASSED: f"{os.getpid()}:rl_run_block"} if fault == "set" else {})}
+    out = subprocess.run(command, env=env, stdin=subprocess.DEVNULL, capture_output=True, text=True, start_new_session=True, check=False)
+    assert out.returncode == 1
+    assert {"start": "not started by a run's supervisor", "parent": "wrong supervisor", "lanes": "the second lane is not built",
+            "set": "fresh GPU check required"}[fault] in out.stderr
+    assert "gpu_gate:" not in out.stdout + out.stderr
+
+
+def test_a_job_knows_the_conductor_of_its_own_run(bench):
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    si, start, conductor = b.walk.si, b.walk.start_hash, b.walk.block.process.pid
+    assert run_block.starter(si, start, conductor) == os.getpid()
+    for args in ((si, "0" * 64, conductor), ({**si, "run": "/another"}, start, conductor), ({**si, "gpu_python": "/py"}, start, conductor), (si, start, os.getpid())):
+        with pytest.raises(ValueError, match="not started by the conductor of a block"):
+            run_block.starter(*args)
+
+
+def test_the_conductor_asks_the_gate_for_what_the_start_record_says(monkeypatch, capsys):
+    asked: list[Any] = []
+    monkeypatch.setattr(rl_run_block, "require_gpu_idle", lambda tool, **kw: asked.append((tool, kw)) or SimpleNamespace(status="OK shared", readings={}))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+        monkeypatch.delenv(name, raising=False)
+    for share in (True, False):
+        assert rl_run_block.gate({"shared_need_mib": 7000}, share).status == "OK shared"
+    assert asked == [("rl_run_block", {"device": "cuda", "shared_need_mib": n}) for n in (7000, None)]
+    monkeypatch.setattr(rl_run_block, "require_gpu_idle", lambda *a, **kw: SimpleNamespace(status="OK allowed", readings={}))
+    with pytest.raises(Exception, match="fresh GPU admission required"):
+        rl_run_block.gate({"shared_need_mib": 7000})
+    monkeypatch.setattr(rl_run_block, "require_gpu_idle", lambda *a, **kw: (_ for _ in ()).throw(SystemExit(8)))
+    with pytest.raises(SystemExit):
+        rl_run_block.gate({"shared_need_mib": 7000})
+    assert capsys.readouterr().out == "RUN_GATE_REFUSED\n"
+    assert run_block.argv({"gpu_python": "/py", "run": "/r"}, "ab", True)[-1] == "--own-gpu" != run_block.argv({"gpu_python": "/py", "run": "/r"}, "ab", False)[-1]
+
+
+@pytest.mark.parametrize("alone", [False, True])
+def test_a_job_that_asks_for_the_card_alone_gets_such_a_conductor(bench, alone):
+    b = bench()
+    r = b.launch(ADMITTED + "import os\nprint(open(f'/proc/{os.getppid()}/cmdline').read().split(chr(0))[-2])", more=["--own-gpu"] if alone else [])
+    assert (r.code, r.text.splitlines()[-1] == "--own-gpu") == (0, alone)
+
+
+# ── The walk ───────────────────────────────────────────────────────────────
+
+
+class Line(Made):
+    """The table's whole walk in this process, with its real ``launch``: its conductors and its jobs are processes. A job looks at its parents and at the
+    gate as a real one does, and makes its generation up (``block_tiny.makes``). ``kills``: block_tiny's, of a job or its conductor."""
+
+    def __init__(self, at: Path, most: int | None, n: int = 5, kills: tuple[tuple[str, int, str], ...] = (), foreign: int | None = None) -> None:
+        group = {} if most is None else {"block": {"generations": most, "lanes": 1}}
+        super().__init__(at, {**rt.a_chain(n=n), "name": "TB", **group}, chain={"fork": {"base": 9}, "links": [], "readings": []})
+        self.patches = [p for p in self.patches if getattr(p, "attribute", None) not in ("launch", "_controls")]
+        permit = {**read(self.permit), "gpu_python": sys.executable}
+        self.permit.unlink()
+        write(self.permit, permit)
+        here = at / "programs"
+        here.mkdir()
+        made = bt.programs(here, conductor=("alone", "holds"), job=("alone", "makes"))
+        write(here / "world.json", {"top": os.getpid(), "programs": made, "foreign": foreign, "kills": [dict(zip(("stage", "generation", "who"), x, strict=True)) for x in kills]})
+        self.card = here / "card.json"
+        bt.shows(self.card)
+        env = {bt.WORLD: str(here / "world.json"), "HOME": str(at)}
+        self.patches += [patch.object(run_control.Run, "PHASE", Path(made["job"])), patch.object(run_block, "PROGRAM", Path(made["conductor"])), patch.dict(os.environ, env),
+                         patch.object(run_control.Run, "GATE_WAIT_S", 0)]  # a refusal, which no test here expects, is a pause at once
+        for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+            assert name not in os.environ
+
+    def jobs(self) -> dict[str, dict]:
+        return {j["name"]: j for j in read(self.run / "end.json")["jobs"]}
+
+    def places(self) -> list[tuple[str, int]]:
+        """(the block's first generation, the place in it) of every sealed generation."""
+        return [(j["block"]["first"], j["block"]["index"]) for name, j in self.jobs().items() if not name.startswith("I_") and (j["code"] == 0 or j["recovered"])]
+
+
+@pytest.fixture(scope="module")
+def sealed(tmp_path_factory) -> Iterator[SimpleNamespace]:
+    """Generations 10 to 14 in blocks of three, and what the walk said."""
+    said = io.StringIO()
+    with patch.object(run_table, "N_MIN", 1), Line(tmp_path_factory.mktemp("line").resolve(), 3) as w:
+        with contextlib.redirect_stdout(said):
+            assert w.start() == 0
+        yield SimpleNamespace(w=w, said=said.getvalue())
+
+
+def test_a_line_in_blocks(sealed):
+    """Every generation has its own request, log, record and receipt."""
+    w = sealed.w
+    assert w.places() == [("A-10", 0), ("A-10", 1), ("A-10", 2), ("A-13", 0), ("A-13", 1)]
+    assert [x for x in sealed.said.splitlines() if x.startswith("the block")] == [
+        "the block is over after 3 of at most 3 generations: it has made its 3 generations", "the block is over after 2 of at most 3 generations: the walk is at its end"]
+    assert read(w.run / "start.json")["block"] == {"generations": 3, "lanes": 1}
+    records = {p.stem: read(p) for p in sorted((w.run / "jobs").glob("*.json"))}
+    assert {k: r.get("block") for k, r in records.items()} == {k: j.get("block") for k, j in w.jobs().items()}
+    assert "block" not in records["I_a00_0"]
+    assert {r["code"] for r in records.values()} == {0}
+    assert not bt.left(w.run)
+    out = w.recount()
+    assert [out[k] for k in ("generation", "replays", "stopped_lines", "rejected")] == [14, 0, {}, {}]
+
+
+def test_a_line_without_blocks_knows_nothing_of_them(tmp_path, capfd):
+    with Line(tmp_path, None, n=2) as w:
+        assert w.start() == 0
+        w.recount()
+        assert "block" not in read(w.run / "start.json")
+        assert all("block" not in r for r in w.jobs().values())
+        assert all("rl_run_block" not in p.read_text() for p in (w.run / "jobs").iterdir())
+    assert "the block" not in capfd.readouterr().out
+
+
+@pytest.mark.parametrize(("stage", "who", "codes", "word"), [
+    ("begun", "conductor", [75, 0], run_control.NOT_PLAYED), ("begun", "job", [75, 0], run_control.NOT_PLAYED),
+    ("played", "conductor", [75, 0], "failed"), ("played", "job", [75, 0], "failed"),
+    ("done", "conductor", [0], run_control.CONDUCTOR), ("done", "job", [13], "failed")])
+def test_a_lost_process_of_a_block(tmp_path, stage, who, codes, word):
+    """What happens is what happened without blocks: a job lost before its first move is a pause, one lost later a failure that is played again, and one that was
+    killed with everything written ends the run. A conductor counts as its job, but a job that had finished is sealed, for its conductor's end says nothing of it."""
+    with Line(tmp_path, 4, n=4, kills=((stage, 11, who),)) as w:
+        got = [w.start()]
+        assert not bt.left(w.run)
+        while got[-1] == 75 and len(got) < 4:
+            got.append(w.resume())
+        assert got == codes
+        rec = read(w.run / "jobs/A-11_a00_0.json")
+        assert (rec["code"], rec["interrupted"], rec["complete"], rec["block"]["index"]) == (-9, word, stage == "done", 1)
+        if codes == [13]:
+            assert "left a complete output" in read(w.run / "stopped.json")["reason"]
+            return
+        assert w.places() == [("A-10", 0), *([("A-11", 0), ("A-11", 1), ("A-11", 2)] if len(codes) == 2 else [("A-10", 1), ("A-12", 0), ("A-12", 1)])]
+        assert w.recount()["replays"] == (word == "failed")
+
+
+def test_a_pause_in_a_block_and_a_supervisor_that_is_lost(tmp_path):
+    """A marker between two jobs ends the block with the walk. A supervisor that is gone leaves a finished job without a record: the resume seals it, in its
+    place, and begins a new block."""
+    with Line(tmp_path, 5) as w:
+        real = run_control.Run.classify
+
+        def lost(run: Any, spec: dict, rec: dict, text: str) -> None:
+            if spec["label"] == "A-11" and rec["attempt"] == 0:
+                raise vp_tiny.SupervisorLost
+            real(run, spec, rec, text)
+            if spec["label"] == "A-12" and rec["attempt"] == 1:
+                (w.run / "PAUSE").touch()
+
+        with patch.object(run_control.Run, "classify", lost):
+            with pytest.raises(vp_tiny.SupervisorLost):
+                w.start()
+            assert not bt.left(w.run)
+            assert w.resume() == 75
+            assert not bt.left(w.run)
+            (w.run / "PAUSE").unlink()
+            assert w.resume() == 0
+        assert w.places() == [("A-10", 0), ("A-10", 1), ("A-12", 0), ("A-13", 0), ("A-13", 1)]
+        assert w.jobs()["A-11_a00_0"]["recovered"] == "launch log mtime only; start unknown"
+        w.recount()
+
+
+def test_a_line_beside_a_foreign_job_asks_the_gate_for_every_generation(tmp_path):
+    """The owner allows to share the card. A block that began beside a foreign job is over after its first generation; one that began after that job's end goes on."""
+    foreign, leave = tmp_path / "foreign", tmp_path / "line" / gpu_gate.SHARING_FILE.removeprefix("~/")
+    for folder in (foreign, leave.parent):
+        folder.mkdir(parents=True)
+    leave.write_text(f"{datetime.datetime.now().astimezone().date()}\nforeign={foreign}\n")
+    with Path(bt.DEVICE).open("w") as device:
+        other = subprocess.Popen(["sleep", "600"], cwd=foreign, env={}, stdout=device)
+    real = run_control.Run.classify
+
+    def ends(run: Any, spec: dict, rec: dict, text: str) -> None:
+        real(run, spec, rec, text)
+        if spec["label"] == "A-11":
+            other.kill()
+            other.wait()
+
+    try:
+        with patch.object(run_control.Run, "classify", ends), Line(tmp_path / "line", 4, n=4, foreign=other.pid) as w:
+            assert w.start() == 0
+            assert w.places() == [("A-10", 0), ("A-11", 0), ("A-12", 0), ("A-12", 1)]
+            assert [j["gpu"]["status"] for name, j in w.jobs().items() if name.startswith("A-")] == ["OK shared", "OK shared", "OK", "OK"]
+            w.recount()
+    finally:
+        other.kill()
+        other.wait()
+
+
+PLACE, PASS = "which follows on nothing", "no full pass of the gate at the beginning of the block"
+
+
+@pytest.mark.parametrize(("label", "edit", "why"), [
+    ("A-11", {"index": 2}, PLACE), ("A-12", {"index": 1}, PLACE), ("A-11", {"conductor": 1}, PLACE), ("A-11", {"first": "A-11"}, PLACE), ("A-10", {"first": "A-9"}, PLACE),
+    ("A-11", {"index": 0}, PASS), ("A-13", {"index": 3}, PASS), ("A-11", None, "a generation outside a block")])
+def test_the_audit_finds_a_generation_out_of_its_place(sealed, label, edit, why):
+    """The log is the evidence. It says another place than it had, and the record agrees with it."""
+    path = sealed.w.run / f"jobs/{label}_a00_0.log"
+    rec = path.with_suffix(".json")
+    text, old = path.read_text(), rec.read_text()
+    at: Any = run_block.place(text, "RUN")
+
+    def finds(log: str, block: dict | None) -> dict:
+        path.write_text(log)
+        rec.write_text(json.dumps({**{k: x for k, x in json.loads(old).items() if k != "block"}, "log": sha(path), **({} if block is None else {"block": block})}))
+        return run_control.Run.of(Checks(sealed.w.table, 1))(read(sealed.w.run / "start.json"), False).finish()
+
+    try:
+        assert finds(text, at)["jobs"]
+        if edit is None:
+            alone = "gpu_gate: rl_run_phase: OK\n" + "".join(x + "\n" for x in text.splitlines() if x.startswith(("RUN_GPU", "RUN_ADMITTED", "[simple_rl]")))
+            with pytest.raises(ValueError, match=why):
+                finds(alone, None)
+            return
+        with pytest.raises(ValueError, match="the job's place in its block"):
+            finds(text, {**at, **edit})
+        with pytest.raises(ValueError, match=why):
+            finds(text.replace(json.dumps(at, sort_keys=True), json.dumps({**at, **edit}, sort_keys=True)), {**at, **edit})
+    finally:
+        path.write_text(text)
+        rec.write_text(old)
+
+
+# ── The logs ───────────────────────────────────────────────────────────────
+
+
+def test_a_generation_follows_on_the_one_before_it_or_begins_a_block():
+    ok = {"status": "OK"}
+    at = {"first": "A-5", "index": 0, "conductor": 77}
+    first = {"block": at, "gpu": ok, "code": 0, "attempt": 0}
+    second = {**first, "block": {**at, "index": 1}}
+
+    def follows(job: dict, before: dict, label: str = "A-6", most: int = 4) -> bool:
+        return run_block.follows(job, before, label, most)
+
+    assert follows(first, {}, "A-5")
+    assert follows(second, first)
+    assert follows({**first, "gpu": {"status": "OK shared"}}, {}, "A-5")
+    assert not follows(first, {}, "A-6")  # it says that another one began the block
+    for job, before in ((second, {}), (second, second), (second, {**first, "code": -9}), (second, {**first, "code": None}), (second, {**first, "attempt": 1}),
+                        (second, {**first, "block": {**at, "conductor": 78}}), (second, {**first, "block": {**at, "first": "A-4"}}),
+                        (second, {**first, "gpu": {"status": "OK shared"}}), ({**second, "gpu": {"status": "OK shared"}}, first),
+                        (second, {k: x for k, x in first.items() if k != "block"}), ({**first, "block": {**at, "index": 2}}, first)):
+        assert not follows(job, before), (job, before)
+    assert not follows(second, first, most=1)
+
+
+FULL = 'gpu_gate: rl_run_block: note: idle\ngpu_gate: rl_run_block: OK\nRUN_BLOCK {"conductor": 7, "first": "A-5", "index": 0}\nRUN_GPU {"status": "OK"}\n'
+NEXT = 'RUN_BLOCK {"conductor": 7, "first": "A-5", "index": 1}\nRUN_GPU {"status": "OK"}\n'
+IN = "gpu_gate: rl_run_phase: OK inherited\nRUN_ADMITTED\n"
+REFUSED = "gpu_gate: {0}: REFUSED: a process\ngpu_gate: {0}: refused to start GPU work now\nRUN_GATE_REFUSED\n"
+
+
+@pytest.mark.parametrize(("log", "code", "holds"), [
+    (FULL + IN, 0, True), (NEXT + IN, 0, True), (FULL.replace('OK\n', 'OK shared\n', 1).replace('"OK"', '"OK shared"') + IN, 0, True),
+    (REFUSED.format("rl_run_block"), 8, True), (NEXT + REFUSED.format("rl_run_phase"), 8, True),
+    (IN, 0, False), (NEXT.partition("\n")[2] + IN, 0, False), (NEXT.partition("\n")[0] + "\n" + IN, 0, False),  # no conductor, no place, no look at the card
+    (NEXT.replace("1}", "0}") + IN, 0, False), ("gpu_gate: rl_run_block: OK\n" + NEXT + IN, 0, False),  # a beginning without a pass, a pass in the middle
+    (FULL.replace("block: OK", "block: OK allowed") + IN, 0, False), (FULL.replace('"OK"', '"OK shared"') + IN, 0, False),
+    (FULL.replace("block: OK", "block: OK allowed").replace('"OK"', '"OK allowed"') + IN, 0, False), (NEXT.replace('"OK"', '"OK allowed"') + IN, 0, False),
+    ("gpu_gate: rl_run_block: OK\nRUN_ADMITTED\n", 0, False),
+    (FULL, 0, False), (FULL + "gpu_gate: rl_run_phase: OK\nRUN_ADMITTED\n", 0, False), (FULL + IN + "RUN_ADMITTED\n", 0, False),
+    (NEXT + NEXT + IN, 0, False), (FULL + IN, 8, False), (REFUSED.format("rl_run_block"), 0, False), (FULL + IN + "BUSY-GPU OVERRIDE\n", 0, False)])
+def test_what_the_log_of_a_job_in_a_block_must_say_of_the_gate(log, code, holds):
+    walk: Any = object.__new__(run_control.Run)
+    walk.si = {"block": {"generations": 4, "lanes": 1}}
+    if holds:
+        walk.admission(log, code)
+        assert walk.admitted(log) is (code == 0)
+        return
+    with pytest.raises(ValueError):  # noqa: PT011
+        walk.admission(log, code)
+    assert code == 8 or not walk.admitted(log)
+
+
+def test_a_run_without_blocks_does_not_know_their_logs():
+    walk: Any = object.__new__(run_control.Run)
+    walk.si = {}
+    assert walk.admitted(rt.Walk.LOG)
+    assert not walk.admitted(FULL + IN)
+
+
+# ── The job's own check ────────────────────────────────────────────────────
+
+
+def test_a_job_inherits_only_the_pass_of_its_conductor(tmp_path, monkeypatch, capsys):
+    says = SimpleNamespace(status="OK inherited", readings={})
+    monkeypatch.setattr(rl_run_phase, "require_gpu_idle", lambda *a, **kw: says)
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    monkeypatch.delenv(gpu_gate.ENV_ALLOW, raising=False)
+    passed = f"{os.getppid()}:rl_run_block"
+
+    def gate(value: str | None, block: bool = True) -> str:
+        (tmp_path / "start.json").write_text(json.dumps({"shared_need_mib": 7000, **({"block": {"generations": 4, "lanes": 1}} if block else {})}))
+        monkeypatch.setenv(gpu_gate.ENV_PASSED, value or "")
+        if value is None:
+            monkeypatch.delenv(gpu_gate.ENV_PASSED)
+        rl_run_phase.gate(tmp_path)
+        return capsys.readouterr().out
+
+    for value in (passed, passed + ":shared"):
+        assert gate(value) == "RUN_ADMITTED\n"
+    for value in (f"{os.getpid()}:rl_run_block", f"{os.getppid()}:arena", ""):
+        with pytest.raises(Exception, match="not the pass of the block's conductor"):
+            gate(value)
+    with pytest.raises(Exception, match="fresh GPU check required"):
+        gate(passed, block=False)
+    with pytest.raises(Exception, match="fresh GPU admission required"):
+        gate(None)
+    says.status = "OK"
+    with pytest.raises(Exception, match="not the pass of the block's conductor"):
+        gate(passed)  # its own full pass beside the conductor
+    assert gate(None) == 'RUN_GPU {"status": "OK"}\nRUN_ADMITTED\n'
+
+
+# ── The table ──────────────────────────────────────────────────────────────
+
+
+def test_a_table_may_ask_for_blocks_and_every_other_table_stays_as_it_is(monkeypatch):
+    monkeypatch.setattr(run_table, "N_MIN", 1)
+    chain = rt.a_chain()
+    asks = {**chain, "block": {"generations": 12, "lanes": 1}}
+    assert run_table.Table(chain).block is None
+    assert run_table.Table(asks).block == {"generations": 12, "lanes": 1}
+    assert run_table.Table(asks).digest != run_table.Table(chain).digest
+    assert "block" in run_table.block(asks)
+    for value, why in (({"generations": 12, "lanes": 2}, "the second lane is not built"), ({"generations": 12, "lanes": 3}, "block.lanes"),
+                       ({"generations": 1, "lanes": 1}, "block.generations"), ({"generations": 12.0, "lanes": 1}, "block.generations"),
+                       ({"generations": 12}, "lanes"), ({"lanes": 1}, "generations"), ({"generations": 12, "lanes": 1, "ahead": 1}, "ahead"),
+                       ({"generations": True, "lanes": 1}, "block.generations"), (None, "block"), ({}, "block")):
+        with pytest.raises((ValueError, KeyError, TypeError), match=why):
+            run_table.Table({**chain, "block": value})
+    with pytest.raises(ValueError, match="only a chain's generations are made in blocks"):
+        run_table.Table({**rt.after_a(), "block": {"generations": 2, "lanes": 1}})
+
+
+# ── The gate's look between two jobs ───────────────────────────────────────
+
+
+def test_a_conductor_looks_again_only_while_it_may_go_on(monkeypatch):
+    looked: list[int] = []
+    monkeypatch.setattr(gpu_gate, "still_alone", lambda: looked.append(1) or (None, 3000))
+    start = {"block": {"generations": 3, "lanes": 1}}
+    assert rl_run_block.looks(start, 2, "OK") == (None, {"status": "OK", "memory_used_mib": 3000, "utilisation_pct": None, "foreign": []})
+    assert rl_run_block.looks(start, 3, "OK") == ("it has made its 3 generations", {})
+    assert rl_run_block.looks(start, 1, "OK shared") == ("the gate passed beside a foreign job, and each generation asks it anew", {})
+    assert len(looked) == 1
