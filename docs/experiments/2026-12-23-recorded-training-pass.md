@@ -213,13 +213,13 @@ itself because this step was missing.
 **Why the pairs differ: mostly the first launch, and that looks more like load than like a cold start.** Step 1 took 51.4 s longer than step 4, which trains the same plain nets. The two steps with graphs
 differ by 13.1 s. The parts of step 1 below are those of its slowest net.
 
-- **The libraries had just been in use.** Another run had trained on the card with the same Python environment until 19:56:28, ten minutes earlier, and one of its two nets had the shape of `ours`.
+- **The libraries had just been in use.** Run [BTS](2026-12-23-small-bt6.md) had trained on the card with the same Python environment until 19:56:28, ten minutes earlier, and one of its two nets had the shape of `ours`.
 - **19.3 of the 51.4 s lie in the second window.** By then the processes had run for 70 s and trained a whole window. The updates of its three nets still took 1.26 to 1.37 times longer there than in step 4.
 - **Copying the rows was slow (6.4 and 7.2 s in the two windows, 2.6 and 2.4 in step 4), but cold files are not the likely cause.** Step 2 read the same files again two minutes later and needed 8.4 and 4.2 s.
 - **A cold start could explain the 32.1 s of the first window at the most.** 21 of them are two waits: before the first update (12.6 s against 1.7), and in the readings after the updates (13.9 against 3.7). The
   first update was slow too (3.9 s against 1.9), as after a cold start. But three nets waited 11.6 s before their first update in the [other cell](2026-12-23-nets-side-by-side.md) as well, where four
   trainers had started together in the second launch; the very first launch there, a single net, waited 4.8 s.
-- **The known disturbance explains the smaller part.** Three CPU trainers of another job (below) ended at 20:07:05. Of the 51.4 s, 33.8 came after the first update at 20:06:57: the second of the two waits and
+- **The known disturbance explains the smaller part at the most.** Three CPU trainers of another job (below) ended at 20:07:05. Of the 51.4 s, 33.8 came after the first update at 20:06:57: the second of the two waits and
   the whole second window lie after their end.
 - **Which load it was is not known.** The load average does not show it: it was higher in both steps with graphs. It counts threads that run, or wait for the processor or the disk, as a mean over about a minute;
   it does not show how busy the memory is.
