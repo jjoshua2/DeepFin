@@ -202,10 +202,12 @@ is not known. The games and the training both became faster, so it was not the r
 - **The gain is the expected one,** about 1.2 times as many generations a day. Without breaks and changes of link, that is.
 - **The interval is too narrow.** It takes the generations as independent, and they are not: LM needed 310 s a generation between 14:06 and 14:37 and 268 s after that.
 - **The start of the compiled net costs 19 s in every generation,** about 7% of it. Hardly a game is played in that time. So the games themselves run 1.5 times as fast, and the collect 1.36 times.
-- **The rest took 12 s longer than in LL's last hours,** spread over the loading of the window, the updates and the readings after them. The forward has no part in those. The packer may have: in this hour it read and thinned most of LL's link beside the games. It paused from 14:37 to 15:00, and the
-  five generations in that pause were the fastest. That is a hint and no proof, because A-617 to A-619 were fast while it worked.
+- **The rest took 12 s longer than in LL's last hours, most likely because of other work on the machine and not because of the new pin.** It is the start of the job, the loading of the window, the updates and the readings after them; the forward has no part in those.
+  - **The code of these parts does the same with LM's settings at both pins.** What was added there is switched off, and the test above found equal weights.
+  - **LL alone varied far more:** between 62 and 200 s in its one link. Its last two generations, A-614 and A-615, already took 82 and 95 s, while the twenty-four before them took 62 to 72 s.
+  - **The best values that LM reached in each part add up to 66 s, LL's to 62 s.** So at most about 4 s are left for the pin, and even those may be load.
+  - **The packer is not enough as a cause.** In the six generations in which it did nothing during these parts, they took 78 s. What the other jobs on the machine did was not recorded.
 - **These numbers decide nothing.** Whether LM pays is decided by [the median of the whole link](#what-ends-lm), 616–735 against LL's 496–615. That has become a weak test: LL's median is 437 s from seal to seal, because of its slow hours, and LL's own last twenty would pass it with today's forward.
-  So the comparison at the end of link 1 also gives the one with A-596 to A-615.
 
 The seconds of every generation are in [first-generations.json](2026-12-24-rl-long-line-compiled-forward/first-generations.json).
 
