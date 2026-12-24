@@ -82,6 +82,13 @@ def test_a_few_busy_generations_are_no_reading(tmp_path: Path, capsys: pytest.Ca
     assert _word(capsys, "--before", str(a), "--after", str(b), "--last", "735") == (lp.NOT_READ, "NOT READ")
 
 
+def test_a_yardstick_of_too_few_quiet_generations_is_no_reading(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    b = _log(tmp_path / "b.log", 616, [(267.0, 131.0)] * 120)
+    for calm, word in ((21, "NOT READ"), (22, "PAYS")):  # the first and the last have no quiet neighbour: 19 and 20 count
+        a = _log(tmp_path / "a.log", 496, [BUSY] * 90 + [CALM] * calm)
+        assert _word(capsys, "--before", str(a), "--after", str(b), "--last", "735")[1] == word
+
+
 def test_a_generation_whose_time_nobody_knows_is_left_out(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     """The supervisor writes ``"ns": null`` when it seals a finished job whose start it has lost. The job's training was timed all the same."""
     fast = (267.0, 131.0)
