@@ -282,7 +282,7 @@ At a spread of 0.0062 the amended rule sees less than its table says (400,000 ma
 | 4 | 0.1% | 5% | 39% | 83% | 98% |
 | 6 | 0.0% | 4% | 49% | 96% | 100% |
 
-**Later runs with new nets should plan with a spread of about 0.006.** That includes [run LK](2026-12-23-two-link-nets.md), which has the same interval and whose table ends at 0.0047. This record changes nothing there: if LK's rule or its seeds are to change, its own record has to say so before its first net trains.
+**Later runs with new nets should plan with a spread of about 0.006.** That includes [run LK](2026-12-23-two-link-nets.md), which has the same interval. Its table already covers this: it has rows for 0.0047 and for 0.008. This record changes nothing there: if LK's rule or its seeds are to change, its own record has to say so before its first net trains.
 
 ### What else the numbers say
 
