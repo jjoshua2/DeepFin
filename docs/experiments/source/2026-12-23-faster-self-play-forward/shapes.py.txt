@@ -1,0 +1,78 @@
+"""Convolutional nets with today's policy and value heads, untrained: for their speed only. Nothing here belongs to the package.
+
+175 planes -> 3x3 convolution -> blocks of two 3x3 convolutions around which the input is added -> 64 tokens of 256 (one 1x1 layer) -> none or two of
+today's attention blocks with the small smolgen -> today's heads. In every second block the mean and the maximum over the board of a quarter of the
+channels go back into all of them. Batch norm is folded into the weights, as for play. Everything runs in bf16, convolutions channels-last. The attention
+blocks and the heads are written as in ``lean16``, so that a shape is not held back by today's way of writing them."""
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import torch
+import torch.nn.functional as F
+from torch import nn
+
+import fastnet
+
+#: name -> (blocks of two convolutions, channels, attention blocks behind them)
+SHAPES = {"conv6x224": (6, 224, 0), "conv12x160": (12, 160, 0), "conv4x256+2": (4, 256, 2)}
+SMALL = {"smolgen_hidden_channels": 16, "smolgen_hidden_sz": 128, "smolgen_gen_sz": 64}
+TOKEN = 256
+
+
+class Block(nn.Module):
+    def __init__(self, width: int, pool: bool) -> None:
+        super().__init__()
+        self.a, self.b = nn.Conv2d(width, width, 3, padding=1), nn.Conv2d(width, width, 3, padding=1)
+        self.quarter = width // 4
+        self.back = nn.Linear(2 * self.quarter, width) if pool else None
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = F.relu(self.a(x))
+        if self.back is not None:
+            g = y[:, :self.quarter]
+            y = y + self.back(torch.cat((g.mean((2, 3)), g.amax((2, 3))), 1))[:, :, None, None]
+        return F.relu(x + self.b(y))
+
+
+class Trunk(nn.Module):
+    def __init__(self, planes: int, blocks: int, width: int) -> None:
+        super().__init__()
+        self.stem = nn.Conv2d(planes, width, 3, padding=1)
+        self.blocks = nn.ModuleList(Block(width, i % 2 == 1) for i in range(blocks))
+        self.last = nn.Linear(width, TOKEN)
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        y = F.relu(self.stem(x))
+        for b in self.blocks:
+            y = b(y)
+        return self.last(y.permute(0, 2, 3, 1).reshape(x.shape[0], 64, -1))   # channels-last already: no copy
+
+
+def _convolutions(self: Any, x: torch.Tensor, dtype: torch.dtype) -> torch.Tensor:
+    return self.fast_trunk(x.to(dtype=dtype, memory_format=torch.channels_last))
+
+
+def make_shape(model: Any, name: str) -> Any:
+    """``model``: a net of the package with the small smolgen, 256 wide, with max(1, attention blocks) blocks; its embedding is replaced."""
+    blocks, width, attention = SHAPES[name]
+    assert len(model.blocks) == max(1, attention) and model.embed.out_features == TOKEN
+    fastnet.make_lean16(model, dtype=torch.bfloat16)
+    keep = model.fast_weights
+    spare = [k for k in keep if k in ("embed_w", "embed_b", "gate", "add")]
+    if not attention:
+        model.fast_blocks = []
+        spare += [k for k in keep if any(c.isdigit() for c in k) and not k.startswith(("v1", "v2"))]
+    for k in spare:
+        del keep[k]
+    planes, where = model.embed.in_features, next(model.parameters()).device
+    model.fast_trunk = Trunk(planes, blocks, width).to(device=where, dtype=torch.bfloat16, memory_format=torch.channels_last).eval().requires_grad_(False)
+    model.fast_start = types.MethodType(_convolutions, model)
+    model.fast_shape = name
+    return model
+
+
+def parameters(model: Any) -> int:
+    """Of the net that runs, without the leftovers of the package's net around it."""
+    return sum(p.numel() for m in (model.fast_weights, model.fast_trunk) for p in m.parameters())
