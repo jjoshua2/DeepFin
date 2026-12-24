@@ -125,7 +125,7 @@ def test_a_collect_that_ran_another_forward_is_rejected(line):
 
 def test_only_the_named_link_is_continued(line, tmp_path):
     with pytest.raises(ValueError, match="the parent must be a sealed LL-01-kind run"):
-        _claim(line, line.known["LM"], line.runs[1].parent / line.runs[2].name, tmp=tmp_path)
+        _claim(line, line.known["LM"], line.runs[3], tmp=tmp_path)
     for path, value, why in ((("chain", "readings"), [{"generations": 3, "least": 40.0}], "the readings of LL go on in LM, and these differ: ['readings']"),
                              (("chain", "band"), [0.4, 0.58], "these differ: ['band']"), (("panel", "pilot_chunks"), [16], "these differ: ['pilot_chunks']")):
         with pytest.raises(ValueError, match=re.escape(why)):
@@ -166,6 +166,19 @@ def test_nothing_else_continues_the_link_that_lm_took_over(line, tmp_path):
     (tmp_path / "other").mkdir()
     with pytest.raises(ValueError, match=re.escape("LL has gone on by itself: ['LL-02-20261231']")):
         _may(line, tmp_path / "other", ll, "LL-02-20261231")
+
+
+def test_a_line_stops_where_another_table_took_over_and_made_a_generation(line, tmp_path):
+    """Without one the line may go on itself: that is the way back when the other's first link fails."""
+    ll, lm, ln = line.runs[0].name, line.runs[1].name, tmp_path / "LN-01-20261231"
+    ln.mkdir()
+    write(ln / "start.json", {"lines": ["A"], "bases": {"A": 5}, "parent": {"run": str(tmp_path / lm)}})
+    _may(line, tmp_path, ll, lm)
+    (tmp_path / "line.json").unlink()
+    (ln / "A/loop/gen_0006").mkdir(parents=True)
+    (ln / "A/loop/gen_0006/phase.json").write_text("{}")
+    with pytest.raises(ValueError, match=f"LN-01-20261231 has gone on from {lm} already"):
+        _may(line, tmp_path, ll, lm)
 
 
 def test_the_days_count_from_the_first_link_of_the_first_table(line, tmp_path):

@@ -168,6 +168,10 @@ def may_claim(a: dict, t: Table, now: int) -> None:
         before, last = named(Path(chain["links"][-len(mine) - 1]["run"]).name)
         later = sorted(d.name for d in run.parent.iterdir() if named(d.name)[0] == before and (named(d.name)[1] or 0) > (last or 0))
         check(not later, f"{before} has gone on by itself: {later}")
+    for d in run.parent.iterdir():  # one that went on from the same link under another table; without a generation it is given up
+        if named(d.name)[1] is not None and named(d.name)[0] != t.name and chain["links"] and os.path.lexists(d / "start.json"):
+            check(read(d / "start.json")["parent"]["run"] != chain["links"][-1]["run"] or not own_generations(d),
+                  f"{d.name} has gone on from {Path(chain['links'][-1]['run']).name} already, and sealed generations of its own")
     beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")
