@@ -397,6 +397,25 @@ def test_the_controls_are_taken_only_when_everything_repeats(lk: Any, tmp_path: 
     assert [(r.run / arm).is_symlink() for arm in ("ours_1", "ours_2")] == [fault is None] * 2
 
 
+def test_the_plan_takes_only_the_sealed_controls_and_names_them_from_the_root(lk: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    r = Bank(lk, tmp_path, ready=False)
+    (r.inputs / "plan.json").rename(tmp_path / "core.json")
+    for name in lk.bts.FILES:
+        (r.inputs / name).write_text(name)
+    monkeypatch.chdir(tmp_path)
+
+    def plan(*controls: str) -> int:
+        return lk.cmd_plan(argparse.Namespace(inputs="inputs", plan_core="core.json", scores="away/scores", control=[lk.named(c) for c in controls]))
+
+    with pytest.raises(SystemExit, match="--control is needed"):
+        plan("ours_1=away/ours_1")
+    with pytest.raises(SystemExit, match=r"ours_2: arm.json, first, last not as sealed"):
+        plan("ours_1=away/ours_1", "ours_2=away/ours_1")
+    assert plan("ours_1=away/ours_1", "ours_2=away/ours_2") == 0
+    got = json.loads((r.inputs / "plan.json").read_text())
+    assert (got["controls_at"], got["scores_at"]) == ({arm: str(r.away / arm) for arm in ("ours_1", "ours_2")}, str(r.away / "scores"))
+
+
 def test_a_control_that_changed_after_its_check_makes_the_run_invalid(lk: Any, tmp_path: Path) -> None:
     r = Bank(lk, tmp_path)
     r.done("free8_1", "bt6w6_1")
@@ -422,9 +441,9 @@ def test_every_check_of_bts_still_makes_the_run_invalid(lk: Any, tmp_path: Path,
 # ------------------------------------------------------------------------------------------------ the driver's loop
 
 
-def _drive(r: Bank, rng: np.random.Generator, trouble: float, monkeypatch: pytest.MonkeyPatch) -> tuple[list[str], str]:
+def _drive(r: Bank, rng: np.random.Generator, trouble: float, monkeypatch: pytest.MonkeyPatch, never: str = "") -> tuple[list[str], str]:
     """The loop of drive.sh: do the one step that is owed, until there is an outcome or the same step is owed a third time without progress. Every step may end
-    without any result, or half done."""
+    without any result, or half done. The net ``never`` meets a gradient that is not a number at every start."""
     steps: list[str] = []
     last, same = None, 0
 
@@ -445,7 +464,9 @@ def _drive(r: Bank, rng: np.random.Generator, trouble: float, monkeypatch: pytes
             _write(r.run / "trial/trial.json", {})
         elif step == "check":
             for arm in arms:
-                if not fails():
+                if arm == never:
+                    _fails_again(r.run / "check", arm)
+                elif not fails():
                     _write(r.run / "check" / arm / "windows.jsonl", {"window": 1, "largest_scores": [1.0]})
         elif step == "compare" and not fails():
             r.compared(not fails())
@@ -453,7 +474,9 @@ def _drive(r: Bank, rng: np.random.Generator, trouble: float, monkeypatch: pytes
             r.score()
         elif step == "train":
             for arm in arms:
-                if not fails():
+                if arm == never:
+                    _fails_again(r.run, arm)
+                elif not fails():
                     r.trains(arm)
                 elif not arm.startswith("ours") and rng.random() < 0.5:
                     r.breaks(arm, len(r.lk.lines(r.run, arm)) + 1)
@@ -462,6 +485,24 @@ def _drive(r: Bank, rng: np.random.Generator, trouble: float, monkeypatch: pytes
             if not fails():
                 r.match(monkeypatch, float(rng.normal(35, 20)), ("match: seed",) if fails() else ())
     return steps, x["verdict"]
+
+
+def _fails_again(run: Path, arm: str) -> None:
+    (run / arm).mkdir(parents=True, exist_ok=True)
+    with (run / arm / "windows.jsonl").open("a") as fh:
+        fh.write(json.dumps({"window": 1, "not_a_number": "a gradient"}) + "\n")
+
+
+@pytest.mark.parametrize(("never", "ready", "kept", "ends"), [
+    ("ours_2", False, True, "gave up"), ("ours_1", True, False, "gave up"), ("ours_3", True, True, "gave up"), ("free8_1", True, True, "NO WINNER")])
+def test_a_net_that_fails_at_every_start_does_not_keep_the_driver(lk: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, never: str, ready: bool, kept: bool,
+                                                                  ends: str) -> None:
+    """A control in its check, a control that trains here, the third one, and a net of the run: only that one has lost by it."""
+    r = Bank(lk, tmp_path, ready=ready, kept=kept, free8=-0.004, bt6w6=0.02)
+    steps, verdict = _drive(r, np.random.default_rng(0), 0.0, monkeypatch, never)
+    assert verdict == ends
+    assert sum(never in s.split() for s in steps) == (3 if ends == "gave up" else 2)      # beside nets that finish, then twice without any progress
+    assert r.reads()["verdict"].startswith("NOT FINISHED" if ends == "gave up" else ends)
 
 
 def test_the_driver_ends_on_every_path(lk: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

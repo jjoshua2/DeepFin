@@ -63,7 +63,7 @@ CONTROLS = {
                "last": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181"},
     "ours_2": {"arm.json": "eaee3108e8db7988e05ce12a07bf722592fc1d55259b1fbbccfb90d54d823948",
                "first": "8c88786eb0d3a814c23f584aac595896ea29534e42395a5bfb59b8690cef05c9",
-               "last": "not trained to its end yet"},
+               "last": "1e110d23e0cbff0552f36d7f2a5775d9df68d6c01c5d48f5aca19410679cce88"},
 }
 #: Rows, rates, flags, seeds and match are BTS's. New here: the match's own seed, the cost cell, and the controls that are not trained again.
 REGISTERED: dict[str, Any] = {
@@ -109,7 +109,7 @@ def named(text: str) -> tuple[str, str]:
 
 def cmd_plan(a: argparse.Namespace) -> int:
     """Write plan.json: the registered plan, the generations of the sources, every input's sha256 and where the controls lie. Once, before launch."""
-    inputs, at = Path(a.inputs), dict(a.control)
+    inputs, at = Path(a.inputs), {arm: str(Path(folder).resolve()) for arm, folder in a.control}     # links are made to them from other folders
     if (inputs / "plan.json").exists():
         raise SystemExit("plan.json exists; the plan is written once")
     plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
@@ -120,7 +120,7 @@ def cmd_plan(a: argparse.Namespace) -> int:
             raise SystemExit(f"{folder}: {bad}")
     records = json.loads((inputs / "sources.json").read_text())
     write_json(inputs / "plan.json", {**plan, "generations": [r["generation"] for r in records], "files": {f: sha(inputs / f) for f in bts.FILES},
-                                      "sources_sha256": sha(inputs / "sources.json"), "controls_at": at, "scores_at": a.scores})
+                                      "sources_sha256": sha(inputs / "sources.json"), "controls_at": at, "scores_at": str(Path(a.scores).resolve())})
     say(stage="plan", sources=len(records), rows=sum(r["rows"] for r in records), registered=bts.core(plan) == REGISTERED)
     return 0
 
@@ -524,8 +524,10 @@ def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
 
 
 def progress(run: Path) -> int:
-    """Grows with everything that a step leaves behind. The driver ends when the same step is owed a third time without any."""
-    return (sum(len(lines(d, arm.name)) for d in (run, run / "check") if d.exists() for arm in d.iterdir()) + len(list(run.glob("scores/*_w*.npz")))
+    """Grows with everything that a step finishes. The driver ends when the same step is owed a third time without any. A training that failed leaves a line
+    too, and that is no progress: a control that fails in the same place for ever would else be started for ever."""
+    return (sum("not_a_number" not in x for d in (run, run / "check") if d.exists() for arm in d.iterdir() for x in lines(d, arm.name))
+            + len(list(run.glob("scores/*_w*.npz")))
             + len(bn.tries(run)) + len(list(run.glob("*/*.json"))))
 
 
