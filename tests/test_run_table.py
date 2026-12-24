@@ -922,7 +922,12 @@ def test_the_child_asks_the_gate_for_what_the_start_record_says(tmp_path, monkey
         assert log == 'RUN_GPU {"foreign": ["x"], "status": "OK shared"}\nRUN_ADMITTED\n'
         assert vp_checks.gpu_state(log, "RUN") == {"status": "OK shared", "foreign": ["x"]}
         rl_run_phase.gate(tmp_path, share=False)
-        assert asked == [("rl_run_phase", {"device": "cuda", "shared_need_mib": n}) for n in (7000, None)]
+        for share in (True, False):  # the identity collect needs what it always needed, however little the run's own generations take
+            rl_run_phase.gate(tmp_path, share=share, identity=True)
+        assert asked == [("rl_run_phase", {"device": "cuda", "shared_need_mib": n}) for n in (7000, None, run_checks.IDENTITY_NEED_MIB, None)]
+        (tmp_path / "start.json").write_text(json.dumps({"shared_need_mib": 30000}))
+        rl_run_phase.gate(tmp_path, identity=True)
+        assert asked[-1][1]["shared_need_mib"] == 30000
         capsys.readouterr()
         monkeypatch.setattr(rl_run_phase, "require_gpu_idle", lambda *a, **kw: SimpleNamespace(status="OK allowed", readings={}))
         with pytest.raises(ValueError, match="fresh GPU admission required"):
@@ -944,6 +949,9 @@ def test_the_child_audits_by_the_table_of_its_run(monkeypatch, tmp_path):
     assert rl_run_phase.main() == 0
     ((checks, phase, gate, _), kw), = seen
     assert (checks.RUN_PREFIX, phase, gate.func, gate.args, kw) == ("WB", checks.phase, rl_run_phase.gate, (tmp_path / "WB-20261231",), {"exit_after_receipt": True})
+    monkeypatch.setattr(sys, "argv", ["child", "identity", "--run", str(tmp_path / "WB-20261231"), "--start-sha", "s"])
+    assert rl_run_phase.main() == 0
+    assert [x[0][2].keywords for x in seen] == [{}, {"identity": True}]
     monkeypatch.setattr(sys, "argv", ["child", "generation", "--run"])
     with pytest.raises(ValueError, match="no --run"):
         rl_run_phase.main()

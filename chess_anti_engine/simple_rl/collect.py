@@ -1584,6 +1584,17 @@ def _gpu_memory(settings: CollectSettings, *, in_driver: bool | None = None) -> 
     return int(free), int(total), "torch"
 
 
+def _compiled_charge(settings: CollectSettings) -> dict[str, float]:
+    """What ``compiled_players`` are charged: MiB a player, the margin, and GiB for all of them."""
+    return {"per_proc_mib": _COMPILED_PLAYER_MIB, "safety": _COMPILED_PLAYER_MARGIN,
+            "need_gib": _COMPILED_PLAYER_MARGIN * _COMPILED_PLAYER_MIB * int(settings.collect_procs) / 1024.0}
+
+
+def players_need_gib(settings: CollectSettings, checkpoint: Path) -> float:
+    """The GPU memory that ``check_vram`` asks for these players of this net, for a caller that has no card to read."""
+    return float((_compiled_charge if compiled_players(settings, checkpoint) else vram_settings_detail)(settings)["need_gib"])
+
+
 def check_vram(settings: CollectSettings, checkpoint: Path | None = None) -> dict[str, Any] | None:
     """Refuse before any work when K processes would not fit in usable GPU memory.
 
@@ -1622,8 +1633,7 @@ def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
         usable = (VRAM_USABLE_FRACTION * total - (total - free)) / 2**30
         k = int(settings.collect_procs)
         fit = f"compiled players ({_COMPILED_PLAYER_PROCS} x {_COMPILED_PLAYER_BOARDS} games, {_COMPILED_PLAYER_SIMS} sims)"
-        detail.update(per_proc_mib=_COMPILED_PLAYER_MIB, safety=_COMPILED_PLAYER_MARGIN,
-                      need_gib=_COMPILED_PLAYER_MARGIN * _COMPILED_PLAYER_MIB * k / 1024.0,
+        detail.update(_compiled_charge(settings),
                       why=[f"--collect-procs {k} (measured: {_COMPILED_PLAYER_PROCS})"] if k != _COMPILED_PLAYER_PROCS else [])
         charge = {"charge": "compiled_players", "used_gib": (total - free) / 2**30}
     need, why = detail["need_gib"], detail["why"]

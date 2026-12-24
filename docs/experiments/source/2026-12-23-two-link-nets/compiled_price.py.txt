@@ -1,0 +1,246 @@
+"""The calculations behind the amendment of 2026-12-24 to docs/experiments/2026-12-23-two-link-nets.md: what small nets cost a generation when the line plays
+with the compiled forward, what their losses in the middle of the training say, and what a training test of one is worth. Paper only: numpy, and readings that
+lie in this repository.
+
+    python compiled_price.py.txt         prints every table
+
+**The cost** is that of run CU's study (six players, one card), but with the players' own work set so that the card is in use as much as was measured."""
+from __future__ import annotations
+
+import importlib.util
+import json
+import math
+import statistics
+from functools import cache
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from typing import Any, NamedTuple
+
+import numpy as np
+
+SOURCE = Path(__file__).resolve().parent.parent
+HERE = Path(__file__).resolve().parent
+
+
+def _module(name: str, path: Path) -> Any:
+    loader = SourceFileLoader(name, str(path))
+    spec = importlib.util.spec_from_loader(name, loader)
+    assert spec is not None
+    module = importlib.util.module_from_spec(spec)
+    loader.exec_module(module)
+    return module
+
+
+cu = _module("catch_up_study_for_lk", SOURCE / "2026-12-24-catch-up-larger-net/study.py.txt")
+SIZES, LAW = cu.SIZES, cu.LAW
+
+# ---------------------------------------------------------------- what a generation costs
+
+#: Share of the time that the card is in use in compiled play: CU's model by itself, and the lowest and highest of run FK's five compiled collects
+CARD_IN_USE = (0.59, 0.66, 0.71)
+PACE = 0.962                                    # the card's, as in CU's "as in the proof"
+#: Seconds of play that run FK measured with our net, by form
+PLAY_S = {"compiled": statistics.mean(cu.COMPILED_PLAY), "today": statistics.mean(cu.TODAY_PLAY)}
+
+
+class Net(NamedTuple):
+    card: dict[int, float]                      # the card's time of a forward over ours, uncompiled, by rows
+    arithmetic: float | None                    # multiply-adds over ours; None: no such bound, its time goes with the memory that it reads
+    blocks: int
+    update: float                               # time of an update over ours, by launches
+    taken: bool                                 # does the compiled forward take it today?
+
+
+def _over(ms: dict[str, list[float]], sizes: list[int], net: str) -> np.ndarray:
+    return np.interp(SIZES, sizes, [a / b for a, b in zip(ms[net], ms["ours"], strict=True)])
+
+
+@cache
+def nets() -> dict[str, Net]:
+    """384 wide with 5 or 6 blocks and today's smolgen was never timed: 384 x 8 times what the fewer blocks saved with the small smolgen. One block more of a
+    net with links costs what the last one did. The nets with a fixed table a head in place of smolgen exist nowhere: the lowest and the highest guess of the
+    card's time, from a count of kernels, bytes and arithmetic that meets the timed nets with smolgen within 10%."""
+    sizes = [64, 128, 185, 256, 512]
+    wf = json.loads((SOURCE / "2026-12-23-wide-flat-net/readings.json").read_text())["cost"]["forward_ms_by_round"]
+    lk = json.loads((HERE / "cost.json").read_text())
+    flat = {n: [statistics.median(r[i] for r in v) for i in range(5)] for n, v in wf.items()}
+    links = {n: [statistics.median(r[str(s)][0] for r in v) for s in sizes] for n, v in lk["forward_ms_and_share_waiting"].items()}
+    wide = np.array([cu.against_ours()["384x8"][s] for s in SIZES])
+    update = lk["time_per_update"]
+
+    def net(card: Any, arithmetic: float | None, blocks: int, of_update: float, taken: bool) -> Net:
+        return Net({s: float(x) for s, x in zip(SIZES, card, strict=True)}, arithmetic, blocks, of_update, taken)
+
+    def more(small: str, large: str, by: int) -> tuple[np.ndarray, float]:
+        a, b = _over(links, sizes, small), _over(links, sizes, large)
+        return b + by * (b - a), update[large] + by * (update[large] - update[small])
+    out = {f"384 × {b}": net(wide * _over(flat, sizes, f"k384x{b}") / _over(flat, sizes, "k384x8"), a, b, cu.UPDATE[b], True) for b, a in ((5, 1.304), (6, 1.542))}
+    out["384 × 8"] = net(wide, 2.017, 8, 1.0, True)
+    for name, small, large, by in (("free, 8 blocks", "free9", "free8", 0), ("free, 10 blocks", "free8", "free9", 1), ("free, 11 blocks", "free8", "free9", 2),
+                                   ("bt6w, 6 blocks", "bt6w7", "bt6w6", 0), ("bt6w, 7 blocks", "bt6w6", "bt6w7", 0), ("bt6w, 8 blocks", "bt6w6", "bt6w7", 1)):
+        card, of_update = more(small, large, by)
+        out[name] = net(card, None, int(name.split()[1]), of_update, False)
+    for name, guess, arithmetic in (("tables, 256 × 8, low", 0.60, 0.771), ("tables, 256 × 8, high", 0.75, 0.771), ("tables, 384 × 8, low", 0.97, 1.679), ("tables, 384 × 8, high", 1.15, 1.679)):
+        out[name] = net([guess] * len(SIZES), arithmetic, 8, 0.75, False)
+    return out
+
+
+@cache
+def own_work(in_use: float) -> float:
+    """The players' own microseconds a row at which the card is in use for this share of compiled play."""
+    fast, plan, count = cu.card_ms()["lean16_compiled"], cu.batches(), 6000
+    on_the_card = count * PACE * statistics.mean(sum(fast[n] for n in b) for b in plan)
+    low, high = 5.0, 150.0
+    for _ in range(14):
+        middle = (low + high) / 2
+        low, high = (middle, high) if on_the_card / cu.play(fast, middle, PACE, count) > in_use else (low, middle)
+    return low
+
+
+FORMS = {"compiled": "lean16_compiled", "today": "today"}
+
+
+def generation(card: dict[int, float], in_use: float, update: float, form: str = "compiled") -> float:
+    """Seconds, if the net's forward takes ``card`` milliseconds: play scaled from what run FK measured for our net in this form, start, updates and the rest."""
+    own = own_work(in_use)
+    play = cu.play(card, own, PACE) / cu.play(cu.card_ms()[FORMS[form]], own, PACE)
+    return PLAY_S[form] * play + cu.START_S[form] + cu.UPDATES_S * update + cu.REST_S
+
+
+@cache
+def cost(name: str) -> dict[str, tuple[float, float]]:
+    """A generation against ours, compiled. ``as ours``: the net gains as much from compiling as ours does. ``by arithmetic``: CU's upper bound.
+    ``today's forward``: what a net costs that the compiled forward refuses. Each from the lowest to the highest over ``CARD_IN_USE``."""
+    net, fast, today = nets()[name], cu.card_ms()["lean16_compiled"], cu.card_ms()["today"]
+    forms = {"as ours": ({s: fast[s] * net.card[s] for s in SIZES}, "compiled"), "today's forward": ({s: today[s] * net.card[s] for s in SIZES}, "today")}
+    if net.arithmetic is not None:
+        forms["by arithmetic"] = ({s: 0.36 * net.blocks / 8 + (fast[s] - 0.36) * max(net.arithmetic, net.card[s]) for s in SIZES}, "compiled")
+    out = {}
+    for name_of_form, (ms, form) in forms.items():
+        all_ = [generation(ms, u, net.update, form) / generation(fast, u, 1.0) for u in CARD_IN_USE]
+        out[name_of_form] = (min(all_), max(all_))
+    return out
+
+
+def between(*names: str) -> tuple[float, float]:
+    """The cost if the compiled forward takes, or took, these nets: from the lowest to the highest of what is not ruled out."""
+    all_ = [x for name in names for form, pair in cost(name).items() if form != "today's forward" for x in pair]
+    return min(all_), max(all_)
+
+
+# ---------------------------------------------------------------- what the middle of the training says
+
+FIRST, EARLY, LATE = range(10, 19), range(20, 30), range(63, 72)      # windows
+
+
+@cache
+def readings() -> dict[str, dict[str, list[float]]]:
+    return json.loads((HERE / "mid_training.json").read_text())["nets"]
+
+
+def minus_ours(net: str, windows: range, loss: str = "policy") -> float:
+    """Mean over the windows of the net's held-out loss minus that of our net with the same seed."""
+    a, b = readings()[net][loss], readings()[f"ours_{net[-1]}"][loss]
+    return statistics.mean(a[w - 1] - b[w - 1] for w in windows)
+
+
+def foretold(loss: str = "policy", windows: range = EARLY) -> dict[str, float]:
+    """How far the end lies from the middle in every net that trained to its end, and what follows for b6_1, which did not."""
+    ended = [n for n in readings() if not n.startswith("ours") and n != "b6_1"]
+    drift = [minus_ours(n, LATE, loss) - minus_ours(n, windows, loss) for n in ended]
+    middle = minus_ours("b6_1", windows, loss)
+    return {"nets": len(ended), "drift": statistics.mean(drift), "sd": statistics.stdev(drift), "b6_1 in the middle": middle, "b6_1 at the end": middle + statistics.mean(drift)}
+
+
+# ---------------------------------------------------------------- what it is worth
+
+#: Policy loss for each e-fold of learned numbers in the blocks, from run BN (384 x 12 against ours) and from width alone in run WF (384 x 6 against k)
+BLOCKS_M = {"ours": 3.69, "384 × 5": 5.18, "384 × 6": 6.22, "384 × 8": 8.29, "384 × 12": 12.43}
+BY_SIZE = 0.0365 / math.log(BLOCKS_M["384 × 12"] / BLOCKS_M["ours"])
+BY_WIDTH = 0.0122 / math.log(BLOCKS_M["384 × 6"] / BLOCKS_M["ours"])
+#: Elo in direct matches for a nat of policy loss, by runs BN and VL2; and how much of a direct lead is left against Stockfish
+A_NAT, LEFT = {"BN": 38 / 0.0365, "VL2": 68 / 0.033}, 0.5
+
+
+def lead_by_size(name: str, scale: float = BY_SIZE) -> float:
+    return scale * math.log(BLOCKS_M[name] / BLOCKS_M["ours"])
+
+
+def worth(nats: float, at_cost: float, run: str = "BN") -> float:
+    """Elo against Stockfish in the long run, with the cost of a generation taken off by the growth law."""
+    return LEFT * A_NAT[run] * nats - LAW * math.log(at_cost)
+
+
+def needed(elo: float, at_cost: float, run: str = "BN") -> float:
+    """The lead in policy loss that is worth ``elo``."""
+    return (elo + LAW * math.log(at_cost)) / (LEFT * A_NAT[run])
+
+
+def reading_of_equal_worth(small: str, large: str, run: str = "BN") -> float:
+    """The long line's reading of day two at which both nets are worth the same: above it the smaller one is the better buy. Leads and costs in the middle."""
+    middle = {n: (LEFT * A_NAT[run] * (lead_by_size(n) + lead_by_size(n, BY_WIDTH)) / 2, math.sqrt(math.prod(between(n)))) for n in (small, large)}
+    growth = (middle[large][0] - middle[small][0]) / math.log(middle[large][1] / middle[small][1])
+    return growth * math.log(973.5 / 493.5)
+
+
+HOURS = {"test": 2.6, "catch up": 8.5}          # of the card: three seeds as in run WF (1.8) and two matches; the middle of CU's 5.8 to 11.1
+
+
+def lost(hours: float, at: float = 700.0) -> float:
+    """Elo that the line is short of two weeks after it stood still for so long."""
+    return cu.held(hours, at)["after_two_weeks"]
+
+
+@cache
+def of_a_test(name: str, run: str = "BN", count: int = 400_000) -> dict[str, float]:
+    """384 x 5 before anybody trains it, and what a training test of it can add. Guessed spreads: 0.006 nats between a shape's true lead and the scale by size,
+    29% in Elo a nat (run BN's interval), 0.12 in what is left against Stockfish, and a cost anywhere in its range."""
+    draw = np.random.default_rng(1)
+    nats = (lead_by_size(name) + lead_by_size(name, BY_WIDTH)) / 2 + 0.006 * draw.standard_normal(count)
+    a_nat = A_NAT[run] * np.maximum(1 + 0.29 * draw.standard_normal(count), 0)
+    left = np.clip(LEFT + 0.12 * draw.standard_normal(count), 0, 1)
+    true = left * a_nat * nats - LAW * np.log(draw.uniform(*between(name), count))
+    seeds = -nats[:, None] + 0.006 * draw.standard_normal((count, 3))                     # the net's loss minus ours, by seed; 0.006 as run WF advises
+    mean, sd = seeds.mean(1), seeds.std(1, ddof=1)
+    wins = (mean <= -0.010) & (mean + np.sqrt((4.303 * sd / math.sqrt(3)) ** 2 + (1.96 * 0.00125) ** 2) < 0)       # LK's rule for three seeds
+    switch, test = lost(HOURS["catch up"]), lost(HOURS["test"])
+    return {"mean": float(true.mean()), "sd": float(true.std()), "at least 10": float((true >= 10).mean()), "at least 20": float((true >= 20).mean()),
+            "wins": float(wins.mean()), "test": float((wins * (true - switch)).mean() - test), "no test": float(true.mean() - switch),
+            "perfect test": float(np.maximum(true - switch, 0).mean() - test)}
+
+
+def main() -> None:
+    ours = [generation(cu.card_ms()["today"], u, 1.0, "today") / generation(cu.card_ms()["lean16_compiled"], u, 1.0) for u in CARD_IN_USE]
+    print("own work a row, us:", {u: round(own_work(u)) for u in CARD_IN_USE}, "\nour own net with today's forward:", [round(x, 3) for x in ours])
+    for name in nets():
+        c = cost(name)
+        print(f"{name:16} card {statistics.mean(nets()[name].card.values()):.2f}  update {nets()[name].update:.2f}  "
+              + "  ".join(f"{form} {a:.3f} to {b:.3f}" for form, (a, b) in c.items()))
+    print("\nminus ours: windows 10 to 18, 20 to 29, 63 to 71; value 20 to 29, 63 to 71")
+    for n, x in readings().items():
+        if not n.startswith("ours"):
+            parts = [(FIRST, "policy"), (EARLY, "policy"), (LATE, "policy"), (EARLY, "value"), (LATE, "value")]
+            print(f"  {n:10}", "  ".join(f"{minus_ours(n, w, k):+.4f}" if len(x[k]) >= w[-1] else "      " for w, k in parts))
+    for loss, middle in (("policy", EARLY), ("value", EARLY), ("policy", FIRST)):
+        print(f"{loss}, foretold from windows {middle[0]} to {middle[-1]}:", {k: round(v, 4) for k, v in foretold(loss, middle).items()})
+    print(f"\nnats for each e-fold of numbers: {BY_SIZE:.4f} by BN, {BY_WIDTH:.4f} by WF's width")
+    for name in ("384 × 5", "384 × 6", "384 × 8"):
+        low, high = between(name)
+        leads = lead_by_size(name, BY_WIDTH), lead_by_size(name)
+        print(f"  {name}: lead {leads[0]:.4f} to {leads[1]:.4f}, cost {low:.3f} to {high:.3f}, worth",
+              {run: f"{worth(leads[0], high, run):+.0f} to {worth(leads[1], low, run):+.0f}" for run in A_NAT})
+    tables, missing = {w: between(f"tables, {w} × 8, low", f"tables, {w} × 8, high") for w in (256, 384)}, (0.016, 0.033)
+    for w, gain in ((256, (0.0, 0.0)), (384, (lead_by_size("384 × 8", BY_WIDTH), lead_by_size("384 × 8")))):
+        print(f"  tables, {w} × 8: cost {tables[w][0]:.3f} to {tables[w][1]:.3f}, lead {gain[0] - missing[1]:+.3f} to {gain[1] - missing[0]:+.3f}, worth",
+              {run: f"{worth(gain[0] - missing[1], tables[w][1], run):+.0f} to {worth(gain[1] - missing[0], tables[w][0], run):+.0f}" for run in A_NAT})
+    print("  lead that is worth 10 and 20 Elo at our cost, and 10 at 1.05:", {run: [round(needed(e, c, run), 4) for e, c in ((10, 1), (20, 1), (10, 1.05))] for run in A_NAT})
+    print("  384 × 5 is a better buy than 384 × 8 at readings above", {run: round(reading_of_equal_worth("384 × 5", "384 × 8", run)) for run in A_NAT})
+    x = -foretold()["b6_1 at the end"]
+    print(f"  as good as b6_1 ({x:.4f}) at a cost of 0.98 to 1.05:", {run: f"{worth(x, 1.05, run):+.0f} to {worth(x, 0.98, run):+.0f}" for run in A_NAT})
+    print("two weeks after a stop, Elo short:", {k: round(lost(h), 1) for k, h in HOURS.items()})
+    for run in A_NAT:
+        print("a test of 384 × 5,", run, {k: round(v, 2) for k, v in of_a_test("384 × 5", run).items()})
+
+
+if __name__ == "__main__":
+    main()

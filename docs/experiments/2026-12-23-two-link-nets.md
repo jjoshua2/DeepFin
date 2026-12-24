@@ -1,5 +1,9 @@
 # 2026-12-23 · LK · Two small nets with attention links: without weighting by the piece, and with BT6's own weighting
 
+**Withdrawn on 2026-12-24, before any net trained: [no net of this run trains](#withdrawn-on-2026-12-24-no-net-of-this-run-trains).** The long line now plays with a forward that refuses both nets, and no small net at our cost promises the 10 Elo that would matter.
+
+The registration follows as it was written, with its amendments.
+
 **Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below. **The cost of the nets on the card was read on 2026-12-24: [`free` with 8 blocks and `bt6w` with 6 train](#the-reading-2026-12-24-free8-and-bt6w6-train).**
 It trains new nets on rows that are already banked. It changes no run and plays no training games.
 
@@ -235,3 +239,81 @@ beside one with an extension: a net that leads by at least 0.010 after three see
 **The rule stays, because the extension does not pay.** The coordinator plans with 20 Elo as the smallest gain worth paying for. (That is a planning choice. The owner has said only that about 8 Elo does not matter.) By BN's ratio, which comes from the same rows, one pass and nets from new weights, the present rule finds a lead of 20 Elo in 78 to 96% of cases. **At the upper end of BN's own interval (+59 Elo) it is only 41 to 65%:** there 20 Elo is a lead of 0.012, and the extension would find it in 63 to 79%.
 But after that the line of the match decides, and more seeds do not move it: a net that is truly 20 Elo better passes it in about 3 of 10 cases.
 The extension would cost about 1.7 to 3.8 card hours each time it is used. **If VL2's ratio is the right one, this is the wrong choice:** a lead of 0.015 would then be worth 31 Elo, and the extension would raise its chance of GO ON from 30 to 45%. So NOT SHOWN is no proof against a net.
+
+## Withdrawn on 2026-12-24: no net of this run trains
+
+**Run LK does not start, and no other small net trains in its place.** Only its cost cell has run. Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed. All calculations are in [`compiled_price.py`](source/2026-12-23-two-link-nets/compiled_price.py.txt).
+
+- **The price is out of date.** At generation 616 the long line went over to the [compiled forward](2026-12-24-rl-long-line-compiled-forward.md), and that refuses both nets [M]. `free8` would cost 1.29 of our generation and `bt6w6` 1.37 [C], not 0.97 and 1.05.
+- **The bar is far above what such nets show.** A gain under 10 Elo hardly matters. At our cost, 10 Elo against Stockfish take a lead of 0.019 nats in policy [C]. No net at our cost promises more than about 0.010. 384 × 6 promises 0.012 to 0.016, but costs more.
+- **New: the net with links of run BTS was ahead when it was stopped,** by 0.006 nats, though with a worse value loss [M]. Nobody had read that. So links are no dead end, but they do not reach the bar.
+- **384 × 5 with today's smolgen is the best net that can play compiled today.** It is worth about +2 to +11 Elo [C]. That is too little for a run of its own.
+
+### What the nets cost now
+
+A generation against ours, both compiled [C]. The ranges cover a card that is in use for 59 to 71% of play; run FK measured 66 to 71%.
+
+| Net | Taken by the compiled forward? [M] | If it gains from compiling as ours does | By its arithmetic, an upper bound |
+|---|---|---:|---:|
+| **384 × 5, today's smolgen** | **yes** | 0.97 | 1.00 to 1.01 |
+| 384 × 6, today's smolgen | yes | 1.01 to 1.02 | 1.05 to 1.08 |
+| 384 × 8, today's smolgen (run CU's net) | yes | 1.11 to 1.15 | 1.17 to 1.24 |
+| `free`, 8 / 10 / 11 blocks | no | 0.97 to 0.99 / 1.02 to 1.04 / 1.05 to 1.06 | not known |
+| `bt6w`, 6 / 7 / 8 blocks | no | 1.00 / 1.03 to 1.05 / 1.06 to 1.09 | not known |
+| a fixed table a head for smolgen, 256 × 8 | no | 0.89 to 0.93 | 0.92 to 0.94 |
+| the same, 384 × 8 | no | 0.96 to 1.01 | 1.07 to 1.11 |
+
+- **With a fast form of their own,** `free` could have 10 blocks and `bt6w` 7 within the limit of 1.05, if links gain from compiling as much as our net. Nobody has timed that. Such a form would have to be written first.
+- **With today's forward,** which is all that nets with links have, the model puts even our own net at 1.3. The clock said 1.26. So 1.29 and 1.37 are a little too high.
+- **384 × 5 was never timed.** Its time is that of 384 × 8, times what fewer blocks saved with the small smolgen. That the forward takes it was tried on the CPU: the outputs lie within 0.000001 of the plain net's [M].
+- **The nets with tables are a count,** not a reading. The training code has no such table either, only a coarse fixed bias.
+
+### What `b6` had learned, read for the first time
+
+BTS stopped `b6_1` after 29 of its 71 windows, at the limit on attention scores. Its losses up to there lay unread in its bank. The reason to keep them closed ended with BTS's verdict. The author of this section read them before writing the decision. `b6_1` saw the same rows in the same order as `ours_1`.
+
+| Loss on new rows minus ours, mean over windows [M] | Policy, 10 to 18 | **20 to 29** | 63 to 71 | Value, 20 to 29 | 63 to 71 |
+|---|---:|---:|---:|---:|---:|
+| **`b6_1`** | +0.0101 | **−0.0061** | stopped | **+0.0055** | stopped |
+| `k`, three seeds | +0.0283 | +0.0143 | +0.0111 | −0.0008 | +0.0030 |
+| 384 × 6 with the small smolgen, three seeds | +0.0144 | +0.0014 | −0.0005 | 0.0000 | +0.0018 |
+| 384 × 12 (run BN) | −0.0310 | −0.0364 | −0.0362 | −0.0052 | −0.0013 |
+
+- **The middle foretells the end.** In the seven nets that ended, the policy difference over the last windows lay 0.0021 below that over windows 20 to 29, give or take 0.0026. So `b6_1` was heading for about −0.008 in policy and +0.008 in value [C].
+- **By this run's rule it would not have won.** The lead is under 0.010, and the value loss is worse by more than 0.003.
+- **It had 6 blocks and 6.1M learned numbers against 16.0M,** and its attention was very sharp. Its policy was not worse all the same.
+- **How weak this is:** one seed, and seeds differ by about 0.006. The windows were chosen because `b6_1` ended there; windows 10 to 18 foretell the end badly. A net with links may go on differently from the others. The losses are the training loop's own, not those of the deciding rows; in the six nets that have both, the two differ by at most 0.0012.
+
+### Why no net trains
+
+| Net | Expected lead in policy, nats | Worth in the long run, its cost taken off, by BN's ratio | by VL2's |
+|---|---:|---:|---:|
+| **384 × 5** | 0.008 to 0.010 | **+2 to +11** | +6 to +16 |
+| 384 × 6 | 0.012 to 0.016 | −5 to +6 | +1 to +14 |
+| links as good as `b6_1`, at a cost of 0.98 to 1.05 [G] | 0.008 | −4 to +8, less for the value loss | +1 to +12, the same |
+| tables, 256 × 8 | −0.033 to −0.016 | −8 to +10 | −24 to +1 |
+| tables, 384 × 8 | −0.014 to +0.008 | −25 to +11 | −32 to +15 |
+
+(Elo against Stockfish [C]. A lead goes with the logarithm of the numbers in the blocks, by run BN, or by the width alone in run WF. BN: 0.0365 nats went with 38 Elo in a direct match. VL2: 0.033 with 68. Half of a direct lead is left against Stockfish. The cost is taken off by the growth law, 160 Elo for each e-fold. What tables lose against smolgen, 0.016 to 0.033, is the step from a fixed relative bias to one that depends on the position in tables 5 and 7 of the [Chessformer paper](https://arxiv.org/html/2605.19091), with nets of 4 to 5M numbers.)
+
+BN's ratio is the nearer one: nets from new weights on these same rows. By VL2's, 10 Elo would take 0.010 nats.
+
+- **A clear gain is unlikely.** 384 × 5 is worth 10 Elo or more with a chance of 19% by BN's ratio and 50% by VL2's, and 20 or more with 1% and 12% [C, from guessed spreads].
+- **A test would seldom show it.** By this run's rule it would win in loss in 27% of cases.
+- **A win could not be used by itself.** The net would first have to catch up on the line's rows and win a match there, 5.8 to 11.1 card hours by [run CU](2026-12-24-catch-up-larger-net.md). That run judges grown nets and so answers the question better than one pass from new weights.
+- **So a test is worth about 1 to 3 Elo two weeks later,** with its 2.6 card hours and the catching up taken off. Even a test that always told the truth would be worth only 3 to 7.
+- **The line takes no other net now.** Its record allows no change on the way.
+
+### What stays
+
+- **A proposal for run CU, which changes nothing there.** By this scale 384 × 5 is a better buy than CU's 384 × 8: by BN's ratio at every reading at which the line goes on, by VL2's above a reading of about +53. CU's cost cell has not run. It could time 384 × 5 as well, and an amendment there, written before the reading at generation 975, could say which of the two the test trains.
+- **If links are asked again,** for a small net after BT6 for its own sake, it takes a new registration. The form with evidence behind it is `b6`'s, not `free` or `bt6w`. A fast form and its time on the card come first.
+- **A shorter test of shapes:** stop at window 29. That takes 41% of the training, and its error of 0.0026 is small beside the 0.006 by which seeds differ. So the same card time buys more seeds. This rests on three shapes, none of them with links.
+- **The bank keeps its HOLD.** The tool and its tests stay as they are. No code was written: a fast form has no use while no such net plays.
+
+### Not checked
+
+- **The card.** No net of another width and none with links has been timed compiled.
+- **What a value loss worse by 0.008 costs in play.**
+- **Later growth.** One pass does not tell whether another shape goes on learning for longer.
+- **More players.** If [run P8](2026-12-24-player-count.md) puts eight on the card, it is fuller, and nets that need more of its time cost more than here.
