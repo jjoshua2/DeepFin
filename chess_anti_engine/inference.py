@@ -574,8 +574,24 @@ def _is_compiled_module(module: torch.nn.Module) -> bool:
     )
 
 
+def _compiled_sizes_checked(
+    model: torch.nn.Module, sizes: Sequence[int], *, use_cuda: bool, cuda_graphs: bool, max_rows: int, pad_to_buckets: bool,
+) -> tuple[int, ...]:
+    """``DirectGPUEvaluator(compiled_sizes=...)``, refused where it would not be used exactly as written."""
+    out = tuple(int(n) for n in sizes)
+    if not out or out[0] < 1 or list(out) != sorted(set(out)):
+        raise ValueError(f"compiled_sizes must be increasing batch sizes, got {tuple(sizes)}")
+    if not _is_compiled_module(model):
+        raise ValueError("compiled_sizes is for a net that torch.compile has wrapped; this one runs eager at any size")
+    if pad_to_buckets:
+        raise ValueError("compiled_sizes and pad_to_compiled_buckets are two lists of batch sizes: give one")
+    if use_cuda and (not cuda_graphs or out[-1] > max_rows):
+        raise ValueError(f"compiled_sizes on CUDA needs cuda_graphs=True with graphs of up to {out[-1]} rows")
+    return out
+
+
 def _eager_graph_refusal(
-    model: torch.nn.Module, *, use_cuda: bool, pad_to_buckets: bool, legal_bf16: bool,
+    model: torch.nn.Module, *, use_cuda: bool, pad_to_buckets: bool, legal_bf16: bool, compiled_sizes: bool = False,
 ) -> str | None:
     """Why ``DirectGPUEvaluator(cuda_graphs=True)`` cannot run, or None.
 
@@ -589,6 +605,8 @@ def _eager_graph_refusal(
     The compiled check covers a ``torch.compile`` wrapper, an in-place
     ``Module.compile()`` and a compiled ``forward`` on the model or any
     submodule; it cannot see a compiled function a module calls internally.
+    ``compiled_sizes``: the caller means a compiled net to be captured, with one
+    program per listed batch size, and the graphs run no other size.
     """
     if not use_cuda:
         return "CUDA graphs need a CUDA device"
@@ -598,7 +616,7 @@ def _eager_graph_refusal(
         return ("legal_bf16=True routes leaf/compact-root forwards through the compact "
                 "legal BF16 path, which is not graphed; pass legal_bf16=False (dense "
                 "fp32 transport -- a numerics change for a caller now on compact bf16)")
-    if any(_is_compiled_module(m) for m in model.modules()) or _is_compiled_module(model):
+    if not compiled_sizes and (any(_is_compiled_module(m) for m in model.modules()) or _is_compiled_module(model)):
         return "the model (or a submodule) is torch.compile'd; graphs here capture the EAGER forward"
     return None
 
@@ -689,6 +707,11 @@ class _EagerForwardGraphs:
     Equality with eager is MEASURED, not a theorem: bitwise at every batch
     size in ``tests/test_eager_cuda_graphs.py`` and end to end in the PR's
     selfplay/arena digests.
+
+    Over a compiled net (the evaluator's ``compiled_sizes``) a graph records the
+    compiled program of its batch size: every batch is rounded up to a listed
+    size (the static input's old rows behind it are padding, their outputs are
+    cut off), and nothing runs without a graph: that would be another compile.
     """
 
     RETRAVERSE_EVERY = 64
@@ -809,12 +832,13 @@ class _EagerForwardGraphs:
         if bsz > self._max_rows:
             # Never captured, so it never needs the static input (which holds
             # ``max_rows`` rows): the eager forward reads its own device copy.
+            if self._owner.compiled_sizes is not None:
+                raise ValueError(f"{bsz} rows: the largest compiled size is {self._owner.compiled_sizes[-1]}")
             self.eager_over_max_rows += 1
             return self._forward(host.to(self._owner.device, non_blocking=True))
         static = self._static_input(host)
-        xt = static[:bsz]
-        xt.copy_(host, non_blocking=True)
-        return self._replay(xt, host.dtype)
+        static[:bsz].copy_(host, non_blocking=True)
+        return self._replay(static, bsz, host.dtype)
 
     def run_filled(
         self, bsz: int, dtype: torch.dtype, row_shape: tuple[int, ...], fill: Callable[[torch.Tensor], None],
@@ -825,12 +849,18 @@ class _EagerForwardGraphs:
         if not 0 < bsz <= self.max_rows:
             raise ValueError(f"run_filled: {bsz} rows outside the static input's 1..{self.max_rows}")
         self._check_binding()
-        xt = self._static_buffer(dtype, row_shape)[:bsz]
-        fill(xt)
-        return self._replay(xt, dtype)
+        static = self._static_buffer(dtype, row_shape)
+        fill(static[:bsz])
+        return self._replay(static, bsz, dtype)
 
-    def _replay(self, xt: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
-        """The graph for ``xt``'s rows (captured on first sight), replayed; eager past ``max_graphs``."""
+    def _replay(self, static: torch.Tensor, bsz: int, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
+        """The graph for the first ``bsz`` rows of the static input (captured on first sight), replayed; eager past
+        ``max_graphs``."""
+        rows = self._owner.rows_run(bsz)
+        pol, wdl = self._replay_rows(static[:rows], dtype)
+        return (pol, wdl) if rows == bsz else (pol[:bsz], wdl[:bsz])
+
+    def _replay_rows(self, xt: torch.Tensor, dtype: torch.dtype) -> tuple[torch.Tensor, torch.Tensor]:
         key = (int(xt.shape[0]), dtype)
         entry = self._graphs.get(key)
         if entry is None:
@@ -879,9 +909,15 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         cuda_graphs: bool = False,
         cuda_graph_max_rows: int = 512,
         forward_chunk_rows: int | None = None,
+        compiled_sizes: Sequence[int] | None = None,
     ) -> None:
         super().__init__(model, device=device, use_amp=use_amp, amp_dtype=amp_dtype)
         self._max_batch = int(max_batch)
+        # ``model`` is compiled with one program for each of these batch sizes: every forward is rounded up to the
+        # next one and its padding cut off, and a forward that fits none of them raises (it would be a new compile).
+        self._compiled_sizes = None if compiled_sizes is None else _compiled_sizes_checked(
+            model, compiled_sizes, use_cuda=self._use_cuda, cuda_graphs=cuda_graphs, max_rows=int(cuda_graph_max_rows),
+            pad_to_buckets=pad_to_compiled_buckets)
         if n_slots < 1:
             raise ValueError(f"n_slots must be >= 1, got {n_slots}")
         self._n_slots = int(n_slots)
@@ -953,7 +989,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         if cuda_graphs:
             reason = _eager_graph_refusal(
                 model, use_cuda=self._use_cuda, pad_to_buckets=self._pad_to_buckets,
-                legal_bf16=self._legal_bf16,
+                legal_bf16=self._legal_bf16, compiled_sizes=self._compiled_sizes is not None,
             )
             if reason is not None:
                 # Refused, not ignored: an accepted-then-dropped speed knob would
@@ -973,12 +1009,15 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         # graph; without graphs (eager, compiled buckets, compact legal bf16)
         # the default is no bound -- those callers' forwards are unchanged.
         # A call of at most this many rows runs exactly the unchunked code.
+        most = None if self._compiled_sizes is None else self._compiled_sizes[-1]
         if forward_chunk_rows is None:
-            chunk = int(cuda_graph_max_rows) if self._eager_graphs is not None else None
+            chunk = most if most is not None else int(cuda_graph_max_rows) if self._eager_graphs is not None else None
         else:
             chunk = int(forward_chunk_rows)
             if chunk < 1:
                 raise ValueError(f"forward_chunk_rows must be >= 1, got {forward_chunk_rows}")
+            if most is not None and chunk > most:
+                raise ValueError(f"forward_chunk_rows {chunk} is above the largest compiled size {most}")
         self._forward_chunk_rows: int | None = chunk
         self._chunked_forwards = 0  # calls split into chunks
         self._forward_chunks = 0    # chunks those calls ran as
@@ -1003,6 +1042,20 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             return None
         return {**self._eager_graphs.stats(), "eager_relations": self._eager_relations_forwards,
                 "chunked_forwards": self._chunked_forwards, "forward_chunks": self._forward_chunks}
+
+    @property
+    def compiled_sizes(self) -> tuple[int, ...] | None:
+        """The batch sizes that the compiled net has programs for (None: the net is not compiled)."""
+        return self._compiled_sizes
+
+    def rows_run(self, bsz: int) -> int:
+        """Rows that the network runs for a forward of ``bsz`` rows (after chunking)."""
+        if self._compiled_sizes is None:
+            return bsz
+        for n in self._compiled_sizes:
+            if n >= bsz:
+                return n
+        raise ValueError(f"{bsz} rows: the largest compiled size is {self._compiled_sizes[-1]}")
 
     @property
     def forward_chunk_rows(self) -> int | None:
@@ -1152,6 +1205,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         buffers valid until the next replay, so callers copy them out on this
         stream before returning (both callers do).
         """
+        self._refuse_relations(relations)
         spans = self._chunk_spans(bsz)
         if spans is None:  # the unchunked forward, unchanged
             if self._eager_graphs is not None:
@@ -1184,6 +1238,10 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         assert pol_out is not None
         assert wdl_out is not None
         return pol_out, wdl_out
+
+    def _refuse_relations(self, relations: np.ndarray | None) -> None:
+        if relations is not None and self._compiled_sizes is not None:
+            raise ValueError("a net compiled for compiled_sizes has no relations input")
 
     def _dense_forward_chunk(
         self, host: torch.Tensor, relations: np.ndarray | None,
@@ -1397,7 +1455,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         """The async entries off CUDA, for ``rows`` staged rows of ``slot``. Within the
         chunk bound: the original unchunked forward. Above it: the chunked sync forward
         (a CPU forward is synchronous anyway), returned in the async shape."""
-        if not self._exceeds_chunk(rows):
+        if not self._exceeds_chunk(rows) and self._compiled_sizes is None:
             return super().evaluate_encoded_async(self._pinned_inputs_np[slot][:rows], relations=relations)
         pol, wdl = self._run_forward(rows, copy_out=True, slot=slot, relations=relations)
         return torch.from_numpy(pol), torch.from_numpy(wdl), None
@@ -1405,12 +1463,17 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     def _cpu_forward(
         self, xt: torch.Tensor, relations: np.ndarray | None,
     ) -> tuple[np.ndarray, np.ndarray]:
+        self._refuse_relations(relations)
+        bsz = int(xt.shape[0])
+        rows = self.rows_run(bsz)
+        if rows > bsz:
+            xt = torch.cat((xt, xt.new_zeros((rows - bsz, *xt.shape[1:]))))
         out = _forward_no_grad(
             self.model, xt, device=self.device,
             use_amp=self._use_amp, amp_dtype=self._amp_dtype,
-            relations_t=_relations_to_device(relations, device=self.device, bsz=int(xt.shape[0])),
+            relations_t=_relations_to_device(relations, device=self.device, bsz=bsz),
         )
-        return _policy_output_full(out).detach().float().numpy(), out["wdl"].detach().float().numpy()
+        return _policy_output_full(out)[:bsz].detach().float().numpy(), out["wdl"][:bsz].detach().float().numpy()
 
     def evaluate_encoded_async(
         self,
@@ -1437,7 +1500,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
                               _forward_chunk_rows_of(self))
             if not self._use_cuda:
                 self.shape_ledger.note("async", int(bsz))
-                if self._exceeds_chunk(bsz):
+                if self._exceeds_chunk(bsz) or self._compiled_sizes is not None:
                     self._stage_encoded_input(x, bsz)
                     return self._cpu_async(bsz, slot=0, relations=relations)
                 return super().evaluate_encoded_async(x, relations=relations)

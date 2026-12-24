@@ -1,0 +1,237 @@
+"""The collect's compiled forward (``--forward-form lean16_compiled``): ``model/fast_forward.py``, compiled by torch with
+one program for each of a few batch sizes. Record: docs/experiments/2026-12-24-compiled-forward.md.
+
+**Nothing falls back.** Whatever would let the net run uncompiled, or compiled for a size that nobody planned, ends the
+process: a break in the graph, torch's switch-off variables, one program too many (torch's own limit is 8 and then
+silent), a batch size outside the list. ``start`` runs every size before the first game and compares its answers with the
+exact network's; ``finish`` counts the programs again after the last one.
+
+**The programs on disk** are kept in ``<run>/forward-cache`` from generation to generation: they depend on the code and
+the versions, not on the weights, so a new net finds them. The folder is filled by one process before any game is played
+and used only if that process finished (``FILLED`` is written last). It is thrown away whole and filled again when
+
+- the fill did not finish,
+- torch, its CUDA version, Python or the network's code is another one than at the fill,
+- it has grown over ``LIMIT_BYTES``.
+
+torch itself looks a program up by its content, so a stale one is never run; the rule keeps the folder small."""
+from __future__ import annotations
+
+import hashlib
+import importlib
+import json
+import os
+import platform
+import shutil
+import threading
+import time
+from collections.abc import Sequence
+from pathlib import Path
+from typing import Any
+
+import chess
+import numpy as np
+
+#: The settings ``CollectSettings.forward_form`` knows: the loaded net as it is, and this module's.
+MODULE, LEAN16_COMPILED = "module", "lean16_compiled"
+FORMS = (MODULE, LEAN16_COMPILED)
+#: Batch sizes with a program each. A batch is rounded up to the next one.
+SIZES = (64, 96, 128, 170, 256, 340, 512)
+#: How far the answers may be from the exact network's, as means over the positions: half the summed difference of the
+#: moves' probabilities, and the difference of W - L. The limits of the test; today's forward is at 0.0063 and 0.0043.
+PRIOR_MEAN, VALUE_MEAN = 0.010, 0.006
+CHECK_POSITIONS = 512
+
+CACHE, FILLED = "forward-cache", "filled.json"
+#: Of the folder. The driver's own part keeps itself below ``DRIVER_BYTES``; the test's was 0.6 GB for all its arms.
+LIMIT_BYTES, DRIVER_BYTES = 2 << 30, 1 << 30
+
+
+class NotCompiled(RuntimeError):
+    """The forward would run, or has run, other than as the planned programs."""
+
+
+# ---------------------------------------------------------------- the programs on disk
+
+def cache_key() -> dict[str, str]:
+    """What the programs depend on beside torch's own keys. Of the code only what they are made from."""
+    import torch
+
+    from chess_anti_engine.model import fast_forward
+
+    code = hashlib.sha256(Path(str(fast_forward.__file__)).read_bytes())
+    code.update(repr(SIZES).encode())
+    return {"torch": str(torch.__version__), "cuda": str(torch.version.cuda), "python": platform.python_version(),
+            "code": code.hexdigest()}
+
+
+def cache_bytes(folder: Path) -> int:
+    total = 0
+    for root, _, names in os.walk(folder):
+        for name in names:
+            try:
+                total += os.lstat(os.path.join(root, name)).st_size
+            except FileNotFoundError:   # a lock or temporary file that has just gone
+                continue
+    return total
+
+
+def why_fill(folder: Path) -> str | None:
+    """Why the folder has to be filled (anew), or None: its programs can be used."""
+    if not folder.exists():
+        return "there was none"
+    try:
+        was = json.loads((folder / FILLED).read_text())["key"]
+    except FileNotFoundError:
+        return "the last fill did not finish"
+    except (ValueError, KeyError, TypeError) as exc:
+        return f"{FILLED} does not read ({type(exc).__name__})"
+    now = cache_key()
+    if was != now:
+        return "made with another " + ", ".join(k for k in now if not isinstance(was, dict) or was.get(k) != now[k])
+    size = cache_bytes(folder)
+    return f"{size >> 20} MiB, over the limit of {LIMIT_BYTES >> 20}" if size > LIMIT_BYTES else None
+
+
+def empty_cache(folder: Path) -> None:
+    if folder.name != CACHE or folder.is_symlink():
+        raise ValueError(f"not a folder of compiled programs: {folder}")
+    if folder.exists():
+        shutil.rmtree(folder)
+    folder.mkdir(parents=True)
+
+
+def mark_filled(folder: Path, why: str, seconds: float) -> None:
+    from chess_anti_engine.simple_rl.common import write_json_atomic
+
+    write_json_atomic(folder / FILLED, {"key": cache_key(), "why": why, "seconds": round(seconds, 1),
+                                        "mib": cache_bytes(folder) >> 20, "at": time.time()})
+
+
+def use_cache(folder: Path) -> None:
+    """Point torch, triton and the CUDA driver at the folder. For a process that has not opened the card yet: the driver
+    reads its variable once."""
+    os.environ.update(TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TRITON_CACHE_DIR=str(folder / "triton"),
+                      CUDA_CACHE_PATH=str(folder / "cuda"), CUDA_CACHE_MAXSIZE=str(DRIVER_BYTES))
+
+
+# ---------------------------------------------------------------- compiling
+
+def sizes_for(max_rows: int) -> tuple[int, ...]:
+    """The sizes that forwards of at most ``max_rows`` rows can need."""
+    if not 1 <= max_rows <= SIZES[-1]:
+        raise ValueError(f"forwards of {max_rows} rows: the compiled forward has programs for 1 to {SIZES[-1]}")
+    return SIZES[:next(i for i, s in enumerate(SIZES) if s >= max_rows) + 1]
+
+
+def compiled(model: Any, folder: Path) -> Any:
+    """``model`` (a loaded net, search heads only) rewritten and compiled; the programs are made at the first forwards."""
+    import torch
+    import torch._dynamo.config as config
+
+    from chess_anti_engine.model.fast_forward import FastForward
+
+    if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder / "inductor"):
+        raise NotCompiled(f"this process does not keep its programs in {folder} (use_cache)")
+    if threading.current_thread() is not threading.main_thread():
+        raise NotCompiled("compile in the main thread: before torch 2.12 a thread that imports cudagraph_trees damages the "
+                          "heap when it ends")
+    importlib.import_module("torch._inductor.cudagraph_trees")
+    config.suppress_errors = False      # TORCHDYNAMO_SUPPRESS_ERRORS would run a net that does not compile as it is
+    config.recompile_limit, config.fail_on_recompile_limit_hit = 64, True
+    return torch.compile(FastForward(model), dynamic=False, fullgraph=True)
+
+
+def realised_form(model: Any) -> str:
+    """The form of the net that an evaluator holds, read off the net."""
+    from chess_anti_engine.model.fast_forward import FastForward
+
+    inner = getattr(model, "_orig_mod", None)
+    if inner is None:
+        return "lean16" if isinstance(model, FastForward) else MODULE
+    return LEAN16_COMPILED if isinstance(inner, FastForward) else "module_compiled"
+
+
+def programs() -> dict[str, int]:
+    """torch's own counts in this process: programs made or loaded, breaks in a graph, programs found on disk."""
+    from torch._dynamo.utils import counters
+
+    return {"programs": int(counters["stats"]["unique_graphs"]), "breaks": int(sum(counters["graph_break"].values())),
+            "from_disk": int(counters["inductor"]["fxgraph_cache_hit"])}
+
+
+def _demand(sizes: Sequence[int], when: str) -> dict[str, int]:
+    got = programs()
+    if got["programs"] != len(sizes) or got["breaks"]:
+        raise NotCompiled(f"{when}: {got['programs']} compiled programs and {got['breaks']} breaks for the {len(sizes)} batch "
+                          f"sizes {tuple(sizes)}. The forward does not run as compiled")
+    return got
+
+
+# ---------------------------------------------------------------- the check before the first game
+
+def legal_moves(boards: Sequence[chess.Board]) -> tuple[np.ndarray, np.ndarray]:
+    """(row, action id) of every legal move of the boards."""
+    from chess_anti_engine.moves.encode import legal_move_indices
+
+    each = [np.asarray(legal_move_indices(b), dtype=np.int64) for b in boards]
+    return np.repeat(np.arange(len(each)), [len(e) for e in each]), np.concatenate(each)
+
+
+def read_answers(policy: np.ndarray, wdl: np.ndarray, rows: np.ndarray, moves: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """(probability of each legal move, W - L of each row) from dense logits."""
+    x = policy[rows, moves].astype(np.float64)
+    top = np.full(len(policy), -np.inf)
+    np.maximum.at(top, rows, x)
+    e = np.exp(x - top[rows])
+    prior = e / np.bincount(rows, e, len(policy))[rows]
+    v = np.exp(wdl.astype(np.float64) - wdl.max(1, keepdims=True))
+    v /= v.sum(1, keepdims=True)
+    return prior, v[:, 0] - v[:, 2]
+
+
+def exact_answers(model: Any, planes: np.ndarray, device: str, chunk: int = 64) -> tuple[np.ndarray, np.ndarray]:
+    """Dense policy logits and wdl logits of the loaded net itself, in fp32."""
+    import torch
+
+    from chess_anti_engine.inference import _policy_output_full
+
+    parts = []
+    with torch.no_grad(), torch.autocast(torch.device(device).type, enabled=False):
+        for i in range(0, len(planes), chunk):
+            out = model(torch.from_numpy(planes[i:i + chunk]).to(device))
+            parts.append((_policy_output_full(out).float().cpu().numpy(), out["wdl"].float().cpu().numpy()))
+    return np.concatenate([p for p, _ in parts]), np.concatenate([w for _, w in parts])
+
+
+def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
+          exact: tuple[np.ndarray, np.ndarray]) -> dict[str, Any]:
+    """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
+    Raises when a program is missing, a number is not finite or the answers are too far off."""
+    t0 = time.monotonic()
+    rows, moves = legal_moves(boards)
+    worst = {"prior_mean": 0.0, "value_mean": 0.0}
+    for n in sizes:
+        pol, wdl = evaluator.evaluate_encoded(planes[np.arange(n) % len(boards)])
+        m = min(n, len(boards))
+        r, a = rows[rows < m], moves[rows < m]
+        if not (np.isfinite(pol[r, a]).all() and np.isfinite(wdl).all()):
+            raise NotCompiled(f"the compiled forward gives numbers that are not finite at {n} rows: this net does not fit fp16")
+        want, value = read_answers(exact[0][:m], exact[1][:m], r, a)
+        got, v = read_answers(pol[:m], wdl[:m], r, a)
+        far = {"prior_mean": float(np.bincount(r, np.abs(got - want), m).mean() / 2), "value_mean": float(np.abs(v - value).mean())}
+        if not (far["prior_mean"] <= PRIOR_MEAN and far["value_mean"] <= VALUE_MEAN):
+            raise NotCompiled(f"the compiled forward's answers at {n} rows are {far['prior_mean']:.4f} (prior) and "
+                              f"{far['value_mean']:.4f} (value) from the exact network's; allowed are {PRIOR_MEAN} and {VALUE_MEAN}")
+        worst = {k: max(worst[k], far[k]) for k in worst}
+    return {"sizes": list(sizes), **_demand(sizes, "at the start"), **{k: round(x, 6) for k, x in worst.items()},
+            "positions": len(boards), "start_s": round(time.monotonic() - t0, 3)}
+
+
+def finish(evaluator: Any, sizes: Sequence[int]) -> None:
+    """After the last game: still the same programs, and every forward ran as one of them."""
+    _demand(sizes, "after play")
+    stats = evaluator.cuda_graph_stats
+    if stats is not None and (stats["graphs"] != len(sizes) or stats["eager_over_max_rows"] or stats["eager_over_max_graphs"]
+                              or stats["eager_relations"]):
+        raise NotCompiled(f"forwards ran outside the {len(sizes)} captured programs: {stats}")

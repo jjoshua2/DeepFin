@@ -106,6 +106,7 @@ The opening cursor lives in the collect manifests, so it rewinds with them.
   ledger.jsonl               final arena records, one line per match
   probe.npz                  fixed probe rows for drift metrics
   presentation_ledger.json   per-generation histogram of presentations per row (derived)
+  forward-cache/             compiled programs, only with --forward-form lean16_compiled (can be deleted between collects)
   gen_0000/model.pt          generation-0 actor (copy of --init-checkpoint, or random init)
   gen_NNNN/collect/          shards/shard_*.zarr (+ .meta.npz row sidecar), games.jsonl,
                              starts.txt, stats.json, manifest.json (+ start_lines.jsonl with --start-lines)
@@ -1209,6 +1210,35 @@ process and the combined stats, or in `ours` in the match settings.
 An interrupted collect cannot mix modes. For a GPU comparison check content
 digests and games at identical seeds, shapes and search settings first.
 CPU parity alone cannot establish CUDA graph parity or throughput.
+
+## Compiled forward (`--forward-form lean16_compiled`)
+
+Off by default (`module`: the loaded net under bf16 autocast). `lean16_compiled` runs the same net rewritten in
+fp16 (`model/fast_forward.py`) and compiled by torch, with one program for each of seven batch sizes (64, 96, 128,
+170, 256, 340, 512). Measured in [run FC](experiments/2026-12-24-compiled-forward.md): 1.32 times the rows at the
+long line's load, a start about 14 s later, answers closer to the exact network than the default's. The proof by the
+clock is [run FK](experiments/2026-12-24-compiled-forward-clock.md).
+
+**It is another rounding, so the games differ.** The setting is pinned in the run settings, the plan and the manifest.
+It needs `--search-heads-only`, `--collect-evaluator per-process`, forwards of at most 512 rows, and the net design of
+`model/fast_forward.py`. Anything else is refused.
+
+**A fault in compiling ends the collect.** There is no way back to the uncompiled forward:
+
+- Before its first game, every process runs all sizes through the evaluator that the search uses. It compares up to
+  512 opening positions with the exact network (fp32). Allowed are 0.010 in the moves' probabilities and 0.006 in
+  W − L, as means, and only finite numbers. This also stops a later net that does not fit fp16.
+- It counts torch's programs then and again after its last game: one for each size, and no break in a graph.
+- The setting is compared with the net that the evaluator held, in the process, on a resume and at the seal.
+
+`stats.json` has `forward_form_realised`. Each process's record has `compiled_forward`: the sizes, the programs, how
+many of them were found on disk, and the distances from the exact network.
+
+**The programs on disk** are in `<run-dir>/forward-cache`. A new generation's net finds them, because they depend on
+the code and not on the weights. One process fills the folder before any game is played (about a minute, once), and
+`filled.json` is written last. The driver empties the folder and has it filled again when that file is missing, when
+torch, CUDA, Python or the network's code is another one, or when the folder is over 2 GiB. The folder can be deleted
+at any time between two collects.
 
 ## Forward chunking (`--eval-chunk-rows`)
 
