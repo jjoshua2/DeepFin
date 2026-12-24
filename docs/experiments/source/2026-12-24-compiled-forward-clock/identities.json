@@ -1,0 +1,237 @@
+{
+ "bank": "COMPILED-CLOCK-20261224",
+ "bank_is": "a folder below the external operations folder, not in the repository",
+ "pin": "4bd0e8264c836c1325224124c5afde74e515cdf8",
+ "code": {
+  "sha256": "a40285b2059793b13c8a35760ad024d92356ff322ae17b67ff31298fd9445773",
+  "of": [
+   "clocktest.py"
+  ],
+  "is": "the digest that every cell of the run carries; the file stands beside this one as clocktest.py.txt"
+ },
+ "seal": {
+  "sha256_of_SHA256SUMS": "2cafc9f6c81347499789e876a0d58f05527011d56b3a679cb4be63437125acd6",
+  "files": {
+   "inputs/generations.json": "d775f3892b5a0fca095ce27956df417843a3f064cfcec87501879f7c29e7bcea",
+   "inputs/manifest_532.json": "2f34aaa9f1947e00f2f3f668db69f21423df52707a4c16a268417db08e1560aa",
+   "inputs/manifest_533.json": "fe48762143c0b770b851e429b5aa0a25648d65baa95223e6dff80949a6ff329d",
+   "inputs/manifest_534.json": "5ea886260d352db3ab57be1230407474167bfb635412f88136f906f15d45f30e",
+   "inputs/manifest_535.json": "5b3bf9369e0714edc2758b9c2aab376da1e5b7dbd036df045a41c6fed5ad1a26",
+   "inputs/manifest_536.json": "b5bd523c844f92912572c2279a6b341c1faaf4dfda9e71aea67bb8582985d4d4",
+   "inputs/net_533.pt": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "inputs/net_534.pt": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "inputs/net_535.pt": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "inputs/net_536.pt": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "inputs/train.jsonl": "1a98416db7263005da0412403267e722b8b0e814c2569728ee77e35421bcef1f",
+   "scripts/clocktest.py": "a40285b2059793b13c8a35760ad024d92356ff322ae17b67ff31298fd9445773",
+   "scripts/machine.py": "f931a62f0ad9e0b67aa7567366d60383d04d20c031eaf7ab04ebeedc5ba4e06f",
+   "scripts/rehearse.py": "af49f299071baa2a6a0f44605b2f4211ee475207396b63b4cddc7fcfa3f0d5f5",
+   "launch.sh": "4a56c86fcd9dec6f24754a5399840fd919b9811cf2bea06d7018ac016b6957ad",
+   "pin.env": "abd48121b31d525f6620704f2c312f6c26e883e0e414df04b9c3d70c345e1197"
+  }
+ },
+ "inputs": {
+  "inputs/net_533.pt": "the averaged net of the long line that played its generation 533; the other three nets likewise",
+  "inputs/manifest_533.json": "the line's own manifest of that collect, with its settings and seeds",
+  "inputs/generations.json": "the digests of the line's sealed games, which M must repeat, and the range of the line's last twelve generations"
+ },
+ "raw_files": {
+  "run.log": {
+   "bytes": 2725,
+   "sha256": "1fd521e9894394fe46b369a59b0c62cf5af4575e1a4a92c0e03c816219a15d72"
+  },
+  "run/F0.json": {
+   "bytes": 2684,
+   "sha256": "c30a6cb99b8d7842ddcffadf551fec90d1ffceee935cffcd0faf0d8f14ebf46f"
+  },
+  "run/F1.json": {
+   "bytes": 2705,
+   "sha256": "302ea39a7cd8ea424fd026c9648f3b0960c19ba2e10176c31b221a2ff78197a0"
+  },
+  "run/F2.json": {
+   "bytes": 2707,
+   "sha256": "ed9b5117ff40b6d0227ff83924e0c484939996db4b31a5d8df86822db9886f4b"
+  },
+  "run/F3.json": {
+   "bytes": 2711,
+   "sha256": "e109d2d7f5b3e14f674dc4692752990d9d72801eb4fa375783a3d35c16c33560"
+  },
+  "run/M0.json": {
+   "bytes": 1271,
+   "sha256": "de8789bdae0e7fb0f00efc7fdf7b16f825ef82c3d3070dcb82b9eedbad32c50d"
+  },
+  "run/M1.json": {
+   "bytes": 1276,
+   "sha256": "ce6169a6a100424011b643d556224f27544df1011aabfa69feea53437a0df443"
+  },
+  "run/M2.json": {
+   "bytes": 1271,
+   "sha256": "5a9356be843de6e6cbbb830866ba7f1603fe605e13e1af45d21bc734d57464fc"
+  },
+  "run/M3.json": {
+   "bytes": 1281,
+   "sha256": "8712a72141e2c6178766b6c698bffedf3d34762171f17cf7747a30ed5799c371"
+  },
+  "run/again.json": {
+   "bytes": 2687,
+   "sha256": "79d4e6d9d512c34c324d91b4bd30782d5bea2aa5f7a3eaaf6a5103f1b8d894f8"
+  },
+  "run/decision.json": {
+   "bytes": 550,
+   "sha256": "2356d7d9710a836924ecf161a02f4355d71a1ea04f8935dae94256d1a3cf3a81"
+  },
+  "run/fill.json": {
+   "bytes": 529,
+   "sha256": "4b8210e465ebe855b050026868090e1c58e6f3a27a34904670591cccb2cfdd4a"
+  },
+  "run/tests.json": {
+   "bytes": 231,
+   "sha256": "899426372bc5585287c9565986d6bdd6dea8028fd310c1bbb8d1f3476e78c9b4"
+  },
+  "run/card.csv": {
+   "bytes": 68545,
+   "sha256": "ad1324a64a19a631abb27bc3bb2e4658ce4974104fd2c5b5d6db13a51d40506c"
+  },
+  "run/logs/F0.log": {
+   "bytes": 10368,
+   "sha256": "63ba932cf08fc329b9cd20fe7750d16900368c49bba5352934c87ca9509c634b"
+  },
+  "run/logs/F1.log": {
+   "bytes": 10368,
+   "sha256": "953f2a1686647153b13ceebbe31f64e479dac7ab589dddd6e59e01761ba0750b"
+  },
+  "run/logs/F2.log": {
+   "bytes": 10374,
+   "sha256": "df13d728b89a4566f842af6904233331deebc579694fe43318a4eb3b337b0c66"
+  },
+  "run/logs/F3.log": {
+   "bytes": 10368,
+   "sha256": "1c31280530f76a5af03170db4ff81f89059d6f9e0278ee0879eeaa8d951f7a98"
+  },
+  "run/logs/M0.log": {
+   "bytes": 10368,
+   "sha256": "0f7885e5f893546f62312ab3bd6d499174352fc88f576db35f78d254a0ba50a3"
+  },
+  "run/logs/M1.log": {
+   "bytes": 10368,
+   "sha256": "28e4b538d7ef0eaea97815c41e246d18afdad02a4f4fdc1f0bf18447e89df250"
+  },
+  "run/logs/M2.log": {
+   "bytes": 10368,
+   "sha256": "5b22cbe3e0e0b285eac0b0ab418f9cb1644cebd6681cadf9e15a9c3c8d9d0411"
+  },
+  "run/logs/M3.log": {
+   "bytes": 10368,
+   "sha256": "08c69d08d08a5e35905049792cff7401a8b2dd477508088ff32368ae0905f399"
+  },
+  "run/logs/again.log": {
+   "bytes": 10368,
+   "sha256": "eb698f3517edea3ac50096b24e87f67a48e978ba634b8e86457e2ea99bc3111a"
+  },
+  "run/logs/fill.log": {
+   "bytes": 490,
+   "sha256": "39f881823b1c160feca42e95f2b4a9166f68bd313d3ad12e1860a3d4e2c0667b"
+  },
+  "run/logs/tests.log": {
+   "bytes": 3604,
+   "sha256": "e6308428586eb6f9bdd249a960d956d68c2f346178106171ddb94b663e43e280"
+  },
+  "run/M/gen_0533/collect/manifest.json": {
+   "bytes": 27826,
+   "sha256": "32aaa35e8e43b5961c7a67ce39d201c81c4aaa0f1e859dfff7f2200954cf7b63"
+  },
+  "run/M/gen_0533/collect/stats.json": {
+   "bytes": 15761,
+   "sha256": "217e5fd1384d84adc8ba77c75879918810b99b1784394064b7a9950713914cfc"
+  },
+  "run/M/gen_0533/collect/games.jsonl": {
+   "bytes": 5734736,
+   "sha256": "e4070cdc703248f362cb639a7e4b5f1a054fe37b5444db9e1efe433c4f4cb78c"
+  },
+  "run/M/gen_0534/collect/manifest.json": {
+   "bytes": 27929,
+   "sha256": "a55ca9d5ad71919bffe3a32302fda1bd78d4320bbb7add3347b62d16c43ba36f"
+  },
+  "run/M/gen_0534/collect/stats.json": {
+   "bytes": 15864,
+   "sha256": "efa9e41b55fb03869e6b98295d424fa0b353ae31f07d74dbdfcb80bbfdc8ba5f"
+  },
+  "run/M/gen_0534/collect/games.jsonl": {
+   "bytes": 5690980,
+   "sha256": "bbbf198dca69ea021f53bd374aaa11d0884789cb4a4df49b98109843889bc0dc"
+  },
+  "run/M/gen_0535/collect/manifest.json": {
+   "bytes": 27954,
+   "sha256": "e94782bedf749d4e141d32444487c4fc7a5a4501cad9cfdf29397e180b04585a"
+  },
+  "run/M/gen_0535/collect/stats.json": {
+   "bytes": 15888,
+   "sha256": "c52a795b520e7ab03a396838c4756318be65d1202720ab5c26a0f43267f92e23"
+  },
+  "run/M/gen_0535/collect/games.jsonl": {
+   "bytes": 5708676,
+   "sha256": "0cfdcada0ee42ebed6195e017980c7cbceb3135cf45aaf3d79fd87a8a1375151"
+  },
+  "run/M/gen_0536/collect/manifest.json": {
+   "bytes": 27833,
+   "sha256": "c5270de0d0ac0b41ac84403be048b2e7df6f04a7d52726eefab7ef37ea8f1f0e"
+  },
+  "run/M/gen_0536/collect/stats.json": {
+   "bytes": 15767,
+   "sha256": "074014184ee609c726c388c68b0711922e4479d4a538763b4e68d39225966e9b"
+  },
+  "run/M/gen_0536/collect/games.jsonl": {
+   "bytes": 5665287,
+   "sha256": "ebda73d473f02dea597f90e12d35c2141e9e7f77f23c914d1b99d55f550c2e09"
+  },
+  "run/F/gen_0533/collect/manifest.json": {
+   "bytes": 29932,
+   "sha256": "e96502c665511d99bde7776819674faec2f3fabeb0480377a7093eb795afe215"
+  },
+  "run/F/gen_0533/collect/stats.json": {
+   "bytes": 17708,
+   "sha256": "ebed16b67f630fcf7dcd163c459f9964fdb80324ca760d650430bdf5051bb72e"
+  },
+  "run/F/gen_0533/collect/games.jsonl": {
+   "bytes": 5636099,
+   "sha256": "ff94ceb6873eec8551f7c735c4e7bd9179823affe5ff1569a8a8cad6cf91742b"
+  },
+  "run/F/gen_0534/collect/manifest.json": {
+   "bytes": 30088,
+   "sha256": "6bdce7036f7a3ab9d5d47da2b4368b7fe692b327063b3bd1222ff30cc599d1f3"
+  },
+  "run/F/gen_0534/collect/stats.json": {
+   "bytes": 17870,
+   "sha256": "7c32c21ef369ed9fd4dc45c83dfedceebb526223bad1e9670f6279019305c400"
+  },
+  "run/F/gen_0534/collect/games.jsonl": {
+   "bytes": 5686828,
+   "sha256": "40f92d50fffdbb20c207252459234faebd8e8fc847e4855d7ed20122952264b7"
+  },
+  "run/F/gen_0535/collect/manifest.json": {
+   "bytes": 30140,
+   "sha256": "fc6a468ed8cc2cc35ef72039e06ed501438bae01968ae8a88e39357129f182ac"
+  },
+  "run/F/gen_0535/collect/stats.json": {
+   "bytes": 17921,
+   "sha256": "91796a31b72030c7a6c71d47116d1ff05b66b561f1caf2a4801ab4660450dfae"
+  },
+  "run/F/gen_0535/collect/games.jsonl": {
+   "bytes": 5656082,
+   "sha256": "bb1c15e7111f9ba91c7decd0c434a7a40ecd0d9c36ffaa5ebe696d9103a862d0"
+  },
+  "run/F/gen_0536/collect/manifest.json": {
+   "bytes": 30049,
+   "sha256": "101ecbe8f44783823ef3c3e0a5fa676067cd76c26fd8b348430165c1fd20a587"
+  },
+  "run/F/gen_0536/collect/stats.json": {
+   "bytes": 17830,
+   "sha256": "6fd2030820f7029b6594afa54e57b212a2bdcf478f791943c6e855e60c6b4ee7"
+  },
+  "run/F/gen_0536/collect/games.jsonl": {
+   "bytes": 5661318,
+   "sha256": "c33a0db753f69362cda8349bba4053f12fdac30b375418524733d631e3a286af"
+  }
+ },
+ "again": "played in F0's folder after F0 had been read, so the files of generation 533 below run/F are the second play; run/F0.json holds the digest of the first"
+}
