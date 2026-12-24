@@ -50,13 +50,16 @@ def _pairs(elo: float, seed: str) -> dict[tuple[str, ...], float]:
 
 
 class Run:
-    """A run of four windows whose nets are written, not trained. ``lead`` maps a net to its policy loss minus ours."""
+    """A run of four windows whose nets are written, not trained. ``lead`` maps a net to its policy loss minus ours, ``luck`` a trained net to its own part. The
+    larger net takes part, as first registered: its rule is still there."""
 
     def __init__(self, wf: Any, root: Path, monkeypatch: Patch, opponent: str = "ours", **lead: float) -> None:
         self.wf, self.run, self.inputs, self.opponent, self.lead = wf, root / "run", root / "inputs", opponent, {"ours": 0.0, "k": 0.0, **lead}
         self.plan: dict[str, Any] = {**wf.REGISTERED, "generations": [1, 2, 3, 4], "deciding_generations": [3, 4], "score_windows": [4], "last_windows": 1,
                                      "files": {"openings.pgn": "book"}}
         self.problems: dict[str, list[str]] = {}
+        self.luck: dict[str, float] = {}
+        monkeypatch.setattr(wf, "LEFT_OUT", {})
         _write(self.inputs / "sources.json", [])
         _write(self.inputs / "panel_settings.json", {"ours": {"search": {}}})
         self.plan["sources_sha256"] = wf.sha(self.inputs / "sources.json")
@@ -91,7 +94,7 @@ class Run:
                 lr = w["lr"] * min(1.0, k * UPDATES / 500)
                 _write(train / "manifest.json", {"outputs": {"model_avg": {"sha256": self.wf.sha(train / "model_avg.pt")}}, "summary": {
                     "updates": UPDATES, "end_step": k * UPDATES, "optimizer_continued": k > 1, "realised_lr_param_groups": [lr, lr]}})
-            np.savez(self.run / f"scores/{arm}_w04.npz", ce=1.4 + self.lead[net] + 0.0005 * int(seed) + noise, nll=0.8 + noise + value,
+            np.savez(self.run / f"scores/{arm}_w04.npz", ce=1.4 + self.lead[net] + self.luck.get(arm, 0.0) + 0.0005 * int(seed) + noise, nll=0.8 + noise + value,
                      seen_ce=np.full(50, 1.3), seen_nll=np.full(50, 0.7), check=np.array([1.4, 1.4, 0.8, 0.8]))
             _write(self.run / arm / "run/presentation_ledger.json", {"generations": {"1": {"holdout_presented": 0}}})
 
@@ -134,10 +137,14 @@ def test_every_end_of_run_bts_leads_to_one_design_and_one_opponent(wf: Any) -> N
             wf.branch_of(waits)
 
 
-def test_the_flat_net_is_the_deepest_that_is_cheap_enough(wf: Any) -> None:
+def test_the_flat_net_is_the_deepest_that_is_cheap_enough(wf: Any, monkeypatch: Patch) -> None:
     def choose(design: str, notes: tuple[str, ...] = (), **costs: float) -> dict[str, Any]:
         return wf.choose({"nets": {n: {"generation_cost": c} for n, c in {**COSTS, **costs}.items()}, "notes": list(notes)}, design, "ours")
 
+    got = [choose("k"), choose("k", k384x6=1.051), choose("k", k384x6=1.2, k384x5=1.06)]
+    assert [(x["nets"], x["big"], x["problems"]) for x in got] == [(["k384x6"], "k384x8", []), (["k384x5"], "k384x8", []), ([], "k384x8", [])]
+    assert list(got[0]["left_out"]) == ["big"]                 # it is timed all the same: without its time the reading does not count
+    monkeypatch.setattr(wf, "LEFT_OUT", {})
     assert choose("k")["nets"] == choose("k", k384x6=1.05)["nets"] == ["k384x6", "k384x8"]
     assert choose("k", k384x6=1.0501)["nets"] == ["k384x5", "k384x8"]
     assert choose("k", k384x6=1.2, k384x5=1.06)["nets"] == ["k384x8"]
@@ -166,9 +173,11 @@ def test_first_seeds_second_seeds_and_the_flat_nets_two_matches(wf: Any, tmp_pat
     r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=-0.005)
     assert r.next(capsys) == ["ours_1", "k384x6_1", "k384x8_1"]
     r.train("ours_1", "k384x6_1", "k384x8_1")
-    assert r.next(capsys) == ["ours_2", "k384x6_2"]            # the larger net leads by 0.005 only: 0.015 behind, and out after one seed
+    assert r.next(capsys) == ["ours_2", "k384x6_2", "ours_3", "k384x6_3"]   # the larger net leads by 0.005 only: 0.015 behind, and out after one seed
     assert r.read()["verdict"] == "NOT FINISHED"
     r.train("ours_2", "k384x6_2")
+    assert r.next(capsys) == ["ours_3", "k384x6_3"]            # two seeds are not enough to win
+    r.train("ours_3", "k384x6_3")
     assert r.next(capsys) == []
     got = r.read()
     assert (got["standing"]["words"], got["verdict"]) == ({"k384x6": "WINS", "k384x8": "LOSES"}, "MATCH OWED: k384x6_1")
@@ -183,7 +192,7 @@ def test_first_seeds_second_seeds_and_the_flat_nets_two_matches(wf: Any, tmp_pat
 
 def test_the_larger_net_needs_more_in_loss_and_in_both_matches(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
     r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=-0.031)
-    r.train("ours_1", "k384x6_1", "k384x8_1", "ours_2", "k384x6_2", "k384x8_2")
+    r.train(*(f"{n}_{s}" for s in (1, 2, 3) for n in ("ours", "k384x6", "k384x8")))
     assert r.read()["standing"]["winners"] == ["k384x6", "k384x8"]
     assert r.play("k384x6_1", 40.0) == "MATCH OWED: k384x8_1"  # all first matches before a second one
     assert r.play("k384x8_1", 49.0) == "MATCH OWED: k384x6_2"
@@ -197,7 +206,7 @@ def test_the_larger_net_needs_more_in_loss_and_in_both_matches(wf: Any, tmp_path
 
 def test_the_match_step_plays_what_is_owed(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
     r = Run(wf, tmp_path, monkeypatch, opponent="k", k384x6=-0.02, k384x8=-0.031, k=-0.005)
-    r.train("ours_1", "k_1", "k384x6_1", "k384x8_1", "ours_2", "k_2", "k384x6_2", "k384x8_2")
+    r.train("k_1", "k_2", *(f"{n}_{s}" for s in (1, 2, 3) for n in ("ours", "k384x6", "k384x8")))
     calls: list[list[str]] = []
     ends = {"rc": 0, "elo": 30.0}
 
@@ -244,37 +253,76 @@ def test_the_match_step_plays_what_is_owed(wf: Any, tmp_path: Path, monkeypatch:
 
 def test_a_winner_of_run_bts_is_the_opponent(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
     r = Run(wf, tmp_path, monkeypatch, opponent="k", k384x6=-0.02, k384x8=0.0, k=-0.015)
-    r.train("ours_1", "k_1", "k384x6_1", "k384x8_1", "ours_2", "k_2", "k384x6_2")
+    r.train("k384x8_1", *(f"{n}_{s}" for s in (1, 2, 3) for n in ("ours", "k", "k384x6")))
     assert r.play("k384x6_1", 30.0) == "MATCH OWED: k384x6_2"  # the seats are checked in _read_match
     got = r.read()
     assert got["standing"]["compared"]["k384x6"]["policy"] == pytest.approx(-0.02, abs=1e-6)
     assert got["reported"]["minus_the_opponent"]["k384x6"]["policy"] == pytest.approx(-0.005, abs=1e-6)
 
 
-@pytest.mark.parametrize(("flat", "big", "words", "owed"), [
-    (-0.02, -0.029, ("WINS", "owed 3"), ["ours_3", "k384x8_3"]),
-    (-0.009, -0.031, ("owed 3", "WINS"), ["ours_3", "k384x6_3"]),      # a win of the larger net does not end the flat one
-    (-0.009, -0.029, ("owed 3", "owed 3"), ["ours_3", "k384x6_3", "k384x8_3"]),
-    (0.02, -0.005, ("LOSES", "LOSES"), [])])
-def test_each_nets_seeds_depend_on_itself(wf: Any, tmp_path: Path, monkeypatch: Patch, flat: float, big: float, words: tuple[str, str], owed: list[str]) -> None:
+@pytest.mark.parametrize(("flat", "big", "owed", "words"), [
+    (-0.02, -0.029, ["ours_3", "k384x6_3", "k384x8_3"], ("WINS", "NOT SHOWN")),
+    (-0.009, -0.031, ["ours_3", "k384x6_3", "k384x8_3"], ("NOT SHOWN", "WINS")),
+    (-0.02, -0.005, ["ours_3", "k384x6_3"], ("WINS", "LOSES")),
+    (0.02, -0.005, [], ("LOSES", "LOSES"))])
+def test_each_nets_seeds_depend_on_itself(wf: Any, tmp_path: Path, monkeypatch: Patch, flat: float, big: float, owed: list[str], words: tuple[str, str]) -> None:
     r = Run(wf, tmp_path, monkeypatch, k384x6=flat, k384x8=big)
-    r.train("ours_1", "k384x6_1", "k384x8_1", "ours_2", "k384x6_2", "k384x8_2")
+    r.train(*(f"{n}_{s}" for s in (1, 2) for n in ("ours", "k384x6", "k384x8")))
     got = wf.standing(r.run, r.plan)
-    assert ((got["words"]["k384x6"], got["words"]["k384x8"]), got["owed"]) == (words, owed)
+    assert tuple(got["words"].values()) == tuple("LOSES" if w == "LOSES" else "owed 3" for w in words)   # whatever the lead: no win from two seeds
+    assert (got["owed"], got["winners"]) == (owed, [])
     assert got["compared"]["k384x8"]["policy"] == pytest.approx(big, abs=1e-6)   # the reading itself stays as it is
-    assert got["winners"] == []                                # no match before every seed is trained
     assert r.read()["verdict"] == ("NOT FINISHED" if owed else "NO WINNER")
-    if words == ("owed 3", "WINS"):
-        r.train("ours_3", "k384x6_3")
-        after = r.read()["standing"]
-        assert (after["words"]["k384x6"], after["winners"]) == ("NOT SHOWN", ["k384x8"])
+    r.train(*owed)
+    after = r.read()["standing"]
+    assert (tuple(after["words"].values()), after["winners"]) == (words, [n for n, w in after["words"].items() if w == "WINS"])
+
+
+def test_three_seeds_are_judged_by_their_differences(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
+    nets = [f"{n}_{s}" for s in (1, 2, 3) for n in ("ours", "k384x6")]
+    r = Run(wf, tmp_path / "together", monkeypatch, k384x6=-0.012, k384x8=0.0)
+    r.luck = {"ours_2": 0.008, "k384x6_2": 0.009, "ours_3": -0.004, "k384x6_3": -0.005}      # the seeds differ much, the two nets of a seed little
+    r.train("k384x8_1", *nets)
+    x = r.read()["standing"]
+    flat = x["compared"]["k384x6"]
+    assert (x["words"]["k384x6"], flat["interval_over_runs"][1] > 0) == ("WINS", True)       # by the first rule it was NOT SHOWN
+    assert flat["spread_of_differences"] == pytest.approx(0.001, abs=1e-6)
+    assert flat["high"] - flat["policy"] == pytest.approx(math.hypot(1.96 * flat["games_standard_error"], 4.303 * 0.001 / math.sqrt(3)), abs=1e-6)
+    r = Run(wf, tmp_path / "apart", monkeypatch, k384x6=-0.012, k384x8=0.0)
+    r.luck = {"k384x6_2": 0.009, "k384x6_3": -0.009}
+    r.train("k384x8_1", *nets)
+    assert r.read()["standing"]["words"]["k384x6"] == "NOT SHOWN"
+    r = Run(wf, tmp_path / "worse", monkeypatch, k384x6=0.009, k384x8=0.0)
+    r.luck = {"ours_2": 0.008, "k384x6_2": 0.009, "ours_3": -0.008, "k384x6_3": -0.009}
+    r.train("k384x8_1", *nets)
+    got = r.read()["standing"]
+    assert (got["words"]["k384x6"], got["compared"]["k384x6"]["interval_over_runs"][0] < 0) == ("LOSES", True)
+
+
+def test_a_net_alone_trains_two_seeds_at_once_and_none_is_forgotten(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
+    r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=0.0)
+    monkeypatch.setattr(wf, "LEFT_OUT", {"big": "not trained"})
+    chosen = wf.choose({"nets": {n: {"generation_cost": c} for n, c in COSTS.items()}, "notes": []}, "k", "ours")
+    _write(r.run / "depth/depth.json", chosen | {"branch": {"k_minus_ours": [0.01, 0.014, 0.012]}})
+    r.train("ours_1", "ours_2", "ours_3")                      # run BTS trained all three controls
+    assert r.next(capsys) == ["k384x6_1"]
+    r.train("k384x6_1")
+    assert r.next(capsys) == ["k384x6_2", "k384x6_3"]
+    r.train("k384x6_3")                                        # its second seed has failed, or was stopped
+    assert (r.next(capsys), r.read()["verdict"]) == (["k384x6_2"], "NOT FINISHED")
+    r.train("k384x6_2")
+    got = r.read()
+    assert (got["verdict"], list(got["left_out"]), got["standing"]["words"]) == ("MATCH OWED: k384x6_1", ["big"], {"k384x6": "WINS"})
+    assert got["reported"]["minus_k_of_bts"]["k384x6"] == pytest.approx([-0.03, -0.034, -0.032], abs=1e-6)
+    _write(r.run / "depth/depth.json", {"nets": [], "big": "k384x8", "opponent": "ours", "generation_cost": {}})
+    assert (r.next(capsys), r.read()["verdict"]) == ([], "NO WINNER")   # no shape was cheap enough: nothing trains
 
 
 def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_links(wf: Any, tmp_path: Path, monkeypatch: Patch) -> None:
     r = Run(wf, tmp_path, monkeypatch, k384x6=-0.03, k384x8=0.0)
-    r.train("ours_1", "k384x8_1", "ours_2")
-    r.train("k384x6_1", "k384x6_2", value=0.004)               # every net here has attention scores of 75, above BTS's limit for links
-    assert r.read()["standing"]["words"] == {"k384x6": "owed 3", "k384x8": "LOSES"}
+    r.train("ours_1", "k384x8_1", "ours_2", "ours_3")
+    r.train("k384x6_1", "k384x6_2", "k384x6_3", value=0.004)   # every net here has attention scores of 75, above BTS's limit for links
+    assert r.read()["standing"]["words"] == {"k384x6": "NOT SHOWN", "k384x8": "LOSES"}
     assert not wf.ran_away(r.run, "k384x6_1")
     (r.run / "k384x6_1").rename(r.run / "links384x4_1")
     assert wf.ran_away(r.run, "links384x4_1")
@@ -284,7 +332,7 @@ def test_a_worse_value_loss_does_not_win_and_big_scores_do_not_matter_without_li
 
 def test_a_gradient_that_is_not_a_number_twice_in_one_place_ends_the_net(wf: Any, tmp_path: Path, monkeypatch: Patch, capsys: pytest.CaptureFixture[str]) -> None:
     r = Run(wf, tmp_path, monkeypatch, k384x6=-0.02, k384x8=-0.05)
-    r.train("ours_1", "k384x6_1", "k384x8_1", "ours_2")
+    r.train("ours_1", "k384x6_1", "k384x8_1", "ours_2", "ours_3")
     (r.run / "scores/k384x8_1_w04.npz").unlink()
     for k in (3, 4):
         (r.run / f"k384x8_1/run/gen_000{k}/train/manifest.json").unlink()
@@ -306,8 +354,8 @@ def test_a_gradient_that_is_not_a_number_twice_in_one_place_ends_the_net(wf: Any
     assert (start("k384x8_1"), r.next(capsys)) == (6, ["k384x8_1"])       # another generation: not the same place
     manifest.unlink()
     assert (start("k384x8_1"), start("k384x8_1"), starts) == (0, 0, 3)    # twice in generation 3: ended, and not trained again
-    assert r.next(capsys) == ["k384x6_2"]
-    r.train("k384x6_2")
+    assert r.next(capsys) == ["k384x6_2", "k384x6_3"]
+    r.train("k384x6_2", "k384x6_3")
     got = r.read()
     assert (got["standing"]["words"], got["standing"]["winners"]) == ({"k384x6": "WINS", "k384x8": "LOSES"}, ["k384x6"])
     assert list(got["standing"]["broke"]) == ["k384x8_1"]
@@ -470,13 +518,19 @@ def test_the_table_of_false_passes(wf: Any) -> None:
     assert "+20 gives {:.1%} and {:.0%}, +29 gives {:.1%} and {:.0%}".format(*lower, *higher) in text
 
 
-def test_the_record_and_the_tool_agree(wf: Any) -> None:
+def test_the_record_and_the_tool_agree(wf: Any, monkeypatch: Patch) -> None:
     text = (RECORDS / "2026-12-23-wide-flat-net.md").read_text()
     rule = wf.RULE
     assert (rule["most"], rule["behind"], rule["flat"], rule["big"]) == (1.05, 0.020, {"first": 10.0, "both": 24.0}, {"first": 50.0, "both": 50.0})
     assert "| First match, seed 1: go on to the second from | +10 | +50 |" in text
     assert "give **at least +24**, and their interval lies above zero | both pooled give **at least +50**" in text
     assert "`big` starts 0.020 behind" in text
+    assert (rule["win_seeds"], rule["pairs"], list(wf.LEFT_OUT)) == (3, 4.303, ["big"])
+    assert "is 4.303 times their standard deviation divided by √3, and 1.96 standard errors over whole games, added in squares" in text
+    k = [0.009170566062401742, 0.013808856478596976, 0.012299174188910023]                    # run BTS's k minus ours, seed by seed
+    monkeypatch.setattr(wf.bts, "contrast", lambda *_a: {"seeds": 3, "by_seed": k, "policy": sum(k) / 3, "games_standard_error": 0.0012531249, "low": 0, "high": 0})
+    x = wf.against(Path(), "k", "ours", ["1", "2", "3"], 71)
+    assert f"({x['policy']:+.4f} [{x['low']:+.4f}, {x['high']:+.4f}])" in text
     assert wf.bts.RULE["drop"] - rule["behind"] == pytest.approx(-0.010)
     rows = [line for line in text.splitlines() if line[:4] in ("| 2.", "| 3.", "| 4.", "| 5.")]
     for row, (design, opponent) in zip(rows, (("links", "b6"), ("k", "k"), ("ours", "ours"), ("k", "ours")), strict=True):

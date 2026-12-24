@@ -1,6 +1,6 @@
 """wf_tool.py: run WF, a wide, flat net against ours at the same cost (docs/experiments/2026-12-23-wide-flat-net.md).
 
-It is run BTS's tool with other nets, another rule for the matches, and BTS's winner as the opponent if it has one. bts_tool.py, bn_tool.py, gr_tool.py, shape_cost.py and read_cell.py must lie beside it; everything
+It is run BTS's tool with other nets, a win only from three seeds, another rule for the matches, and BTS's winner as the opponent if it has one. bts_tool.py, bn_tool.py, gr_tool.py, shape_cost.py and read_cell.py must lie beside it; everything
 that is not named here is theirs and unchanged: set up, train, score, the interval of D, the match and its reader.
 
     <python> -IBu wf_tool.py plan  --inputs I                                          # CPU: write plan.json over the inputs, once
@@ -27,6 +27,7 @@ import importlib.util
 import json
 import math
 import re
+import statistics
 import sys
 import time
 from pathlib import Path
@@ -56,7 +57,10 @@ KNOWN = {"k": 0.918, "k384x8": 1.381, "ours384x8": 1.504, "links384x6": 1.499}
 RULE = {"most": 1.05,                                      # a generation's cost of the flat net against ours
         "behind": 0.020,                                   # nats that the larger net starts behind, because it costs more
         "flat": {"first": 10.0, "both": 24.0},             # Elo: the first match, then both matches pooled
-        "big": {"first": 50.0, "both": 50.0}}
+        "big": {"first": 50.0, "both": 50.0},
+        "win_seeds": 3, "pairs": 4.303}                    # a win needs three seeds; Student's t for their three differences (as in run LK)
+#: A net of the design that is timed, because its known cost checks the reading, and not trained: what was decided, when and why.
+LEFT_OUT = {"big": "not trained: decided 2026-12-23, before any net of this run trained; it could hardly win (the record's amendment)"}
 REGISTERED: dict[str, Any] = {
     **{k: bts.REGISTERED[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags",
                                       "seeds", "half", "trained_rows", "quiet")},
@@ -164,7 +168,7 @@ def choose(table: dict[str, Any], design: str, opponent: str) -> dict[str, Any]:
     bad = [x for x in table["notes"] if not x.endswith("with launch gaps are left out")]
     bad += [f"{n}: no time" for n in ("ours", "k", *flats, big) if n not in costs]
     flat = None if bad else next((n for n in flats if costs[n] <= RULE["most"]), None)
-    return {"design": design, "opponent": opponent, "flat": flat, "big": big, "nets": [] if bad else [n for n in (flat, big) if n], "generation_cost": costs, "problems": bad}
+    return {"design": design, "opponent": opponent, "flat": flat, "big": big, "nets": [] if bad else [n for n in (flat, None if "big" in LEFT_OUT else big) if n], "left_out": LEFT_OUT, "generation_cost": costs, "problems": bad}
 
 
 def cmd_shape(a: argparse.Namespace) -> int:
@@ -210,12 +214,14 @@ def cmd_shape(a: argparse.Namespace) -> int:
     made = json.loads((work / "nets.json").read_text())
     if set(made) != set(names):
         raise SystemExit(f"{work} holds the nets of another design: BTS's decision has changed")
+    write_json(work / "candidates.json", [*flats, *([] if "big" in LEFT_OUT else [big])])   # what may have to train: before_gap.sh sets it up
     if a.prepare:
         return 0
     turn = 1 + sum(not f.stem.endswith("_forward") for f in out.glob("cost_*.json"))
     sc.measure(a.device, plan["shape"], out / f"cost_{turn}.json")
     table = sc.table(json.loads((out / f"cost_{turn}.json").read_text()), made, bts)
-    chosen = choose(table, design, opponent) | {"at": time.strftime("%F %T"), "reading": f"cost_{turn}.json", "branch": {"verdict": decision["verdict"], "sha256": sha(Path(a.branch))},
+    chosen = choose(table, design, opponent) | {"at": time.strftime("%F %T"), "reading": f"cost_{turn}.json", "branch": {
+                                      "verdict": decision["verdict"], "sha256": sha(Path(a.branch)), "k_minus_ours": (decision["standing"].get("compared", {}).get("k") or {}).get("by_seed", [])},
                                       "time_per_search": {n: x["time_per_search"] for n, x in table["nets"].items()},
                                       "time_per_update": {n: x["time_per_update"] for n, x in table["nets"].items()}, "notes": table["notes"]}
     write_json(out / (f"bad_{turn}.json" if chosen["problems"] else "depth.json"), chosen)
@@ -318,11 +324,32 @@ def counted(x: dict[str, Any] | None, behind: float) -> dict[str, Any] | None:
     return x if x is None or not behind else x | {k: x[k] + behind for k in ("policy", "low", "high") if k in x}
 
 
-def owed(words: dict[str, str]) -> list[str]:
-    """The nets to train next with their control: all first seeds, then second, then third ones. Each net's seeds depend on its own word alone."""
+def against(run: Path, net: str, other: str, seeds: list[str], window: int) -> dict[str, Any]:
+    """The net minus the other one, averaged over the seeds. With three seeds the interval is taken over the three differences (the amendment of 2026-12-23):
+    nets of one seed see the same rows in the same order, and go up and down together. BTS's interval, over the runs of each net, still judges two seeds, and
+    is written down."""
+    x = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"{other}_{s}" for s in seeds], window)
+    if x["seeds"] == RULE["win_seeds"]:
+        spread = statistics.stdev(x["by_seed"])
+        half = math.hypot(bts.gr.Z * x["games_standard_error"], RULE["pairs"] * spread / math.sqrt(x["seeds"]))
+        x |= {"interval_over_runs": [x["low"], x["high"]], "spread_of_differences": spread, "low": x["policy"] - half, "high": x["policy"] + half}
+    return x
+
+
+def word(x: dict[str, Any] | None, lost: bool) -> str:
+    """BTS's word, but a net that would win with two seeds is owed the third one first."""
+    said = bts.word(x, lost)
+    return f"owed {RULE['win_seeds']}" if said == "WINS" and x is not None and x["seeds"] < RULE["win_seeds"] else said
+
+
+def owed(words: dict[str, str], scored: set[str]) -> list[str]:
+    """The nets to train next with their control: the lowest seed that is missing, for every net that is still in question. Each net's seeds depend on its own
+    word alone. A net that is in question alone trains its second and third seed at the same time, because it needs both to win."""
+    left = [n for n in words if words[n].startswith("owed")]
     for seed in (1, 2, 3):
-        if arms := [f"{n}_{seed}" for n in words if words[n] == f"owed {seed}"]:
-            return [f"ours_{seed}", *arms]
+        if need := [n for n in left if not {f"{n}_{seed}", f"ours_{seed}"} <= scored]:
+            seeds = (2, 3) if seed == 2 and len(left) == 1 else (seed,)
+            return [arm for s in seeds for arm in (f"ours_{s}", *(f"{n}_{s}" for n in need)) if arm not in scored]
     return []
 
 
@@ -334,11 +361,11 @@ def standing(run: Path, plan: dict[str, Any]) -> dict[str, Any]:
     why: dict[str, str] = {}
     for net in chosen["nets"]:
         seeds = [s for s in plan["seeds"] if {f"{net}_{s}", f"ours_{s}"} <= scored]
-        compared[net] = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], last) if seeds else None
+        compared[net] = against(run, net, "ours", seeds, last) if seeds else None
         why |= {arm: text for s in plan["seeds"] if (text := broke(run, arm := f"{net}_{s}"))}
         lost = any(ran_away(run, arm) or arm in why for arm in (f"{net}_{s}" for s in plan["seeds"]))
-        words[net] = bts.word(counted(compared[net], RULE["behind"] if net == chosen["big"] else 0.0), lost)
-    waiting = [arm for arm in owed(words) if arm not in scored]
+        words[net] = word(counted(compared[net], RULE["behind"] if net == chosen["big"] else 0.0), lost)
+    waiting = owed(words, scored)
     return {"nets": chosen["nets"], "big": chosen["big"], "opponent": chosen["opponent"], "words": words, "broke": why, "compared": compared, "owed": waiting,
             "winners": [] if waiting else [n for n in words if words[n] == "WINS"], "generation_cost": chosen["generation_cost"]}
 
@@ -463,7 +490,7 @@ def cmd_read(a: argparse.Namespace) -> int:
     run, inputs = Path(a.run), Path(a.inputs)
     plan = bn.load_plan(inputs)
     arms = bts.scored_arms(run, plan)
-    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "rule_of_the_losses": bts.RULE, "arms": arms, "recorded_pass": json.loads(f.read_text()) if (f := run / "pairs" / "pairs.json").exists() else None,
+    out: dict[str, Any] = {"registered_plan": bts.core(plan) == REGISTERED, "rule": RULE, "left_out": LEFT_OUT, "rule_of_the_losses": bts.RULE, "arms": arms, "recorded_pass": json.loads(f.read_text()) if (f := run / "pairs" / "pairs.json").exists() else None,
                            "code": {arm: json.loads((run / arm / "arm.json").read_text()).get("git") for arm in arms}}
     if bad := check_arms(run, plan, arms):
         write_json(Path(a.out), {**out, "problems": bad, "verdict": "INVALID"})
@@ -478,8 +505,10 @@ def cmd_read(a: argparse.Namespace) -> int:
         out["verdict"] = ("INVALID" if out["problems"] else "NO WINNER" if not matches else f"MATCH OWED: {waiting}" if waiting
                           else f"GO ON: {passed[0]}" if passed else "; ".join(f"{m['word']}: {n}" for n, m in matches.items()))
     out["reported"] = bts.reported(run, plan, arms, None)
+    k = json.loads((run / "depth" / "depth.json").read_text()).get("branch", {}).get("k_minus_ours", [])
+    out["reported"]["minus_k_of_bts"] = {n: [a - b for a, b in zip(c["by_seed"], k, strict=True)] for n, c in x["compared"].items() if c is not None and c["seeds"] == len(k)}
     if x["opponent"] != "ours":
-        out["reported"]["minus_the_opponent"] = {n: bts.contrast(run, [f"{n}_{s}" for s in both], [f"{x['opponent']}_{s}" for s in both], len(plan["generations"]))
+        out["reported"]["minus_the_opponent"] = {n: against(run, n, x["opponent"], both, len(plan["generations"]))
                                                  for n in x["nets"] if (both := [s for s in plan["seeds"] if {f"{n}_{s}", f"{x['opponent']}_{s}"} <= set(arms)])}
     if (run / "wall" / "wall.json").exists():
         out["generation_cost_by_the_clock"] = json.loads((run / "wall" / "wall.json").read_text())["generation_cost"]
@@ -493,6 +522,8 @@ def cmd_read(a: argparse.Namespace) -> int:
     for net, m in out.get("matches", {}).items():
         both = f", pooled {m['both']['elo']:+.1f} [{m['both']['low']:+.1f}, {m['both']['high']:+.1f}]" if m["both"] else ""
         print(f"  {net} against {x['opponent']}: matches {', '.join(format(one.get('elo', math.nan), '+.1f') for one in m['each']) or 'none'}{both}: {m['word']}")
+    for net, by_seed in out["reported"]["minus_k_of_bts"].items():
+        print(f"  {net} minus k of run BTS, with the same smolgen and the same control: policy loss {statistics.mean(by_seed):+.4f}; reported, no verdict")
     for arm, text in x["broke"].items():
         print(f"  {arm} has lost: {text}")
     for problem in out["problems"]:
