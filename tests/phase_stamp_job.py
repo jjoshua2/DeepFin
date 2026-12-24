@@ -3,10 +3,26 @@ collect processes and a small learn step. Replaced: the GPU gate, the supervisor
 Started by tests/test_simple_rl_phase_stamps.py through the supervisor's own ``launch``."""
 from __future__ import annotations
 
+import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+
+
+def say_page_request() -> None:
+    """Print whether numpy, as this process loaded it, asks the kernel for 2 MiB pages."""
+    from numpy._core import multiarray
+
+    asks = bool(multiarray._get_madvise_hugepage())  # pyright: ignore[reportAttributeAccessIssue]
+    print(f"numpy_asks_for_large_pages={asks} pid={os.getpid()}", flush=True)
+
+
+def stockfish(settings: Any) -> Any:
+    from tests.simple_rl_helpers import quiet_stockfish
+
+    say_page_request()  # in the collect process, which makes its engine itself
+    return quiet_stockfish(settings)
 
 
 class TinyPhase:
@@ -44,11 +60,12 @@ def settings(_phase: Any) -> tuple[Any, Any]:
 def main() -> int:
     from chess_anti_engine.simple_rl import collect, common
     from scripts import rl_vn_phase
-    from tests.simple_rl_helpers import quiet_stockfish
+    from tests.phase_stamp_job import stockfish as importable
 
+    say_page_request()
     setattr(sys.implementation, "cache_tag", "cpython-310")  # the command's interpreter check
     common.git_identity = lambda: {"sha": "tiny", "dirty": False}
-    collect._open_stockfish = quiet_stockfish  # by a name the spawned processes can import
+    collect._open_stockfish = importable  # by a name the spawned processes can import
     rl_vn_phase._controls = lambda run, label: None
     rl_vn_phase.check_carried_diagnostics = lambda run, line: None
     rl_vn_phase.settings = settings

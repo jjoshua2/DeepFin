@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sys
 import time
 from pathlib import Path
@@ -357,10 +358,15 @@ def test_a_supervised_tiny_job_gives_a_table_that_adds_up(tmp_path: Path, monkey
                                                      "--generation", "1"]}
     log = run / "jobs/M-1_a00_0.log"
     supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None, outcome=lambda _why: None)
+    monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")  # numpy's default: the supervisor's word has to replace it
     rec = vn_control.Run.launch(supervisor, request, log, 0, 0)  # pyright: ignore[reportArgumentType]
     assert rec["code"] == 0, log.read_text()
     write(log.with_suffix(".json"), rec)
     text = log.read_text()
+    # The job and both of its collect processes loaded a numpy that asks the kernel for no 2 MiB pages.
+    said = re.findall(r"^numpy_asks_for_large_pages=(\w+) pid=(\d+)$", text, re.MULTILINE)
+    assert [word for word, _ in said] == ["False"] * 3
+    assert len({pid for _, pid in said}) == 3
     assert vn_control.admitted("gpu_gate: rl_vn_phase: OK\n" + text)  # the stamps do not disturb the admission check
     assert json.loads(text.splitlines()[-1]) == {"ok": 1}  # the result is still the log's last line
 
