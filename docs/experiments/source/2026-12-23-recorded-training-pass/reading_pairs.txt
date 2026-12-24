@@ -1,0 +1,17 @@
+ends: [{'ours1': 0, 'ours2': 0, 'links1': 0}, {'oursg1': 0, 'oursg2': 0, 'linksg1': 0}, {'oursg3': 0, 'oursg4': 0, 'linksg2': 0}, {'ours3': 0, 'ours4': 0, 'links2': 0}]
+links1: windows [67.9, 46.4] s, 4.73 updates a second; 0 of 1416 values apart; rows the same; replayed [None, None], as it should be; torch reserved 5764 of 9000 MiB
+ours1: windows [69.6, 53.5] s, 4.21 updates a second; 0 of 2434 values apart; rows the same; replayed [None, None], as it should be; torch reserved 4376 of 7000 MiB
+ours2: windows [69.7, 54.4] s, 4.16 updates a second; 0 of 2434 values apart; rows the same; replayed [None, None], as it should be; torch reserved 4376 of 7000 MiB
+linksg1: windows [48.2, 35.8] s, 5.97 updates a second; 0 of 1416 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 5988 of 9000 MiB
+oursg1: windows [47.9, 36.4] s, 6.37 updates a second; 0 of 2434 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 4666 of 7000 MiB
+oursg2: windows [47.7, 36.1] s, 6.40 updates a second; 0 of 2434 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 4666 of 7000 MiB
+linksg2: windows [40.3, 30.9] s, 5.99 updates a second; 0 of 1416 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 5988 of 9000 MiB
+oursg3: windows [40.2, 31.0] s, 6.99 updates a second; 0 of 2434 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 4666 of 7000 MiB
+oursg4: windows [39.5, 31.1] s, 7.06 updates a second; 0 of 2434 values apart; rows the same; replayed [131, 132], as it should be; torch reserved 4666 of 7000 MiB
+links2: windows [36.8, 32.0] s, 5.64 updates a second; 0 of 1416 values apart; rows the same; replayed [None, None], as it should be; torch reserved 5764 of 9000 MiB
+ours3: windows [36.8, 34.6] s, 5.40 updates a second; 0 of 2434 values apart; rows the same; replayed [None, None], as it should be; torch reserved 4376 of 7000 MiB
+ours4: windows [37.6, 35.1] s, 5.29 updates a second; 0 of 2434 values apart; rows the same; replayed [None, None], as it should be; torch reserved 4376 of 7000 MiB
+whole windows of three nets: plain [124.1, 72.7] s, with graphs [84.3, 71.2] s; 1.472 and 1.021 times less, median 1.247
+most memory in use on the card (the desktop's included) and what the nets were allowed, MiB, a step: [(20249, 26072), (20633, 26072), (20931, 26072), (20349, 26072)]
+ADOPTION, for test runs with several nets through side_by_side.py: no
+VERDICT: CORRECT, BUT TOO LITTLE GAIN
