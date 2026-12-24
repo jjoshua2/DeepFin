@@ -1,0 +1,252 @@
+"""Run HT, exploratory, CPU only: what the rise of the policy loss is made of. It decides nothing.
+
+Four stages, each of which goes on after what it has already written:
+  rows   the sampled held-out rows: stored target, legal moves, and the moves that led there (checked against the stored input)
+  sf     Stockfish's move on each of them, 20,000 nodes, cleared hash
+  nets   the raw policy of T's and O's five final nets on them
+  read   the numbers
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import sys
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+REPEATS = "12345"
+KEEP = 2          # games whose id ends in a digit below this: 4,534 of the 22,904 held-out rows
+NODES = 20_000
+
+
+def log_softmax(z: np.ndarray, legal: np.ndarray) -> np.ndarray:
+    """Over the legal moves of each row; 0 at the padding."""
+    top = np.where(legal, z, -np.inf).max(axis=1, keepdims=True)
+    e = np.where(legal, np.exp(np.where(legal, z - top, 0.0)), 0.0)
+    return np.where(legal, z - top - np.log(e.sum(axis=1, keepdims=True)), 0.0)
+
+
+def loss(p: np.ndarray, z: np.ndarray, legal: np.ndarray) -> np.ndarray:
+    """Per row, the cross entropy of the policy with logits ``z`` to the distribution ``p``."""
+    return -(p * log_softmax(z, legal)).sum(axis=1)
+
+
+def fit(p: np.ndarray, features: list[np.ndarray], legal: np.ndarray, fixed: np.ndarray | None = None) -> np.ndarray:
+    """The weights w that make softmax(fixed + sum of w * feature) imitate ``p`` best (least mean cross entropy). Convex; Newton."""
+    f = np.stack(features)
+    base = np.zeros_like(f[0]) if fixed is None else fixed
+    w = np.zeros(len(f))
+    for _ in range(100):
+        q = np.where(legal, np.exp(log_softmax(base + np.tensordot(w, f, 1), legal)), 0.0)
+        mean = (q * f).sum(axis=2)
+        gradient = ((p * f).sum(axis=2) - mean).mean(axis=1)
+        hessian = np.einsum("nm,inm,jnm->ij", q, f, f) / len(p) - mean @ mean.T / len(p)
+        step = np.linalg.solve(hessian, gradient)
+        before = loss(p, base + np.tensordot(w, f, 1), legal).mean()
+        while loss(p, base + np.tensordot(w + step, f, 1), legal).mean() > before + 1e-12:
+            step = step / 2
+        w = w + step
+        if np.abs(step).max() < 1e-9:
+            return w
+    raise SystemExit("the fit does not converge")
+
+
+def parts_of_the_rise(target: np.ndarray, t: np.ndarray, o: np.ndarray, stockfish: np.ndarray, legal: np.ndarray) -> dict[str, Any]:
+    """O's net, changed as little as possible to imitate T's: by one factor on its logits (sharper or flatter), by one bonus on
+    Stockfish's move, and by both. The loss of each imitation says how much of T's extra loss that kind of change brings."""
+    p = np.where(legal, np.exp(log_softmax(t, legal)), 0.0)
+    old = loss(target, o, legal)
+    out: dict[str, Any] = {"rise": loss(target, t, legal) - old}
+    b = fit(p, [o], legal)
+    out["factor"], out["rise_factor"] = float(b[0]), loss(target, b[0] * o, legal) - old
+    d = fit(p, [stockfish], legal, fixed=o)
+    out["bonus"], out["rise_bonus"] = float(d[0]), loss(target, o + d[0] * stockfish, legal) - old
+    w = fit(p, [o, stockfish], legal)
+    out["both"], out["rise_both"] = [float(x) for x in w], loss(target, w[0] * o + w[1] * stockfish, legal) - old
+    return out
+
+
+def tools(a: argparse.Namespace) -> tuple[Any, Any, dict[str, Any], Path]:
+    bank = Path(a.bank).resolve()
+    sys.path[:0] = [a.pin, str(bank / "scripts")]
+    import hs_teach
+
+    h, _ = hs_teach.load()
+    return hs_teach, h, h.load_plan(bank), Path(a.out)
+
+
+def cmd_rows(a: argparse.Namespace) -> None:
+    _, h, plan, out = tools(a)
+    import torch
+
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+    from chess_anti_engine.simple_rl.learn import holdout_mask
+
+    if (out / "rows.npz").exists():
+        return
+    parts, game, gen = h.heldout(plan)
+    ply = []
+    for g in plan["heldout_generations"]:
+        shards = generation_shards(Path(plan["sources"][str(g)]["path"]))
+        for k, s in enumerate(shards):
+            if k != h.replaced_shard(g, len(shards)):
+                m = shard_row_meta(s)
+                ply.append(np.asarray(m["ply_index"])[holdout_mask(m, float(plan["holdout_frac"]))])
+    keep = game % 10 < KEEP
+    x = np.concatenate([p["x"] for p in parts])[keep]
+    target = np.concatenate([p["policy_target"] for p in parts])[keep].astype(np.float64)
+    mask = np.concatenate([p["legal_mask"] for p in parts])[keep] > 0
+    game, gen, plies = game[keep], gen[keep], np.concatenate(ply)[keep]
+    if float(np.where(mask, 0, target).max()) > 0:
+        raise SystemExit("a stored target holds an illegal move")
+    openings = {r["id"]: r["line"] for r in h.rows_of(Path(a.openings))}
+    lines = []
+    for g in np.unique(gen):
+        games = {int(r["game_id"]): r for r in h.rows_of(Path(a.loop) / f"gen_{g:04d}" / "collect" / "games.jsonl")}
+        for i in np.flatnonzero(gen == g):
+            root, _, book = openings[games[int(game[i])]["opening_id"]].partition("|")
+            lines.append(f"{root.strip()} | {' '.join([*book.split(), *games[int(game[i])]['uci']][:int(plies[i])])}")
+    arch = dict(torch.load(Path(a.bank) / "inputs" / "start.pt", map_location="cpu", weights_only=True, mmap=True)["arch"])
+    same = [np.array_equal(h.inputs_after([line], arch)[0].astype(np.float16), row) for line, row in zip(lines, x, strict=True)]
+    if not all(same):
+        raise SystemExit(f"{same.count(False)} of {len(same)} rebuilt inputs differ from the stored ones")
+    out.mkdir(parents=True, exist_ok=True)
+    np.savez(out / "rows.npz", x=x, target=target / target.sum(axis=1, keepdims=True), mask=mask, game=game, gen=gen, keep=keep, lines=np.asarray(lines))
+    h.say(stage="rows", rows=len(x), games=len(np.unique(game)), inputs_equal=sum(same))
+
+
+def cmd_sf(a: argparse.Namespace) -> None:
+    _, h, plan, out = tools(a)
+    with np.load(out / "rows.npz") as z:
+        lines = z["lines"].tolist()
+    path = out / "stockfish.jsonl"
+    done = len(h.rows_of(path)) if path.exists() else 0
+    engine = h.Finder(a, plan["find"], a.stockfish)
+    try:
+        with path.open("a") as fh:
+            for i in range(done, len(lines)):
+                value, move = engine.search(h.replayed(engine.chess, lines[i]), NODES, object())
+                fh.write(json.dumps({"row": i, "move": move, "value": round(value, 6)}) + "\n")
+                fh.flush()
+    finally:
+        engine.close()
+    h.say(stage="sf", complete=True, searched=len(lines) - done)
+
+
+def cmd_nets(a: argparse.Namespace) -> int:
+    teach, h, plan, out = tools(a)
+    import torch
+
+    from chess_anti_engine.simple_rl.learn import _forward
+
+    torch.set_num_threads(1)
+    with np.load(out / "rows.npz") as z:
+        x, mask = z["x"], z["mask"]
+    files = {**teach.final_nets(h, Path(a.extra), plan, "O"), **teach.final_nets(h, Path(a.bank), plan, "T")}
+    todo = [n for n in sorted(files, key=lambda n: (n[-1], n)) if not (out / f"{n}.npz").exists()]
+    for name in todo[:1]:
+        path, want = files[name]
+        if h.sha(path) != want:
+            raise SystemExit(f"{path} is not the net its manifest sealed")
+        model, _ = h.load_net(path, "cpu")
+        logits = np.concatenate([_forward(model, x[i:i + 512], "cpu")[0] for i in range(0, len(x), 512)])
+        np.savez(out / f"{name}.tmp.npz", net_sha256=np.asarray(want), logits=logits[mask].astype(np.float32))
+        (out / f"{name}.tmp.npz").replace(out / f"{name}.npz")
+        h.say(stage="nets", net=name, left=len(todo) - 1)
+    return 0 if len(todo) <= 1 else 10
+
+
+def cmd_read(a: argparse.Namespace) -> None:
+    teach, h, _, out = tools(a)
+    import chess
+
+    from chess_anti_engine.moves import move_to_index_for_encoding
+
+    with np.load(out / "rows.npz") as z:
+        full_target, mask, game, keep, lines = z["target"], z["mask"], z["game"], z["keep"], z["lines"].tolist()
+    rows, width = len(mask), int(mask.sum(axis=1).max())
+    legal = np.arange(width) < mask.sum(axis=1, keepdims=True)
+
+    def padded(flat: np.ndarray) -> np.ndarray:
+        z = np.zeros((rows, width))
+        z[legal] = flat
+        return z
+
+    target, index = padded(full_target[mask]), padded(np.nonzero(mask)[1])
+    said = h.rows_of(out / "stockfish.jsonl")
+    if [s["row"] for s in said] != list(range(rows)):
+        raise SystemExit("stockfish.jsonl does not hold every row once")
+    best = np.asarray([move_to_index_for_encoding(chess.Move.from_uci(s["move"]), h.replayed(chess, line), policy_encoding="lc0_1858")
+                       for s, line in zip(said, lines, strict=True)])
+    stockfish = np.where(legal, index == best[:, None], False).astype(np.float64)
+    if not np.array_equal(stockfish.sum(axis=1), np.ones(rows)):
+        raise SystemExit("a move of Stockfish is not among the legal moves")
+
+    z: dict[str, np.ndarray] = {}
+    apart: dict[str, float] = {}
+    for g, bank in (("O", Path(a.extra)), ("T", Path(a.bank))):
+        for r in REPEATS:
+            with np.load(out / f"{g}_{r}.npz") as f:
+                z[f"{g}_{r}"] = padded(f["logits"].astype(np.float64))
+            with np.load(bank / "run" / "scores" / f"{g}_{r}_w12.npz") as f:      # the same rows as the run's own scorer read them on the GPU
+                apart[f"{g}_{r}"] = float(np.abs(f["ce"][keep] - loss(target, z[f"{g}_{r}"], legal)).max())
+
+    half = game // 10 % 2
+    chosen = np.where(legal, target, -1).argmax(axis=1)
+    agree = np.take_along_axis(stockfish, chosen[:, None], axis=1)[:, 0] > 0
+
+    def own_factor(net: str) -> tuple[np.ndarray, list[float]]:
+        """The loss with the factor that suits the net best, fitted on the other half of the games."""
+        got, b = np.zeros(rows), []
+        for k in (0, 1):
+            b.append(float(fit(target[half != k], [z[net][half != k]], legal[half != k])[0]))
+            got[half == k] = loss(target[half == k], b[-1] * z[net][half == k], legal[half == k])
+        return got, b
+
+    def of(net: str) -> dict[str, np.ndarray]:
+        logp = log_softmax(z[net], legal)
+        p = np.where(legal, np.exp(logp), 0.0)
+        top = np.where(legal, z[net], -np.inf).argmax(axis=1)
+        at_sf = (p * stockfish).sum(axis=1)
+        return {"policy_loss": loss(target, z[net], legal), "policy_loss_own_factor": own_factor(net)[0], "entropy": -(p * logp).sum(axis=1),
+                "top_move_is_the_targets": (top == chosen).astype(np.float64), "top_move_is_stockfishs": (stockfish[np.arange(rows), top] > 0).astype(np.float64),
+                "share_on_the_targets_top_move": p[np.arange(rows), chosen], "share_on_stockfishs_move": at_sf}
+
+    every = {net: of(net) for net in z}
+
+    def t_minus_o(key: str, where: np.ndarray | None = None) -> dict[str, Any]:
+        s = slice(None) if where is None else where
+        return teach.pair(h, {r: every[f"T_{r}"][key][s] for r in REPEATS}, {r: every[f"O_{r}"][key][s] for r in REPEATS}, game[s])
+
+    rises = {r: parts_of_the_rise(target, z[f"T_{r}"], z[f"O_{r}"], stockfish, legal) for r in REPEATS}
+    zero = {r: np.zeros(rows) for r in REPEATS}
+    result = {
+        "about": "exploratory, decides nothing", "rows": rows, "games": len(np.unique(game)), "largest_loss_difference_to_the_gpu_scorer": apart,
+        "t_minus_o": {k: t_minus_o(k) for k in every["O_1"]},
+        "stored_target": {"entropy": float(loss(target, np.where(legal, np.log(np.maximum(target, 1e-300)), 0.0), legal).mean()),
+                          "top_move_is_stockfishs": float(agree.mean()), "share_on_stockfishs_move": float((target * stockfish).sum(axis=1).mean())},
+        "own_factor": {net: own_factor(net)[1] for net in z},
+        "policy_loss_where_the_target_and_stockfish": {"agree": t_minus_o("policy_loss", agree), "differ": t_minus_o("policy_loss", ~agree)},
+        "o_made_to_imitate_t": {
+            **{k: [rises[r][k] for r in REPEATS] for k in ("factor", "bonus", "both")},
+            **{k: teach.pair(h, {r: rises[r][k] for r in REPEATS}, zero, game) for k in ("rise", "rise_factor", "rise_bonus", "rise_both")}},
+    }
+    if any(not math.isfinite(v) for v in apart.values()):
+        raise SystemExit("a net was not read")
+    h.write_json(out / "policy_reading.json", result)
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("stage", choices=("rows", "sf", "nets", "read"))
+    for name in ("bank", "extra", "pin", "out", "loop", "openings", "stockfish", "syzygy", "quiet-file"):
+        p.add_argument(f"--{name}", required=True)
+    a = p.parse_args()
+    return {"rows": cmd_rows, "sf": cmd_sf, "nets": cmd_nets, "read": cmd_read}[a.stage](a) or 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
