@@ -52,6 +52,8 @@ while ``<NAME>-HOLD`` lies beside the links.
         restore --run-name R                    puts back what was thinned in the link R and in the link before it
         restore --run-name R --generation G     one generation of R, its own or one of its copy of the lineage
 
+A line that goes on under another table has two names: ``--name LL,LM``, in the order of the alphabet, with the archive and the books of the first.
+
 ``B`` holds this disk's own list of every pack; ``V`` the results of ``verify``, <link>.json. CPU only; run it with ``nice``. (An I/O
 priority does nothing where the disks use the scheduler ``none``.)
 """
@@ -300,7 +302,7 @@ class Packer:
     # What the files say
     def runs(self) -> list[Path]:
         """The links that were claimed, in order."""
-        found = [d for d in self.links.iterdir() if run_chain.named(d.name)[0] == self.name and run_chain.named(d.name)[1] is not None]
+        found = [d for d in self.links.iterdir() if run_chain.named(d.name)[0] in self.name.split(",") and run_chain.named(d.name)[1] is not None]
         return sorted(d for d in found if os.path.lexists(d / "start.json"))
 
     @staticmethod
@@ -541,7 +543,7 @@ class Packer:
         return next((self.delete(*x) for x in self.may_go()), None)
 
     def work(self) -> str | None:
-        if os.path.lexists(self.links / f"{self.name}-HOLD"):
+        if any(os.path.lexists(self.links / f"{x}-HOLD") for x in self.name.split(",")):
             return "waits: the computer is lent to a game"
         if why := self.slowed():
             return f"waits: {why}"

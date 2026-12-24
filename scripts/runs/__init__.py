@@ -12,13 +12,17 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
     record              docs/experiments/<file>.md. The block stands in it once, between two blank lines, with no row more.
     smoke_waived        true: the record waives the smoke run before the launch; the claim refuses otherwise
     parent.kind         "VP", or the name of a table: the sealed run that this one continues. One that stopped for good has no
-                        end seal and is refused.
+                        end seal and is refused. Or a link of another table's chain, <NAME>-<link>: see "continues"
     parent.line         the line of it that every line here continues, from its last generation
-    parent.chosen_by    "rule": the parent's decision names it as the next main line; "owner": the decision left it to the owner
+    parent.chosen_by    "rule": the parent's decision names it as the next main line; "owner": the decision left it to the owner;
+                        "continues": this chain goes on from a link of another one, by no decision. It takes over the fork, the links, the
+                        days and the readings of that one, whose registered readings and panel must be its own too
     base_settings       the six settings that a table can change, as that line's last generation recorded them
-    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing
+    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing. And forward_form, how
+                        the network runs, which the base line must have run otherwise. A chain may change that alone, in all its links
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
-                        ``lines`` holds the control alone, which keeps the letter parent.line, run_change is {} and panel.order []
+                        ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
+                        recipe and panel.order is []
       links, days       the most links, and the most days from the first link's claim to the last one's. The permit of the
                         line may give less
       readings          a list: "generations" since the fork or the last reading that was held, and "least", the Elo at 256

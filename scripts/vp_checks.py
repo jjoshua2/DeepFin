@@ -107,7 +107,7 @@ RECORDED = {"sims": ("search", "simulations"), "fast_sims": ("search", "fast_sim
             "q_spread_floor": ("search", "gumbel_q_spread_floor"), "gumbel_target_batch": ("search", "gumbel_target_batch"),
             "topk": ("search", "gumbel_topk")}
 # The settings a manifest leaves out at these values (collect.COLLECT_OFF_SETTINGS, which the claim compares).
-OFF = {"sf_labels": True, "gumbel_leaf_cache_entries": 0, "gumbel_per_board_rounds": False}
+OFF = {"sf_labels": True, "gumbel_leaf_cache_entries": 0, "gumbel_per_board_rounds": False, "forward_form": "module"}
 
 
 def recorded(collect: dict) -> dict[str, dict]:

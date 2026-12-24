@@ -55,6 +55,18 @@ def counted(si: dict, run: Path) -> dict:
 # ── What a link knows of the line ──────────────────────────────────────────
 
 
+def own(chain: dict, t: Table) -> list[dict]:
+    """The links that this table made. A chain that goes on from a link of another one holds that one's links before them."""
+    return [x for x in chain["links"] if named(Path(x["run"]).name)[0] == t.name]
+
+
+def goes_on(checks: Any, t: Table) -> None:
+    """``t`` may go on from a link of the chain ``checks``: it is read as that line was, so that a reading compares across the change."""
+    other = [k for k in ("days", "readings", "band") if getattr(checks.t.chain, k) != getattr(t.chain, k)]
+    other += [k for k in ("book", "ladder", "start_rungs", "pilot_chunks") if getattr(checks.t, k) != getattr(t, k)]
+    check(not other, f"the readings of {checks.t.name} go on in {t.name}, and these differ: {other}")
+
+
 def begun(run: Path, end_sha: str, line: str, base: int, revision: str, decision: dict) -> dict:
     """The chain of a first link: its fork, the sealed run and line that the table names, with its panel's decision."""
     return {"fork": {"run": str(run), "end_sha256": end_sha, "line": line, "base": base, "revision": revision, "decision": decision},
@@ -150,8 +162,12 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     starts = [run.parent / x / "start.json" for x in p["skipped"]]
     since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
     check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
-    mine = {Path(x["run"]).name for x in chain["links"]}
+    mine = {Path(x["run"]).name for x in own(chain, t)}
     check(all(Path(x["run"]).parent == run.parent for x in chain["links"]), "the links of a line lie side by side")
+    if len(chain["links"]) > len(mine):  # it goes on from a link of another table, which nothing else may continue
+        before, last = named(Path(chain["links"][-len(mine) - 1]["run"]).name)
+        later = sorted(d.name for d in run.parent.iterdir() if named(d.name)[0] == before and (named(d.name)[1] or 0) > (last or 0))
+        check(not later, f"{before} has gone on by itself: {later}")
     beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")
@@ -168,7 +184,7 @@ def closes_before(run: Path, chain: dict, skipped: list[str]) -> list[tuple[str,
     """(link, its close, the pin it ran at) of the closed links whose place this one takes or whose end it continues, the newest last."""
     last = chain["links"][-1:]
     out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x["closed"] is not None]
-    after = max((named(Path(x["run"]).name)[1] or 0 for x in last), default=0)
+    after = max((named(x)[1] or 0 for x in (Path(y["run"]).name for y in last) if named(x)[0] == named(run.name)[0]), default=0)
     return out + [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")["revision"]) for x in sorted(skipped)
                   if (named(x)[1] or 0) > after and os.path.lexists(run.parent / x / CLOSED)]
 
