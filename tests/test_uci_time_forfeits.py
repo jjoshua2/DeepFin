@@ -318,6 +318,15 @@ def test_one_stalled_chunk_does_not_lock_the_sudden_death_rule_in(stalled) -> No
     assert _at_once(w, 700)  # the rule itself still holds: 20 x (20 + 7.3 + 8) + 30
 
 
+@pytest.mark.parametrize("stalled", [32, 16])
+def test_one_stalled_calibration_chunk_does_not_price_the_first_moves(stalled) -> None:
+    """A game starts with two samples, not three: the lower one counts."""
+    w = _bare_worker()
+    _feed(w, [(sims, 150.0 if sims == stalled else ms) for sims, ms in _GPU_STARTUP])
+    assert w._modelled_min_chunk_ms() > 30.0  # the hazard is there
+    assert w.measured_min_chunk_ms() < 9.0
+
+
 def test_a_machine_that_turned_slow_raises_the_price_within_two_minimal_chunks() -> None:
     """The timed price must not hide a real slowdown: searching on at the old
     price would flag."""
@@ -779,10 +788,14 @@ class _PacedEvaluator(_SpreadEvaluator):
         return super().evaluate_encoded(x, relations)
 
 
-def test_after_one_stall_a_real_engine_still_searches_in_sudden_death(out) -> None:
+def test_after_one_stall_a_real_engine_still_searches_in_sudden_death(out, monkeypatch) -> None:
     """The real path of #1765: warmup and calibration, a search with one stalled
-    network call, then sudden-death gos with 2.5 s left. Every one of them was
-    answered unsearched."""
+    network call, then sudden-death gos on a clock that cannot fund a search at
+    the fit's price. Every one of them was answered unsearched.
+
+    The clock follows from the fit's price, just under its threshold, so the
+    speed of the machine decides neither half: the fit refuses this clock on
+    any runner, and the timed price must be well below the fit's to pass."""
     from chess_anti_engine.mcts.gumbel import GumbelConfig
 
     evaluator = _PacedEvaluator()
@@ -797,21 +810,242 @@ def test_after_one_stall_a_real_engine_still_searches_in_sudden_death(out) -> No
         engine.dispatch(parse_command("go nodes 512"))
         out.wait_bestmoves(1)
         engine._wait_for_search()
-        evaluator.stall_s = 0.45
+        evaluator.stall_s = 0.9
         engine.dispatch(parse_command("go nodes 64"))
         out.wait_bestmoves(2)
         engine._wait_for_search()
         modelled = worker._modelled_min_chunk_ms()
         assert modelled is not None
-        assert modelled > 97.0  # 20 x (20 + 97 + 8) + 30 > 2500 ms: the hazard is there
+        clock = int(20 * (20 + modelled + 8)) + 30 - 20  # 20 ms under the fit's threshold
+        with monkeypatch.context() as on_main:  # the hazard is there: main's price refuses it
+            on_main.setattr(worker, "measured_min_chunk_ms", worker._modelled_min_chunk_ms)
+            assert _at_once(worker, clock)
         for n in range(3):
-            engine.dispatch(parse_command("go wtime 2500 btime 2500"))
+            engine.dispatch(parse_command(f"go wtime {clock} btime {clock}"))
             out.wait_bestmoves(3 + n)
             engine._wait_for_search()
         assert not [line for line in out.lines if "clock too short to search" in line]
     finally:
         engine.close()
         worker.close()
+
+
+# -- a price from a busy start, timed again at the isready after `ucinewgame` ---
+
+
+class _BusyEvaluator(_SpreadEvaluator):
+    """``call_s`` more per network call: a machine shared with something else."""
+
+    call_s = 0.0
+    calls = 0
+    on_call: Any = None
+
+    def evaluate_encoded(self, x, relations=None):
+        self.calls += 1
+        if self.on_call is not None:
+            self.on_call()
+        time.sleep(self.call_s)
+        return super().evaluate_encoded(x, relations)
+
+
+def _busy_worker(call_s: float) -> tuple[_BusyEvaluator, SearchWorker]:
+    from chess_anti_engine.mcts.gumbel import GumbelConfig
+
+    evaluator = _BusyEvaluator()
+    evaluator.call_s = call_s
+    return evaluator, SearchWorker(evaluator, device="cpu", chunk_sims=128, gumbel_cfg=GumbelConfig(
+        simulations=128, topk=16, temperature=0.0, add_noise=False))
+
+
+def _timings(worker: SearchWorker) -> dict[str, object]:
+    """By name prefix, not from `_CHUNK_TIMING_FIELDS`: that list is under test."""
+    found = {name: value for name, value in vars(worker).items()
+             if name.startswith(("_cm", "_overrun_", "_fastest_min_chunk"))}
+    assert len(found) == 9
+    return {**found, "recent": tuple(worker._recent_min_chunks)}
+
+
+def test_a_new_game_times_the_price_of_a_busy_start_again(out) -> None:
+    """The real engine: warmed up while the machine was busy, it answers a go
+    unsearched that the machine, free again, could search. `ucinewgame` +
+    `isready` ends that; before, every later game of the process went the same
+    way."""
+    evaluator, worker = _busy_worker(0.06)
+    engine = Engine(worker, options=EngineOptions())
+    try:
+        engine.warmup_search()
+        evaluator.call_s = 0.0
+        busy = worker.measured_min_chunk_ms()
+        assert busy is not None
+        clock = int(20 * (20 + busy + 8)) + 30 - 20  # just under the busy price's threshold
+        go = parse_command(f"go wtime {clock} btime {clock}")
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(go)
+        out.wait_bestmoves(1)
+        assert "clock too short to search" in out.text()
+        out.lines.clear()
+        engine.dispatch(parse_command("ucinewgame"))
+        assert worker.measured_min_chunk_ms() == busy  # a `go` may follow it at once
+        engine.dispatch(parse_command("isready"))
+        assert "readyok" in out.lines
+        free = worker.measured_min_chunk_ms()
+        assert free is not None
+        assert free < busy / 2
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(go)
+        out.wait_bestmoves(1)
+        assert "clock too short to search" not in out.text()
+    finally:
+        engine.close()
+        worker.close()
+
+
+def test_a_machine_still_busy_keeps_every_timing_and_costs_one_chunk() -> None:
+    """Timing again can only lower the price: otherwise a new game that starts
+    while the opponent loads would spoil a price timed on a free machine."""
+    evaluator, worker = _busy_worker(0.01)
+    try:
+        worker.calibrate_chunk_model()
+        evaluator.calls = 0
+        worker.run(chess.Board(), stop_event=threading.Event(), deadline=Deadline(None),
+                   max_nodes=16)
+        one_chunk = evaluator.calls
+        before = _timings(worker)
+        evaluator.call_s, evaluator.calls = 0.1, 0
+        worker.retime_min_chunks(threading.Event())
+        assert _timings(worker) == before
+        assert evaluator.calls == one_chunk
+        assert worker._tree is None
+    finally:
+        worker.close()
+
+
+def test_a_stopped_timing_leaves_after_its_network_batch_and_changes_nothing() -> None:
+    evaluator, worker = _busy_worker(0.01)
+    try:
+        worker.calibrate_chunk_model()
+        before, stop = _timings(worker), threading.Event()
+        evaluator.call_s, evaluator.calls = 0.0, 0
+        evaluator.on_call = lambda: stop.set() if evaluator.calls == 2 else None
+        worker.retime_min_chunks(stop)
+        assert evaluator.calls == 2
+        assert _timings(worker) == before
+    finally:
+        worker.close()
+
+
+def _retiming_engine(price: float = 200.0) -> tuple[Any, Engine]:
+    worker = _mock_worker()
+    worker.measured_min_chunk_ms.return_value = price
+    worker.run.side_effect = lambda board, **_kw: SearchResult("e7e5", None, 64, ("e7e5",), 0)
+    return worker, Engine(worker, options=EngineOptions())
+
+
+def test_only_the_first_isready_after_ucinewgame_times_again(out) -> None:
+    worker, engine = _retiming_engine()
+    try:
+        for line, calls in (("isready", 0), ("ucinewgame", 0), ("isready", 1), ("isready", 1),
+                            ("ucinewgame", 1), ("position startpos moves e2e4", 1),
+                            ("go nodes 1", 1)):
+            engine.dispatch(parse_command(line))
+            assert worker.retime_min_chunks.call_count == calls, line
+        out.wait_bestmoves(1)
+        engine._wait_for_search()
+        engine.dispatch(parse_command("isready"))  # in the game: a clock may run
+        assert worker.retime_min_chunks.call_count == 1
+        assert out.lines.count("readyok") == 4
+    finally:
+        engine.close()
+
+
+@pytest.mark.parametrize(("price", "waiting"), [(unmeasured_min_chunk_ms(), False), (200.0, True)])
+def test_a_normal_price_or_a_waiting_line_starts_no_timing(out, price, waiting) -> None:
+    worker, engine = _retiming_engine(price)
+    engine.input_waiting = lambda: waiting
+    try:
+        engine.dispatch(parse_command("ucinewgame"))
+        engine.dispatch(parse_command("isready"))
+        worker.retime_min_chunks.assert_not_called()
+        assert "readyok" in out.lines
+    finally:
+        engine.close()
+
+
+def test_a_line_that_arrives_ends_the_timing(out, monkeypatch) -> None:
+    """Not the time bound: that is an hour here."""
+    monkeypatch.setattr(engine_module, "_RETIME_WAIT_S", 3600.0)
+    worker, engine = _retiming_engine()
+    entered = threading.Event()
+    told_to_stop: list[bool] = []
+
+    def retime(stop: threading.Event, **_kw: object) -> None:
+        entered.set()
+        told_to_stop.append(stop.wait(5))
+
+    worker.retime_min_chunks.side_effect = retime
+    engine.input_waiting = entered.is_set
+    try:
+        engine.dispatch(parse_command("ucinewgame"))
+        engine.dispatch(parse_command("isready"))
+        assert out.lines == ["readyok"]
+        engine._wait_for_search(timeout_s=10.0)
+        assert told_to_stop == [True]
+    finally:
+        engine.close()
+
+
+def test_a_hung_timing_holds_neither_readyok_nor_the_next_go(out, monkeypatch) -> None:
+    monkeypatch.setattr(engine_module, "_RETIME_WAIT_S", 0.05)
+    worker, engine = _retiming_engine()
+    release = threading.Event()
+    worker.retime_min_chunks.side_effect = lambda _stop, **_kw: release.wait(20)
+    try:
+        engine.dispatch(parse_command("ucinewgame"))
+        engine.dispatch(parse_command("isready"))
+        assert out.lines == ["readyok"]
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        engine.dispatch(parse_command("go movetime 200"))
+        assert len(out.wait_bestmoves(1)) == 1
+        worker.run.assert_not_called()  # the worker is still the hung timing's
+        assert "the timing of a minimal chunk at isready still owns the worker" in out.text()
+        release.set()
+        engine._wait_for_search(timeout_s=10.0)
+        engine.dispatch(parse_command("go movetime 200"))
+        assert len(out.wait_bestmoves(2)) == 2
+        assert worker.run.call_count == 1
+    finally:
+        release.set()
+        engine.close()
+
+
+def test_a_failed_timing_still_answers_isready(out) -> None:
+    worker, engine = _retiming_engine()
+    worker.retime_min_chunks.side_effect = RuntimeError("device gone")
+    try:
+        engine.dispatch(parse_command("ucinewgame"))
+        engine.dispatch(parse_command("isready"))
+        assert out.lines == ["readyok"]
+    finally:
+        engine.close()
+
+
+def test_the_limits_after_a_ponderhit_use_the_workers_price(out) -> None:
+    """They are made when `go ponder` arrives, apart from the other gos' limits.
+    1500 ms funds 20 searches at 4 ms a chunk (670 ms) and unmeasured (930 ms),
+    not at 100 ms (2590 ms)."""
+    worker, engine = _retiming_engine()
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4 e7e5"))
+        for n, (price, at_once) in enumerate(((4.0, False), (100.0, True)), start=1):
+            worker.measured_min_chunk_ms.return_value = price
+            engine.dispatch(parse_command("go ponder wtime 1500 btime 1500"))
+            limits = engine._pending_real_limits
+            assert limits is not None
+            assert limits.clock_exhausted is at_once
+            engine.dispatch(parse_command("stop"))
+            assert len(out.wait_bestmoves(n)) == n
+    finally:
+        engine.close()
 
 
 def test_the_engine_prices_the_sudden_death_rule_with_the_workers_rate(out) -> None:
