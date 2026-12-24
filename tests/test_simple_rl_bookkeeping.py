@@ -340,7 +340,7 @@ def test_the_driver_never_waits_for_no_one(tmp_path: Path, monkeypatch: pytest.M
     monkeypatch.setattr(multiprocessing, "get_context", lambda _m: SimpleNamespace(Process=lambda **_k: Child()))
     monkeypatch.setattr(multiprocessing.connection, "wait", lambda s, **_k: waited.append(list(s)) or list(s))
     (tmp_path / collect_mod.PROC_DONE).write_text('{"proc": 0}')
-    spec = SimpleNamespace(proc=0, proc_dir=tmp_path, settings=SimpleNamespace(collect_procs=2))
+    spec = SimpleNamespace(proc=0, proc_dir=tmp_path, settings=SimpleNamespace(collect_procs=2, forward_form="module"))
     assert collect_mod._run_procs([spec]) == [{"proc": 0}]  # pyright: ignore[reportArgumentType]
     assert waited == [[7]]
 
