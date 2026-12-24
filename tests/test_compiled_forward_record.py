@@ -341,14 +341,26 @@ def test_the_verdict_follows_from_the_readings(cmp: Any, arm: str, flat: float, 
 
 
 def test_what_the_control_takes_off_the_margin(cmp: Any) -> None:
-    """The slower net took 1.31 times as long; the clock had said 1.21 and 1.26. The same overstatement for a faster net leaves 1.10 to 1.115."""
+    """The slower net took 1.31 times as long; the clock had said 1.21 and 1.26. The same overstatement for a faster net leaves 1.099 to 1.115 of the rate gained, 1.088 to 1.105 of the time saved."""
     slower = 1 / cmp.F.interval(_crews(cmp.SLOWER, "load"), _crews("today", "load"))[1]
     assert round(slower, 2) == 1.31
     low = cmp.F.interval(_crews("lean16_compiled", "load"), _crews("today", "load"))[0]
     start = _ready("lean16_compiled") - _ready("today")
     left = [cmp.days(1 + (low - 1) * said / (slower - 1), start) for said in (0.21, 0.235)]
+    saved = [cmp.days(1 / (1 - (1 - 1 / low) * said / (slower - 1)), start) for said in (0.21, 0.235)]
     assert [round(x, 3) for x in left] == [1.099, 1.115]
-    assert "the lower end is 1.10 to 1.115 in place of 1.160" in RECORD.read_text()
+    assert [round(x, 3) for x in saved] == [1.088, 1.105]
+    text = RECORD.read_text()
+    assert "the lower end is 1.09 to 1.115 in place of 1.160" in text
+    assert "1.099 to 1.115 if the gain in rate is scaled, 1.088 to 1.105 if the time saved is" in text
+
+
+def test_the_condition_that_stopped_one_program_for_all_sizes_is_true_at_every_size() -> None:
+    """torch pads a product of M x K times K x N where M*N*K / (M*K + N*K + M*N) is above half of what the card computes for each number it moves."""
+    line = 0.5 * 1000 * (680 * 3090 * 512 * 1e-9) / 1792.128
+    assert round(line, 14) == 0.30014998928648       # the number in the log
+    for m, k, n in ((1, 128, 3), (64, 256, 9)):      # the value head's last layer, the underpromotions; m times the batch
+        assert all(b * m * k * n / (b * m * k + k * n + b * m * n) > line for b in range(2, 513))
 
 
 def test_answers_and_start_as_the_record_says(cmp: Any) -> None:

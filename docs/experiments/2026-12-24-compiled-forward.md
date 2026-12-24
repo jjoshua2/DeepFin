@@ -146,25 +146,26 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 
 ### How sure this is
 
-- **The margin is thinner than it looks.** The control `today12` took 1.31 times as long at the line's load, inside its limits of 1.15 to 1.35, but the clock had said 1.21 and 1.26. So these windows overstate what a forward does to play. If they do that for a faster net to the same degree, the lower end is 1.10 to 1.115 in place of 1.160.
+- **The margin is thinner than it looks.** The control `today12` took 1.31 times as long at the line's load, inside its limits of 1.15 to 1.35, but the clock had said 1.21 and 1.26. So these windows overstate what a forward does to play. If they do that for a faster net to the same degree, the lower end is 1.09 to 1.115 in place of 1.160, so about at the line of 1.10: 1.099 to 1.115 if the gain in rate is scaled, 1.088 to 1.105 if the time saved is. This estimate is no part of the rule, and the control says nothing about faster nets.
 - **So the clock decides, as registered.** Four generations each way come before anything reaches the line.
 - Today's forward gave 37,200 real rows a second at the line's load, 4.5% below the 38,900 that were aimed at. The limit was 13%.
 - Every process of a compiled arm held its seven programs, and none ran a batch uncompiled.
 
 ### What a new net costs
 
-- **No new compile.** All programs were found on disk for a net that they had never seen. Weights written into running programs gave the same bits as a fresh load.
+- **No new compile.** For a net that they had never seen, new processes found all programs on disk, and in them every kernel: 82 of 82, and 250 of 250 for `today_compiled`. Weights written into running programs gave the same bits as a fresh load.
 - **The 14 s have two parts.** About 8 s go to the seven programs, 1.2 to 2.5 s each. About 6 s pass before the first of them, while the process loads the compiler and builds the rewritten net.
 - The very first compile of `lean16_compiled` took about a minute. The compiler's files for both compiled arms take 175 MB, the driver's own cache 438 MB. A process needs 0.5 GB more of the machine's memory than today's, and less of the card's.
 
 ### Why `lean16_once` did not run
 
-torch's scheduler asks whether a kernel is estimated to take less than 0.3 ms. For a variable batch size that becomes a condition on the size. It holds for every size from 2 to 512, but torch cannot prove it, and the strict marking that the test used then aborts. The question is asked only for a card, so the rehearsal on the CPU could not show it.
-**There is a softer marking that allows such conditions.** With it one program might do for all sizes and save about 7 s of the 14. That is an estimate: neither its speed nor its start has been measured.
+torch pads a matrix product to a multiple of 8 if the product is limited by arithmetic and not by memory. For a variable batch size that question becomes a condition on the size. Two layers raise it, because 3 and 9 are no multiples of 8: the last layer of the value head and the underpromotions. The condition, more than 0.300 operations for each number moved, holds for every size from 2 to 512. torch cannot prove that, and the strict marking that the test used then aborts. The question is asked only for a card, so the rehearsal on the CPU could not show it.
+
+**Two ways around it, neither of them run:** a softer marking that allows such conditions, or this padding switched off. One program might then do for all sizes and save about 7 s of the 14.
 
 ### Why `lean16` launches slowly
 
-It is the number format. As a captured graph in fp16 the net takes 3.6 ms to launch at 64 rows, the same net in bf16 0.03 ms, and compiled in fp16 0.2 ms. Four of its eight blocks take 0.4 ms. Which kernel causes it was not found: the dumps of the graphs stayed empty. The compiled form does not have the problem, so nothing more is done about it.
+It comes with the number format. As a captured graph in fp16 the net takes 3.6 ms to launch at 64 rows and 0.6 ms at 170. The same net in bf16 takes 0.03 and 0.2 ms, and compiled in fp16 0.2 and 0.1 ms. Four of its eight blocks take 0.4 ms. Which kernel causes it was not found: the dumps of the graphs stayed empty. The compiled form does not have the problem, so nothing more is done about it.
 
 ### What follows
 
