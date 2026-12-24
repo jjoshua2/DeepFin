@@ -200,12 +200,13 @@ is not known. The games and the training both became faster, so it was not the r
 | Training and everything else in the job | 69 s | 80 s | 0.85 |
 
 - **The gain is the expected one,** about 1.2 times as many generations a day. Without breaks and changes of link, that is.
-- **The interval is too narrow.** It takes the generations as independent, and they are not: LM needed 310 s a generation between 14:06 and 14:37 and 268 s after that.
+- **The interval is too narrow.** It takes the generations as independent, and they are not: LM needed 310 s a generation between 14:06 and 14:37 and 268 s after that. With that dependence it is about [1.10, 1.32].
 - **The start of the compiled net costs 19 s in every generation,** about 7% of it. Hardly a game is played in that time. So the games themselves run 1.5 times as fast, and the collect 1.36 times.
 - **The rest took 12 s longer than in LL's last hours, most likely because of other work on the machine and not because of the new pin.** It is the start of the job, the loading of the window, the updates and the readings after them; the forward has no part in those.
-  - **The code of these parts does the same with LM's settings at both pins.** What was added there is switched off, and the test above found equal weights.
+  - **The code of the loading, the updates and the readings does the same with LM's settings at both pins.** What was added there is switched off, and the test above found equal weights. In the packer's pause (below) the loading alone took 17 s against 11 s.
+  - **The start of the job does cost about half a second more at the new pin:** the GPU gate now looks at all processes a second time after it has passed.
   - **LL alone varied far more:** between 62 and 200 s in its one link. Its last two generations, A-614 and A-615, already took 82 and 95 s, while the twenty-four before them took 62 to 72 s.
-  - **The best values that LM reached in each part add up to 66 s, LL's to 62 s.** So at most about 4 s are left for the pin, and even those may be load.
+  - **The best values that LM reached in each part add up to 66 s, LL's to 62 s.** So the pin explains at most about 4 s. That is a rough bound: it assumes that the machine was as quiet in LM's best moments as in LL's.
   - **The packer is not enough as a cause.** It paused from 14:37 to 15:00, and in the five generations of that pause these parts still took 78 s. What the other jobs on the machine did was not recorded.
 - **These numbers decide nothing.** Whether LM pays is decided by [the median of the whole link](#what-ends-lm), 616–735 against LL's 496–615. That has become a weak test: LL's median is 437 s from seal to seal, because of its slow hours, and LL's own last twenty would pass it with today's forward.
 
