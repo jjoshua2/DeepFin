@@ -79,6 +79,7 @@ REGISTERED: dict[str, Any] = {
 }
 RULE = {**{k: bts.RULE[k] for k in ("share_play", "share_train", "most", "drop", "win", "value", "match_go", "law", "graph_apart")},
         "squares": 10.0, "saturated": 0.03,                # a warning: a block that looks at fewer squares, or a larger share of views on one square
+        "win_seeds": 3, "pairs": 4.303,                    # no net wins before its third seed; Student's t for three differences, 95%
         "burst": 100.0, "rise": 3.0, "burst_from": 6}      # a stop: a largest score above this, and this many times above one of the three generations before
 #: The forms, and their numbers of blocks: the first one that is not too dear is trained.
 FORMS = {"free": ("free9", "free8"), "bt6w": ("bt6w7", "bt6w6")}
@@ -470,6 +471,23 @@ def check_arms(run: Path, plan: dict[str, Any], arms: list[str]) -> list[str]:
     return bad + [why for arm in arms if (run / arm).is_symlink() and (why := unlike_sealed(run / arm, plan, arm))]
 
 
+def against_ours(run: Path, net: str, seeds: list[str], window: int) -> dict[str, Any]:
+    """The net minus ours, averaged over the seeds. With three seeds the interval is taken over the three differences (the amendment of 2026-12-23): nets of one
+    seed see the same rows in the same order, and go up and down together. BTS's interval, over the runs of each net, still judges two seeds, and is written down."""
+    x = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], window)
+    if x["seeds"] == RULE["win_seeds"]:
+        spread = float(np.std(x["by_seed"], ddof=1))
+        half = math.hypot(gr.Z * x["games_standard_error"], RULE["pairs"] * spread / math.sqrt(x["seeds"]))
+        x |= {"interval_over_runs": [x["low"], x["high"]], "spread_of_differences": spread, "low": x["policy"] - half, "high": x["policy"] + half}
+    return x
+
+
+def word(x: dict[str, Any] | None, away: bool) -> str:
+    """BTS's word, but a net that would win with two seeds is owed the third one first."""
+    said = bts.word(x, away)
+    return f"owed {RULE['win_seeds']}" if said == "WINS" and x is not None and x["seeds"] < RULE["win_seeds"] else said
+
+
 def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
     """Either ``step``, the one thing that the run is owed now, or ``verdict``, its outcome. Every branch gives one of the two."""
     out: dict[str, Any] = {"problems": [], "words": {}, "compared": {}}
@@ -504,8 +522,8 @@ def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
             if not {f"{net}_{s}", f"ours_{s}"} <= {*scored}:
                 break
             seeds.append(s)
-        out["compared"][net] = bts.contrast(run, [f"{net}_{s}" for s in seeds], [f"ours_{s}" for s in seeds], len(plan["generations"])) if seeds else None
-        out["words"][net] = bts.word(out["compared"][net], any(broke(run, f"{net}_{s}") for s in plan["seeds"]))
+        out["compared"][net] = against_ours(run, net, seeds, len(plan["generations"])) if seeds else None
+        out["words"][net] = word(out["compared"][net], any(broke(run, f"{net}_{s}") for s in plan["seeds"]))
     owed = {net: out["words"][net][-1] for net in cost["nets"] if out["words"][net].startswith("owed")}
     if owed:      # the earliest seed first: its control and every net that wants it
         s = min(owed.values())

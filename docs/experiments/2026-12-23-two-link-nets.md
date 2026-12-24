@@ -73,6 +73,8 @@ Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
   The hash is that of the averaged net after the first generation: `a2885a69f7b965a5…` for `ours_1`, `8c88786eb0d3a814…` for `ours_2`, `03ada2080dc7ef17…` for `ours_3`. The file of the raw weights holds the number of the process that wrote it, so its hash never repeats.
 - **`free` and `bt6w` of one seed train beside each other,** by the rules of [`side_by_side.py`](2026-12-23-nets-side-by-side.md).
 
+**Points 2 and 3 of the rule below were changed on 2026-12-23, before any net trained: [nobody wins before the third seed](#amendment-of-2026-12-23-wins-needs-three-seeds).** The text here is the first one.
+
 **The rule in loss** is BTS's, except that each net goes by itself. D = the net's held-out policy loss minus ours, on the held-out rows of generations 488 to 495, averaged over the seeds.
 
 1. One seed each. A net with D of +0.010 or more **LOSES**.
@@ -98,7 +100,7 @@ Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 - **NOT SHOWN:** open. The interval is quoted, and there are no more seeds in this run.
 - **`bt6w` was too dear to train:** nothing is said about BT6's weighting.
 
-**Chance of a false win.** For two nets that are truly as good as ours, some net wins in loss in 0.0, 0.1, 1.2 and 4.2% of cases, for a scatter between seeds of 0.002, 0.003, 0.005 and 0.008 (6,000 made-up runs each). The match is new evidence.
+**Chance of a false win** by the first rule (the amendment has the numbers of the new one). For two nets that are truly as good as ours, some net wins in loss in 0.0, 0.1, 1.2 and 4.2% of cases, for a scatter between seeds of 0.002, 0.003, 0.005 and 0.008 (6,000 made-up runs each). The match is new evidence.
 
 **The deciding command** is `python -IBu lk_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json`. [The tool](source/2026-12-23-two-link-nets/lk_tool.py.txt) loads BTS's and adds these two nets, the controls by hash and the readings below;
 its tests are in `tests/test_two_link_nets_record.py`.
@@ -139,8 +141,8 @@ After every generation, for each block, on the same 256 held-out rows:
 | check of the controls, losses | 0.2 |
 | match | 0.35 to 0.5 |
 | **both nets lose with the first seed** | **1.5 to 2** |
-| **a net wins with two seeds and plays the match** | **3 to 4** |
-| the same with a third seed | 4.5 to 6 |
+| a net wins with two seeds and plays the match (by the first rule only) | 3 to 4 |
+| **a net wins with three seeds and plays the match** | **4.5 to 6** |
 
 (`b6_1` and `k_1` took 94 minutes together on a machine that was full with other work; `b6_1` ended after 29 of 71 generations.)
 
@@ -155,3 +157,41 @@ After every generation, for each block, on the same 256 held-out rows:
 - **The nets differ in two things at once,** blocks and weighting, because the comparison is at equal time.
 - **If WF changes our net first,** these controls are no longer the net to beat. The rule in loss stays; the opponent of the match would need an amendment before anything trains. The same holds if BTS ends with GO ON for `k`.
 - The nets are far weaker than the main line. A GO ON is no claim about it.
+
+## Amendment of 2026-12-23: WINS needs three seeds
+
+**The rule was changed after BTS's scatter was read, and before any net of this run was trained.** Its cost cell had not run either. The first rule stays in the text above.
+
+**Why.** [BTS](2026-12-23-small-bt6.md#verdict-2026-12-23-no-winner) ended with NO WINNER. The losses of one kind of net differed there by 0.0043 from seed to seed, more than expected. At that scatter the first rule's interval is about ±0.019 wide with two seeds and ±0.013 with three.
+But the two nets of one seed see the same rows in the same order, and there they went up and down together: the difference between them varied by only 0.0024 from seed to seed. The first rule does not use that.
+
+**The rule now:**
+
+1. **One seed each.** A net with D of +0.010 or more **LOSES**. As before.
+2. **A second seed** of what is left. **LOSES:** the interval of the first rule above zero. As before. No net wins here.
+3. **A third seed** of what is left. The interval is now taken over the three differences, seed by seed. **WINS:** D at most −0.010, this interval below zero, and the value loss not worse by more than 0.003. **LOSES:** this interval above zero. Everything else is **NOT SHOWN**.
+4. If a net has won, the one with the lowest D plays the match. As before.
+
+**The interval over three differences** is 4.303 times their standard deviation divided by √3, and 1.96 standard errors over whole games, added in squares. 4.303 is Student's t for three values at 95%. It holds whether or not the nets of a seed go together; only its width depends on that.
+The interval of the first rule is written down beside it.
+
+**An early end cannot make a false win.** It only takes nets out, and a win is always read from all three seeds.
+
+**What the new rule can see,** worked out for differences that scatter normally, with BTS's error of the games (0.00125), and for a net whose value loss is not worse:
+
+| Spread of the difference from seed to seed | true lead that wins in 80% of cases | a true lead of 0.010 wins in | of 0.015 | some net wins although both are only as good as ours |
+|---|---:|---:|---:|---:|
+| **0.0024, as in BTS (three pairs only)** | **0.012** | 48% | 99% | under 0.01% |
+| **0.0047, twice as large** | **0.016** | 33% | 75% | 0.05% |
+| 0.008 | 0.026 | 19% | 40% | 1.0% |
+
+- **The spread is the weak point.** It comes from three pairs of BTS, and nets with links may scatter differently.
+- **What the change buys** (20,000 made-up runs each, scatter 0.0043 as in BTS): with a spread of 0.0024 a true lead of 0.012 wins in 84% of cases instead of 59%, and one of 0.015 in 99% instead of 80%. With a spread of 0.0047 it buys nothing: 52% and 75% by both rules.
+- **A true lead of just 0.010 wins in less than half of the cases** by either rule, because the measured lead must be 0.010 too.
+- **A net that is only as good as ours LOSES** in about 2% of cases (4% at the larger spread).
+
+**What it costs:** a net that would have won with two seeds needs a third one, 1.2 to 1.9 card hours. A hopeless net costs what it did.
+
+**`k` of BTS** would read LOSES by this interval. Its word stays NOT SHOWN, because BTS is judged by its own rule.
+
+BTS had no winner, so `ours` stays the net to beat here, unless WF changes that.
