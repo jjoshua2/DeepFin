@@ -1,6 +1,9 @@
 # 2026-12-24 · LM · The long line goes on with the compiled forward
 
-**Launched on 2026-12-24.** This record was merged before the first claim.
+**Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
+
+**Note of 2026-12-24: LM runs since 13:40.** It was claimed from the end seal of LL's link 1 at A-615, with the values below. [What the change took, the first generations and a correction](#the-start-on-2026-12-24) stand at the end.
+
 **Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
 
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
@@ -164,19 +167,69 @@ The readings go on across this change as they do across the first one. The verdi
 
 On a quiet machine about ten hours a link instead of 12, at 1.2. To day two 30 GPU hours from A-615 and the panel; to day four 40 more and its panel.
 
+## The start on 2026-12-24
+
+The coordinator ran the change of line. The pin is `f865790e8`: main after the merge of this record and of two more pull requests, of which only #2191 changed code (the supervisor's `verify` command).
+
+**The change**
+
+| Time | What |
+|---|---|
+| 13:09 | A-615 is sealed, and LL's link 1 with it |
+| 13:33 | that link is verified. The card was idle until here |
+| 13:39 | **the compiled forward plays its known games at the new pin:** the digest and the 74,258 rows of FK's cells, every program from the disk |
+| 13:40 | LM's link 1 is claimed; 124.7 GiB were needed and 169 free |
+| 13:44 | the identity collect plays the same games with today's forward |
+| 13:46 | A-616 begins |
+| 13:52 | A-616 is sealed. All six processes ran 7 of 7 programs compiled, without a break. The optimiser and the average went on from A-615's step |
+
+- **37 minutes without a generation,** 24 of them for the verify of LL's link. From LM's link 2 on, a verify runs beside the next link (#2191).
+- **`LL-REVOKED` lies beside the links** since A-616 was sealed, so LL's link 2 can no longer be claimed.
+
+**The first generations**
+
+A-617 to A-630 against LL's last twenty, A-596 to A-615. A-616 is left out because it also made the programs, in 86 s. LL's last twenty and not its whole link, because LL itself had become faster on that day: about 440 s a generation until 08:36, about 345 s from 11:19 on. The cause
+is not known. The games and the training both became faster, so it was not the recipe.
+
+| | LL, A-596 to A-615 | LM, A-617 to A-630 | LL / LM |
+|---|---|---|---|
+| From seal to seal, mean | 347 s | 287 s | **1.21** [1.15, 1.27] |
+| The same, median | 344 s | 279 s | 1.23 |
+| Generations a day at that pace | 249 | 301 | |
+| Collect, mean | 273 s | 201 s | 1.36 |
+| – until all six processes have their net | 4 s | 23 s | |
+| – from there to the last game | 270 s | 178 s | 1.52 |
+| Training and everything else in the job | 69 s | 80 s | 0.85 |
+
+- **The gain is the expected one,** about 1.2 times as many generations a day. Without breaks and changes of link, that is.
+- **The interval is too narrow.** It takes the generations as independent, and they are not: LM needed 310 s a generation between 14:06 and 14:37 and 268 s after that. With that dependence it is about [1.10, 1.32].
+- **The start of the compiled net costs 19 s in every generation,** about 7% of it. Hardly a game is played in that time. So the games themselves run 1.5 times as fast, and the collect 1.36 times.
+- **The rest took 12 s longer than in LL's last hours, most likely because of other work on the machine and not because of the new pin.** It is the start of the job, the loading of the window, the updates and the readings after them; the forward has no part in those.
+  - **The code of the loading, the updates and the readings does the same with LM's settings at both pins.** What was added there is switched off, and the test above found equal weights. In the packer's pause (below) the loading alone took 17 s against 11 s.
+  - **The start of the job does cost about half a second more at the new pin:** the GPU gate now looks at all processes a second time after it has passed.
+  - **LL alone varied far more:** between 62 and 200 s in its one link. Its last two generations, A-614 and A-615, already took 82 and 95 s, while the twenty-four before them took 62 to 72 s.
+  - **The best values that LM reached in each part add up to 66 s, LL's to 62 s.** So the pin explains at most about 4 s. That is a rough bound: it assumes that the machine was as quiet in LM's best moments as in LL's.
+  - **The packer is not enough as a cause.** It paused from 14:37 to 15:00, and in the five generations of that pause these parts still took 78 s. What the other jobs on the machine did was not recorded.
+- **These numbers decide nothing.** Whether LM pays is decided by [the median of the whole link](#what-ends-lm), 616–735 against LL's 496–615. That has become a weak test: LL's median is 437 s from seal to seal, because of its slow hours, and LL's own last twenty would pass it with today's forward. The [amendment](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play) below takes its place.
+
+The seconds of every generation are in [first-generations.json](2026-12-24-rl-long-line-compiled-forward/first-generations.json).
+
+**Correction to [Back to today's forward](#back-to-todays-forward).** It says of the way back before LM's first sealed generation: "If LM's link 1 got further than its claim, it is closed first." That was wrong. `run_control.py close` takes only a link that stopped for good or whose hours are over, and that way
+back needed no close: LM's supervisor is ended, and LL's link 2 is claimed at LL's pin, which does not know LM. The case is past, since A-616 is sealed. What the section says about a later way back is right.
+
 ## Amendment, 2026-12-24: the speed is read in quiet hours, and the answers are looked up after play
 
 **Written before the reading at A-735, while LM played its first generations.** Two checks change. The recipe, the readings of strength and their limits do not, and nothing changes in the running link.
 
 ### The speed
 
-**The first rule could not see that the gain is gone.** LL's median over 496–615 is 425 s, because other work on the machine slowed most of those generations. In quiet hours the same forward took 336 s.
+**The first rule could not see that the gain is gone.** LL's median over 496–615 is 425 s, most likely because of other work on the machine: all parts of a generation became faster together in the minutes in which another long job ended. In quiet hours the same forward took 336 s.
 So LM would have passed without any gain on a quiet machine, and could have failed with a good one on a busy machine.
 
 **This rule takes the place of "It does not pay" under [What ends LM](#what-ends-lm):**
 
 - **A generation is quiet** when its own training, and that of the generations right before and after it, took at most 140 ms an update. Both lines train the same net by the same recipe, so this time shows how busy the machine was. It sorts the hours; it corrects no single generation.
-- **It pays** when the median time of LM's quiet generations is at least 1.10 times as fast as that of LL's, which is 336.0 s. So the limit is 305.5 s.
+- **It pays** when the median time of LM's quiet generations (`ns`, the job alone, not from seal to seal) is at least 1.10 times as fast as that of LL's, which is 336.0 s. So the limit is 305.5 s.
 - **It does not pay** when the median is above the limit. Then the coordinator decides at the change of link whether the line falls back.
 - **It is not read** with fewer than 20 quiet generations. That is no pass. The coordinator then holds our own side jobs for 22 generations in a row of the next link, about 100 minutes, and reads it at that link's end (`--last 855`).
 
