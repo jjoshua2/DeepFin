@@ -1,6 +1,6 @@
 # 2026-12-24 · FC · Does a compiled forward pay for self-play once its start is paid for?
 
-**REGISTERED, not launched.** Forwards and single searches only: no game is played, no net is trained, no run is changed. At most 45 minutes on the card, in a gap of the long line.
+**Ended on 2026-12-24: GO for `lean16_compiled`, by a margin that the clock has to confirm. See the [verdict](#verdict).** The text up to there is the registration, written before anything ran on the GPU. Forwards and single searches only: no game is played, no net is trained, no run is changed.
 
 ## Why
 
@@ -122,3 +122,54 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 
 **Confounds:** none known. No other change of the line falls into this window.
 **Recovery:** nothing to undo. No run, net or setting is touched.
+
+## Verdict
+
+**GO, by the rule. `lean16_compiled` gives 1.16 times as many generations a day by the lower end of its range, the longer start paid for.** The test ran for 21 minutes on 2026-12-24. Every number below was worked out again from the processes' own counts and the stored answers, with separate code, and agrees.
+
+| Against today's forward | Flat out | At the line's load | Last process ready later by | Generations a day, lower end | If the start cost nothing | Word |
+|---|---:|---:|---:|---:|---:|---|
+| `lean16` | × 1.13 | × 1.04 [1.01, 1.07] | 1 s | 1.008 | 1.011 | not in question |
+| `today_compiled` | × 1.61 | × 1.23 [1.20, 1.26] | 16 s | 1.0999 | 1.155 | START FIRST |
+| **`lean16_compiled`** | × 2.29 | **× 1.32 [1.29, 1.35]** | 14 s | **1.160** | 1.215 | **GO** |
+| `lean16_once` | | | | | | UNREAD: it did not run |
+
+**The answers are better than today's,** at every batch size:
+
+| Distance from the exact network | Limit | today | `today_compiled` | `lean16_compiled` | Its worst batch size |
+|---|---:|---:|---:|---:|---:|
+| prior, mean | 0.0079 | 0.0063 | 0.0055 | **0.0011** | 0.0011 |
+| prior, largest | 0.10 | 0.038 | 0.033 | 0.006 | 0.007 |
+| value, mean | 0.0054 | 0.0043 | 0.0036 | **0.0006** | 0.0006 |
+| value, largest | 0.10 | 0.044 | 0.030 | 0.005 | 0.006 |
+| same move after a search of 100 | 93.4% | 94.9% | 96.0% | **98.9%** | |
+
+### How sure this is
+
+- **The margin is thinner than it looks.** The control `today12` took 1.31 times as long at the line's load, inside its limits of 1.15 to 1.35, but the clock had said 1.21 and 1.26. So these windows overstate what a forward does to play. If they do that for a faster net to the same degree, the lower end is 1.10 to 1.115 in place of 1.160.
+- **So the clock decides, as registered.** Four generations each way come before anything reaches the line.
+- Today's forward gave 37,200 real rows a second at the line's load, 4.5% below the 38,900 that were aimed at. The limit was 13%.
+- Every process of a compiled arm held its seven programs, and none ran a batch uncompiled.
+
+### What a new net costs
+
+- **No new compile.** All programs were found on disk for a net that they had never seen. Weights written into running programs gave the same bits as a fresh load.
+- **The 14 s have two parts.** About 8 s go to the seven programs, 1.2 to 2.5 s each. About 6 s pass before the first of them, while the process loads the compiler and builds the rewritten net.
+- The very first compile of `lean16_compiled` took about a minute. The compiler's files for both compiled arms take 175 MB, the driver's own cache 438 MB. A process needs 0.5 GB more of the machine's memory than today's, and less of the card's.
+
+### Why `lean16_once` did not run
+
+torch's scheduler asks whether a kernel is estimated to take less than 0.3 ms. For a variable batch size that becomes a condition on the size. It holds for every size from 2 to 512, but torch cannot prove it, and the strict marking that the test used then aborts. The question is asked only for a card, so the rehearsal on the CPU could not show it.
+**There is a softer marking that allows such conditions.** With it one program might do for all sizes and save about 7 s of the 14. That is an estimate: neither its speed nor its start has been measured.
+
+### Why `lean16` launches slowly
+
+It is the number format. As a captured graph in fp16 the net takes 3.6 ms to launch at 64 rows, the same net in bf16 0.03 ms, and compiled in fp16 0.2 ms. Four of its eight blocks take 0.4 ms. Which kernel causes it was not found: the dumps of the graphs stayed empty. The compiled form does not have the problem, so nothing more is done about it.
+
+### What follows
+
+1. `lean16_compiled` becomes a switch of the collect, off by default.
+2. The proof by the clock: four generations each way, about 75 minutes, on a copy of the line's settings.
+3. The long line takes it up only at the end of a link, with a record of its own.
+
+The learning test of the two convolutional shapes waits. By the card alone, over the line's batch sizes, 6 × 224 would be 1.30 times as fast as this forward and 12 × 160 1.17 times.
