@@ -5,8 +5,6 @@ import json
 import os
 from collections.abc import Iterator
 from dataclasses import asdict, replace
-from importlib.machinery import SourceFileLoader
-from importlib.util import module_from_spec, spec_from_loader
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -27,7 +25,6 @@ from chess_anti_engine.utils.architecture import TrunkParts
 from scripts import simple_rl_loop
 from tests.simple_rl_helpers import quiet_stockfish
 
-SOURCE = Path(__file__).resolve().parents[1] / "docs/experiments/source/2026-12-23-faster-self-play-forward"
 #: A tiny net of the line's design.
 DESIGN: dict[str, Any] = {
     "kind": "transformer", "embed_dim": 32, "num_layers": 2, "num_heads": 2, "ffn_mult": 1.5, "qkv_projection": "split", "use_smolgen": True,
@@ -56,23 +53,17 @@ def _planes(rows: int, seed: int = 6) -> torch.Tensor:
 
 # ---------------------------------------------------------------- the network
 
-def test_it_is_the_same_network_in_exact_arithmetic_and_the_one_that_was_measured() -> None:
-    loader = SourceFileLoader("fastnet_as_measured", str(SOURCE / "fastnet.py.txt"))
-    spec = spec_from_loader(loader.name, loader)
-    assert spec is not None
-    measured = module_from_spec(spec)
-    loader.exec_module(measured)
+def test_it_is_the_same_network_in_exact_arithmetic() -> None:
+    """That it is also the one that was measured, bit for bit: tests/test_compiled_forward_clock_record.py."""
     x = _planes(12)
     with torch.no_grad():
         want, exact, half = _net()(x), FastForward(_net(), dtype=torch.float32)(x), FastForward(_net())(x)
-        ran = measured.make_lean16(_net())(x)
     assert set(exact) == set(want) == {"policy_own", "wdl"}
     for k, v in want.items():
         assert v.abs().max() > 0.1
         torch.testing.assert_close(exact[k], v, atol=2e-5, rtol=2e-5)
         assert half[k].dtype == torch.float32
         assert not torch.equal(half[k], v)      # it did run in fp16
-        assert torch.equal(half[k], ran[k])
 
 
 @pytest.mark.parametrize("part", ["relation_weight", "scale", "gate", "log_temp", "pos_adapter"])

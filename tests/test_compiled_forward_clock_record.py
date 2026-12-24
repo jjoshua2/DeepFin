@@ -8,20 +8,39 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import torch
+
+from chess_anti_engine.model.fast_forward import FastForward
+from tests.test_collect_compiled_forward import _net, _planes
 
 DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
 RECORD = DOCS / "2026-12-24-compiled-forward-clock.md"
 KNOWN = [{"generation": 533 + i, "games": 3840, "net_sha256": f"net{i}", "digest": f"line{i}"} for i in range(4)]
 
 
-@pytest.fixture(scope="module")
-def clock() -> Any:
-    loader = SourceFileLoader("clocktest", str(DOCS / "source/2026-12-24-compiled-forward-clock/clocktest.py.txt"))
+def _source(name: str, folder: str) -> Any:
+    loader = SourceFileLoader(f"{name}_of_the_record", str(DOCS / "source" / folder / f"{name}.py.txt"))
     spec = importlib.util.spec_from_loader(loader.name, loader)
     assert spec is not None
     module = importlib.util.module_from_spec(spec)
     loader.exec_module(module)
     return module
+
+
+@pytest.fixture(scope="module")
+def clock() -> Any:
+    return _source("clocktest", "2026-12-24-compiled-forward-clock")
+
+
+def test_the_switch_runs_the_network_that_was_measured() -> None:
+    """Bit for bit the ``lean16`` of the runs FF and FC, whose code stands beside their records."""
+    x = _planes(12)
+    with torch.no_grad():
+        measured, switch = _source("fastnet", "2026-12-23-faster-self-play-forward").make_lean16(_net())(x), FastForward(_net())(x)
+    assert set(measured) == set(switch) == {"policy_own", "wdl"}
+    for k, v in measured.items():
+        assert v.abs().max() > 0.1
+        assert torch.equal(switch[k], v)
 
 
 def _cells(shares: tuple[float, ...], more_rows: float = 1.0) -> dict[str, dict[str, Any]]:
