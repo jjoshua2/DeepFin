@@ -104,6 +104,7 @@ RECORD_TESTS = (
     "tests/test_two_link_nets_withdrawn.py",
     "tests/test_taught_mistakes.py",
     "tests/test_uci_search_switches_cell.py",
+    "tests/test_unit_link_record.py",
     "tests/test_validation_runner.py",
     "tests/test_verify_evidence_stamps.py",
     "tests/test_vn_record.py",
