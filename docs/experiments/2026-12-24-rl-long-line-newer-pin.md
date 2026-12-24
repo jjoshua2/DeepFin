@@ -42,7 +42,10 @@ The pin is main after the merge of this record and of #2199.
 - **A chain may change the number of players** (`run_change.collect_procs`), and nothing else of the recipe table. Until now it could change the forward only.
 - **A chain may keep the forward of the one before.** It has to name it. Until now a new table had to change it.
 - **The claim asks for the memory that the collect will ask for.** It used the old fit, 28.3 GiB for eight players, where the collect asks for 12.5.
-- **The same for a job that starts beside other work on the card.** With the fit such a job needs 25.2 GiB free with six players and 32.3 with eight, more than the card has. So with eight players the line would have paused whenever anybody else used the card. Now it is 15.4 and 18.5 GiB: the charge and 6 GiB, more than the part of the card that the collect leaves unused. The learn step takes less (4.7 GiB at its peak, [measured](2026-12-18-rl-scratch-vk-katago-arms.md)).
+- **The same for a job that starts beside other work on the card.** With the fit such a job needs 25.2 GiB free with six players and 32.3 with eight, more than the card has. So with eight players the line would have paused whenever anybody else used the card. Now it is 15.4 and 18.5 GiB.
+  - **So with six players, too, the line runs beside larger jobs of others than before.** The coordinator wants that: the owner's jobs may share the card as long as the memory is enough.
+  - **The margin:** half of the measured peak of the players on top of it, and 6 GiB. The collect itself keeps 17% of the card free, 5.4 GiB, so what passes here passes there too. The learn step in the same job takes less than the players: 4.7 GiB at its peak in [run VK's check](2026-12-18-rl-scratch-vk-katago-arms.md). That is an older pin; at this one it was not measured.
+  - **If another job grows and the memory runs out all the same,** the job ends, the generation is played again, and after three such pauses the next start asks for the card alone, as before.
 
 ## The place for eight players
 
