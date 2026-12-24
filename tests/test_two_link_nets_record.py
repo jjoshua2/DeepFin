@@ -134,6 +134,8 @@ def test_the_steps_in_their_order(lk: Any, tmp_path: Path, monkeypatch: pytest.M
     r.score()
     assert r.state()["step"] == ["train", "free8_2", "bt6w6_2"]
     r.done("free8_2", "bt6w6_2")
+    assert r.state()["step"] == ["train", "ours_3", "free8_3", "bt6w6_3"]      # nobody wins with two seeds
+    r.done("ours_3", "free8_3", "bt6w6_3")
     x = r.state()
     assert (x["step"], x["winner"], x["words"]) == (["match", "free8"], "free8", {"free8": "WINS", "bt6w6": "WINS"})
     assert lk.cmd_next(argparse.Namespace(run=str(r.run), inputs=str(r.inputs))) == 0
@@ -152,14 +154,53 @@ def test_the_steps_in_their_order(lk: Any, tmp_path: Path, monkeypatch: pytest.M
     assert r.reads()["verdict"] == "INVALID"
 
 
-def test_a_third_seed_also_when_the_other_net_has_won(lk: Any, tmp_path: Path) -> None:
+def test_no_net_wins_before_its_third_seed(lk: Any, tmp_path: Path) -> None:
     r = Bank(lk, tmp_path, free8=-0.03, bt6w6=-0.004)
     r.done("free8_1", "bt6w6_1", "free8_2", "bt6w6_2")
-    assert r.state()["words"] == {"free8": "WINS", "bt6w6": "owed 3"}
-    assert r.state()["step"] == ["train", "ours_3", "bt6w6_3"]   # BTS trained no third control: it is trained here
-    r.done("ours_3", "bt6w6_3")
+    x = r.state()
+    assert lk.bts.word(x["compared"]["free8"], away=False) == "WINS"                     # by BTS's rule it would have won here
+    assert (x["words"], x["step"]) == ({"free8": "owed 3", "bt6w6": "owed 3"}, ["train", "ours_3", "free8_3", "bt6w6_3"])
+    r.done("ours_3", "free8_3", "bt6w6_3")
     x = r.state()
     assert (x["words"], x["step"]) == ({"free8": "WINS", "bt6w6": "NOT SHOWN"}, ["match", "free8"])
+
+
+def test_a_net_still_loses_early_by_the_first_rule(lk: Any, tmp_path: Path) -> None:
+    r = Bank(lk, tmp_path, free8=0.02, bt6w6=0.005)
+    r.done("free8_1", "bt6w6_1")
+    assert r.state()["words"] == {"free8": "LOSES", "bt6w6": "owed 2"}
+    r.done("bt6w6_2")
+    x = r.state()
+    assert (x["words"], x["verdict"]) == ({"free8": "LOSES", "bt6w6": "LOSES"}, "NO WINNER")
+    two, runs = x["compared"]["bt6w6"], lk.bts.contrast(r.run, ["bt6w6_1", "bt6w6_2"], ["ours_1", "ours_2"], 4)
+    assert two == runs                                                                      # two seeds: BTS's interval, over the runs
+
+
+@pytest.mark.parametrize(("ours", "leads", "words"), [
+    ((0.0, 0.03, -0.03), (-0.015, -0.017, -0.016), ("NOT SHOWN", "WINS")),       # both nets of a seed move together: only the differences see the lead
+    ((0.0, 0.0, 0.0), (-0.38, -0.98, -0.68), ("WINS", "NOT SHOWN")),              # the differences scatter (far more than a seed's own noise): t is wider
+    ((0.0, 0.03, -0.03), (0.008, 0.009, 0.007), ("NOT SHOWN", "LOSES")),
+    ((0.0, 0.03, -0.03), (-0.009, -0.0091, -0.0089), ("NOT SHOWN", "NOT SHOWN"))])     # sure, but a lead under 0.010
+def test_three_seeds_are_judged_by_their_differences(lk: Any, tmp_path: Path, ours: tuple[float, ...], leads: tuple[float, ...], words: tuple[str, str]) -> None:
+    r = Bank(lk, tmp_path, nets=("free8",), kept=False)
+    for s, (level, lead) in enumerate(zip(ours, leads, strict=True), 1):
+        r.lead |= {"ours": level, "free8": level + lead}
+        r.done(f"ours_{s}", f"free8_{s}")
+    x = r.state()
+    c, runs = x["compared"]["free8"], lk.bts.contrast(r.run, ["free8_1", "free8_2", "free8_3"], ["ours_1", "ours_2", "ours_3"], 4)
+    assert c["by_seed"] == pytest.approx(leads)
+    half = math.hypot(1.96 * c["games_standard_error"], 4.303 * float(np.std(leads, ddof=1)) / math.sqrt(3))
+    assert (c["policy"], c["high"] - c["policy"], c["policy"] - c["low"]) == pytest.approx((float(np.mean(leads)), half, half))
+    assert c["interval_over_runs"] == [runs["low"], runs["high"]]
+    assert (lk.bts.word(runs, away=False), x["words"]["free8"]) == words
+
+
+def test_the_games_error_is_in_the_interval_of_three_seeds(lk: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """With differences that agree to the last bit, the games alone make the interval; else both errors are added in squares."""
+    for by_seed, half in (([-0.012] * 3, 1.96 * 0.002), ([-0.010, -0.012, -0.014], math.sqrt((1.96 * 0.002) ** 2 + (4.303 * 0.002) ** 2 / 3))):
+        x = {"seeds": 3, "policy": -0.012, "by_seed": by_seed, "games_standard_error": 0.002, "low": 0.0, "high": 0.0}
+        monkeypatch.setattr(lk.bts, "contrast", lambda *_, x=x: dict(x))
+        assert lk.against_ours(tmp_path, "free8", ["1", "2", "3"], 4)["high"] == pytest.approx(-0.012 + half)
 
 
 def test_a_net_that_lags_behind_catches_up_first(lk: Any, tmp_path: Path) -> None:
@@ -167,6 +208,13 @@ def test_a_net_that_lags_behind_catches_up_first(lk: Any, tmp_path: Path) -> Non
     r.done("free8_1", "bt6w6_1", "free8_2")                               # the training of bt6w6_2 failed
     assert r.state()["words"] == {"free8": "owed 3", "bt6w6": "owed 2"}
     assert r.state()["step"] == ["train", "bt6w6_2"]
+
+
+def test_a_net_that_lags_behind_gets_its_third_seed_although_the_other_has_won(lk: Any, tmp_path: Path) -> None:
+    r = Bank(lk, tmp_path, free8=-0.02, bt6w6=-0.03)
+    r.done("free8_1", "bt6w6_1", "free8_2", "bt6w6_2", "ours_3", "free8_3")               # the training of bt6w6_3 failed
+    x = r.state()
+    assert (x["words"], x["step"]) == ({"free8": "WINS", "bt6w6": "owed 3"}, ["train", "bt6w6_3"])
 
 
 def test_every_finished_piece_of_work_is_progress_and_a_failure_is_none(lk: Any, tmp_path: Path) -> None:
@@ -195,7 +243,7 @@ def test_every_finished_piece_of_work_is_progress_and_a_failure_is_none(lk: Any,
 
 def test_the_lowest_loss_plays_the_match(lk: Any, tmp_path: Path) -> None:
     r = Bank(lk, tmp_path, free8=-0.02, bt6w6=-0.03)
-    r.done("free8_1", "bt6w6_1", "free8_2", "bt6w6_2")
+    r.done("free8_1", "bt6w6_1", "free8_2", "bt6w6_2", "ours_3", "free8_3", "bt6w6_3")
     assert r.state()["step"] == ["match", "bt6w6"]
 
 
@@ -231,7 +279,7 @@ def test_the_cost_ends_the_run_when_it_cannot_be_read_or_is_too_high(lk: Any, tm
 
 def test_two_matches_without_a_result_end_the_run(lk: Any, tmp_path: Path) -> None:
     r = Bank(lk, tmp_path, free8=-0.03, bt6w6=0.02)
-    r.done("free8_1", "bt6w6_1", "free8_2")
+    r.done("free8_1", "bt6w6_1", "free8_2", "ours_3", "free8_3")
     (r.run / "match/try_1").mkdir(parents=True)
     assert r.state()["step"] == ["match", "free8"]
     (r.run / "match/try_2").mkdir()
@@ -691,4 +739,4 @@ def test_the_registered_plan(lk: Any) -> None:
     assert plan["controls"]["ours_1"]["last"] == lk.bts.CONTROL["model_avg.pt"]
     assert plan["controls"]["ours_1"]["arm.json"] == lk.bts.CONTROL["arm.json"]
     assert hashlib.sha256((SOURCE / "2026-12-23-small-bt6/bts_tool.py.txt").read_bytes()).hexdigest() == lk.BTS_SHA256
-    assert (lk.RULE["most"], lk.RULE["drop"], lk.RULE["win"], lk.RULE["value"]) == (1.05, 0.010, -0.010, 0.003)
+    assert [lk.RULE[k] for k in ("most", "drop", "win", "value", "win_seeds", "pairs")] == [1.05, 0.010, -0.010, 0.003, 3, 4.303]
