@@ -1,0 +1,58 @@
+"""Run a CPU command in a sandbox in which the card does not exist, and watch it all the same.
+
+    /usr/bin/python3 -I -B rehearse.py <command> [<argument> ...]
+
+/dev holds only the standard devices there (bwrap), so no process of the command can open /dev/dxg. From outside, every process below it is looked at some
+40 times a second for as long as it lives. One that holds the card, or anything but the sandbox missing, ends the command at once. Never imports torch."""
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+CARD = "/dev/dxg"
+BOX = ["bwrap", "--dev-bind", "/", "/", "--dev", "/dev", "--die-with-parent", "--"]
+
+
+def holds(pid: str) -> bool:
+    try:
+        return any(os.readlink(f"/proc/{pid}/fd/{fd}") == CARD for fd in os.listdir(f"/proc/{pid}/fd"))
+    except OSError:
+        return False        # it has ended
+
+
+def below(root: int) -> set[str]:
+    parent = {}
+    for p in Path("/proc").glob("[0-9]*/stat"):
+        try:
+            parent[p.parent.name] = p.read_text().rpartition(")")[2].split()[1]
+        except OSError:
+            continue
+    got, more = {str(root)}, True
+    while more:
+        new = {c for c, p in parent.items() if p in got} - got
+        got, more = got | new, bool(new)
+    return got
+
+
+def main() -> int:
+    if subprocess.run([*BOX, "test", "-e", CARD]).returncode != 1:
+        print("not started: the sandbox still shows the card, or does not work", flush=True)
+        return 2
+    known = [p for p in os.listdir("/proc") if p.isdigit() and holds(p)]
+    print(f"processes that hold the card now, none of them ours: {len(known)} (so the look finds them)" if known else "nobody holds the card now", flush=True)
+    child = subprocess.Popen([*BOX, *sys.argv[1:]], start_new_session=True)
+    seen, looks, bad = set(), 0, []
+    while child.poll() is None and not bad:
+        now = below(child.pid)
+        seen, looks, bad = seen | now, looks + 1, [p for p in now if holds(p)]
+        time.sleep(0.02)
+    if bad:
+        os.killpg(child.pid, signal.SIGKILL)      # our own child's session
+    print(f"exit {child.wait()}; {looks} looks at {len(seen)} processes; held the card: {bad or 'none'}", flush=True)
+    return 9 if bad else child.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
