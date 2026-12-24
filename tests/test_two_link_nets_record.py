@@ -162,6 +162,37 @@ def test_a_third_seed_also_when_the_other_net_has_won(lk: Any, tmp_path: Path) -
     assert (x["words"], x["step"]) == ({"free8": "WINS", "bt6w6": "NOT SHOWN"}, ["match", "free8"])
 
 
+def test_a_net_that_lags_behind_catches_up_first(lk: Any, tmp_path: Path) -> None:
+    r = Bank(lk, tmp_path, free8=-0.004, bt6w6=-0.004)
+    r.done("free8_1", "bt6w6_1", "free8_2")                               # the training of bt6w6_2 failed
+    assert r.state()["words"] == {"free8": "owed 3", "bt6w6": "owed 2"}
+    assert r.state()["step"] == ["train", "bt6w6_2"]
+
+
+def test_every_finished_piece_of_work_is_progress_and_a_failure_is_none(lk: Any, tmp_path: Path) -> None:
+    """Else the driver would give up a run that goes on slowly, or never give up one that does not."""
+    r = Bank(lk, tmp_path)
+    seen = [lk.progress(r.run)]
+
+    def grew() -> bool:
+        seen.append(lk.progress(r.run))
+        return seen[-1] > seen[-2]
+
+    windows = [{"window": k, "largest_scores": [1.0]} for k in (1, 2, 3)]
+    for n in (1, 2, 3):                                                    # stopped after every generation
+        r.log("free8_1", *windows[:n])
+        assert grew()
+    r.log("free8_1", *windows, {"window": 4, "not_a_number": "a gradient"})
+    assert not grew()
+    r.done("bt6w6_1")
+    assert grew()
+    (r.run / "match/try_1").mkdir(parents=True)
+    assert grew()
+    _write(r.run / "check/ours_1/windows.jsonl", windows[0])
+    assert grew()
+    assert not grew()
+
+
 def test_the_lowest_loss_plays_the_match(lk: Any, tmp_path: Path) -> None:
     r = Bank(lk, tmp_path, free8=-0.02, bt6w6=-0.03)
     r.done("free8_1", "bt6w6_1", "free8_2", "bt6w6_2")
@@ -241,6 +272,8 @@ def test_only_the_reading_after_the_last_generation_warns_in_any_seed(lk: Any, t
     assert lk.warning(r.run, r.plan, "free8_1") is None
     r.log("free8_2", *[{"window": k, "largest_scores": [1.0], "average": sharp if k == 4 else healthy} for k in (1, 2, 3, 4)])
     assert "3.0 squares" in lk.warning(r.run, r.plan, "free8_2")
+    r.log("free8_3", {"window": 3, "largest_scores": [1.0], "average": sharp})
+    assert lk.warning(r.run, r.plan, "free8_3") is None                    # not after its last generation
     assert lk.about_the_links(r.run, r.plan, {"free8": "LOSES"})["forms"]["free"].startswith("open: no better")
 
 
@@ -289,7 +322,7 @@ class Training:
 
         def look(model_file: Path, rows: np.ndarray, _device: str) -> dict[str, list[float]]:
             self.looks.append((model_file.name, len(rows)))
-            return {"largest_scores": [1.0, largest(int(model_file.parents[1].name[4:]))], "squares": [18.0, 18.0], "saturated": [0.0, 0.0]}
+            return {"largest_scores": [1.0, largest(int(model_file.parents[1].name[4:]))], "squares": [18.0, 18.0], "saturated": [float(len(rows)), 0.0]}
 
         monkeypatch.setattr(lk, "look", look)
 
@@ -311,6 +344,7 @@ def test_a_net_with_scores_of_80_trains_to_its_end(lk: Any, monkeypatch: pytest.
     assert t.go() == 0
     assert t.trained == list(range(1, 13))
     assert t.looks == [("model.pt", 512), ("model_avg.pt", 256)] * 12      # live weights for the stop, averages for the warning
+    assert {x["average"]["saturated"][0] for x in lk.lines(t.run, "free8_1")} == {256.0}
     assert t.go() == 0
     assert len(t.trained) == 12                                            # nothing left to do
 
@@ -367,6 +401,7 @@ def test_the_check_trains_one_generation_beside_the_run(lk: Any, monkeypatch: py
     assert (t.run / "check/ours_1/run/gen_0001/train/manifest.json").exists()
     (tmp_path / "HOLD").write_text("")                                     # the bank's, not one in the folder check
     (t.run / "check/ours_1/windows.jsonl").unlink()
+    monkeypatch.setattr(lk.bn, "gate", lambda _device: pytest.fail("asked for the card in spite of HOLD"))
     assert t.go(check=True) == 9
 
 
@@ -411,6 +446,10 @@ def test_the_plan_takes_only_the_sealed_controls_and_names_them_from_the_root(lk
         plan("ours_1=away/ours_1")
     with pytest.raises(SystemExit, match=r"ours_2: arm.json, first, last not as sealed"):
         plan("ours_1=away/ours_1", "ours_2=away/ours_1")
+    (r.away / "scores/ours_1_w02.npz").rename(tmp_path / "kept.npz")
+    with pytest.raises(SystemExit, match=r"has no ours_1_w02\.npz"):
+        plan("ours_1=away/ours_1", "ours_2=away/ours_2")
+    (tmp_path / "kept.npz").rename(r.away / "scores/ours_1_w02.npz")
     assert plan("ours_1=away/ours_1", "ours_2=away/ours_2") == 0
     got = json.loads((r.inputs / "plan.json").read_text())
     assert (got["controls_at"], got["scores_at"]) == ({arm: str(r.away / arm) for arm in ("ours_1", "ours_2")}, str(r.away / "scores"))
@@ -535,7 +574,9 @@ def _times(lk: Any, **search: float) -> dict[str, Any]:
     ({}, ["free9", "bt6w6"]), ({"free9": 1.0609}, ["free9", "bt6w6"]), ({"free9": 1.0611}, ["free8", "bt6w6"]), ({"bt6w7": 1.06, "bt6w6": 0.9}, ["free9", "bt6w7"]),
     ({"bt6w6": 1.07}, ["free9"]), ({"free8": 1.07, "free9": 1.2}, ["bt6w6"]), ({"free8": 1.07, "free9": 1.2, "bt6w6": 1.07}, [])])
 def test_each_form_gets_the_most_blocks_that_are_not_too_dear(lk: Any, search: dict[str, float], nets: list[str]) -> None:
-    got = lk.costs(**_times(lk, **search))
+    times = _times(lk, **search)
+    times["passes"]["bt6w6"] = [(50.0, 0.9), (52.9, 0.9)]                  # two passes may differ by 6 %, rounds by 3 %
+    got = lk.costs(**times)
     assert (got["nets"], got["problems"]) == (nets, [])
     assert got["generation_cost"]["k"] == pytest.approx(0.82 * 0.914 + 0.18)
 
@@ -624,7 +665,8 @@ def test_the_look_reads_what_the_softmax_gets(lk: Any, tmp_path: Path, monkeypat
 
         def push(q: Any, k: Any, v: Any, attn_mask: Any = None, **more: Any) -> Any:
             calls.append(len(q))
-            return noted(q, k, v, attn_mask=extra if attn_mask is None else attn_mask + extra, **more)
+            here = extra * (len(q) == 256)                                   # only in the first piece
+            return noted(q, k, v, attn_mask=here if attn_mask is None else attn_mask + here, **more)
 
         torch.nn.functional.scaled_dot_product_attention = push
         try:
@@ -636,15 +678,16 @@ def test_the_look_reads_what_the_softmax_gets(lk: Any, tmp_path: Path, monkeypat
     got = lk.look(tmp_path, rows, "cpu")
     assert calls == [256, 44]
     assert got["largest_scores"] == [0.0, 0.0, 200.0, 0.0, 0.0, 0.0]
-    assert got["squares"][2] == pytest.approx(1.0)
-    assert got["saturated"] == [0.0, 0.0, 1.0, 0.0, 0.0, 0.0]
+    assert got["squares"][2] == pytest.approx(64.0 ** (44 / 300))              # the entropy's mean over all rows, not over the pieces
+    assert got["saturated"] == pytest.approx([0.0, 0.0, 256 / 300, 0.0, 0.0, 0.0])
 
 
 def test_the_registered_plan(lk: Any) -> None:
     plan, before = lk.REGISTERED, _load("bts_again", SOURCE / "2026-12-23-small-bt6/bts_tool.py.txt").REGISTERED
     assert all(plan[k] == before[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags", "seeds"))
     assert {**plan["match"], "seed": 0} == {**before["match"], "seed": 0}
-    assert plan["match"]["seed"] not in {before["match"]["seed"], *before["seeds"].values(), before["speed"]["seed"], before["speed"]["seed"] + 1}
+    of_run_wf = {2026122331, 2026122332, 2026122333, 2026122334}             # it plays the same openings, partly with the same nets
+    assert plan["match"]["seed"] not in {*of_run_wf, before["match"]["seed"], *before["seeds"].values(), before["speed"]["seed"], before["speed"]["seed"] + 1}
     assert plan["controls"]["ours_1"]["last"] == lk.bts.CONTROL["model_avg.pt"]
     assert plan["controls"]["ours_1"]["arm.json"] == lk.bts.CONTROL["arm.json"]
     assert hashlib.sha256((SOURCE / "2026-12-23-small-bt6/bts_tool.py.txt").read_bytes()).hexdigest() == lk.BTS_SHA256

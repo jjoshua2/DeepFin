@@ -55,7 +55,7 @@ def _bts() -> Any:
 bts = _bts()
 bn, gr, sha, write_json, say, stopped = bts.bn, bts.gr, bts.sha, bts.write_json, bts.say, bts.stopped
 
-#: The controls, as their own runs sealed them: BN's `small` (trained on 3e3e72b56) and BTS's `ours_2` (on 6bb77e809). `first` and `last` are the averaged
+#: The controls, as their own runs sealed them: BN's `small` (trained on 3e3e72b56), BTS's `ours_2` and `ours_3` (on 6bb77e809). `first` and `last` are the averaged
 #: net after the first and after the last generation. `model.pt` cannot be compared: its file holds the number of the process that wrote it.
 CONTROLS = {
     "ours_1": {"arm.json": "0386ecf01bec2913f6f6c3d2a1bd692d81237a75911462083efbb9d69f565684",
@@ -64,12 +64,15 @@ CONTROLS = {
     "ours_2": {"arm.json": "eaee3108e8db7988e05ce12a07bf722592fc1d55259b1fbbccfb90d54d823948",
                "first": "8c88786eb0d3a814c23f584aac595896ea29534e42395a5bfb59b8690cef05c9",
                "last": "1e110d23e0cbff0552f36d7f2a5775d9df68d6c01c5d48f5aca19410679cce88"},
+    "ours_3": {"arm.json": "f053357a4a7730d7694e5c4ffaf49092b6c4452d08c36f349d80f726965a9b2c",
+               "first": "03ada2080dc7ef172a9e9dae6927853bc288b5a894d2024a62aabc5e9e5f3c12",
+               "last": "fb7570112c6f1d8dc6d634d17467f7b1a9aff370f96489e73d5d5492dc0ccc3d"},
 }
 #: Rows, rates, flags, seeds and match are BTS's. New here: the match's own seed, the cost cell, and the controls that are not trained again.
 REGISTERED: dict[str, Any] = {
     **{k: bts.REGISTERED[k] for k in ("sources", "leave_out", "deciding_generations", "lr", "lr_last", "last_windows", "score_windows", "train_flags",
                                       "seeds", "trained_rows")},
-    "match": {**bts.REGISTERED["match"], "seed": 2026122331},
+    "match": {**bts.REGISTERED["match"], "seed": 2026122341},
     "cost": {"sizes": [64, 128, 185, 256, 512], "rounds": 6, "replays": 30, "ahead": 10, "passes": 20, "pass_rows": 512, "waiting": 0.25, "least_rounds": 4,
              "agree": 0.03, "known": {"k": 0.914, "b7": 1.226}},      # time per search against ours, as BTS's step 0 read it
     "controls": CONTROLS,
@@ -118,6 +121,8 @@ def cmd_plan(a: argparse.Namespace) -> int:
     for arm, folder in at.items():
         if bad := unlike_sealed(Path(folder), plan, arm):
             raise SystemExit(f"{folder}: {bad}")
+    if missing := [name for k in plan["score_windows"] if not (Path(a.scores) / (name := f"ours_1_w{k:02d}.npz")).exists()]:
+        raise SystemExit(f"{a.scores} has no {', '.join(missing)}: without BTS's scores every control would be trained again")
     records = json.loads((inputs / "sources.json").read_text())
     write_json(inputs / "plan.json", {**plan, "generations": [r["generation"] for r in records], "files": {f: sha(inputs / f) for f in bts.FILES},
                                       "sources_sha256": sha(inputs / "sources.json"), "controls_at": at, "scores_at": str(Path(a.scores).resolve())})

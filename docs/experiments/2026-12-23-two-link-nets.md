@@ -1,6 +1,6 @@
 # 2026-12-23 · LK · Two small nets with attention links: without weighting by the piece, and with BT6's own weighting
 
-**Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below; the cost of the nets on the card is still to be read.
+**Registration, before any training. Not launched, and not before run WF has ended.** The options of `bt6w` came with #2162. The tool and its tests are below. The cost of the nets on the card is still to be read, and it must be on `main` too before the run is launched.
 It trains new nets on rows that are already banked. It changes no run and plays no training games.
 
 ## Why
@@ -67,10 +67,10 @@ One cell with the tool of the [cost of net shapes](2026-12-23-cost-of-net-shapes
 
 Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 
-- **The controls are BTS's nets, not trained again:** `ours_1`, and `ours_2` and `ours_3` where BTS has trained them. A missing one is trained here. The seeds are the same (2026122301, 2026122311, 2026122312), so nets of one seed see the same rows in the same order.
-- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of `ours_1` and of `ours_2`, trained again on this run's
-  code, must end on the hash that their own run sealed (BN's for `ours_1`, BTS's for `ours_2`; they ran on different commits), and `ours_1` scored again must give BTS's scores, all to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
-  The hash is that of the averaged net after the first generation: `a2885a69f7b965a5…` for `ours_1`, `8c88786eb0d3a814…` for `ours_2`. The file of the raw weights holds the number of the process that wrote it, so its hash never repeats.
+- **The controls are BTS's nets, not trained again:** `ours_1`, `ours_2` and `ours_3`. BTS has trained all three. The seeds are the same (2026122301, 2026122311, 2026122312), so nets of one seed see the same rows in the same order.
+- **The code is younger than BTS's, so the controls are checked before anything trains.** #2162 shows that a net of our kind computes the same, not that it trains the same; files of the training have changed since. Two checks, a few minutes on the card: the first generation of each control, trained again on this run's
+  code, must end on the hash that their own run sealed (BN's for `ours_1`, BTS's for the other two; BN and BTS ran on different commits), and `ours_1` scored again must give BTS's scores, all to the last bit. If one fails, the controls are trained again on this run's code, seed by seed.
+  The hash is that of the averaged net after the first generation: `a2885a69f7b965a5…` for `ours_1`, `8c88786eb0d3a814…` for `ours_2`, `03ada2080dc7ef17…` for `ours_3`. The file of the raw weights holds the number of the process that wrote it, so its hash never repeats.
 - **`free` and `bt6w` of one seed train beside each other,** by the rules of [`side_by_side.py`](2026-12-23-nets-side-by-side.md).
 
 **The rule in loss** is BTS's, except that each net goes by itself. D = the net's held-out policy loss minus ours, on the held-out rows of generations 488 to 495, averaged over the seeds.
@@ -80,7 +80,7 @@ Rows, order, rates, flags, scorer, checks and deciding games are those of BTS.
 3. A net in between gets a third seed, also when the other has won. Then WINS or LOSES by the same rule, or **NOT SHOWN**.
 4. When both words stand: if a net has won, the one with the lowest D plays the match.
 
-**The match decides,** with BTS's settings: 256 searches each, 400 opening pairs with both colours, both nets from the first seed, a seed of its own.
+**The match decides,** with BTS's settings: 256 searches each, 400 opening pairs with both colours, both nets from the first seed, a seed of its own (2026122341).
 
 | Outcome | When | What follows |
 |---|---|---|
@@ -153,5 +153,5 @@ After every generation, for each block, on the same 256 held-out rows:
 - **`ours_1` is the control in BN, BTS and here,** also in the match. Its luck is in all of them.
 - **The rates are tuned for our net,** which has its norms after each part.
 - **The nets differ in two things at once,** blocks and weighting, because the comparison is at equal time.
-- **If WF changes our net first,** these controls are no longer the net to beat. The rule in loss stays; the opponent of the match would need an amendment before anything trains.
+- **If WF changes our net first,** these controls are no longer the net to beat. The rule in loss stays; the opponent of the match would need an amendment before anything trains. The same holds if BTS ends with GO ON for `k`.
 - The nets are far weaker than the main line. A GO ON is no claim about it.
