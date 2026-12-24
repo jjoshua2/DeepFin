@@ -288,3 +288,22 @@ def test_no_opening_is_in_two_books(tmp_path: Path, reader: ModuleType) -> None:
     assert len({x for b in books.values() for x in b}) == sum(n for _, n in reader.BOOKS)
     for name, (_, pairs, _, _) in reader.CELLS.items():
         assert len(books[name]) == pairs
+
+
+def test_the_verdict_follows_from_the_published_readings(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
+    readings: dict[str, Any] = json.loads((SOURCE / "readings.json").read_text())
+    text = (REPO / "docs/experiments/2026-12-23-uci-search-switches.md").read_text().replace("−", "-").replace("+", "")
+    for name, r in readings.items():
+        (tmp_path / f"{name}.json").write_text(json.dumps(r))
+        got = reader.estimate([float(x) for x in r["pair_scores"].split()])
+        assert {k: r[k] for k in got} == got
+        wins, draws, losses = r["wdl"]
+        assert (wins + draws + losses, wins + draws / 2) == (2 * r["pairs"], pytest.approx(2 * r["pairs"] * r["score"], abs=0.01))
+        elo, low, high = r["elo"]
+        row = next(x for x in text.splitlines() if x.startswith(f"| **{name[-1]}**, ") and f"| {r['pairs']} |" in x)
+        assert f"| {wins}, {draws}, {losses} | {elo} [{low}, {high}] |" in row
+    assert reader.decide(str(tmp_path), "run") == 0
+    assert json.loads(capsys.readouterr().out) == json.loads((SOURCE / "decision.json").read_text())
+    runs = json.loads((SOURCE / "identities.json").read_text())["run"]
+    for name in ("uq_net.py", "uq_read.py"):       # the scripts of the source folder are the ones that played
+        assert hashlib.sha256((SOURCE / f"{name}.txt").read_bytes()).hexdigest() == runs[name]

@@ -1,0 +1,31 @@
+{
+ "verdict": "THE DEFAULT STAYS",
+ "repetition_rule_alone": "NOT WORSE",
+ "next": null,
+ "options": null,
+ "final": null,
+ "unread": [],
+ "elo": {
+  "64__T": [
+   -17.0,
+   -37.7,
+   3.5
+  ],
+  "64__S": [
+   -47.6,
+   -70.6,
+   -25.1
+  ],
+  "64__R": [
+   3.7,
+   -12.1,
+   19.5
+  ]
+ },
+ "pairs": {
+  "64__T": 337,
+  "64__S": 323,
+  "64__R": 329
+ },
+ "rule": "A candidate is the finalist if the lower end of its 95 % interval is above 0 at 64 AND at 256 nodes; of two, the one with the higher score at 256. The engine's default changes to the finalist if its score over all parts of the final at 8,192 nodes is above one half. Else nothing changes. While a candidate's cell is UNREAD there is no verdict: it is played again first. The repetition rule alone is WORSE if the upper end of its interval at 64 nodes is below 0."
+}
