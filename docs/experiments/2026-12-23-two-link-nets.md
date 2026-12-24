@@ -216,3 +216,21 @@ The interval of the first rule is written down beside it.
 **`k` of BTS** would read LOSES by this interval. Its word stays NOT SHOWN, because BTS is judged by its own rule.
 
 BTS had no winner, so `ours` stays the net to beat here, unless WF changes that.
+
+### Looked at again on 2026-12-24, before any net trained: the rule stays
+
+[Run WF](2026-12-23-wide-flat-net.md) ended with NO WINNER, so `ours` stays the net to beat. Its differences varied by 0.0062 from seed to seed, those of BTS by 0.0024; both runs together give 0.0047. So this rule was worked out again for a spread of 0.004 and 0.006,
+beside one with an extension: a net that leads by at least 0.010 after three seeds but is NOT SHOWN gets two more, and so does ours. To hold the false wins at today's level, Student's t for three seeds would then be 5.5 and for five seeds 3.5.
+
+| True lead | worth in Elo, by BN / by VL2 | wins now, spread 0.004 / 0.006 | wins with the extension | `free8`: GO ON now / with the extension, spread 0.006, by BN |
+|---:|---:|---:|---:|---:|
+| 0.005 | 5 / 10 | 2% / 4% | 2% / 4% | 0% / 0% |
+| 0.010 | 10 / 21 | 37% / 25% | 45% / 38% | 3% / 5% |
+| 0.015 | 16 / 31 | 85% / 58% | 97% / 86% | 12% / 18% |
+| 0.020 | 21 / 41 | 97% / 80% | 100% / 99% | 24% / 30% |
+| 0.030 | 31 / 62 | 100% / 97% | 100% / 100% | 51% / 53% |
+
+(100,000 made-up runs a cell, the condition on the value loss taken as met. BN: 0.0365 nats went with +38 Elo. VL2: 0.033 nats with 68. GO ON: the match's line of +30 Elo, with the standard error of 18 from the limits above. For `bt6w6` the line is +37.7 and the chances are lower.)
+
+**The rule stays, because the extension does not pay.** A gain below about 20 Elo does not matter here. By BN's ratio, which comes from the same rows, one pass and nets from new weights, the present rule finds a lead of 20 Elo in 78 to 96% of cases. After that the line of the match decides, and more seeds do not move it.
+The extension would cost about 1.7 to 3.8 card hours each time it is used. **If VL2's ratio is the right one, this is the wrong choice:** a lead of 0.015 would then be worth 31 Elo, and the extension would raise its chance of GO ON from 30 to 45%. So NOT SHOWN is no proof against a net.
