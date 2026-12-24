@@ -17,7 +17,8 @@ longer passes its audit. The close cannot be a way round such a stop:
     it again would be a second draw. Nothing is deleted.
   - Then every job and generation up to there is checked as ``verify`` does, and only a run that passes gets its end seal.
   - The next link's start record names the close, and it counts this link's false resignations on (scripts/run_chain.py).
-  - A second close of the line for the same cause needs an ``amendment``: where the line's record says why it may go on.
+  - A second close of the line for the same cause needs an ``amendment``: where the line's record says why it may go on. Also when the
+    line has gone on under another table since, or in a chain that began anew.
 
 The permit: {"run", "cause", "stopped_sha256" (null when no stopped.json was written), "revision" (the pin of the next link, whose claim
 asks for it),
@@ -37,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts import vn_control
-from scripts.run_chain import CLOSED, named
+from scripts.run_chain import CLOSED, causes, named
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS, RECORD, completion_file, job_dest, survivors
@@ -145,9 +146,9 @@ def record(si: dict, run: Path, p: dict, permit: dict, kind: Any) -> dict:
         failed = {"kind": "generation", "line": line, "generation": c["last"] + 1, "label": job_label(line, c["last"] + 1)}
     last = si["bases"][line] if failed["kind"] == "identity" else failed["generation"] - 1
     stop = cause_shown(si, run, p, failed)
-    before = [x["closed"]["cause"] for x in chain["links"] if x["closed"] is not None]
-    before += [read(d / CLOSED)["cause"] for d in run.parent.iterdir()  # a skipped link is in no chain
-               if named(d.name)[0] == named(run.name)[0] and d != run and os.path.lexists(d / CLOSED)]
+    tables = {named(Path(x["run"]).name)[0] for x in (chain["fork"], *chain["links"])} | {named(run.name)[0]}
+    before = causes(chain) + [read(d / CLOSED)["cause"] for d in run.parent.iterdir()  # a skipped link is in no chain
+                              if named(d.name)[0] in tables and d != run and os.path.lexists(d / CLOSED)]
     check(p["cause"] not in before or (isinstance(p["amendment"], str) and p["amendment"].strip() != ""),
           f"the line was closed for {p['cause']} before: the permit must name the amendment of its record")
     whole = held(run, str((job_dest(run, failed) / completion_file(failed)).relative_to(run)))

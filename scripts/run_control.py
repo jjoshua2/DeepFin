@@ -310,14 +310,12 @@ class Command:
                 run_close.may_skip(Path(a["run"]).parent / x)
 
     def claim(self, a: dict, argv: list[str]) -> int:
-        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on.
-        It has the name of the chain's first table, so that a line and the one that took it over cannot be claimed together."""
+        """A link's holds a lock beside the links until it ends (``run_chain.claim_lock``)."""
         checks = self.Run.CHECKS
         if checks.link is None:
             self.only_a_claim(a)
             return vp_control.claim(a, argv, self.Run)
-        first = [run_chain.named(Path(x["run"]).name)[0] for x in a["parent"]["chain"]["links"][:1]]
-        with (Path(a["run"]).parent / f"{(first or [checks.t.name])[0]}-CLAIM.lock").open("a") as lock:
+        with run_chain.claim_lock(Path(a["run"]), a["parent"]["chain"]).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:

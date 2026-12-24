@@ -2,7 +2,7 @@
 
 **Registration, written before any reading of the line. Nothing is launched.** A coordinator who did not write this record reviews it, merges it and starts what it prepares.
 
-**What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md). Its table ends at generation 2,175, at about 2026-12-30, and one of its two readings may end it earlier. After either the line would stand still until somebody writes the next table. This record has it ready:
+**What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md). Its table ends at generation 2,175, at about 2026-12-30, and one of its two readings may end it earlier. After either the line would stand still until somebody writes the next table. This record prepares both ways on:
 
 - **Form A, if the line still grows:** it goes on unchanged, as `LP`, from A-2175 to A-4935. The table is registered here.
 - **Form B, if growth has died:** single changes on the line itself, one after the other. Each is a stage, read against its own start. The rule, the order and what each stage still lacks are registered here; each stage gets a table of its own.
@@ -21,11 +21,13 @@ Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed. Elo is
 | | **below +30** | LM ends by its own rule: **form B from A-1455** |
 | **A-2175, LM's closing reading:** 2,172–2,175 minus 1,452–1,455 | **+30 or more** | **form A**, `LP` |
 | | **below +30** | **form B from A-2175** |
-| any of them | UNREAD | the missing cells are played again. Until the reading is there the line [does not stand still](#no-standstill) |
+| A-975 or A-1455 | UNREAD | LM goes on by its own rule, and the reading is due again at the next change of link. Nothing here |
+| **A-2175** | UNREAD | the missing cells are played again at once. **Until the reading has a point the line [stands still](#no-standstill)** |
 
 - **Why +30 again.** From 1,455 to 2,175 the number of generations grows by the same factor as from 975 to 1,455 (1.5, or 0.40 e-folds). So +30 asks for the same growth as on day four: 75 Elo an e-fold, about half of the law's 160 [C].
 - **The point decides, not the interval,** as in LL. 100 searches stand beside it and decide nothing.
-- **If LM ends at another generation,** because its nine days are over or a link was closed, the limit is 75 Elo an e-fold over the distance there is, and `parent.kind` and `parent.last_reading` of the table below are changed by a dated amendment before the reading is played.
+- **The limit moves with the distance:** 75 Elo an e-fold over the generations that the closing reading really spans. Its end moves if the nine days are over or a link was closed. **Its start moves if day four was UNREAD** and is held one link later: from 1,575 to 2,175 the limit is **+24** [C].
+  Then `parent.last_reading` of the tables below, and with another end `parent.kind` too, is changed by a dated amendment before the reading is played.
 
 **How often the closing reading is right.** One reading has a standard deviation of 10.7 Elo (games 8, luck of the two fours 7) [C from LL's record]:
 
@@ -50,12 +52,17 @@ These chances hang on the generations that the fit begins with. From generation 
 | Moment | What the card does |
 |---|---|
 | A-2175 is sealed | LM's closing reading, 1.3 to 3.8 hours, then LP's claim. About ten minutes idle [G] |
+| **That reading is UNREAD** | its missing cells, at once. **Until it has a point the line stands:** LM has no link 14, and neither LP nor a bridge begins without one |
 | A reading ends LM at A-975 | the [catch-up test](2026-12-24-catch-up-larger-net.md) is due by its own record: 6 to 11 hours. Then the first stage |
 | A reading ends LM at A-1455 | the catch-up test if it was due at A-975 and has not been played; then the first stage |
 | **The first stage is not ready** | **the line runs on with the unchanged recipe, under a bridge** |
 
+**If the closing reading cannot be made at all,** the coordinator decides by a dated amendment, and the tool needs a change. That takes cells that failed three times and fail again, or a four that scores outside 0.25 to 0.75 against two opponents, where playing again does not help.
+
 **The bridge** is LP's table with other values. It ends at the first change of link at which a stage is ready. It is no way round a reading: the line has ended as the line that was asked about, and what the bridge adds is only better than an idle card. The code checks that the reading was *below* its limit.
-Its closing reading also shows what the line still gains by itself, which is the yardstick for every stage after it.
+
+**A bridge has to lie ready before the reading, or it prevents nothing:** its table and record merged, CI green, its pin proven as [LP's](#before-lps-first-claim). So each of the three readings needs one for its generation beforehand. If the reading lets the line go on, nobody claims it.
+**None exists yet.** The first would be for A-975, about 2026-12-25 in the evening. After a low reading there the catch-up test gives some hours more.
 
 | Value | LP | The bridge from A-975 / A-1455 / A-2175 |
 |---|---|---|
@@ -65,7 +72,20 @@ Its closing reading also shows what the line still gains by itself, which is the
 | `chain.links`, `chain.days` | 23, 14 | 4, 4 |
 | `chain.readings` | two | none |
 
-It is not registered now, because its parent is known only after a reading. A test builds all three and reads them with the table's own code.
+A test builds all three and reads them with the table's own code.
+
+**The bridge's closing reading is judged like a stage without a change,** because it is one. It also shows what the line still gains by itself, the yardstick for every stage after it.
+
+| Reading | What follows | `parent.last_reading` of the table after it |
+|---|---|---|
+| below +19 | the queue begins with its first stage that is ready; if none is, another bridge | `[null, 19.0]` |
+| +19 or more | the line may be growing after all. The queue waits, and a second bridge runs for the length of [a stage](#a-stage) | `[19.0, null]` |
+| – the second one reads +19 or more too | GROWS AGAIN: the line goes on by form A's rule | `[19.0, null]` |
+| – the second one reads below +19 | the queue begins | `[null, 19.0]` |
+| UNREAD | the missing cells are played again; no table begins without a point | |
+
+- **A line that stands is taken for a growing one** in 4 to 8% of cases by one such reading, and hardly ever by two [C].
+- **A growing one is seen only if the bridge is long enough.** By the old law it reads +19 or more in 94% after two links from A-975 and after three from A-1455, and in 89% after four from A-2175. After a single link it is 49, 28 and 16% [C]. A miss costs little: the first stage then shows the growth.
 
 ## Form A: the unchanged recipe goes on
 
@@ -161,7 +181,7 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 
 | Word | Reading | What follows |
 |---|---|---|
-| **BACK** | below 0 | the next stage begins again from the net at which this one began |
+| **BACK** | below 0 | the next stage begins again from the net at which this one began. [The code does not allow that yet](#the-change-of-the-tool), and [the disk needs room for it](#disk) |
 | **KEPT** | 0 to below +19 | the change stays, and the next one begins from here |
 | **LOOK AGAIN** | +19 or more | the change stays. One more stage of the same relative length **without** a new change. A step comes once, growth comes again |
 | **GROWS AGAIN** | LOOK AGAIN, and the second stage reads +19 or more too | the queue stops. The line goes on with what it has, by form A's rule |
@@ -228,7 +248,7 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 
 ## Disk
 
-**Measured on 2026-12-24 at 15:42** [M], a few generations of each kind, by blocks on the disk:
+**Measured on 2026-12-24 at 15:42** [M], a few generations of each kind, by blocks on the disk (the free space below at 17:25):
 
 | Of one generation | GiB |
 |---|---:|
@@ -239,31 +259,43 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 
 So a thinned generation gives 0.40 GiB back and leaves 0.18 as long as its rows stay. (About 0.45 GB had been named as what *stays*; that is close to what *goes*.)
 
-**Room at the claims** [C], free space minus what the claim needs, in GiB, from 198 free at A-638. Files that others write come on top: 1 GiB an hour costs about 10 a link.
+**Room at the claims** [C], free space minus what the claim needs, in GiB, from 182 free at A-657, **if others write nothing.** They do: 3 to 4 GiB an hour in the two and a half hours before that count [M], and this swings a lot. Each GiB an hour costs 6 up to A-735 and about 10 more for every link after it.
 
-| Claim after | Needs | Rows stay, nothing else | 34 made free before A-855, and the rows go after the reading at 975 |
+| Claim after | Needs | Rows stay, nothing else | 34 made free before A-735, and the rows go after the reading at 975 |
 |---|---:|---:|---:|
-| A-735 | 126 | +17 | +17 |
-| **A-855** | 128 | **−11** | +23 |
-| **A-975** | 130 | **−40** | +41 |
-| A-1095 | 131 | −68 | +33 |
-| A-1455 | 136 | −152 | +9 |
-| **A-1695** | 139 | −208 | **−7** |
-| A-2175, LP's first claim | 146 | −321 | −39 |
+| **A-735** | 126 | +10 | +44 |
+| **A-855** | 128 | **−18** | +16 |
+| **A-975** | 130 | **−46** | +35 |
+| A-1095 | 131 | −75 | +27 |
+| A-1455 | 136 | −159 | +3 |
+| **A-1575** | 138 | −187 | **−5** |
+| A-2175, LP's first claim | 146 | −328 | −45 |
 
 | From which link on | What has to go | Which registered need ends with it |
 |---|---|---|
-| **before the claim after A-855,** 2026-12-25 in the morning | at least 11 GiB, 30 to be safe. The thinning of the finished run VO is prepared and has not been carried out: 34.5 GiB [M] | none. Its list holds no row of generations 400 to 447 of lines F and M, which the larger-net test still names |
-| **before the claim after A-975,** right after the reading | **the training rows of 576 and later,** 67 GiB up to 975 | [the catch-up test](2026-12-24-catch-up-larger-net.md) needs 576 to 975. **NOT DUE** (+70 or more): they go at once. **Due:** they go when the test has its word. If the link after A-975 is claimed before that, its claim needs 5 GiB more from elsewhere |
-| **from the claim after A-1695 on,** every link | 8 GiB a link, 39 in all up to LP's first claim | none that I know of. VP's generations could be next, since the readings use only four of its nets, and only up to 975. That is to be checked in the records before anything goes |
+| **before the claim after A-735,** about midnight on 2026-12-24 | nothing if others write less than 1.5 GiB an hour until then; above that this claim is refused. **So decide before it on the thinning of the finished run VO,** which is prepared and has not been carried out: 34.5 GiB [M] | none. Its list holds no row of generations 400 to 447 of lines F and M, which the larger-net test still names. It does hold raw nets of both lines, and a study of today may still wait for some: ask it first |
+| **before the claim after A-855,** 2026-12-25 in the morning | at least 18 GiB. VO's 34.5 are enough only while others write less than 1 GiB an hour | the same |
+| **before the claim after A-975,** right after the reading | **the training rows of 576 and later,** 67 GiB up to 975 | [the catch-up test](2026-12-24-catch-up-larger-net.md) needs 576 to 975. **NOT DUE** (+70 or more): they go at once. **Due:** they go when the test has its word. If the link after A-975 is claimed before that, its claim needs 12 GiB more from elsewhere |
+| **from the claim after A-1575 on,** every link | 8 GiB a link, 45 in all up to LP's first claim | none that I know of. VP's generations could be next, since the readings use only four of its nets, and only up to 975. That is to be checked in the records before anything goes |
 | **in form A** | 8 GiB a link, so about 70 for every 1,000 generations: 72 more up to A-3255, 184 up to A-4935 | none |
+| **in form B, after each BACK** | **the last link of the stage that was given up:** 70 GiB, and 13 to 31 for its copy of the lineage | none. Its reading is made and its averaged nets stay. A later `verify` of it needs `restore` first |
 
 - **Why 8 GiB a link with the rows gone:** two copies of the small files of all generations grow by 3.0, the claim's need by 1.6, the link's own small files by 1.5, its last sixteen averaged nets by 1.0 and the compiled programs by 0.9. The programs may be deleted when a link is sealed.
 - **Letting the rows go takes hours, not minutes.** The packer reads every generation in full from the external drive before it deletes. It thinned 102 generations in its fastest hour [M], so 400 take about four. It has to be started again without `--rows-from`, and the books of these generations have to be laid aside first.
 - **The archive is a poor substitute for rows that are still needed.** `restore` puts whole generations back, 0.58 GiB each, so 400 of them would take 234 GiB at once. So the rows should stay until the word on the test.
 - **The external drive** has 4,000 GiB free [M], enough for about 6,800 generations if nobody else writes there [C].
 - **Going back in form B:** once a stage is sealed and verified, the packer also thins the last two generations of the link before it. After BACK they have to be put back with `restore`, or the packer is held until the stage has been read.
-- **Nothing is deleted by this record.** Every deletion needs the coordinator's word, as before.
+- **After a BACK the packer never thins the link that was given up,** because it waits for a link that goes on from it. Room by the right-hand column, with nothing else freed [C]:
+
+| Read below 0 | First claim of the next stage | Its second claim | The same, with that link thinned |
+|---|---:|---:|---:|
+| a stage from A-975 | +21 | **−51** | +30 |
+| a stage from A-1455 | −17 | −87 | +1 |
+| a stage from A-2175 | −72 | −140 | −42 |
+
+So the next stage would be refused at its second claim, and BACK comes in 32% of cases for a change that does nothing. **Who removes it:** the packer, by a rule that comes with the first stage's record. It thins such a link like any other once the next stage's first link has its copy. **No stage is claimed before the packer can do that.**
+
+**Nothing is deleted by this record.** Every deletion needs the coordinator's word, as before.
 
 ## Questions for the owner
 
@@ -280,12 +312,16 @@ A chain could go on under another table only as the same chain: with its fork, i
 - **`"anew"`:** the chain begins at the last link of another one. That link is its fork, and its days and readings count from there.
 - **`parent.last_reading`,** `[least, below]`: the claim recounts the last reading made at that link, a registered or a closing one, and refuses unless its point lies there. An UNREAD one is refused. Where the old table had a reading due, no closing one takes its place, so nobody can read twice and choose.
 - **`run_change.forward_form`** must say how the old chain ran its network, and it goes on so.
-- **The old line cannot go on beside it,** and the new one is refused where the old one has gone on. Another chain that began anew at the same link does not stand in its way: that is a stage that was sent BACK.
-- **What a closed last link leaves** (its count of wrong resignations, the pin that its `close` names) goes to the new chain's first link.
+- **Only one chain goes on from a link.** The old line cannot go on beside the new one, and the new one is refused where the old one, or another new one, has sealed a generation. All that could go on from one link take the same lock for their claim.
+- **What a closed last link leaves** (its count of wrong resignations, the pin that its `close` names) goes to the new chain's first link. A second close for the same cause needs an amendment, also when the first one was in the old chain.
 
 LL's and LM's tables keep their digests. Nothing in self-play or training changes.
 
-**What the tool still cannot do:** a chain whose table changes the recipe. That is what every stage of form B needs, and it comes with the first stage's own record, because the first two stages need code of their own anyway.
+**What the tool still cannot do,** and what the first stage's own record has to bring:
+
+1. **A chain whose table changes the recipe.** Every stage needs that.
+2. **A second chain at the link where one was sent BACK.** The claim refuses it today. It may pass only if the reading of the stage that was given up is named, recounted and says BACK.
+3. **The thinning of the link that was given up,** as [above](#disk).
 
 ## Before LP's first claim
 
@@ -294,7 +330,7 @@ LL's and LM's tables keep their digests. Nothing in self-play or training change
 | LM's link 13 is sealed and its closing reading decided | the point is +30 or more. The claim checks it |
 | The pin: main after the merge | the compiled forward plays its known games, about six minutes of the card; two tiny generations give equal rows and weights at both pins, on the CPU; the claim's identity collect |
 | The line's permit | table, pin, folder, 23 links, 14 days |
-| The driver's kit | a copy of LM's with the new names. The packer takes all three names, in the order of the alphabet, with the first one's archive |
+| The driver's kit | a copy of LM's with the new names, **and the closing reading's decision file named as the fork's decision.** LM's kit gives its fork none, and LP's first claim would then be refused. The packer takes all three names, in the order of the alphabet, with the first one's archive |
 | Room | 146 GiB |
 | After the first sealed generation | `LM-REVOKED` lies beside the links |
 
@@ -313,7 +349,7 @@ The reasons for this record come from two studies of 2026-12-24, a decision plan
 | – 70 or more | 80% | 83 to 94% | 73% |
 | A queue from A-975 against none, over 14 days | +7 to +78 | | +13 to +79 |
 | A day of waiting | 1 to 5 Elo | | up to 4 |
-| Room after A-855 / A-975, rows kept | −14 / about −45 | −13 / −39 | −11 / −40 |
+| Room after A-855 / A-975, rows kept | −14 / about −45 | −13 / −39 | −11 / −40 from A-638, −18 / −46 from A-657 |
 
 **Where I differ from the plan:**
 
@@ -350,14 +386,14 @@ As in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery): every link's e
 - **All chances that a change brings growth back are assumptions,** and so are the steps of the changes 2 to 4.
 - **The error of a reading** is LL's. The luck of four nets, 5 Elo, is an estimate from few pairs of nets.
 - **290 generations a day** is LM's pace on a loaded machine with an allowance for breaks.
-- **The disk forecast** assumes that the packer keeps up and that others write nothing.
+- **The disk forecast** assumes that the packer keeps up and that others write nothing. They do write, so it is the best case.
 
 **Not checked:** anything on the card; the room that VP's generations would give, and whether another record still names them; whether VO's archive still reads today (it was read back twice on 12-23); a claim on the real link LM-13, which does not exist yet.
 
 ## Files
 
 - [`study.py`](source/2026-12-24-rl-long-line-after-2175/study.py.txt): every calculated number above. It reads no file.
-- `scripts/runs/lp.py`: the table. `tests/test_after_2175_record.py` ties the numbers and the bridge to the text; `tests/test_run_goes_on.py` walks a tiny chain that begins anew.
+- `scripts/runs/lp.py`: the table. `tests/test_after_2175_record.py` ties the numbers and the bridges to the text; `tests/test_run_goes_on.py` walks a tiny chain that begins anew.
 
 ## Verdict
 

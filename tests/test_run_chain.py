@@ -507,7 +507,8 @@ CAP, REJECTED = "A-8: failure cap (2 for the job, 2 in the run)", "A-8: the chil
 class Stopped:
     """A link that stopped for good at generation 8, whose first own one is 7."""
 
-    def __init__(self, tmp: Path, reason: str | None, invalid: str | None = None, hours_left: float = 9.0, closed: str | None = None) -> None:
+    def __init__(self, tmp: Path, reason: str | None, invalid: str | None = None, hours_left: float = 9.0, closed: str | None = None,
+                 fork: dict | None = None) -> None:
         self.run = tmp / "LL-02-20261231"
         gen = self.run / "A/loop/gen_0008"
         gen.mkdir(parents=True)
@@ -517,9 +518,10 @@ class Stopped:
             write(gen / "invalid.json", {"reason": invalid})
         if reason is not None:
             write(self.run / "stopped.json", {"reason": reason})
-        before = [] if closed is None else [{"closed": {"cause": closed}}]
+        links = [{"run": str(tmp / "LL-01-20261231"), "closed": None}]
+        links += [] if closed is None else [{**links[0], "closed": {"cause": closed}}]
         self.si = {"revision": OLD_PIN, "bases": {"A": 6}, "n": {"A": 120}, "deadline": time.time_ns() + round(hours_left * 3600 * NS),
-                   "parent": {"chain": {"links": [{"closed": None}, *before]}}}
+                   "parent": {"chain": {"fork": FORK, "links": links} if fork is None else {"fork": fork, "links": []}}}
         self.kind = SimpleNamespace(CHECKS=SimpleNamespace(CONTROL="A"))
         self.failed: dict[str, Any] = {"kind": "generation", "line": "A", "generation": 8, "label": "A-8"}
 
@@ -588,6 +590,22 @@ def test_a_second_close_for_the_same_cause_needs_an_amendment(tmp_path):
             x.close("failures", amendment=amendment)
     assert x.close("failures", amendment="Amendment 2")["amendment"] == "Amendment 2"
     assert Stopped(tmp_path / "other", CAP, closed="budget").close("failures")["last"] == 7
+
+
+@pytest.mark.parametrize("where", ["a link of the older chain", "a skipped link of the older table"])
+def test_a_chain_that_begins_anew_forgets_no_close(tmp_path, where):
+    """Its first link is closed for a cause for which the line was closed before it began."""
+    fork: dict[str, Any] = {"run": str(tmp_path / "LK-03-20261230"), "base": 6}
+    if where == "a link of the older chain":
+        fork["causes"] = ["failures"]
+    else:
+        (tmp_path / "LK-02-20261230").mkdir()
+        write(tmp_path / "LK-02-20261230/closed.json", {"cause": "failures"})
+    x = Stopped(tmp_path, CAP, fork=fork)
+    with pytest.raises(ValueError, match="the line was closed for failures before"):
+        x.close("failures")
+    assert x.close("failures", amendment="Amendment 1")["last"] == 7
+    assert Stopped(tmp_path / "other", "budget", fork={**fork, "run": str(tmp_path / "other/LK-03-20261230")}).close("budget")["last"] == 7
 
 
 def test_a_close_without_a_generation_leaves_none_behind(tmp_path, monkeypatch):

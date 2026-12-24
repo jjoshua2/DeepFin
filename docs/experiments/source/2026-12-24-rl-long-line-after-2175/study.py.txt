@@ -124,6 +124,12 @@ def word(point: float, cost: float = 1.0) -> str:
     return "KEPT" if point >= (AGAIN if cost > DEAR else KEEP) else "BACK"
 
 
+def bridge_table() -> list[tuple[int, int, float, float, float]]:
+    """(start of a bridge, its links, what the old law gives there, how often its closing reading is +19 or more by that law, and if the line stands
+    and gains 10 Elo for each factor e)."""
+    return [(s, k, LAW * e, above(AGAIN, LAW * e), above(AGAIN, 10 * e)) for s in (975, 1455, 2175) for k in (1, 2, 3, 4) for e in [ends(s, s + k * LINK)]]
+
+
 def distance_table() -> list[tuple[int, int, float, float, float, float]]:
     """(last generation of a reading after 2175, days, limit at 75 an e-fold, and how often the line goes on that grows by the law, at half of
     it and not at all)."""
@@ -188,10 +194,10 @@ def queue(start: int, chance: float, changes: list[tuple[float, float, float, fl
 
 
 # ── The disk ───────────────────────────────────────────────────────────────
-# GiB by blocks, read from the files on 2026-12-24 at 15:42: a whole generation; what stays of a thinned one; its training rows; its averaged net;
+# GiB by blocks. The free space is that of 17:25 on 2026-12-24, the rest was read from the files at 15:42: a whole generation; what stays of a thinned one; its training rows; its averaged net;
 # and what a generation takes in the copy of the lineage that every link holds.
 WHOLE, SMALL, ROWS, NET_GIB, COPY = 0.584, 0.0129, 0.168, 0.0597, 0.0123
-FREE_NOW, NOW, THINNED = 198.4, 638, 609  # free space, the newest sealed generation, the last one that was thinned
+FREE_NOW, NOW, THINNED = 181.8, 657, 613  # free space, the newest sealed generation, the last one that was thinned
 FIRST_OF_LL, ROWS_FROM, ONCE = 496, 576, 0.9  # ONCE: the identity collect and the compiled programs of a link
 
 
@@ -231,8 +237,22 @@ def disk(rows_until: int, more: dict[int, float] | None = None, writers: float =
         # the claim's copy, the first thinning of the link that just ended, the second one of the link before it
         free += thin(base + 1, end, end) - COPY * (end + 1) - ONCE
         free += 2 * (WHOLE - SMALL - NET_GIB - (ROWS if keeps(before, end) else 0)) + copy_before
+        lie |= {g for g in (before - 1, before) if keeps(g, end)}
         base, before, copy_before, made = end, end, COPY * (base + 1), 0
     return out
+
+
+def after_back(start: int, freed: dict[int, float]) -> tuple[float, float, float]:
+    """A stage from ``start`` was sent BACK at its end, the rows are gone, and the next one begins at ``start`` too. The room at that one's first claim, before
+    which the last two generations of its parent are put back; at its second claim, while the last link of the stage that was given up is whole,
+    because no link goes on from it; and at the second claim if that link has been thinned."""
+    end = start + stage(start)
+    two = 2 * (WHOLE - SMALL - NET_GIB)
+    free = next(f for e, f, _ in disk(855, freed, last=end) if e == end) - two
+    # Its copy of the lineage and its 120 generations come. The link before the last one of the stage given up is thinned for good.
+    second = free - COPY * (start + 1) - ONCE - LINK * WHOLE + two + COPY * (end - 2 * LINK + 1)
+    thinned = LINK * (WHOLE - SMALL) - 16 * NET_GIB + COPY * (end - LINK + 1)
+    return free - need(start), second - need(start + LINK), second + thinned - need(start + LINK)
 
 
 def main(parts: list[str]) -> None:
@@ -252,6 +272,8 @@ def main(parts: list[str]) -> None:
             print("   to {}: {} days, limit {:.0f}; goes on: by the law {:.4f}, half {:.2f}, none {:.4f}".format(*row))
         for s in (975, 1455, 2175):
             print(f"   stage from {s}: {stage(s)} generations, {stage(s) / A_DAY:.1f} days, old growth {LAW * ends(s, s + stage(s)):.0f}; 240 would give {LAW * ends(s, s + 240):.0f}")
+        for s, k, law, passes, stands in bridge_table():
+            print(f"   bridge from {s}, {k} links: old growth {law:.0f}, reads +19 or more {passes:.2f}, if it stands {stands:.3f}")
         for name, back, kept, again, grows in stage_table():
             print(f"   {name:44s} BACK {back:.2f}  KEPT {kept:.2f}  LOOK AGAIN {again:.2f}  GROWS AGAIN {grows:.2f}")
     if "queue" in parts:
@@ -263,9 +285,11 @@ def main(parts: list[str]) -> None:
                 print(f"   from {s}, {name:24s}" + "".join(f"{queue(s, x, changes, **more):7.0f}" for x in r))
     if "disk" in parts:
         plans = (("the rows stay, nothing else", 9999, {}, 0.0), ("the same, others write 1 GiB an hour", 9999, {}, 1.0), ("the rows go after 975", 975, {}, 0.0),
-                 ("the rows go after 975, 34 GiB before 855", 975, {855: 34.4}, 0.0), ("the same, others write 1 GiB an hour", 975, {855: 34.4}, 1.0))
+                 ("the rows go after 975, 34 GiB before 735", 975, {735: 34.4}, 0.0), ("the same, others write 1 GiB an hour", 975, {735: 34.4}, 1.0))
         for name, until, more, writers in plans:
             print(f"   {name:42s}" + " ".join(f"{e}:{f - n:+.0f}" for e, f, n in disk(until, more, writers)))
+        for s in (975, 1455, 2175):
+            print("   BACK to {}: first claim {:+.0f}, second {:+.0f}, with the link given up thinned {:+.0f}".format(s, *after_back(s, {735: 34.4})))
         print("   needed at a claim: " + " ".join(f"{e}:{need(e):.0f}" for e in range(735, 4936, 480)))
 
 

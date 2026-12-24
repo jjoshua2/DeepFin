@@ -17,6 +17,7 @@ from scripts import run_chain, run_table
 DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
 RECORD = DOCS / "2026-12-24-rl-long-line-after-2175.md"
 CHANCES = (0.0, 0.05, 0.1, 0.2)
+VO = {735: 34.4}  # GiB that the thinning of VO frees before the claim after A-735
 
 
 @pytest.fixture(scope="module")
@@ -140,6 +141,36 @@ def test_the_bridge_is_a_table_that_the_code_takes_only_after_a_low_reading():
     assert [x["least"] for x in old.chain.readings] == [40.0, 30.0]
 
 
+def test_nothing_begins_after_a_reading_without_a_point():
+    """At A-2175 the line stands until there is one: LM's links are all made, and neither LP nor the bridge takes an UNREAD reading."""
+    old = run_table.Table(run_table.load("LM"))
+    assert old.chain is not None
+    assert old.chain.links * old.lines["A"].n == 2175 - 615
+    link = {"run": "/o/LM-13-20261230", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": 2055, "n": 120, "closed": None, "resignations": None}
+    ended = {"fork": {"base": 495}, "links": [link], "readings": [{"reading": i + 1, "generation": g, "goes_on": True} for i, g in enumerate((975, 1455))]}
+    for table in (run_table.load("LP"), _bridge(2)):
+        with pytest.raises(ValueError, match="the last reading at generation 2175 says None"):
+            run_chain.begun_anew(ended, old, {"run": link["run"], "generation": 2175, "point": None, "closing": True}, {}, run_table.Table(table))
+
+
+def test_the_limit_of_a_closing_reading_that_begins_later(study):
+    assert f"from 1,575 to 2,175 the limit is **{_signed(30 * study.ends(1575, 2175) / study.ends(975, 1455))}**" in RECORD.read_text()
+
+
+def test_the_bridges_own_closing_reading(study):
+    """Its limits are values that a table can hold, and its error rates are the study's."""
+    text, said = RECORD.read_text(), {(s, k): (law, stands) for s, k, _, law, stands in study.bridge_table()}
+    for start, last in (("below +19 | the queue", [None, study.AGAIN]), ("+19 or more | the line may", [study.AGAIN, None])):
+        assert json.loads(_row(start)[2].strip("`")) == last
+        assert run_table.Table({**_bridge(0), "parent": {**_bridge(0)["parent"], "last_reading": last}}).last_reading == last
+    stands = [100 * x for _, x in said.values()]
+    assert f"in {min(stands):.0f} to {max(stands):.0f}% of cases by one such reading" in text
+    law = {k: f"{100 * x:.0f}" for k, (x, _) in said.items()}
+    assert law[975, 2] == law[1455, 3]
+    assert f"in {law[975, 2]}% after two links from A-975 and after three from A-1455, and in {law[2175, 4]}% after four from A-2175" in text
+    assert f"After a single link it is {law[975, 1]}, {law[1455, 1]} and {law[2175, 1]}%" in text
+
+
 def test_the_stages_and_how_often_their_words_are_right(study):
     text = RECORD.read_text()
     assert [study.stage(s) for s in (975, 1455, 2175)] == [240, 360, 480]
@@ -175,14 +206,22 @@ def test_what_the_queue_is_worth(study):
 
 
 def test_the_room_at_the_claims(study):
-    stay, plan = ({e: (free - need, need) for e, free, need in study.disk(*x)} for x in ((9999,), (855, {855: 34.4})))
-    for e in (735, 855, 975, 1095, 1455, 1695, 2175):
+    stay, plan = ({e: (free - need, need) for e, free, need in study.disk(*x)} for x in ((9999,), (855, VO)))
+    for e in (735, 855, 975, 1095, 1455, 1575, 2175):
         cells = _row(f"A-{e}, LP's first claim" if e == 2175 else f"A-{e} | 1")
         assert int(cells[1]) == round(stay[e][1])
         assert cells[2:] == [_signed(stay[e][0]), _signed(plan[e][0])]
     text = RECORD.read_text()
+    assert [round(study.FREE_NOW), study.NOW] == [int(x) for x in re.findall(r"from (\d+) free at A-(\d+)", text)[0]]
+    a_link, left = 24 / study.A_DAY * 120, (735 - study.NOW) * 24 / study.A_DAY
+    assert f"costs {left:.0f} up to A-735 and about {a_link:.0f} more for every link after it" in text
+    assert f"less than {stay[735][0] / left:.1f} GiB an hour" in _row("before the claim after A-735")[1]
+    assert (stay[735][0] > 0 > stay[855][0], f"at least {-stay[855][0]:.0f} GiB" in _row("before the claim after A-855")[1]) == (True, True)
+    assert plan[855][0] / (left + a_link) == pytest.approx(1, abs=0.05)  # what others may write an hour until then, with VO's room
+    assert next(e for e in sorted(plan) if plan[e][0] < 0) == 1575
+    assert _row("from the claim after A-1575 on")[1] == f"8 GiB a link, {-plan[2175][0]:.0f} in all up to LP's first claim"
     assert f"{plan[2175][0] - plan[3255][0]:.0f} more up to A-3255, {plan[2175][0] - plan[4935][0]:.0f} up to A-4935" in text
-    assert study.disk(9999, {855: 34.4})[2][1] - study.need(975) == pytest.approx(-5, abs=0.5)  # the rows still there after the reading at 975
+    assert f"its claim needs {study.need(975) - study.disk(9999, VO)[2][1]:.0f} GiB more from elsewhere" in text  # the rows still there after the reading at 975
     assert [round(study.WHOLE, 3), round(study.SMALL + study.ROWS, 3), round(study.SMALL, 3)] == [float(_row(x)[1]) for x in ("whole |", "thinned, its rows kept", "thinned, rows gone")]
     assert f"{400 * study.ROWS:.0f} GiB up to 975" in text
 
@@ -211,3 +250,22 @@ def _held(study: Any, claim: int, rows: bool) -> float:
         whole = end == claim or (end == claim - 120 and g > end - 2)
         out += study.WHOLE if whole else study.SMALL + study.NET_GIB * (g > end - 16) + study.ROWS * (rows and g >= study.ROWS_FROM)
     return out + study.COPY * ((claim - 239) + (claim - 119)) + study.ONCE * ((claim - 615) // 120 - 1)
+
+
+def test_the_link_of_a_stage_that_was_given_up_stays_whole(study):
+    """The room at the next stage's claims, and the same counted link by link."""
+    for start in (975, 1455, 2175):
+        first, second, thinned = study.after_back(start, VO)
+        assert _row(f"a stage from A-{start} | ")[1:] == [_signed(first), _signed(second), _signed(thinned)]
+        end, now = start + study.stage(start), start + 120
+        made = [(g, g + 120) for g in (*range(615, start, 120), *range(start, end, 120), start)]  # the last one is the next stage's first link
+        held = sum(study.SMALL + study.NET_GIB * (g >= 600) for g in range(496, 616)) + study.ONCE * (len(made) - 1)
+        for i, (a, b) in enumerate(made):
+            whole = 120 if i >= len(made) - 2 else 2 if b == start else 0  # the link given up, the new one; the two that were put back
+            held += whole * study.WHOLE + (120 - whole) * study.SMALL + (0 if whole == 120 else 16 - whole) * study.NET_GIB
+            held += study.COPY * (a + 1) * (whole == 120)
+        assert second == pytest.approx(study.FREE_NOW + VO[735] + _held_now(study) - held - study.need(now), abs=0.1)
+        gone = 120 * (study.WHOLE - study.SMALL) - 16 * study.NET_GIB + study.COPY * (end - 119)
+        assert thinned - second == pytest.approx(gone, abs=0.01)
+    copies = [study.COPY * (s + study.stage(s) - 119) for s in (975, 1455, 2175)]
+    assert f"{120 * study.WHOLE:.0f} GiB, and {min(copies):.0f} to {max(copies):.0f} for its copy" in _row("in form B, after each BACK")[1]

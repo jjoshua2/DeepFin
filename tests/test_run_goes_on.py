@@ -297,7 +297,7 @@ def test_a_chain_begins_anew_with_a_fork_and_readings_of_its_own(line):
     assert (line.anew_count["generation"], line.anew_count["reading_due"]) == (8, None)
     old, first = line.runs[3], read(line.anew / "start.json")["parent"]["chain"]
     assert first == {"fork": {"run": str(old), "end_sha256": sha(old / "end.json"), "line": "A", "base": 7, "revision": vp_tiny.REVISION["sha"],
-                              "decision": first["fork"]["decision"], "closed": None, "resignations": None}, "links": [], "readings": []}
+                              "decision": first["fork"]["decision"], "closed": None, "resignations": None, "causes": []}, "links": [], "readings": []}
     assert Path(first["fork"]["decision"]["file"]).is_file()
     second = _claim(line, line.known["LP"], line.anew, link=2).a["parent"]["chain"]
     assert (second["fork"], [Path(x["run"]).name[:5] for x in second["links"]], second["readings"]) == (first["fork"], ["LP-01"], [])
@@ -371,6 +371,17 @@ def test_what_a_closed_last_link_leaves_goes_to_the_chain_that_begins_anew():
     assert (run_chain.generation(chain), chain["links"], chain["readings"]) == (7, [], [])
 
 
+def test_every_close_of_the_line_is_known_to_a_chain_that_begins_anew():
+    """Those of the links before the last one, and those that the ended chain had taken over from an older one."""
+    ended = {"fork": {"base": 3, "causes": ["budget"]}, "readings": [], "links": [
+        {"run": str(ENDED.with_name(name)), "end_sha256": "e", "revision": "d" * 40, "base": base, "n": 2, "closed": closed, "resignations": None}
+        for name, base, closed in (("LM-01-20261231", 3, {**CLOSED, "cause": "rejection"}), ("LM-02-20261231", 5, None))]}
+    old, new = run_table.Table(rt.a_chain()), run_table.Table(_anew("LM-02", rt.a_chain()))
+    fork = run_chain.begun_anew(ended, old, _closing(ENDED, 7), {}, new)["fork"]
+    assert (fork["causes"], fork["closed"]) == (["budget", "rejection"], None)
+    assert run_chain.causes({"fork": {"base": 3}, "links": ended["links"]}) == ["rejection"]  # a fork that is no link holds none
+
+
 BEGAN, PIN, NEXT = 10**18, "d" * 40, "f" * 40
 
 
@@ -436,8 +447,11 @@ def test_two_links_never_continue_one(line, tmp_path, name, beside, why):
     (("LM-03", "LM-02", 0, {"open_": True}), "LM-03-20261231 got further than its claim: it is closed first"),
     (("LM-03", "LM-02", 0, {"closed": PIN}), None),
     (("LM-03", "LM-02", 0, {"closed": NEXT}), f"LM-03-20261231 was closed for the pin {NEXT}, and this is {PIN}"),
-    (("LQ-01", "LM-02", 1, {"anew": True}), None)])  # a stage that its reading sent back
-def test_a_chain_begins_anew_only_where_the_old_one_did_not_go_on(line, tmp_path, monkeypatch, beside, why):
+    (("LQ-01", "LM-02", 1, {"anew": True}), "LQ-01-20261231 sealed generations of its own"),  # nothing says whether its reading sent it back
+    (("LQ-01", "LM-02", 0, {"anew": True, "open_": True}), "LQ-01-20261231 got further than its claim: it is closed first"),
+    (("LQ-01", "LM-02", 0, {"anew": True, "closed": PIN}), None),
+    (("LQ-01", "LM-01", 1, {"anew": True}), None)])  # another parent's
+def test_a_chain_begins_anew_only_where_nothing_went_on(line, tmp_path, monkeypatch, beside, why):
     monkeypatch.setattr(run_reading, "nets_there", lambda *a: None)
     _lies(tmp_path, "LM-01", "LL-01", 1)
     _lies(tmp_path, "LM-02", "LM-01", 1)
@@ -447,11 +461,19 @@ def test_a_chain_begins_anew_only_where_the_old_one_did_not_go_on(line, tmp_path
         _may(line, tmp_path, "LP-01", fork="LM-02")
 
 
-def test_a_later_link_of_it_asks_who_went_on_from_its_own_links(line, tmp_path):
-    for name, after in (("LM-02", "LM-01"), ("LP-01", "LM-02"), ("LN-01", "LP-01")):
-        _lies(tmp_path, name, after, 1, anew=name == "LP-01")
-    with pytest.raises(ValueError, match="LN-01-20261231 sealed generations of its own"):
+@pytest.mark.parametrize(("beside", "after"), [("LN-01", "LP-01"), ("LQ-01", "LM-02")])
+def test_a_later_link_of_it_asks_who_went_on_from_its_own_links_and_its_fork(line, tmp_path, beside, after):
+    for name, parent in (("LM-02", "LM-01"), ("LP-01", "LM-02"), (beside, after)):
+        _lies(tmp_path, name, parent, 1, anew=parent == "LM-02")
+    with pytest.raises(ValueError, match=f"{beside}-20261231 sealed generations of its own"):
         _may(line, tmp_path, "LP-02", "LP-01", fork="LM-02")
+
+
+def test_a_second_line_from_a_run_without_links_stands_in_no_ones_way(line, tmp_path, monkeypatch):
+    """Only where a chain ended does a first link ask who went on: from VP's end a panel may choose several."""
+    monkeypatch.setattr(run_reading, "nets_there", lambda *a: None)
+    _lies(tmp_path, "LQ-01", "VP", 1, anew=True)
+    _may(line, tmp_path, "LP-01", fork="VP")
 
 
 def test_the_old_line_does_not_go_on_beside_a_chain_that_began_anew(line, tmp_path):
@@ -490,14 +512,26 @@ def test_the_first_line_goes_on_when_the_other_was_given_up(line, tmp_path):
     _may(line, tmp_path, "LL-02", "LL-01")
 
 
-def test_a_line_and_the_one_that_took_it_over_are_not_claimed_together(line, tmp_path):
+@pytest.mark.parametrize(("name", "fork", "links", "lock"), [
+    ("LL-01", "VP", (), "LL"), ("LM-01", "VP", ("LL-01",), "LL"), ("LM-03", "VP", ("LL-01", "LM-01", "LM-02"), "LL"),
+    ("LP-01", "LM-02", (), "LL"), ("LQ-01", "LM-02", (), "LL"),  # as LM-03, which could go on from there too
+    ("LQ-01", "LL-01", (), "LL"), ("LP-02", "LM-02", ("LP-01",), "LP"), ("LQ-01", "LP-01", (), "LP")])
+def test_two_that_could_go_on_from_one_parent_are_not_claimed_together(line, tmp_path, name, fork, links, lock):
     """LL's claim takes this lock at its older pin too, and holds it until the link ends."""
-    command = run_control.Command(run_checks.Checks(line.known["LM"], 1))
-    a = {"run": str(tmp_path / "LM-01-20261231"), "parent": {"chain": {"links": [{"run": str(tmp_path / "LL-01-20261231")}]}}}
-    with (tmp_path / "LL-CLAIM.lock").open("a") as other:
+    def run(x: str) -> str:
+        return str(tmp_path / (f"{x}-20261231"))
+
+    for x, before in (("LL-01", ()), ("LM-02", ("LL-01", "LM-01")), ("LP-01", ())):
+        Path(run(x)).mkdir()
+        write(Path(run(x)) / "start.json", {"parent": {"chain": {"links": [{"run": run(y)} for y in before]}}})
+    chain = {"fork": {"run": run(fork)}, "links": [{"run": run(x)} for x in links]}
+    assert run_chain.claim_lock(Path(run(name)), chain) == tmp_path / f"{lock}-CLAIM.lock"
+    table, link = run_chain.named(name)
+    command = run_control.Command(run_checks.Checks({**line.known["LL"], "name": table, "parent": {**line.known["LL"]["parent"], "kind": "VP"}}, link))
+    with (tmp_path / f"{lock}-CLAIM.lock").open("a") as other:
         fcntl.flock(other, fcntl.LOCK_EX)
         with pytest.raises(ValueError, match="another claim of the line is at work"):
-            command.claim(a, [])
+            command.claim({"run": run(name), "parent": {"chain": chain}}, [])
 
 
 def test_the_days_count_from_the_first_link_of_the_first_table(line, tmp_path):

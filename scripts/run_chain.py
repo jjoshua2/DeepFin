@@ -19,7 +19,7 @@ numbering of the line it was forked from. Here is what one link knows of the one
     cannot continue one parent. A link of another table that went on from this chain must have been given up in the same way
     (``passed_by``); no permit names it.
   - Where a chain has ended, by its own reading, its links or its days, another table may begin a chain anew (``begun_anew``): with a
-    fork, days and readings of its own, if the last reading made there lies where that table says.
+    fork, days and readings of its own, if the last reading made there lies where that table says. Only one can begin at a link.
 
 CPU only.
 """
@@ -64,16 +64,22 @@ def own(chain: dict, t: Table) -> list[dict]:
 
 
 def passed_by(run: Path, chain: dict) -> list[str]:
-    """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it. One without a start record
-    may have been about to. The first link of a chain that began anew asks it of the link where the old one ended; another chain
-    that began anew there, too, is no old one that went on: its own reading may have sent the line back to where it began."""
-    there = {x["run"] for x in chain["links"]}
-    first = not there and named(Path(chain["fork"]["run"]).name)[1] is not None
-    there = {chain["fork"]["run"]} if first else there
+    """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it, or from the link where it began
+    anew. One without a start record may have been about to. So a second chain cannot begin anew where one did already, also when the
+    first one's reading has sent the line back: nothing here can tell that one from a chain that runs."""
+    there = {x["run"] for x in (chain["fork"], *chain["links"]) if named(Path(x["run"]).name)[1] is not None}
     beside = [d for d in sorted(run.parent.iterdir()) if there and str(d) not in there and named(d.name)[1] is not None
               and named(d.name)[0] != named(run.name)[0]]
-    parents = {d.name: read(d / "start.json")["parent"] if os.path.lexists(d / "start.json") else None for d in beside}
-    return [x for x, p in parents.items() if p is None or (p["run"] in there and not (first and not p["chain"]["links"]))]
+    return [d.name for d in beside if not os.path.lexists(d / "start.json") or read(d / "start.json")["parent"]["run"] in there]
+
+
+def claim_lock(run: Path, chain: dict) -> Path:
+    """What a claim holds beside the links. Two claims at the same moment see no neighbour, so those that could go on from one parent hold
+    the same file: it has the name of the first table of the chain that the parent lies in, also for a chain that begins anew there."""
+    links = chain["links"]
+    if not links and named(Path(chain["fork"]["run"]).name)[1] is not None:
+        links = [*read(Path(chain["fork"]["run"]) / "start.json")["parent"]["chain"]["links"], chain["fork"]]
+    return run.parent / f"{named(Path(links[0]['run'] if links else run).name)[0]}-CLAIM.lock"
 
 
 def goes_on(checks: Any, t: Table) -> None:
@@ -93,7 +99,7 @@ def begun_anew(ended: dict, old: Table, d: dict, decision: dict, t: Table) -> di
     """The chain that begins where another one, of the table ``old``, ``ended``, at its last link: that link is the fork, and the days and
     the readings count from there. ``d``: the recounted decision of the last reading that was made there, in the file ``decision``; where
     ``old`` had one due it is that one, and no closing reading takes its place. What a closed link leaves to the next one, it leaves to
-    this chain's first."""
+    this chain's first; and ``causes``, for which links of the line were closed so far, are never forgotten (run_close.record)."""
     last, base = ended["links"][-1], generation(ended)
     assert t.last_reading is not None
     least, below = t.last_reading
@@ -103,7 +109,13 @@ def begun_anew(ended: dict, old: Table, d: dict, decision: dict, t: Table) -> di
           f"the last reading at generation {base} says {d['point']}, and {t.name} begins only {'' if least is None else f'from {least} on'}"
           f"{'' if None in (least, below) else ' and '}{'' if below is None else f'below {below}'}")
     return {"fork": {"run": last["run"], "end_sha256": last["end_sha256"], "line": t.parent_line, "base": base, "revision": last["revision"],
-                     "decision": decision, "closed": last["closed"], "resignations": last["resignations"]}, "links": [], "readings": []}
+                     "decision": decision, "closed": last["closed"], "resignations": last["resignations"], "causes": causes(ended)},
+            "links": [], "readings": []}
+
+
+def causes(chain: dict) -> list[str]:
+    """For which causes links of the line were closed, those before this chain began anew among them."""
+    return [*chain["fork"].get("causes", []), *(x["closed"]["cause"] for x in chain["links"] if x["closed"] is not None)]
 
 
 def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:
