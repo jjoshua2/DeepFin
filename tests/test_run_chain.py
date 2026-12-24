@@ -592,20 +592,18 @@ def test_a_second_close_for_the_same_cause_needs_an_amendment(tmp_path):
     assert Stopped(tmp_path / "other", CAP, closed="budget").close("failures")["last"] == 7
 
 
-@pytest.mark.parametrize("where", ["a link of the older chain", "a skipped link of the older table"])
-def test_a_chain_that_begins_anew_forgets_no_close(tmp_path, where):
-    """Its first link is closed for a cause for which the line was closed before it began."""
-    fork: dict[str, Any] = {"run": str(tmp_path / "LK-03-20261230"), "base": 6}
-    if where == "a link of the older chain":
-        fork["causes"] = ["failures"]
-    else:
-        (tmp_path / "LK-02-20261230").mkdir()
-        write(tmp_path / "LK-02-20261230/closed.json", {"cause": "failures"})
+@pytest.mark.parametrize(("closed", "ours"), [("LK-02", True), ("LJ-02", True), ("LL-01", True), ("LH-02", False)])
+def test_a_chain_that_begins_anew_forgets_no_close(tmp_path, closed, ours):
+    """Its first link is closed for a cause for which a link of the line was closed before: of the chain that ended, of one before that,
+    or a skipped one of its own. LH was another line."""
+    fork = {"run": str(tmp_path / "LK-03-20261230"), "base": 6, "tables": ["LJ", "LK"]}
+    (tmp_path / f"{closed}-20261230").mkdir()
+    write(tmp_path / f"{closed}-20261230/closed.json", {"cause": "failures"})
     x = Stopped(tmp_path, CAP, fork=fork)
-    with pytest.raises(ValueError, match="the line was closed for failures before"):
-        x.close("failures")
-    assert x.close("failures", amendment="Amendment 1")["last"] == 7
-    assert Stopped(tmp_path / "other", "budget", fork={**fork, "run": str(tmp_path / "other/LK-03-20261230")}).close("budget")["last"] == 7
+    if ours:
+        with pytest.raises(ValueError, match="the line was closed for failures before"):
+            x.close("failures")
+    assert x.close("failures", amendment="Amendment 1" if ours else None)["last"] == 7
 
 
 def test_a_close_without_a_generation_leaves_none_behind(tmp_path, monkeypatch):

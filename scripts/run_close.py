@@ -38,7 +38,7 @@ from pathlib import Path
 from typing import Any
 
 from scripts import vn_control
-from scripts.run_chain import CLOSED, causes, named
+from scripts.run_chain import CLOSED, named, tables
 from scripts.tied_prepare import check, read, regular, sha
 from scripts.vlc_checks import INVALID
 from scripts.vm_control import NS, RECORD, completion_file, job_dest, survivors
@@ -146,9 +146,9 @@ def record(si: dict, run: Path, p: dict, permit: dict, kind: Any) -> dict:
         failed = {"kind": "generation", "line": line, "generation": c["last"] + 1, "label": job_label(line, c["last"] + 1)}
     last = si["bases"][line] if failed["kind"] == "identity" else failed["generation"] - 1
     stop = cause_shown(si, run, p, failed)
-    tables = {named(Path(x["run"]).name)[0] for x in (chain["fork"], *chain["links"])} | {named(run.name)[0]}
-    before = causes(chain) + [read(d / CLOSED)["cause"] for d in run.parent.iterdir()  # a skipped link is in no chain
-                              if named(d.name)[0] in tables and d != run and os.path.lexists(d / CLOSED)]
+    before = [x["closed"]["cause"] for x in chain["links"] if x["closed"] is not None]
+    before += [read(d / CLOSED)["cause"] for d in run.parent.iterdir()  # a skipped link is in no chain, nor one before it began anew
+               if named(d.name)[0] in (*tables(chain), named(run.name)[0]) and d != run and os.path.lexists(d / CLOSED)]
     check(p["cause"] not in before or (isinstance(p["amendment"], str) and p["amendment"].strip() != ""),
           f"the line was closed for {p['cause']} before: the permit must name the amendment of its record")
     whole = held(run, str((job_dest(run, failed) / completion_file(failed)).relative_to(run)))

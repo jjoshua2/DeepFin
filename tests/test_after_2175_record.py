@@ -130,7 +130,7 @@ def test_the_bridge_is_a_table_that_the_code_takes_only_after_a_low_reading():
         t = run_table.Table(_bridge(at))
         assert t.parent_kind == f"LM-{(g - 615) // 120:02d}"
         link = {"run": f"/o/{t.parent_kind}-20261230", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": g - 120, "n": 120, "closed": None, "resignations": None}
-        ended = {"fork": {"base": 495}, "links": [link], "readings": held[:at]}
+        ended = {"fork": {"run": "/o/VP-20261222", "base": 495}, "links": [link], "readings": held[:at]}
         assert run_chain.due(ended, old) == (at if at < 2 else None)
         low = {"run": link["run"], "generation": g, "point": least - 0.1, **({"goes_on": False} if at < 2 else {"closing": True})}
         chain = run_chain.begun_anew(ended, old, low, {}, t)
@@ -147,7 +147,7 @@ def test_nothing_begins_after_a_reading_without_a_point():
     assert old.chain is not None
     assert old.chain.links * old.lines["A"].n == 2175 - 615
     link = {"run": "/o/LM-13-20261230", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": 2055, "n": 120, "closed": None, "resignations": None}
-    ended = {"fork": {"base": 495}, "links": [link], "readings": [{"reading": i + 1, "generation": g, "goes_on": True} for i, g in enumerate((975, 1455))]}
+    ended = {"fork": {"run": "/o/VP-20261222", "base": 495}, "links": [link], "readings": [{"reading": i + 1, "generation": g, "goes_on": True} for i, g in enumerate((975, 1455))]}
     for table in (run_table.load("LP"), _bridge(2)):
         with pytest.raises(ValueError, match="the last reading at generation 2175 says None"):
             run_chain.begun_anew(ended, old, {"run": link["run"], "generation": 2175, "point": None, "closing": True}, {}, run_table.Table(table))

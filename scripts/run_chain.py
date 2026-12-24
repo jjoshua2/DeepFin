@@ -105,7 +105,7 @@ def begun_anew(ended: dict, old: Table, d: dict, decision: dict, t: Table) -> di
     """The chain that begins where another one, of the table ``old``, ``ended``, at its last link: that link is the fork, and the days and
     the readings count from there. ``d``: the recounted decision of the last reading that was made there, in the file ``decision``; where
     ``old`` had one due it is that one, and no closing reading takes its place. What a closed link leaves to the next one, it leaves to
-    this chain's first; and ``causes``, for which links of the line were closed so far, are never forgotten (run_close.record)."""
+    this chain's first. ``tables`` keeps the names of the older links, so that no close of theirs is forgotten (run_close.record)."""
     last, base = ended["links"][-1], generation(ended)
     assert t.last_reading is not None
     least, below = t.last_reading
@@ -115,13 +115,13 @@ def begun_anew(ended: dict, old: Table, d: dict, decision: dict, t: Table) -> di
           f"the last reading at generation {base} says {d['point']}, and {t.name} begins only {'' if least is None else f'from {least} on'}"
           f"{'' if None in (least, below) else ' and '}{'' if below is None else f'below {below}'}")
     return {"fork": {"run": last["run"], "end_sha256": last["end_sha256"], "line": t.parent_line, "base": base, "revision": last["revision"],
-                     "decision": decision, "closed": last["closed"], "resignations": last["resignations"], "causes": causes(ended)},
+                     "decision": decision, "closed": last["closed"], "resignations": last["resignations"], "tables": tables(ended)},
             "links": [], "readings": []}
 
 
-def causes(chain: dict) -> list[str]:
-    """For which causes links of the line were closed, those before this chain began anew among them."""
-    return [*chain["fork"].get("causes", []), *(x["closed"]["cause"] for x in chain["links"] if x["closed"] is not None)]
+def tables(chain: dict) -> list[str]:
+    """The tables whose links the line has run through, also before this chain began anew."""
+    return sorted({*chain["fork"].get("tables", []), *(named(Path(x).name)[0] for x in behind(chain))})
 
 
 def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:

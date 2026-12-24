@@ -297,7 +297,7 @@ def test_a_chain_begins_anew_with_a_fork_and_readings_of_its_own(line):
     assert (line.anew_count["generation"], line.anew_count["reading_due"]) == (8, None)
     old, first = line.runs[3], read(line.anew / "start.json")["parent"]["chain"]
     assert first == {"fork": {"run": str(old), "end_sha256": sha(old / "end.json"), "line": "A", "base": 7, "revision": vp_tiny.REVISION["sha"],
-                              "decision": first["fork"]["decision"], "closed": None, "resignations": None, "causes": []}, "links": [], "readings": []}
+                              "decision": first["fork"]["decision"], "closed": None, "resignations": None, "tables": ["LL", "LM", "LN"]}, "links": [], "readings": []}
     assert Path(first["fork"]["decision"]["file"]).is_file()
     second = _claim(line, line.known["LP"], line.anew, link=2).a["parent"]["chain"]
     assert (second["fork"], [Path(x["run"]).name[:5] for x in second["links"]], second["readings"]) == (first["fork"], ["LP-01"], [])
@@ -321,7 +321,7 @@ def _begun_anew(d: dict, due: tuple[tuple[int, float], ...] = (), last: tuple[fl
     link = {"run": str(ENDED), "end_sha256": "e", "revision": "d" * 40, "claimed": 1, "base": 5, "n": 2, "closed": CLOSED,
             "resignations": {"played_out": 9, "wrong": 1}}
     old, new = (run_table.Table(x) for x in (rt.a_chain(readings=due), _anew("LM-02", rt.a_chain(), last=last)))
-    return run_chain.begun_anew({"fork": {"base": 3}, "links": [link], "readings": []}, old, d, {"file": "/d", "sha256": "s"}, new)
+    return run_chain.begun_anew({"fork": {"run": "/o/VP-20261231", "base": 3}, "links": [link], "readings": []}, old, d, {"file": "/d", "sha256": "s"}, new)
 
 
 @pytest.mark.parametrize(("last", "point", "why"), [
@@ -371,15 +371,15 @@ def test_what_a_closed_last_link_leaves_goes_to_the_chain_that_begins_anew():
     assert (run_chain.generation(chain), chain["links"], chain["readings"]) == (7, [], [])
 
 
-def test_every_close_of_the_line_is_known_to_a_chain_that_begins_anew():
-    """Those of the links before the last one, and those that the ended chain had taken over from an older one."""
-    ended = {"fork": {"base": 3, "causes": ["budget"]}, "readings": [], "links": [
-        {"run": str(ENDED.with_name(name)), "end_sha256": "e", "revision": "d" * 40, "base": base, "n": 2, "closed": closed, "resignations": None}
-        for name, base, closed in (("LM-01-20261231", 3, {**CLOSED, "cause": "rejection"}), ("LM-02-20261231", 5, None))]}
+def test_a_chain_that_begins_anew_names_every_table_of_the_line():
+    """Those of the chain that ended, and those that it had taken over from older ones: with them a close finds the older closes."""
+    ended: dict[str, Any] = {"fork": {"run": "/o/LK-04-20261230", "base": 3, "tables": ["LJ", "LK"]}, "readings": [], "links": [
+        {"run": str(ENDED.with_name(name)), "end_sha256": "e", "revision": "d" * 40, "base": base, "n": 2, "closed": None, "resignations": None}
+        for name, base in (("LL-01-20261231", 3), (ENDED.name, 5))]}
     old, new = run_table.Table(rt.a_chain()), run_table.Table(_anew("LM-02", rt.a_chain()))
-    fork = run_chain.begun_anew(ended, old, _closing(ENDED, 7), {}, new)["fork"]
-    assert (fork["causes"], fork["closed"]) == (["budget", "rejection"], None)
-    assert run_chain.causes({"fork": {"base": 3}, "links": ended["links"]}) == ["rejection"]  # a fork that is no link holds none
+    chain = run_chain.begun_anew(ended, old, _closing(ENDED, 7), {}, new)
+    assert chain["fork"]["tables"] == run_chain.tables(chain) == ["LJ", "LK", "LL", "LM"]
+    assert run_chain.tables({"fork": {"run": "/o/VP-20261231"}, "links": ended["links"]}) == ["LL", "LM"]  # VP is no link
 
 
 BEGAN, PIN, NEXT = 10**18, "d" * 40, "f" * 40
