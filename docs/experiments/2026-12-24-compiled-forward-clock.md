@@ -12,7 +12,7 @@
 
 | Cell | What it does | Minutes, about |
 |---|---|---:|
-| `tests` | the switch's test on the card with all seven programs, and the tests of the captured graphs. If one fails, nothing is played | 4 |
+| `tests` | the switch's test on the card with all seven programs, and the tests of the captured graphs. If one fails, or the switch's test is skipped, nothing is played | 4 |
 | `fill` | makes the programs that the later cells find on disk. The line pays this once, so it is not in the clock | 1.5 |
 | **`M0 F0 F1 M1 M2 F2 F3 M3`, decide** | generations 533 to 536 of the line, 3,840 games each | 40 |
 | `again` | F's first generation once more, with one compile thread in place of torch's own number. Are the games the same? Is the start shorter? | 5 |

@@ -39,6 +39,7 @@ GO, GO_LOW, SMALLER_LOW = 1.10, 1.05, 1.03
 CELL_LIMIT_S = 900.0
 LOOK = ("draw_rate", "mean_game_plies", "target_entropy", "prior_entropy")
 CUDA_TESTS = ("tests/test_collect_compiled_forward.py", "tests/test_eager_cuda_graphs.py", "tests/test_forward_chunking.py")
+CARD_TEST = f"PASSED {CUDA_TESTS[0]}::test_cuda_a_process_starts_with_its_compiled_net"      # pytest also ends well when it skips
 
 
 def write(path: Path, obj: Any) -> None:
@@ -237,9 +238,10 @@ def run(a: argparse.Namespace) -> None:
     stop = threading.Event()
     if d.gate is not None:
         threading.Thread(target=sampler, args=(d.out / "card.csv", stop), daemon=True).start()
-    tests = ["-m", "pytest", "-p", "no:cacheprovider", f"--basetemp={d.out / 'tmp/pytest'}", "-rs", "-k", "cuda", *CUDA_TESTS]
-    if not (a.dry or d.child("tests", tests, 60, 600, CAE_TEST_GPU="1", CAE_COMPILED_FORWARD_CUDA_TEST="1")):
-        say("a test on the card failed: nothing is played")
+    tests = ["-m", "pytest", "-p", "no:cacheprovider", f"--basetemp={d.out / 'tmp/pytest'}", "-rsp", "-k", "cuda", *CUDA_TESTS]
+    if not (a.dry or (d.child("tests", tests, 60, 600, CAE_TEST_GPU="1", CAE_COMPILED_FORWARD_CUDA_TEST="1")
+                      and CARD_TEST in (d.out / "logs/tests.log").read_text(errors="replace"))):
+        say("a test on the card failed or did not run: nothing is played")
     elif d.collect("fill", "F", 0, "F", "--fill"):
         for form, i in ORDER:
             if not d.collect(f"{form}{i}", form, i, form, need=420.0):

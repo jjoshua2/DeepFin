@@ -128,3 +128,11 @@ def test_numbers_to_look_at_are_no_part_of_the_verdict(clock: Any) -> None:
         cells[f"F{i}"].update(gumbel_leaf_batches=210, gumbel_search_calls=10, draw_rate=0.14 if i else 0.30)
     got = clock.outside(cells, {"draw_rate": [0.13, 0.15], "batches_a_search": [20.4, 22.8]})
     assert got == ["F0: draw_rate 0.3, usual 0.13 to 0.15"]
+
+
+def test_the_driver_waits_for_a_test_that_exists(clock: Any) -> None:
+    """pytest also ends well when it skips the switch's test on the card, so the driver looks for its name in the log."""
+    said, file, name = clock.CARD_TEST.replace("::", " ").split()
+    assert said == "PASSED"
+    assert f"def {name}(" in (DOCS.parents[1] / file).read_text()
+    assert all((DOCS.parents[1] / f).is_file() for f in clock.CUDA_TESTS)

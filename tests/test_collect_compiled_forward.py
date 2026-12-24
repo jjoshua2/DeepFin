@@ -558,7 +558,7 @@ def test_cuda_a_process_starts_with_its_compiled_net(tmp_path: Path) -> None:
     """On the card, all seven sizes: the graphs record the compiled programs, and every entry gives the start check's answers."""
     folder = tmp_path / cf.CACHE
     cf.use_cache(folder)
-    settings = _settings(device="cuda", concurrency=128, sims=100)
+    settings = _settings(device="cuda", games=3840, concurrency=128, sims=100, eval_chunk_rows=512)      # the long line's load
     net = _checkpoint(tmp_path / "net.pt", 1)
     spec: Any = SimpleNamespace(settings=settings, checkpoint=str(net), run_dir=str(tmp_path), openings=tuple({"line": x} for x in LINES))
     _, ev, device, record = collect_mod._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0))
