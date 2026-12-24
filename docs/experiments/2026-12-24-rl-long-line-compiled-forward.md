@@ -118,8 +118,10 @@ They stand in `scripts/runs/lm.py`, which takes LL's table and changes five entr
 
 **A new link with the switch off.** Never within a link, and never by itself.
 
-- **Before LM has sealed a generation:** LL's link 2 is claimed from A-615, at LL's pin and under LL's permit. LL's record then goes on as if LM had not been.
-- **After that:** a table `LN` whose parent is the last sealed link of LM, with `forward_form` `module` and everything else as here. It needs its values and a dated note in this record, and no new code: the tests walk this way back too. A link that stopped is closed first, for the causes that LL's record allows.
+- **Before LM has sealed a generation:** LL's link 2 is claimed from A-615, at LL's pin and under LL's permit. LL's record then goes on as if LM had not been. If LM's link 1 got further than its claim, it is closed first. LL's pin does not know LM and asks for neither.
+- **Once LM's link 1 has sealed its first generation,** a person puts `LL-REVOKED` beside the links. LL's pin would otherwise let LL's link 2 go on from A-615 a second time.
+- **After that:** a table `LN` whose parent is the last sealed link of LM, with `forward_form` `module` and everything else as here. It needs its values and a dated note in this record, and no new code: the tests walk this way back too. A link that stopped is closed first, for the causes that LL's record allows and for the pin of LN's first link.
+- **A link that made no generation is passed by,** once it is closed, and LN goes on from the link before it. That is the likely case, because the programs are made once in every link: a network that no longer compiles stops there. The tests walk this case.
 
 The readings go on across this change as they do across the first one. The verdict names both changes with their generations.
 

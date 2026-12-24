@@ -3,11 +3,13 @@ with the net that torch compiled, and LN-01 with the loaded net again, by the re
 
 from __future__ import annotations
 
+import fcntl
 import gc
 import json
 import re
+import shutil
 from collections.abc import Generator, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -15,10 +17,10 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_chain, run_checks, run_control, run_pack, run_table, vo_search
+from scripts import run_chain, run_checks, run_close, run_control, run_pack, run_table, vo_search
 from scripts.tied_prepare import read, sha, write
 from scripts.vlc_checks import INVALID
-from scripts.vm_control import EXIT_PAUSED
+from scripts.vm_control import EXIT_PAUSED, EXIT_STOPPED
 from tests import run_tiny as rt
 from tests import vp_tiny
 from tests.run_tiny import changed
@@ -45,6 +47,24 @@ def _fails_in_training_once(run: Path, line: str, g: int) -> tuple[int, str]:
     return 1, f"[simple_rl] stamp collect_first_move generation={g} mono_ns=1 wall_ns=1 pid=1 proc=0/1\nRuntimeError: lost\n"
 
 
+def _given_up(out: SimpleNamespace, parent: Path) -> str:
+    """LM-03 never gets to a first move: it stops for good and is closed. Returns why LN-01 cannot be claimed before that."""
+    said = "[simple_rl] stamp gate_passed generation=7 mono_ns=1 wall_ns=1 pid=1 proc=0/1\nNotCompiled\n"
+    with rt.Walk(out.tmp, out.known["LM"], parent, link=3, known=out.known, child=lambda *a: (1, said)) as lost:
+        codes = [lost.start()]
+        while codes[-1] == EXIT_PAUSED:
+            codes.append(lost.resume())
+        assert codes[-1] == EXIT_STOPPED, codes
+        with rt.Walk(out.tmp, out.known["LN"], parent, link=1, known=out.known) as w, pytest.raises(ValueError, match="LM-03") as why:
+            w.command.only_a_claim(w.a)
+        permit = lost.run.parent / "close.json"
+        write(permit, {"run": str(lost.run), "cause": "failures", "stopped_sha256": sha(lost.run / "stopped.json"), "revision": vp_tiny.REVISION["sha"],
+                       "amendment": None})
+        assert run_close.close(lost.a, sha(lost.run / "start.json"), permit, sha(permit), lost.command.Run) == 0
+    out.lost = lost.run
+    return str(why.value)
+
+
 @contextmanager
 def _around(vp: SimpleNamespace) -> Generator[None]:
     """``rt.around`` for the links. With every generation the tiny net calls its positions more alike, all of them draws: the visited
@@ -59,7 +79,7 @@ def _around(vp: SimpleNamespace) -> Generator[None]:
 @pytest.fixture(scope="module")
 def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01. LM-01's first
-    job fails after its collect, and the link is resumed."""
+    job fails after its collect, and the link is resumed. LM-03 fails before its first move and is closed; LN-01 takes its place."""
     tmp = tmp_path_factory.mktemp("line").resolve()
     with patch("tests.test_simple_rl_resume.TINY_ARCH", {**DESIGN, "num_layers": 1}), \
             patch.object(vp_tiny, "RECIPE", [*vp_tiny.RECIPE, "--eval-chunk-rows", "96"]), patch.object(vp_tiny, "N", {"A": 1, "B": 1, "H": 1}), \
@@ -71,6 +91,8 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
         for name, link, held in (("LL", 1, None), ("LM", 1, None), ("LM", 2, FIRST + 1), ("LN", 1, None)):
             reading = None if held is None else {"run": str(parent), "generation": held, "reading": 1, "goes_on": True, "point": 52.0, "least": 40.0,
                                                  "opponents": {"100": ["n1024"], "256": ["n1536"]}}
+            if name == "LN":
+                out.refused = _given_up(out, parent)
             again = (name, link) == ("LM", 1)
             with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known, child=_fails_in_training_once if again else None) as w:
                 if name != "LL":  # a first link looks for four nets of the fork, which made one here
@@ -80,7 +102,8 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
                     assert code == EXIT_PAUSED
                     gc.collect()  # the failure's traceback holds the first supervisor's lock file: here both live in one process
                     code = w.resume()
-                assert code == 0, [p.read_text()[:2000] for p in (*w.run.glob(f"A/loop/gen_*/{INVALID}"), *w.run.glob("stopped.json"))]
+                why = [p.read_text() for p in (*w.run.glob(f"A/loop/gen_*/{INVALID}"), *w.run.glob("stopped.json"))]
+                assert code == 0, "\n".join([f"{w.run.name} ended with {code}", *why])
                 out.counts.append(w.recount())
             out.runs.append(parent := w.run)
         yield out
@@ -112,6 +135,13 @@ def test_a_resumed_link_finds_the_programs_and_plays_its_generation_anew(line):
     assert "forward_fill" not in first  # the failed job made them
     assert first["procs_resumed"] == []
     assert second["forward_fill"]["why"] == "there was none"  # once in every link
+
+
+def test_the_way_back_is_open_once_the_failed_link_is_closed(line):
+    """A net that does not compile stops at the first generation of a link, so the last sealed one is the link before."""
+    assert line.refused == f"{line.lost.name} got further than its claim: it is closed first, for a cause that lets the line go on"
+    assert (line.lost.name[:5], (line.lost / "end.json").exists(), run_chain.own_generations(line.lost)) == ("LM-03", False, [])
+    assert read(line.runs[3] / "start.json")["parent"]["run"] == str(line.runs[2])
 
 
 def test_the_net_and_the_openings_go_on_across_the_change(line):
@@ -180,58 +210,103 @@ def test_a_table_says_what_it_changes(line, tmp_path, name, at, form, why):
         _claim(line, table, line.runs[at], tmp=tmp_path)
 
 
-def _may(line: SimpleNamespace, tmp: Path, *beside: str, skipped: tuple[str, ...] = (), days: int = 2, now: int = 0) -> None:
-    """The claim of LM-02 from LM-01, or of LM-01 from LL-01 when LM-01 does not lie there, in a made-up folder."""
-    links: list[dict[str, Any]] = [{**x, "run": str(tmp / Path(x["run"]).name)} for x in read(line.runs[2] / "start.json")["parent"]["chain"]["links"]]
-    again = line.runs[1].name in beside and line.runs[1].name not in skipped
-    chain = {"fork": {"base": 3}, "readings": [], "links": links if again else links[:1]}
-    for x in beside:
-        (tmp / x).mkdir(exist_ok=True)
-    link = 1 + sum(x.startswith("LM-") for x in beside)
-    file = tmp / "line.json"
-    write(file, {"folder": str(tmp), "days": days, "skipped": list(skipped), "repinned": [], "goes_on_unread": []})
-    with patch.object(run_table, "N_MIN", 1):
-        run_chain.may_claim({"run": str(tmp / f"LM-{link:02d}-20261231"), "line_permit": {"file": str(file)}, "parent": {"chain": chain}, "revision": "d" * 40},
-                            run_table.Table(line.known["LM"]), now or links[0]["claimed"])
+BEGAN, PIN, NEXT = 10**18, "d" * 40, "f" * 40
 
 
-def test_nothing_else_continues_the_link_that_lm_took_over(line, tmp_path):
-    ll, lm = line.runs[0].name, line.runs[1].name
-    for i, beside in enumerate([(ll,), (ll, lm)]):
-        (tmp_path / str(i)).mkdir()
-        _may(line, tmp_path / str(i), *beside)
-    (tmp_path / "other").mkdir()
-    with pytest.raises(ValueError, match=re.escape("LL has gone on by itself: ['LL-02-20261231']")):
-        _may(line, tmp_path / "other", ll, "LL-02-20261231")
+def _lies(tmp: Path, name: str, after: str, made: int = 0, *, open_: bool = False, closed: str | None = None) -> None:
+    """A link in a made-up folder: how many generations it made, whether it got further than its claim, the pin its close named."""
+    run = tmp / f"{name}-20261231"
+    run.mkdir()
+    write(run / "start.json", {"lines": ["A"], "bases": {"A": 5}, "wall": BEGAN, "revision": PIN, "parent": {"run": str(tmp / f"{after}-20261231")}})
+    for g in range(6, 6 + made):
+        (run / f"A/loop/gen_{g:04d}").mkdir(parents=True)
+        (run / f"A/loop/gen_{g:04d}/phase.json").touch()
+    if open_ or closed:
+        (run / "attempts").mkdir()
+        (run / "attempts/00.json").touch()
+    if closed:
+        write(run / "closed.json", {"line": "A", "last": 5, "cause": "failures", "revision": closed, "rejected": False})
 
 
-def test_a_line_stops_where_another_table_took_over_and_made_a_generation(line, tmp_path):
-    """Without one the line may go on itself: that is the way back when the other's first link fails."""
-    ll, lm, ln = line.runs[0].name, line.runs[1].name, tmp_path / "LN-01-20261231"
-    ln.mkdir()
-    write(ln / "start.json", {"lines": ["A"], "bases": {"A": 5}, "parent": {"run": str(tmp_path / lm)}})
-    _may(line, tmp_path, ll, lm)
-    (tmp_path / "line.json").unlink()
-    (ln / "A/loop/gen_0006").mkdir(parents=True)
-    (ln / "A/loop/gen_0006/phase.json").write_text("{}")
-    with pytest.raises(ValueError, match=f"LN-01-20261231 has gone on from {lm} already"):
-        _may(line, tmp_path, ll, lm)
+def _may(line: SimpleNamespace, tmp: Path, name: str, *links: str, skipped: tuple[str, ...] = (), now: int = BEGAN, pin: str = PIN) -> None:
+    """The claim of ``name`` from the last of ``links``, as the command asks it."""
+    chain = {"fork": {"base": 3}, "readings": [],
+             "links": [{"run": str(tmp / f"{x}-20261231"), "claimed": BEGAN, "closed": None, "revision": PIN} for x in links]}
+    (tmp / "line.json").unlink(missing_ok=True)
+    write(tmp / "line.json", {"folder": str(tmp), "days": 2, "skipped": [f"{x}-20261231" for x in skipped], "repinned": [], "goes_on_unread": []})
+    a = {"run": str(tmp / f"{name}-20261231"), "line_permit": {"file": str(tmp / "line.json")}, "parent": {"chain": chain}, "revision": pin, "table": {}}
+    table, link = run_chain.named(name)
+    with patch.object(run_checks.Checks, "fits_the_card", lambda *a: None), patch.object(run_checks.Checks, "say_hours", lambda *a: None), \
+            patch.object(run_control.time, "time_ns", lambda: now):
+        run_control.Command(run_checks.Checks(line.known[table], link)).only_a_claim(a)
+
+
+@pytest.mark.parametrize(("name", "beside", "why"), [
+    ("LN-01", None, None),
+    ("LN-01", ("LM-03", "LM-02", 0, {"open_": True}), "LM-03-20261231 got further than its claim: it is closed first"),
+    ("LN-01", ("LM-03", "LM-02", 1, {}), "LM-03-20261231 sealed generations of its own"),
+    ("LN-01", ("LL-02", "LL-01", 1, {}), "LL-02-20261231 sealed generations of its own"),
+    ("LN-01", ("LM-03", "LM-02", 0, {"closed": NEXT}), f"LM-03-20261231 was closed for the pin {NEXT}, and this is {PIN}"),
+    ("LN-01", ("LM-03", "LM-02", 0, {"closed": PIN}), None),
+    ("LN-01", ("LL-02", "LL-01", 0, {"closed": NEXT}), None),  # LM-01 took its place, not this one
+    ("LN-01", ("LL-02", "LK-01", 1, {}), None),  # another line's
+    ("LM-03", ("LN-01", "LM-02", 0, {"open_": True}), "LN-01-20261231 got further than its claim: it is closed first"),
+    ("LM-03", ("LN-01", "LM-02", 1, {}), "LN-01-20261231 sealed generations of its own"),
+    ("LM-03", ("LN-01", "LM-02", 0, {"closed": PIN}), None),
+    ("LM-03", ("LL-02", "LL-01", 1, {}), "LL-02-20261231 sealed generations of its own")])
+def test_two_links_never_continue_one(line, tmp_path, name, beside, why):
+    """Whatever table they are of. One without a generation is out of the way when nothing can take it up again."""
+    _lies(tmp_path, "LL-01", "A", 1)
+    _lies(tmp_path, "LM-01", "LL-01", 1)
+    _lies(tmp_path, "LM-02", "LM-01", 1)
+    if beside is not None:
+        _lies(tmp_path, *beside[:3], **beside[3])
+    with nullcontext() if why is None else pytest.raises(ValueError, match=why):
+        _may(line, tmp_path, name, "LL-01", "LM-01", "LM-02")
+
+
+def test_the_first_line_goes_on_when_the_other_was_given_up(line, tmp_path):
+    """LL-02 beside LM-01, which is at its first generation, then closed; or which ended in its claim."""
+    _lies(tmp_path, "LL-01", "A", 1)
+    lm = tmp_path / "LM-01-20261231"
+    lm.mkdir()
+    _may(line, tmp_path, "LL-02", "LL-01")
+    with (lm / "supervisor.lock").open("w") as held:
+        fcntl.flock(held, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match=f"a supervisor holds {lm.name}"):
+            _may(line, tmp_path, "LL-02", "LL-01")
+    shutil.rmtree(lm)
+    _lies(tmp_path, "LM-01", "LL-01", open_=True)
+    with pytest.raises(ValueError, match=f"{lm.name} got further than its claim: it is closed first"):
+        _may(line, tmp_path, "LL-02", "LL-01")
+    write(lm / "closed.json", {"line": "A", "last": 5, "cause": "failures", "revision": PIN, "rejected": False})
+    _may(line, tmp_path, "LL-02", "LL-01")
+
+
+def test_a_line_and_the_one_that_took_it_over_are_not_claimed_together(line, tmp_path):
+    """LL's claim takes this lock at its older pin too, and holds it until the link ends."""
+    command = run_control.Command(run_checks.Checks(line.known["LM"], 1))
+    a = {"run": str(tmp_path / "LM-01-20261231"), "parent": {"chain": {"links": [{"run": str(tmp_path / "LL-01-20261231")}]}}}
+    with (tmp_path / "LL-CLAIM.lock").open("a") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        with pytest.raises(ValueError, match="another claim of the line is at work"):
+            command.claim(a, [])
 
 
 def test_the_days_count_from_the_first_link_of_the_first_table(line, tmp_path):
-    began = read(line.runs[0] / "start.json")["wall"]
+    _lies(tmp_path, "LL-01", "A", 1)
+    _may(line, tmp_path, "LM-01", "LL-01", now=BEGAN + 2 * run_chain.DAY_NS)
     with pytest.raises(ValueError, match="the line's permit ended 2 days after the first link's claim"):
-        _may(line, tmp_path, line.runs[0].name, now=began + 2 * run_chain.DAY_NS + 1)
+        _may(line, tmp_path, "LM-01", "LL-01", now=BEGAN + 2 * run_chain.DAY_NS + 1)
 
 
 def test_a_closed_and_skipped_first_link_still_binds_the_pin(line, tmp_path):
     """Its number is that of the link before it, which is another table's."""
-    ll, lm = line.runs[0].name, line.runs[1].name
-    (tmp_path / lm).mkdir()
-    write(tmp_path / lm / "closed.json", {"cause": "failures", "revision": "f" * 40, "rejected": False})
-    write(tmp_path / lm / "start.json", {"lines": ["A"], "bases": {"A": 4}, "wall": read(line.runs[1] / "start.json")["wall"], "revision": "d" * 40})
-    with pytest.raises(ValueError, match=f"{lm} was closed for the pin"):
-        _may(line, tmp_path, ll, lm, skipped=(lm,))
+    _lies(tmp_path, "LL-01", "A", 1)
+    _lies(tmp_path, "LM-01", "LL-01", closed=NEXT)
+    with pytest.raises(ValueError, match="LM-01-20261231 was closed for the pin"):
+        _may(line, tmp_path, "LM-02", "LL-01", skipped=("LM-01",))
+    _may(line, tmp_path, "LM-02", "LL-01", skipped=("LM-01",), pin=NEXT)
 
 
 @pytest.mark.parametrize(("path", "value", "why"), [
