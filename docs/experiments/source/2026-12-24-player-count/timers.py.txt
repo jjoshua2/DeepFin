@@ -1,0 +1,136 @@
+"""Where a real player's time goes: timers put round the collect's functions from outside, in the player processes only. The line's code is not touched.
+
+``cell`` in playcount.py sets ``collect._proc_main`` to ``player_main`` and names a folder in CLOCK_TIMERS; every player then writes player_<n>.json there,
+outside the collect, so that the seal does not know of it. A timer is two reads of the clock round a call that happens some 14,000 times in a process or
+less; what they cost together is measured at the end and written down. They change no argument and no result: the cells with six players must still give the
+games that are known for them."""
+from __future__ import annotations
+
+import json
+import logging
+import os
+import re
+import resource
+import time
+from pathlib import Path
+from typing import Any
+
+T: dict[str, float] = {}
+N: dict[str, int] = {}
+#: The search's own split, from the line it logs at DEBUG level after each call.
+SPLIT = re.compile(r"total=([\d.]+)s init=([\d.]+) prep=([\d.]+) gpu=([\d.]+)\((\d+)calls,(\d+)pos,avg=[\d.]+\) finish=([\d.]+) score=([\d.]+) "
+                   r"policy=([\d.]+) glue=([-\d.]+)")
+PARTS = ("total", "init", "prep", "gpu", "calls", "live_leaves", "finish", "score", "policy", "glue")
+
+
+def timed(owner: Any, name: str, key: str, without: str = "") -> None:
+    """Add the seconds of every call to T[key], less those that T[without] grew by meanwhile."""
+    fn = getattr(owner, name)
+
+    def wrap(*a: Any, **k: Any) -> Any:
+        t0, w0 = time.perf_counter(), T.get(without, 0.0)
+        try:
+            return fn(*a, **k)
+        finally:
+            T[key] = T.get(key, 0.0) + time.perf_counter() - t0 - (T.get(without, 0.0) - w0)
+            N[key] = N.get(key, 0) + 1
+    setattr(owner, name, wrap)
+
+
+class Split(logging.Handler):
+    def emit(self, record: logging.LogRecord) -> None:
+        m = SPLIT.search(record.getMessage())
+        if m:
+            for k, x in zip(PARTS, m.groups(), strict=True):
+                T["search_" + k] = T.get("search_" + k, 0.0) + float(x)
+            N["searches"] = N.get("searches", 0) + 1
+
+
+def install() -> None:
+    import torch
+
+    import chess_anti_engine.selfplay as selfplay
+    from chess_anti_engine import inference
+    from chess_anti_engine.mcts import gumbel_c
+    from chess_anti_engine.selfplay import manager, network_turn
+
+    timed(torch.cuda.Event, "synchronize", "wait")                                          # the player has nothing to do until the card is done
+    timed(inference._EagerForwardGraphs, "run", "launch_forward")                           # rows to the card, the recorded programs started
+    timed(inference.DirectGPUEvaluator, "evaluate_inplace_async", "evaluator_leaves", "wait")
+    timed(inference.DirectGPUEvaluator, "evaluate_inplace", "evaluator_roots", "wait")
+    timed(network_turn, "_run_gumbel_root_many_c", "search_call")
+    timed(network_turn, "_append_records_via_c", "records")
+    timed(network_turn, "_evaluate_root_batch", "root_batch")
+    turn, play = manager.run_network_turn, manager.play_batch
+
+    def run_network_turn(state: Any, net_idxs: Any, *a: Any, **k: Any) -> Any:
+        N["board_plies"] = N.get("board_plies", 0) + len(net_idxs)
+        N["turns"] = N.get("turns", 0) + 1
+        return turn(state, net_idxs, *a, **k)
+
+    def play_batch(*a: Any, **k: Any) -> Any:
+        theirs = k.get("on_timing")
+
+        def on_timing(name: str, seconds: float) -> None:
+            T["phase_" + name] = T.get("phase_" + name, 0.0) + seconds
+            if theirs is not None:
+                theirs(name, seconds)
+        k["on_timing"] = on_timing
+        t0, c0 = time.perf_counter(), time.process_time()
+        try:
+            return play(*a, **k)
+        finally:
+            T["play"], T["play_processor"] = time.perf_counter() - t0, time.process_time() - c0
+    manager.run_network_turn = run_network_turn
+    manager.play_batch = selfplay.play_batch = play_batch
+    log = logging.getLogger(gumbel_c.__name__)
+    log.setLevel(logging.DEBUG)
+    log.addHandler(Split())
+    log.propagate = False
+
+
+def cost_of_a_timer() -> float:
+    class Nothing:
+        @staticmethod
+        def call() -> None: ...
+    timed(Nothing, "call", "nothing")
+    t0 = time.perf_counter()
+    for _ in range(20000):
+        Nothing.call()
+    return (time.perf_counter() - t0) / 20000
+
+
+def table(t: dict[str, float], n: dict[str, int]) -> dict[str, float]:
+    """Microseconds a live row of a player's wall time while it plays; the parts add up to ``play``, and ``own`` is all but the wait for the card."""
+    rows = max(1.0, t.get("search_live_leaves", 0.0) + n.get("board_plies", 0))
+    launch = t.get("evaluator_leaves", 0.0) + t.get("evaluator_roots", 0.0)
+    seconds = {
+        "wait for the card": t.get("wait", 0.0), "launch: rows out, programs started": t.get("launch_forward", 0.0),
+        "launch: the rest of the evaluator": launch - t.get("launch_forward", 0.0), "C: leaves prepared": t.get("search_prep", 0.0),
+        "search: Python": sum(t.get(k, 0.0) for k in ("search_init", "search_policy", "search_glue", "search_call")) - t.get("search_total", 0.0),
+        "records": t.get("records", 0.0), "finishing games": t.get("phase_finalize", 0.0), "tablebase adjudication": t.get("phase_tb_adjudicate", 0.0)}
+    seconds["the rest"] = t["play"] - sum(seconds.values())
+    out = {k: v / rows * 1e6 for k, v in seconds.items()}
+    return {**out, "play": t["play"] / rows * 1e6, "own": (t["play"] - seconds["wait for the card"]) / rows * 1e6}
+
+
+def player_main(spec: Any) -> None:
+    """The collect's own entry of a player, with the timers put in just before it plays and written down just after."""
+    from chess_anti_engine.simple_rl import collect
+    play = collect._play_proc
+
+    def play_proc(s: Any) -> Any:
+        import torch
+        install()
+        done = play(s)
+        used, calls = resource.getrusage(resource.RUSAGE_SELF), sum(N.values())
+        card = {"allocated_mib": torch.cuda.max_memory_allocated() >> 20, "reserved_mib": torch.cuda.max_memory_reserved() >> 20} if torch.cuda.is_initialized() else None
+        out = {"proc": s.proc, "seconds": T, "counts": N, "card_peak": card, "live_rows": int(T.get("search_live_leaves", 0)) + N.get("board_plies", 0), "us_a_row": table(T, N),
+               "processor_s": [used.ru_utime, used.ru_stime], "largest_resident_mib": used.ru_maxrss >> 10, "page_faults": used.ru_minflt,
+               "timers_s": round(calls * cost_of_a_timer(), 4)}
+        path = Path(os.environ["CLOCK_TIMERS"]) / f"player_{s.proc}.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps(out, indent=1))
+        return done
+    collect._play_proc = play_proc
+    collect._proc_main(spec)
