@@ -3,6 +3,7 @@ with the net that torch compiled, and LN-01 with the loaded net again, by the re
 
 from __future__ import annotations
 
+import gc
 import json
 import re
 from collections.abc import Iterator
@@ -13,8 +14,10 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_chain, run_checks, run_pack, run_table
+from scripts import run_chain, run_checks, run_control, run_pack, run_table, vo_search
 from scripts.tied_prepare import read, sha, write
+from scripts.vlc_checks import INVALID
+from scripts.vm_control import EXIT_PAUSED
 from tests import run_tiny as rt
 from tests import vp_tiny
 from tests.run_tiny import changed
@@ -33,12 +36,22 @@ def few(monkeypatch):
     monkeypatch.setattr(run_table, "N_MIN", 1)
 
 
+def _fails_in_training_once(run: Path, line: str, g: int) -> tuple[int, str]:
+    if any((run / "jobs").glob(f"{line}-{g}_a*.json")):
+        return vp_tiny.produce(run, line, g, rt._child, run_control.PHASE)
+    with patch("chess_anti_engine.simple_rl.learn.train_generation", side_effect=RuntimeError("lost")), pytest.raises(RuntimeError, match="lost"):
+        vp_tiny.produce(run, line, g, rt._child, run_control.PHASE)
+    return 1, f"[simple_rl] stamp collect_first_move generation={g} mono_ns=1 wall_ns=1 pid=1 proc=0/1\nRuntimeError: lost\n"
+
+
 @pytest.fixture(scope="module")
 def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
-    """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01."""
+    """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01. LM-01's first
+    job fails after its collect, and the link is resumed. One of 180 rows is more than the 0.2 % that a real generation is held to."""
     tmp = tmp_path_factory.mktemp("line").resolve()
     with patch("tests.test_simple_rl_resume.TINY_ARCH", {**DESIGN, "num_layers": 1}), \
             patch.object(vp_tiny, "RECIPE", [*vp_tiny.RECIPE, "--eval-chunk-rows", "96"]), patch.object(vp_tiny, "N", {"A": 1, "B": 1, "H": 1}), \
+            patch.object(vo_search, "BEHIND_OWN_MAX", 0.05), \
             rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as vp, patch.object(run_table, "N_MIN", 1), rt.around(vp):
         ll = changed(rt.a_chain(vp.probe, n=1, readings=((2, 40.0), (2, 30.0))), ("chain", "links"), 4)
         known = {"LL": ll, "LM": _table("LM", "LL-01", COMPILED, ll), "LN": _table("LN", "LM-02", "module", ll)}
@@ -47,11 +60,16 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
         for name, link, held in (("LL", 1, None), ("LM", 1, None), ("LM", 2, FIRST + 1), ("LN", 1, None)):
             reading = None if held is None else {"run": str(parent), "generation": held, "reading": 1, "goes_on": True, "point": 52.0, "least": 40.0,
                                                  "opponents": {"100": ["n1024"], "256": ["n1536"]}}
-            with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known) as w:
+            again = (name, link) == ("LM", 1)
+            with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known, child=_fails_in_training_once if again else None) as w:
                 if name != "LL":  # a first link looks for four nets of the fork, which made one here
                     w.command.only_a_claim(w.a)
                 code = w.start()
-                assert code == 0, sorted((w.run / "jobs").glob("*.log"))[-1].read_text()[-3000:]
+                if again:
+                    assert code == EXIT_PAUSED
+                    gc.collect()  # the failure's traceback holds the first supervisor's lock file: here both live in one process
+                    code = w.resume()
+                assert code == 0, [p.read_text()[:2000] for p in (*w.run.glob(f"A/loop/gen_*/{INVALID}"), *w.run.glob("stopped.json"))]
                 out.counts.append(w.recount())
             out.runs.append(parent := w.run)
         yield out
@@ -75,6 +93,14 @@ def test_the_line_goes_on_and_only_its_forward_changes(line):
     assert settings[0] == settings[1] == settings[2] == settings[3]
     shown = [read(run / "end.json")["generations"]["A"][0]["lever"]["collect"].get("forward") for run in line.runs]
     assert [x and x["forward_form"] for x in shown] == [None, COMPILED, COMPILED, None]
+
+
+def test_a_resumed_link_finds_the_programs_and_plays_its_generation_anew(line):
+    first, second = (_collect(run, g) for g, run in enumerate(line.runs[1:3], FIRST + 1))
+    assert [j["code"] for j in read(line.runs[1] / "end.json")["jobs"] if j["name"].startswith("A-")] == [1, 0]
+    assert "forward_fill" not in first  # the failed job made them
+    assert first["procs_resumed"] == []
+    assert second["forward_fill"]["why"] == "there was none"  # once in every link
 
 
 def test_the_net_and_the_openings_go_on_across_the_change(line):

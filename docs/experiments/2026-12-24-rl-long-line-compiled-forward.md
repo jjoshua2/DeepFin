@@ -127,11 +127,19 @@ The readings go on across this change as they do across the first one. The verdi
 
 | Check | Where | Passed when |
 |---|---|---|
-| A tiny line by the real code: LL, two links of LM, back to today's forward | tests, CPU | each link goes on from the one before, and a collect with another form is rejected |
+| A tiny line by the real code: LL, two links of LM, back to today's forward | tests, CPU | each link goes on from the one before, a failed job resumes, and a collect with another form is rejected |
 | Training is the same at the new pin as at LL's | two small generations at both pins, CPU | equal rows and equal weights |
 | The compiled forward plays its known games at the new pin | the card, about six minutes, in the hold at the end of link 1 | generation 533 gives the digest of FK's cells F0 and `again` |
 | Today's forward plays its known games at the new pin | the claim's identity collect, as in every claim | equal games |
 | Room | the claim | what it works out itself, about 125 GiB |
+
+**Done on 2026-12-24, before the merge:**
+
+- **The tiny line passes.**
+- **Training is equal.** Two generations of six games with the line's own architecture and recipe, from the same random weights: the same games and rows, and the same net, optimizer and average after both. The CPU shows this for the code that both pins share. It cannot show it for the card.
+- **LM's checks at the claim pass on LL's running link,** as if its newest generation had been the last. The only setting that changes is `forward_form`.
+
+**What follows from the checks:**
 
 - **If the known games differ, LM is not claimed.** LL's link 2 runs instead.
 - **The hold costs no reading of sealed generations,** because it lies between two links and no link is resumed.
@@ -151,4 +159,4 @@ The readings go on across this change as they do across the first one. The verdi
 
 ## Budget
 
-About ten hours a link instead of 12, at 1.2. To day two 30 GPU hours from A-615 and the panel; to day four 40 more and its panel.
+On a quiet machine about ten hours a link instead of 12, at 1.2. To day two 30 GPU hours from A-615 and the panel; to day four 40 more and its panel.
