@@ -69,6 +69,9 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "gumbel_leaf_cache_entries": _whole(0), "resign_threshold": lambda x: type(x) is float and -1 < x < 0,
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
+# How the network runs, which is no part of the recipe: the only change that a chain may make, in all its links. No base settings name it,
+# so that the tables before it keep their digests; the claim reads the base line's own from its manifest (run_checks._base_as_claimed).
+FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled")}
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
 # A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
 # join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
@@ -156,22 +159,26 @@ class Table:
         check(self.name not in OLD_RUNS, f"{self.name} is a run with code of its own")
         self.record: str = r.take("record", of=_text(r"docs/experiments/[\w.-]+\.md"))
         self.smoke_waived: bool = r.take("smoke_waived", of=FLAG)
-        self.parent_kind: str = r.take("parent", "kind", of=_text("[A-Z]{2}"))
-        check(self.parent_kind != self.name, "a run cannot continue itself")  # the links of a line: scripts/run_chain.py
+        self.parent_kind: str = r.take("parent", "kind", of=_text(r"[A-Z]{2}(-\d{2})?"))
+        check(self.parent_kind[:2] != self.name, "a run cannot continue itself")  # the links of a line: scripts/run_chain.py
         self.parent_line: str = r.take("parent", "line", of=_text("[A-Z]"))
-        self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner"))
+        self.chosen_by: str = r.take("parent", "chosen_by", of=_one_of("rule", "owner", "continues"))
+        check((self.chosen_by == "continues") is ("-" in self.parent_kind), "a link of another chain, and nothing else, is continued without a panel")
         self.base: dict[str, Any] = self._settings(r, "base_settings")
-        self.run_change: dict[str, Any] = {k: r.take("run_change", k, of=SETTINGS[k]) for k in self._known(r, RUN_LEVEL, "run_change")}
-        self._differs(self.run_change, self.base, "run_change")
+        self.run_change: dict[str, Any] = {k: r.take("run_change", k, of={**SETTINGS, **FORWARD}[k])
+                                           for k in self._known(r, (*RUN_LEVEL, *FORWARD), "run_change")}
+        changed = {k: x for k, x in self.run_change.items() if k in SETTINGS}
+        self._differs(changed, self.base, "run_change")
         self.control: str = r.take("control", of=_text("[A-Z]"))
         names = r.group("lines")
         check(names[:1] == [self.control], "the control must be the first line")
         self.chain: SimpleNamespace | None = self._chain(r)
         if self.chain is None:
             check(len(names) > 1, "a run needs a line beside its control")
+            check(self.chosen_by != "continues", "only a chain goes on from a link of another one")
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
-            check(not self.run_change, "run_change: a chain changes nothing, in no link")
+            check(not changed, "run_change: a chain changes nothing but how the network runs")
         check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", *(() if self.chain else self.parent_line)) for x in names),
               "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
         self.drift: SimpleNamespace | None = self._drift(r)
@@ -242,7 +249,7 @@ class Table:
         allowed = tuple(k for names in LEVERS.values() for k in names)
         change = {k: r.take(*at, "change", k, of=SETTINGS[k]) for k in self._known(r, allowed, *at, "change")}
         self._differs(change, self.base, f"line {x}")
-        settings = {**self.base, **self.run_change, **change}
+        settings = {**self.base, **{k: y for k, y in self.run_change.items() if k in SETTINGS}, **change}
         check(settings["sims"] > settings["fast_sims"], f"line {x}: the full searches must be deeper than the fast ones")
         levers = [name for name, keys in LEVERS.items() if set(keys) & set(change)]
         check(not levers if control else len(levers) == 1, f"line {x}: the control changes nothing, and every other line one lever: {levers}")

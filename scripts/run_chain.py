@@ -16,7 +16,8 @@ numbering of the line it was forked from. Here is what one link knows of the one
     runs at the pin that the close's permit named, or the line's permit names the closed link in ``repinned``.
   - A link that made no generation is skipped: the next one continues the same parent, and the line's permit names the skipped one,
     which must be closed too, unless it ended in its claim. No other directory of the line may stand beside a claim, so two links
-    cannot continue one parent.
+    cannot continue one parent. A link of another table that went on from this chain must have been given up in the same way
+    (``passed_by``); no permit names it.
 
 CPU only.
 """
@@ -53,6 +54,27 @@ def counted(si: dict, run: Path) -> dict:
 
 
 # ── What a link knows of the line ──────────────────────────────────────────
+
+
+def own(chain: dict, t: Table) -> list[dict]:
+    """The links that this table made. A chain that goes on from a link of another one holds that one's links before them."""
+    return [x for x in chain["links"] if named(Path(x["run"]).name)[0] == t.name]
+
+
+def passed_by(run: Path, chain: dict) -> list[str]:
+    """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it. One without a start record
+    may have been about to."""
+    there = {x["run"] for x in chain["links"]}
+    beside = [d for d in sorted(run.parent.iterdir()) if there and str(d) not in there and named(d.name)[1] is not None
+              and named(d.name)[0] != named(run.name)[0]]
+    return [d.name for d in beside if not os.path.lexists(d / "start.json") or read(d / "start.json")["parent"]["run"] in there]
+
+
+def goes_on(checks: Any, t: Table) -> None:
+    """``t`` may go on from a link of the chain ``checks``: it is read as that line was, so that a reading compares across the change."""
+    other = [k for k in ("days", "readings", "band") if getattr(checks.t.chain, k) != getattr(t.chain, k)]
+    other += [k for k in ("book", "ladder", "start_rungs", "pilot_chunks") if getattr(checks.t, k) != getattr(t, k)]
+    check(not other, f"the readings of {checks.t.name} go on in {t.name}, and these differ: {other}")
 
 
 def begun(run: Path, end_sha: str, line: str, base: int, revision: str, decision: dict) -> dict:
@@ -143,19 +165,20 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     p = read(file)
     check(not os.path.lexists(run.parent / f"{t.name}-REVOKED"), "the line's permit is revoked")
     check(p["folder"] == str(run.parent), f"the line's permit is for links in {p['folder']}")
-    closes = closes_before(run, chain, p["skipped"])
+    passed = passed_by(run, chain)
+    closes = closes_before(run, chain, [*p["skipped"], *passed])
     for name, closed, _ in closes[-1:]:
         check(a["revision"] == closed["revision"] or name in p["repinned"], f"{name} was closed for the pin {closed['revision']}, and this is {a['revision']}")
     check(all(not closed["rejected"] or a["revision"] != pin for _, closed, pin in closes), "a rejected generation is not played again at the same pin")
     starts = [run.parent / x / "start.json" for x in p["skipped"]]
     since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
     check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
-    mine = {Path(x["run"]).name for x in chain["links"]}
+    mine = {Path(x["run"]).name for x in own(chain, t)}
     check(all(Path(x["run"]).parent == run.parent for x in chain["links"]), "the links of a line lie side by side")
     beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")
-    for x in p["skipped"]:
+    for x in [*p["skipped"], *passed]:
         check(not own_generations(run.parent / x), f"{x} sealed generations of its own: it is continued, and not skipped")
     numbers = [named(x)[1] for x in (*sorted(beside), run.name)]
     check(numbers == list(range(1, len(numbers) + 1)), f"the links' numbers {numbers} do not follow on")
@@ -164,13 +187,16 @@ def may_claim(a: dict, t: Table, now: int) -> None:
                                                                 "must name the last one to go on")
 
 
-def closes_before(run: Path, chain: dict, skipped: list[str]) -> list[tuple[str, dict, str]]:
+def closes_before(run: Path, chain: dict, given_up: list[str]) -> list[tuple[str, dict, str]]:
     """(link, its close, the pin it ran at) of the closed links whose place this one takes or whose end it continues, the newest last."""
+    def instead(x: str, si: dict) -> bool:
+        return (named(x)[1] or 0) > after if named(x)[0] == named(run.name)[0] else si["parent"]["run"] == last[0]["run"]
+
     last = chain["links"][-1:]
     out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x["closed"] is not None]
-    after = max((named(Path(x["run"]).name)[1] or 0 for x in last), default=0)
-    return out + [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")["revision"]) for x in sorted(skipped)
-                  if (named(x)[1] or 0) > after and os.path.lexists(run.parent / x / CLOSED)]
+    after = max((named(x)[1] or 0 for x in (Path(y["run"]).name for y in last) if named(x)[0] == named(run.name)[0]), default=0)
+    closed = [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")) for x in given_up if os.path.lexists(run.parent / x / CLOSED)]
+    return out + [(x, c, si["revision"]) for x, c, si in sorted(closed, key=lambda y: y[2]["wall"]) if instead(x, si)]
 
 
 def own_generations(run: Path) -> list[str]:

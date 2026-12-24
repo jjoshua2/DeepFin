@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import chess
 
-from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_checks, run_control, run_table, vm_control, vn_control, vp_values
+from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_chain, run_checks, run_control, run_table, vm_control, vn_control, vp_values
 from scripts.tied_prepare import sha, write
 from tests import vp_tiny
 
@@ -178,18 +178,18 @@ class Walk(vp_tiny.Walk):
         book.parent.mkdir(parents=True, exist_ok=link is not None)
         book.write_text(BOOK)
         book.with_name("theirs.jsonl").write_text(THEIRS)
-        self.permit = tmp / ("permit.json" if link is None else f"permit-{link:02d}.json")
-        d = bank / ("decision.json" if link is None else f"decision-{link:02d}.json")
+        self.permit = tmp / ("permit.json" if link is None else f"permit-{self.run.name}.json")
+        d = bank / ("decision.json" if link is None else f"decision-{self.run.name}.json")
         if not d.exists():
             write(d, reading or {})
         more: dict[str, Any] = {}
         if link is not None:
-            self.line_permit = tmp / f"line-{link:02d}.json"
+            self.line_permit = tmp / f"line-{self.run.name}.json"
             chain = table_["chain"]
             write(self.line_permit, {"line": table_["name"], "table": run_table.Table(table_).digest, "revision": vp_tiny.REVISION["sha"], "folder": str(tmp),
                                      "links": chain["links"], "days": chain["days"], "skipped": [], "repinned": [], "goes_on_unread": [], **(line_permit or {})})
             more["line_permit"] = {"file": str(self.line_permit), "sha256": sha(self.line_permit)}
-            if parent.name.startswith(table_["name"]) and reading is None:
+            if run_chain.named(parent.name)[1] is not None and reading is None:
                 more["parent"] = {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": None}
         write(self.permit, {"run": str(self.run), "bank": str(bank), "revision": vp_tiny.REVISION["sha"], "native": {}, "gpu_python": "/py", "vsc": str(vsc),
                             "parent": {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": {"file": str(d), "sha256": sha(d)}}, **more})
