@@ -1,0 +1,112 @@
+# Run UQ: the engine's search switches, played through UCI against today's defaults. Registered in
+# docs/experiments/2026-12-23-uci-search-switches.md. Run from a file: STAGE=setup, then smoke, then run.
+# One cell = one network process on the card (uq_net.py owner) and one match (scripts/match_vs_uci.py --slots) between engines that
+# ask it for their evaluations. uq_read.py says which cell comes next and gives the verdict. A stage may be started again: a cell with
+# a banked reading is not played again; a cell cut off in the middle is moved to aside/ and played again from its start.
+# Exit codes: 0 the stage is done; 1 the check or the smoke failed, or the verdict is UNREAD; 2 refused, nothing played; 5 the time budget is spent
+# before the verdict; 8 the GPU gate refused, start the same stage again; 143 stopped by a signal, with nothing left running.
+set -euo pipefail
+die() { echo "uq: $*" >&2; exit "${RC:-2}"; }
+for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
+  [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
+done
+for v in W PIN PY OPEN TB NET NET_SHA O SLOTS DEVICE BUDGET_S STAGE; do [[ -n "${!v:-}" ]] || die "$v is not set"; done
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
+export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$W" OMP_NUM_THREADS=1
+cd "$W" || die "cannot enter the worktree $W"
+[[ "$(git rev-parse HEAD)" == "$PIN" && -z "$(git status --porcelain)" ]] || die "$W is not a clean checkout of PIN $PIN"
+exec 9> "$O.lock"; flock -n 9 || die "another launcher, or something that one left behind, still holds $O.lock"
+SOCK=$O/net.sock
+
+stop() {   # both jobs are a `timeout` that leads its own process group; each is signalled through bash's job table, never by number
+  trap '' TERM INT HUP
+  local g i
+  for i in 1 2 3 4; do kill -TERM "%$i" 2>/dev/null || true; done
+  for g in $(jobs -p); do wait "$g" 2>/dev/null || true; done
+  exit 143
+}
+trap stop TERM INT HUP
+
+start_net() {   # start_net <dir> <engines> <longest seconds>: the network process, as job `net`, once it takes engines
+  local n=0
+  rm -f "$SOCK"
+  timeout --signal=TERM --kill-after=30 "$3" "$PY" -u "$O/uq_net.py" owner --socket "$SOCK" --engines "$2" \
+    --checkpoint "$O/net.pt" --device "$DEVICE" --out "$1/owner.json" > "$1/owner.log" 2>&1 & net=$!
+  while [[ ! -S $SOCK ]]; do
+    kill -0 "$net" 2>/dev/null || { wait "$net" || n=$?; cat "$1/owner.log" >&2; RC=$(( n == 8 ? 8 : 2 )) die "the network process ended with $n before any game"; }
+    sleep 0.5
+  done
+}
+end_net() {   # its exit code in `n`. It ends by itself once every engine has gone, but not if the match never opened them all
+  local x; n=0
+  for (( x = 0; x < 60; x++ )); do kill -0 "$net" 2>/dev/null || break; sleep 1; done
+  kill -TERM "$net" 2>/dev/null || true
+  wait "$net" || n=$?
+}
+play() {   # play <dir> <name> <slots> <longest seconds>; leaves match.rc (match, network process), owner.json and seconds.json
+  local d=$1 nodes pairs limit book options=() opts=() x slots=$3 m=0 n seat t0 net match
+  read -r nodes pairs limit book x < <("$PY" "$O/uq_read.py" spec "$2"); read -ra options <<< "$x"
+  (( limit <= $4 )) || limit=$4
+  for x in "${options[@]}" "SyzygyPath=$TB"; do opts+=(--option-a "$x"); done
+  seat="$PY $O/uq_net.py seat --socket $SOCK --device cpu"
+  mkdir -p "$d"; start_net "$d" $(( 2 * slots )) $(( limit + 1800 ))
+  t0=$(date +%s)
+  timeout --signal=TERM --kill-after=30 $(( limit + 1500 )) "$PY" -u scripts/match_vs_uci.py \
+    --engine-a "$seat" --engine-b "$seat" --label-a candidate --label-b default --nodes "$nodes" --games $(( 2 * pairs )) \
+    --openings "$O/book_$book.txt" --slots "$slots" --wall-limit-s "$limit" --max-plies 600 --draw-rule threefold \
+    --syzygy-adjudicate-path "$TB" "${opts[@]}" --option-b "SyzygyPath=$TB" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" > "$d/match.log" 2>&1 & match=$!
+  wait "$match" || m=$?
+  echo "{\"s\": $(( $(date +%s) - t0 ))}" > "$d/seconds.json"
+  end_net
+  echo "$m $n" > "$d/match.rc"
+}
+read_cell() { "$PY" "$O/uq_read.py" cell "$1" "$2" "$3" > "$1/read.json" || true; }
+aside() { [[ ! -e $1 ]] || { mkdir -p "$O/aside"; mv -T "$1" "$O/aside/$(basename "$1").$(date +%s)"; }; }
+show() { "$PY" -c 'import json, sys; r = json.load(open(sys.argv[1])); print(*(f"{k}={r.get(k)}" for k in sys.argv[2:]))' "$@"; }
+
+if [[ $STAGE == setup ]]; then
+  [[ ! -e $O ]] || die "$O exists: setup needs a new directory"
+  mkdir "$O"
+  cp "$HERE/uq_net.py.txt" "$O/uq_net.py"; cp "$HERE/uq_read.py.txt" "$O/uq_read.py"
+  cp "$W/docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt" "$O/gpf_read.py"
+  sha256sum --strict -c <<< "$NET_SHA  $NET" || die "the net is not the registered one"
+  cp "$NET" "$O/net.pt"; sha256sum --strict --status -c <<< "$NET_SHA  $O/net.pt" || die "the copy of the net differs from its source"
+  echo "{\"sha256\": \"$NET_SHA\"}" > "$O/net.json"
+  "$PY" "$O/uq_read.py" books "$OPEN" "$O"
+  mkdir "$O/cells" "$O/readings"; echo "$PIN" > "$O/revision.txt"
+  exit 0
+fi
+[[ "$(cat "$O/revision.txt" 2>/dev/null)" == "$PIN" ]] || die "$O was not set up at this PIN: run STAGE=setup first"
+if [[ $STAGE == smoke ]]; then        # one pair in every slot at 64 nodes, on openings of its own: checks, memory and pace
+  if ! grep -qs '"verdict": "SAME ENGINE"' "$O/smoke/check/check.json"; then      # first: is a seat the plain engine?
+    aside "$O/smoke/check"; mkdir -p "$O/smoke/check"; start_net "$O/smoke/check" 1 600
+    c=0; timeout --kill-after=30 500 "$PY" "$O/uq_net.py" check --socket "$SOCK" --checkpoint "$O/net.pt" --device "$DEVICE" \
+      --book "$O/book_smoke.txt" --out "$O/smoke/check/check.json" > "$O/smoke/check/check.log" 2>&1 & wait "$!" || c=$?
+    end_net; tail -1 "$O/smoke/check/check.log"; [[ $c$n == 00 ]] || exit 1
+  fi
+  if ! grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json"; then
+    aside "$O/smoke/smoke__L"; play "$O/smoke/smoke__L" smoke__L "$SLOTS" 300; read_cell "$O/smoke/smoke__L" smoke__L "$SLOTS"
+  fi
+  # Its score is not shown: it decides nothing and must not colour what comes after.
+  show "$O/smoke/smoke__L/read.json" verdict pairs seconds mean_plies rows_a_batch invalid
+  grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json" || exit 1
+elif [[ $STAGE == run ]]; then
+  grep -qs '"verdict": "READ"' "$O/smoke/smoke__L/read.json" || die "the smoke has not passed"
+  [[ -e $O/spent ]] || echo 0 > "$O/spent"
+  while name=$("$PY" "$O/uq_read.py" next "$O/readings"); [[ $name != decide ]]; do
+    left=$(( BUDGET_S - $(cat "$O/spent") ))
+    (( left >= 420 )) || { "$PY" "$O/uq_read.py" decide "$O/readings" || true; RC=5 die "$left s of the budget are left: $name is not started"; }
+    slots=$SLOTS; [[ $name != 2048__* ]] || slots=$(( SLOTS / 2 ))
+    echo "== $name $(date +%H:%M), $left s of the budget left"
+    t0=$(date +%s); aside "$O/cells/$name"
+    play "$O/cells/$name" "$name" "$slots" $(( left - 60 )); read_cell "$O/cells/$name" "$name" "$slots"
+    cp "$O/cells/$name/read.json" "$O/readings/$name.part"; mv -f "$O/readings/$name.part" "$O/readings/$name.json"
+    echo $(( $(cat "$O/spent") + $(date +%s) - t0 )) > "$O/spent"
+    show "$O/readings/$name.json" verdict elo pairs pair_sd seconds invalid
+  done
+  rc=0; "$PY" "$O/uq_read.py" decide "$O/readings" > "$O/decision.json" || rc=1
+  cat "$O/decision.json"; exit "$rc"
+else
+  die "STAGE must be setup, smoke or run"
+fi

@@ -1,0 +1,195 @@
+"""Run UQ (docs/experiments/2026-12-23-uci-search-switches.md): one network process for all engines of a match.
+
+    uq_net.py owner --socket S --engines N --checkpoint NET --device cuda --out owner.json [--coalesce-rows R]
+    uq_net.py seat  --socket S <the engine's own arguments>
+    uq_net.py check --socket S --checkpoint NET --device cuda --book FILE --out check.json
+
+``seat`` is the repository's UCI engine, started through its own ``main`` with its own arguments. One thing is replaced:
+the evaluator that the engine would build on its own copy of the net (``DirectGPUEvaluator``) becomes a client of the
+owner. Protocol, options, search, tree and tablebases are the engine's. ``owner`` holds the only copy of the net and
+answers all seats, several requests in one forward pass (``simple_rl/shared_evaluator.py``, the collector's own owner).
+A seat whose owner is gone leaves at once with exit code 70: it never answers with an unsearched move.
+
+``check`` asks a seat of a running owner and the plain engine, with its own copy of the net on the same device, for the same
+searches. The numbers may differ in the last bits, because the owner rounds a batch up to a graph's size; the answers must not
+differ by more than that: the same move at 21 of 24 openings, and a median difference of at most 5 centipawns.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import socket
+import statistics
+import subprocess
+import sys
+import threading
+from multiprocessing import Pipe
+from multiprocessing.connection import Connection
+from multiprocessing.shared_memory import SharedMemory
+from types import SimpleNamespace
+from typing import Any
+
+SEAT_LOST_ITS_OWNER = 70
+SLOT_ROWS = 1024      # the engine's default MaxBatch
+GRAPH_ROWS = 512      # the collector's: the largest forward pass, and the largest captured graph
+
+
+def owner(a: argparse.Namespace) -> None:
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    cuda = a.device.startswith("cuda")
+    os.environ["CAE_COLLECT_OWNER_TRANSPORT"] = "host" if cuda else "auto"     # the plain evaluator's own forward and copies
+    require_gpu_idle("uq_net", device=None if cuda else "cpu")     # before torch touches the card
+    import torch
+
+    from chess_anti_engine.inference import DirectGPUEvaluator, LocalModelEvaluator, _InferenceSlot, _SlotLayout
+    from chess_anti_engine.simple_rl.collect import bind_current_cuda_device
+    from chess_anti_engine.simple_rl.shared_evaluator import OwnerHello, serve_requests
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+    from chess_anti_engine.encoding import input_plane_count
+
+    torch.set_num_threads(1)
+    if cuda:
+        bind_current_cuda_device(a.device)
+    model = load_model_from_checkpoint(a.checkpoint, device=a.device).eval()
+    with open(a.checkpoint, "rb") as f:
+        sha = hashlib.sha256(f.read()).hexdigest()
+    facts = {"planes": input_plane_count(model.input_extra_features),
+             **{k: str(getattr(model, k)) for k in ("input_history_encoding", "input_extra_features", "policy_encoding")}}
+    if getattr(model, "use_dynamic_relations", False):
+        sys.exit("uq_net: a net with dynamic relations needs relation matrices, which this transport does not carry")
+    evaluator = DirectGPUEvaluator(
+        model, device=a.device, max_batch=max(SLOT_ROWS, a.coalesce_rows), use_amp=True, amp_dtype="bfloat16", n_slots=1,
+        legal_bf16=False, cuda_graphs=True, cuda_graph_max_rows=GRAPH_ROWS, forward_chunk_rows=GRAPH_ROWS,
+    ) if cuda else LocalModelEvaluator(model, device="cpu")
+    layout = _SlotLayout.compute(SLOT_ROWS, facts["planes"])
+    segments = [SharedMemory(create=True, size=layout.total_bytes) for _ in range(a.engines)]
+    try:
+        for s in segments:
+            _InferenceSlot(s, layout).write_protocol_header()
+        pipes = [Pipe() for _ in segments]
+        endpoints = [(i, s.name, mine) for i, (s, (mine, _)) in enumerate(zip(segments, pipes))]
+        listener = socket.socket(socket.AF_UNIX)
+        listener.bind(a.socket)
+        listener.listen(a.engines)
+
+        def hand_out() -> None:
+            for s, (_, theirs) in zip(segments, pipes):
+                conn, _ = listener.accept()
+                with conn:
+                    socket.send_fds(conn, [json.dumps({"slot": s.name, "sha256": sha, **facts}).encode()], [theirs.fileno()])
+                theirs.close()
+
+        threading.Thread(target=hand_out, daemon=True).start()
+        print(f"uq_net: ready for {a.engines} engines, net {sha}", flush=True)
+        hello = OwnerHello(model_device=a.device, cuda_graphs=cuda, heads_only=False, network=sha)
+        _, record = serve_requests(layout, endpoints, lambda: (evaluator, hello), cuda=cuda, chunk=GRAPH_ROWS if cuda else None,
+                                   coalesce_rows=a.coalesce_rows, coalesce_wait_ms=a.wait_ms)
+        with open(a.out + ".part", "w", encoding="utf-8") as f:
+            json.dump({"net_sha256": sha, "engines": a.engines, "device": a.device, **facts, **record}, f, indent=1)
+        os.replace(a.out + ".part", a.out)
+    finally:
+        for s in segments:
+            s.close()
+            s.unlink()
+
+
+def seat(path: str, args: list[str]) -> int:
+    # The owner alone uses the card. Without the second variable torch's check for a card would still open it (WSL2).
+    os.environ.update(CUDA_VISIBLE_DEVICES="", PYTORCH_NVML_BASED_CUDA_CHECK="1")
+    import torch
+
+    torch.set_num_threads(1)
+    from chess_anti_engine.inference import _attach_slot, _InferenceSlot, _SlotLayout
+    from chess_anti_engine.simple_rl.shared_evaluator import SharedCudaEvaluatorClient, SharedEvaluatorOwnerDied
+    from chess_anti_engine.uci import __main__ as engine
+
+    with socket.socket(socket.AF_UNIX) as s:
+        s.connect(path)
+        raw, fds, _, _ = socket.recv_fds(s, 65536, 1)
+    told = json.loads(raw)
+    pipe = Connection(fds[0])
+    slot = _InferenceSlot(_attach_slot(name=told["slot"]), _SlotLayout.compute(SLOT_ROWS, told["planes"]))
+
+    class Client(SharedCudaEvaluatorClient):
+        def _exchange(self, message: Any) -> Any:
+            try:
+                return super()._exchange(message)
+            except SharedEvaluatorOwnerDied as exc:
+                print(f"uq_net: the network process is gone: {exc}", file=sys.stderr, flush=True)
+                os._exit(SEAT_LOST_ITS_OWNER)
+
+    made: list[Client] = []
+
+    def evaluator(_model: Any, *, max_batch: int, **_: Any) -> Client:
+        if made or max_batch > SLOT_ROWS:
+            raise RuntimeError(f"uq_net: one evaluator of at most {SLOT_ROWS} rows a seat, asked for {max_batch} (have {len(made)})")
+        made.append(Client(slot, pipe, max_batch, GRAPH_ROWS))
+        made[0].prepare()
+        return made[0]
+
+    # The net itself lives in the owner: what the engine reads off its model are these declared encodings.
+    stub = SimpleNamespace(use_dynamic_relations=False,
+                           **{k: told[k] for k in ("input_history_encoding", "input_extra_features", "policy_encoding")})
+    engine._load_models = lambda _checkpoint, devices: [stub for _ in devices]  # pyright: ignore[reportAttributeAccessIssue]
+    engine.DirectGPUEvaluator = evaluator  # pyright: ignore[reportAttributeAccessIssue]
+    sys.argv = ["deepfin", "--checkpoint", told["sha256"], "--device", "cpu", "--no-compile", *args]
+    return engine.main(exit_process=True)
+
+
+def check(a: argparse.Namespace) -> int:
+    positions = [line.split("|") for line in open(a.book, encoding="utf-8").read().splitlines()]
+    answers = []
+    for command in ([sys.executable, __file__, "seat", "--socket", a.socket, "--device", "cpu"],
+                    [sys.executable, "-m", "chess_anti_engine.uci", "--checkpoint", a.checkpoint, "--device", a.device, "--no-compile"]):
+        with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True) as p:
+            assert p.stdin is not None and p.stdout is not None
+            told = ["isready"]
+            for fen, *moves in positions:
+                told += ["ucinewgame", f"position fen {fen.strip()}" + (f" moves {moves[0].strip()}" if moves and moves[0].strip() else "")]
+                told.append("go nodes 256")
+            got, score = [], None
+            for line in told:
+                p.stdin.write(line + "\n")
+                p.stdin.flush()
+                while line == "isready" or line.startswith("go "):
+                    said = p.stdout.readline()
+                    if not said:
+                        raise RuntimeError(f"an engine ended during the check: {command}")
+                    if m := re.search(r" score (cp -?\d+|mate -?\d+)", said):
+                        score = m[1]
+                    if said.startswith(("bestmove", "readyok")):
+                        got += [(said.split()[1], score)] if said.startswith("bestmove") else []
+                        break
+            p.stdin.write("quit\n")
+            p.stdin.flush()
+        answers.append(got)
+    same = sum(x[0] == y[0] for x, y in zip(*answers))
+    gaps = [abs(int(x[1].split()[1]) - int(y[1].split()[1])) for x, y in zip(*answers) if x[1][:2] == y[1][:2] == "cp"]
+    ok = len(answers[0]) == len(answers[1]) == len(positions) and same >= 0.875 * len(positions) and statistics.median(gaps) <= 5
+    out = {"verdict": "SAME ENGINE" if ok else "DIFFERENT", "positions": len(positions), "same_move": same,
+           "centipawns_apart": sorted(gaps), "seat": answers[0], "plain_engine": answers[1]}
+    with open(a.out, "w", encoding="utf-8") as f:
+        json.dump(out, f, indent=1)
+    print(f"uq_net: {out['verdict']}: the same move at {same} of {len(positions)}, median {statistics.median(gaps)} centipawns apart")
+    return int(not ok)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:2] == ["seat"] and sys.argv[2:3] == ["--socket"]:
+        sys.exit(seat(sys.argv[3], sys.argv[4:]))
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("mode", choices=("owner", "check"))
+    p.add_argument("--socket", required=True)
+    p.add_argument("--engines", type=int, default=1)
+    p.add_argument("--book")
+    p.add_argument("--checkpoint", required=True)
+    p.add_argument("--device", default="cuda")
+    p.add_argument("--coalesce-rows", type=int, default=1024)
+    p.add_argument("--wait-ms", type=float, default=1.0)
+    p.add_argument("--out", required=True)
+    args = p.parse_args()
+    sys.exit(check(args) if args.mode == "check" else owner(args))
