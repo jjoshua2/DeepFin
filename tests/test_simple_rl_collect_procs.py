@@ -734,6 +734,8 @@ def test_eight_players_with_the_compiled_forward_are_charged_what_six_were_measu
     assert (six["extrapolated"], more["extrapolated"]) == (False, True)
     assert more["extrapolated_because"] == ["--collect-procs 8 (measured: 6)"]
     assert more["charge"] == "compiled_players"
+    # what a supervisor asks before it starts such a collect (run_checks.fits_the_card)
+    assert [collect_mod.players_need_gib(x, net) for x in (_PLAYERS, eight)] == [six["need_gib"], more["need_gib"]]
 
 
 def test_what_the_card_holds_already_counts_beside_the_compiled_players(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -759,7 +761,10 @@ def test_one_step_outside_the_measured_players_has_the_old_charge(change: dict[s
     other = replace(_PLAYERS, **change)
     assert not collect_mod.compiled_players(other, net)
     monkeypatch.setattr(collect_mod, "_gpu_memory", lambda *_a, **_k: (1000 * 2**30, 1000 * 2**30, "nvidia-smi"))
-    assert collect_mod.check_vram(other, net) == collect_mod.check_vram(other)
+    old = collect_mod.check_vram(other)
+    assert old is not None
+    assert collect_mod.check_vram(other, net) == old
+    assert collect_mod.players_need_gib(other, net) == old["need_gib"]
 
 
 @pytest.mark.parametrize("change", [{"parameters": 16_001_238}, {"parameters": 16_002_237}, *({k: v} for k, v in {

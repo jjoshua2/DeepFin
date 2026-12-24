@@ -1,0 +1,188 @@
+# 2026-12-24 · LO · The long line goes on from A-855 at a newer pin, with a place for eight players
+
+**Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
+
+**What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md), and LM's record allows no change on the way. Faster code that plays the very same games could therefore not come in without a new table each time. LO is that table once, and it says how later code comes in without another one.
+
+- **The recipe stays.** No change of the seeds, the searches, the openings, the window, the training or the net.
+- **The question stays.** Fork (A-495), generations that count, both readings with their limits, openings, opponents, the nine days and all rules on [links](2026-12-23-rl-scratch-long-line.md#links), [stops](2026-12-23-rl-scratch-long-line.md#live-proofs-and-stops), [pauses](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures) and [disk](2026-12-23-rl-scratch-long-line.md#disk) are LL's and LM's, with the notes and amendments that stand in LM's record when LO is claimed.
+- **New are three things:** a newer pin, [a place for eight players](#the-place-for-eight-players), and [a rule for later pins](#later-pins).
+
+| | LM | LO |
+|---|---|---|
+| Starts from | A-615 | A-855, the last generation of LM's link 2 |
+| Links | 13 of 120 generations | 11 of 120, so both end at A-2175 |
+| Day two: 972–975 minus the fork's 492–495, goes on from +40 at 256 | after link 3 | **after link 1** |
+| Day four: 1,452–1,455 minus 972–975, goes on from +30 at 256 | after link 7 | **after link 5** |
+| Players | 6 | 6, or 8 by the rule below |
+| Everything else | | the same |
+
+**The deciding command** is LL's, with a link of LO as `R`:
+
+```bash
+python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --decision-out O/decision.json
+```
+
+**LM's driver is ended before anybody lifts the hold** in which it waits after A-855. A driver that still runs would claim LM's link 3 at once. Nothing would be played twice, because LO's claim is refused then, but the change would be lost until A-975.
+
+**If LO is not ready when A-855 is sealed, nothing waits.** LM's link 3 runs at LM's pin. LO can then start after it, from A-975, by a dated amendment of `parent.kind` (`LM-03`) and `chain.links` (10).
+
+**LM ends without a closing reading** when LO goes on, as LL did, because LO takes over its fork and its readings.
+
+## What the first pin brings
+
+The pin is main after the merge of this record and of #2199.
+
+| Change | Games and rows | Expected |
+|---|---|---|
+| #2199: no 2 MiB pages for numpy, one disk sync of `games.jsonl` in place of one a game | the same | 3 to 20 s a generation [estimate of its author] |
+| #2193: the collect charges the compiled players the memory they were measured at | the same | none with six players; without it eight are refused |
+| This record's code (below) | the same | the line can run beside other work on the card with less free memory |
+
+**The code of this record**
+
+- **A chain may change the number of players** (`run_change.collect_procs`), and nothing else of the recipe table. Until now it could change the forward only.
+- **A chain may keep the forward of the one before.** It has to name it. Until now a new table had to change it.
+- **The claim asks for the memory that the collect will ask for.** It used the old fit, 28.3 GiB for eight players, where the collect asks for 12.5.
+- **The claim's look at used seeds** counts the players that the link will have. The number of players is part of every player's seed.
+- **The same for a job that starts beside other work on the card.** With the fit such a job needs 25.2 GiB free with six players and 32.3 with eight, more than the card has. So with eight players the line would have paused whenever anybody else used the card. Now it is 15.4 and 18.5 GiB.
+  - **So with six players, too, the line runs beside larger jobs of others than before.** The coordinator wants that: the owner's jobs may share the card as long as the memory is enough.
+  - **The margin:** half of the measured peak of the players on top of it, and 6 GiB. The collect itself keeps 17% of the card free, 5.4 GiB, so what passes here passes there too. The learn step in the same job takes less than the players: 4.7 GiB at its peak in [run VK's check](2026-12-18-rl-scratch-vk-katago-arms.md). That is an older pin; at this one it was not measured.
+  - **The identity collect at the start of every link still needs 25.4 GiB,** as in run VP. It plays with today's forward, whatever the line uses.
+  - **If another job grows and the memory runs out all the same,** the job ends, the generation is played again, and after three such pauses the next start asks for the card alone, as before.
+
+## The place for eight players
+
+**With eight players a generation has the same recipe and other games.** Each player has its own seed and share of the openings, and both follow from the number of players. [P8](2026-12-24-player-count.md) says what stays the same and what does not.
+
+**It is filled only before LO's first claim, by a dated amendment here, and only if all of this holds:**
+
+1. **P8's word is GO** by its own rule. NOT DECIDED, NO GAIN SHOWN, SLOWER, NOT USABLE and UNREAD all leave the line at six.
+2. **The charge covers the peak that P8 measured with eight.** If a player took more than the 1,064 MiB that stand in the code, the constant is raised first.
+3. **LO's own limits hold on P8's four generations with eight players:** evaluator calls a move between 0.9 and 1.1 times those of the same generation with six (LO allows 0.8 to 1.25 against its fork), and at least 95% of the full rows with exactly the line's visits.
+
+The amendment changes `PLAYERS` in `scripts/runs/lo.py` to 8, and with it two rows of the block below: `run_change.collect_procs` is added with `8`, and `lines.A.limits.measured_at.line.collect_procs` becomes `8`. A test holds that nothing else changes.
+
+**Afterwards the number of players changes only by another table.** So day two is read on a line that played 120 of its 480 generations with eight, or none.
+
+## Later pins
+
+LL allowed another pin only for a repair without which the line cannot go on, and LM allowed none. **LO allows newer code at a change of link when it is proven to change nothing in the data and nothing in the yardstick:**
+
+1. **What may come in:** repairs and faster code that leave the games, the rows and the training as they are.
+2. **What may not,** whatever it gains. Each of these needs a table:
+   - **Anything that plays other games or rounds otherwise:** the leaf cache, another forward, another number of players, another torch, two generations at a time.
+   - **Anything that changes what the learn step computes,** or the order in which it sees the rows. On the card this cannot be proven equal: [the same training repeated there gave another net](2026-11-22-rl-run1-gen2-results.md), with another recipe and an older pin. How the step loads its rows or writes its files may change.
+   - **Anything that changes the yardstick:** what a reading plays or how it counts (the match program, the engine's search, the opponents, the openings), and every limit, stop and audit. The reading at A-1455 takes the games of 972 to 975 from the reading before. With other code in between, the difference would stand in the +30.
+3. **The proof, before the claim:**
+
+| Proof | Passed when |
+|---|---|
+| **A replay on the card at the new pin:** the self-play of the last generation before the change, from the same net, openings and seeds. In the hold between two links, about five minutes | `games.jsonl` is equal byte for byte, and `content_digest` gives the same digest for the rows. Not the files of the rows themselves: they hold the time at which they were written |
+| **Two small generations at both pins on the CPU** | equal games and rows by the same measure, equal nets, averages and optimizers |
+| **The list of what differs between the two pins** in everything that the job, the supervisor, the audit, the readings and the match program run, with a word on each | somebody who did not write the changes has read the list and the proofs, and finds nothing of point 2 in it |
+
+   **What is there for it:** the comparison on the CPU, and a replay of generation 533 with inputs laid out for it. For the last generation before a change, its net and manifests have to be laid out in the same way and its digest taken from the sealed files.
+4. **The change is a new permit of the line** (a new file with the new pin). No table changes. The old checkout stays until the line has ended.
+5. **A proof that fails or is missing** leaves the next link at the old pin. The line does not wait for a pin.
+6. **The verdict names every pin with its first generation,** and a dated note here says what came in.
+
+If a fault shows up after such a change, the next link goes back to the pin before by another permit.
+
+## Back
+
+- **Before LO has sealed a generation:** LM's link 3 is claimed from A-855 at LM's pin and under LM's permit. That pin asks whether a link of LO went on from there. If LO's link 1 got further than its claim, it must have stopped for good and be closed (`run_control.py close`). One that was only paused cannot be closed; its folder is moved away, with a dated note here.
+- **Once LO's link 1 has sealed its first generation,** a person puts `LM-REVOKED` beside the links.
+- **After that,** back to six players or to today's forward by a table that `continues` from LO's last sealed link. `LN` stays the name of the way back to today's forward, as LM's record has it.
+
+## What follows after A-2175
+
+[LP](https://github.com/jjoshua2/DeepFin/pull/2200) (a record of its own, not merged yet) says what the line does when its table or its growth ends. **The two meet in three places:**
+
+- **LP's parent.** Its table names LM's link 13. When LO runs, that is LO's link 11, by the dated amendment that LP's record provides for. The bridge from A-975 begins at `LO-01`, the one from A-1455 at `LO-05`.
+- **Faster loops.** What leaves games, rows, training and readings as they are (LP's "blocks", if that is proven) may come in under [the rule for later pins](#later-pins). The leaf cache and two lanes need the table that LP describes.
+- **The disk plan** is LP's.
+
+## Registered values
+
+They stand in `scripts/runs/lo.py`, which takes LM's table and changes the name, the record, the parent and the number of links. A test compares the table with this block, and the claim refuses when they differ.
+
+| value | registered |
+| --- | --- |
+| `name` | `"LO"` |
+| `record` | `"docs/experiments/2026-12-24-rl-long-line-newer-pin.md"` |
+| `smoke_waived` | `true` |
+| `parent.kind` | `"LM-02"` |
+| `parent.line` | `"A"` |
+| `parent.chosen_by` | `"continues"` |
+| `base_settings.sims` | `100` |
+| `base_settings.fast_sims` | `16` |
+| `base_settings.collect_procs` | `6` |
+| `base_settings.gumbel_leaf_cache_entries` | `0` |
+| `base_settings.resign_threshold` | `-0.93` |
+| `base_settings.value_search_weight` | `0.0` |
+| `run_change.forward_form` | `"lean16_compiled"` |
+| `chain.links` | `11` |
+| `chain.days` | `9` |
+| `chain.readings` | `[{"generations": 480, "least": 40.0}, {"generations": 480, "least": 30.0}]` |
+| `chain.band` | `[0.45, 0.58]` |
+| `control` | `"A"` |
+| `lines.A.generations` | `120` |
+| `lines.A.change` | `{}` |
+| `lines.A.limits.measured_at.fork.sims` | `100` |
+| `lines.A.limits.measured_at.fork.fast_sims` | `16` |
+| `lines.A.limits.measured_at.fork.collect_procs` | `6` |
+| `lines.A.limits.measured_at.fork.gumbel_leaf_cache_entries` | `0` |
+| `lines.A.limits.measured_at.fork.resign_threshold` | `-0.93` |
+| `lines.A.limits.measured_at.fork.value_search_weight` | `0.0` |
+| `lines.A.limits.measured_at.line.sims` | `100` |
+| `lines.A.limits.measured_at.line.fast_sims` | `16` |
+| `lines.A.limits.measured_at.line.collect_procs` | `6` |
+| `lines.A.limits.measured_at.line.gumbel_leaf_cache_entries` | `0` |
+| `lines.A.limits.measured_at.line.resign_threshold` | `-0.93` |
+| `lines.A.limits.measured_at.line.value_search_weight` | `0.0` |
+| `lines.A.limits.calls.least` | `0.8` |
+| `lines.A.limits.calls.most` | `1.25` |
+| `lines.A.limits.full_visits_min` | `0.95` |
+| `value_drift` | `null` |
+| `disk.floor_gib` | `40` |
+| `disk.claim_min_gib` | `120` |
+| `panel.book.file` | `"openings_ll/panel_2400.jsonl"` |
+| `panel.book.sha256` | `"6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4"` |
+| `panel.ladder` | `["n512", "n768", "n1024", "n1536", "n2048", "n3072", "n4096"]` |
+| `panel.start_rungs.100` | `"n768"` |
+| `panel.start_rungs.256` | `"n1536"` |
+| `panel.pilot_chunks` | `[16, 17]` |
+| `panel.order` | `[]` |
+
+## Before the first claim
+
+| Check | Where | Passed when |
+|---|---|---|
+| A tiny line by the real code goes on with more players, in two links | tests, CPU | only the number of players changes in the settings, every opening is played once, and the claim refuses a table that names another number for its base line |
+| Training at the new pin and at LM's | two small generations at both pins, CPU | equal games, rows, nets, averages and optimizers |
+| LO's claim on LM's running link, as if its newest generation were the last | CPU | every check passes, and no setting changes |
+| The compiled forward plays its known games at the new pin | the card, about six minutes, in the hold after A-855 or in an earlier one | generation 533 gives the digest of FK's cells |
+| Today's forward plays its known games | the claim's identity collect | equal games |
+| Room | the claim | about 128 GiB |
+
+**If the known games differ, LO is not claimed** and LM's link 3 runs.
+
+## What ends LO
+
+A reading below its limit, the last link, the end of the nine days (counted from **LL's** first claim), `LO-REVOKED`, a stop that `close` does not allow, or a failing compiled forward, each as in LM's record. Whether LM's forward pays is LM's own reading and is not asked again here.
+
+## Confounds
+
+- **The code changes at A-855,** and maybe later. The proofs above are for that.
+- **With eight players the games are other draws from A-856 on.** The recipe is the same, so no step in strength is expected. A step would stand in the reading of day two and could not be told apart from growth.
+- **The time of a generation changes for other reasons too.** Generations of LM and LO do not run beside the same other jobs, so their ratio measures neither #2199 nor the players. P8 is the measurement for those.
+- LL's own [confounds](2026-12-23-rl-scratch-long-line.md#confounds).
+
+## Budget and recovery
+
+About nine to ten hours a link, as LM. To day two 10 GPU hours from A-855 and the panel; to day four 40 more and its panel. Recovery is [LL's](2026-12-23-rl-scratch-long-line.md#recovery): every link's end seal is a point to go back to.
+
+## Verdict
+
+Open.
