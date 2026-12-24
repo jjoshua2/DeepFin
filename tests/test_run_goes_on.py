@@ -6,7 +6,8 @@ from __future__ import annotations
 import gc
 import json
 import re
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -44,15 +45,25 @@ def _fails_in_training_once(run: Path, line: str, g: int) -> tuple[int, str]:
     return 1, f"[simple_rl] stamp collect_first_move generation={g} mono_ns=1 wall_ns=1 pid=1 proc=0/1\nRuntimeError: lost\n"
 
 
+@contextmanager
+def _around(vp: SimpleNamespace) -> Generator[None]:
+    """``rt.around`` for the links. With every generation the tiny net calls its positions more alike, all of them draws: the visited
+    moves differ by 0.019 in value (median) in its second generation and by 0.0014 in its seventh. The proof of the Q scale leaves out
+    rows below 0.001, and on some processors only 4 of 180 were left, none of them far behind by the legacy rule. So it reads
+    smaller differences here and asks for no such row. That the targets are the fixed scale's and not the legacy one's is proven as ever."""
+    with patch.object(run_table, "N_MIN", 1), patch.object(vo_search, "SPREAD_MIN", 1e-4), patch.object(vo_search, "BEHIND_LEGACY_MIN", 0.0), \
+            rt.around(vp):
+        yield
+
+
 @pytest.fixture(scope="module")
 def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """A-4 in LL-01, A-5 in LM-01, after which a reading is due, A-6 in LM-02 and A-7 in LN-01. LM-01's first
-    job fails after its collect, and the link is resumed. One of 180 rows is more than the 0.2 % that a real generation is held to."""
+    job fails after its collect, and the link is resumed."""
     tmp = tmp_path_factory.mktemp("line").resolve()
     with patch("tests.test_simple_rl_resume.TINY_ARCH", {**DESIGN, "num_layers": 1}), \
             patch.object(vp_tiny, "RECIPE", [*vp_tiny.RECIPE, "--eval-chunk-rows", "96"]), patch.object(vp_tiny, "N", {"A": 1, "B": 1, "H": 1}), \
-            patch.object(vo_search, "BEHIND_OWN_MAX", 0.05), \
-            rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as vp, patch.object(run_table, "N_MIN", 1), rt.around(vp):
+            rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as vp, _around(vp):
         ll = changed(rt.a_chain(vp.probe, n=1, readings=((2, 40.0), (2, 30.0))), ("chain", "links"), 4)
         known = {"LL": ll, "LM": _table("LM", "LL-01", COMPILED, ll), "LN": _table("LN", "LM-02", "module", ll)}
         out = SimpleNamespace(tmp=tmp, vp=vp, known=known, runs=[], counts=[])
@@ -76,7 +87,7 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
 
 
 def _claim(line: SimpleNamespace, table: dict, parent: Path, link: int = 1, tmp: Path | None = None, **kw: Any) -> rt.Walk:
-    with patch.object(run_table, "N_MIN", 1), rt.around(line.vp), rt.Walk(tmp or line.tmp, table, parent, link=link, known=line.known, **kw) as w:
+    with _around(line.vp), rt.Walk(tmp or line.tmp, table, parent, link=link, known=line.known, **kw) as w:
         return w
 
 
@@ -131,7 +142,7 @@ def _spoiled(line: SimpleNamespace, **what: Any) -> Any:
                 x.update({k: v for k, v in what.items() if k in x})
         return out
 
-    with patch.object(run_table, "load", line.known.get), patch.object(run_table, "check_record", lambda *a: None), rt.around(line.vp), \
+    with patch.object(run_table, "load", line.known.get), patch.object(run_table, "check_record", lambda *a: None), _around(line.vp), \
             patch.object(run_checks, "read", reads):
         return run_checks.of_run(run).check_generation(run, "A", 5)
 
