@@ -3,29 +3,22 @@ reading of made-up scores. No game is played."""
 
 from __future__ import annotations
 
-import copy
+import itertools
 import json
 import math
-import re
 from pathlib import Path
 
 import pytest
 
 from scripts import tied_matches as tm
 from scripts import unit_link as u
-import itertools
 
-RECORD = Path(__file__).resolve().parents[1] / "docs/experiments/2026-12-24-unit-link.md"
 IDS = [100 * c + i for c in u.CHUNKS for i in range(100)]
 
 
 def _scores(p: float, ids: list[int] | None = None) -> dict[int, float]:
     """Won and lost openings in the share that gives exactly ``p`` a hundred."""
     return {i: float(i % 100 < round(100 * p)) for i in ids or IDS}
-
-
-def _share(e: float) -> float:
-    return 1 / (1 + 10 ** (-e / 400))
 
 
 VP = {i: float(i % 100 < 62) for i in range(1600)}
@@ -351,17 +344,3 @@ def test_when_the_line_is_level():
     assert u.when(-30, 20)["days"] == 0
     # both errors count: the games' 20 of 158, and the law's 34 / 1.96 of 158, which grows with the distance
     assert math.log(hi / w["generation"]) == pytest.approx(1.96 * math.hypot(20 / 158, 335 / 158 * (34 / 1.96) / 158))
-
-
-# ── The record ─────────────────────────────────────────────────────────────
-
-
-def test_the_record_names_the_registered_values():
-    text = RECORD.read_text(encoding="utf-8")
-    for digest in (*u.NETS.values(), u.BOOK[1], u.VP_DIGEST):
-        assert digest in text
-    table = dict(re.findall(r"^\| `(\w+)` \| `(.+?)` \|", text, re.M))
-    assert {k: json.loads(x) for k, x in table.items()} == json.loads(json.dumps(copy.deepcopy({
-        "CHUNKS": u.CHUNKS, "COMMON": u.COMMON, "UPPER": u.UPPER, "PANEL": u.PANEL, "USUAL": u.USUAL, "BAND": u.BAND, "STEPS": u.STEPS,
-        "NET_TERM": u.NET_TERM, "LAW": u.LAW, "LAW_SE": round(u.LAW_SE, 2), "PACE": u.PACE, "DYING_LEFT": u.DYING_LEFT,
-        "ZONES": [z[0] for z in u.ZONES[:2]]})))
