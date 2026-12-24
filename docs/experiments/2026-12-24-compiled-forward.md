@@ -1,0 +1,118 @@
+# 2026-12-24 · FC · Does a compiled forward pay for self-play once its start is paid for?
+
+**REGISTERED, not launched.** Forwards and single searches only: no game is played, no net is trained, no run is changed. At most 45 minutes on the card, in a gap of the long line.
+
+## Why
+
+[The last test](2026-12-23-faster-self-play-forward.md#verdict) said NO to the rewritten net `lean16`: 1.12 times as many rows a second as today's. For information it also timed `lean16` compiled by torch, and that was 2.2 to 2.5 times as fast as today's. Three things were left open:
+
+- it was timed at 170 and 512 rows only, and 63% of the line's forwards have at most 128;
+- its answers were never compared, and it never ran in six processes at once;
+- **every generation starts six new processes with a new net.** Each has to get its programs ready first, and a few seconds for each batch size could eat the gain.
+
+**Hypothesis.** With the longer start paid for, a compiled forward gives at least 1.10 times as many generations a day on a quiet machine, with answers at least as near to the exact network as today's.
+
+**Control.** Today's forward in the same session.
+
+## The arms
+
+All use the collect's own evaluator with captured graphs. Only the net's code differs.
+
+| Arm | The net's code | Programs |
+|---|---|---|
+| `today` | today's | none, the control |
+| `lean16` | rewritten, in fp16 | none |
+| `today_compiled` | today's | one for each of seven batch sizes |
+| `lean16_compiled` | rewritten, in fp16 | one for each of seven batch sizes |
+| `lean16_once` | rewritten, in fp16 | **one for all sizes**: traced and loaded once, not seven times |
+| `today12` | today's, with 12 blocks in place of 8, untrained | none. A second control: the clock has already told how much slower play is with it |
+
+- **The seven sizes are 64, 96, 128, 170, 256, 340 and 512 rows.** The line's own order of batches is played, with 16 and 32 rows as 64. A compiled arm rounds any other number up to the next size.
+- **A compiled arm cannot silently run uncompiled.** By itself torch gives up after eight sizes and goes on without a word. Here that raises an error, and so does a net that does not compile as one piece. Every process also reports how many programs it holds.
+
+## The run
+
+| Cell | What it does | Minutes, about |
+|---|---|---:|
+| `one_…`, five | one process: the card's time at every size, the answers at 512 rows; the first compile, which later cells find on disk | 9 |
+| `refs` | the answers of the exact network (fp32) on 4,096 stored positions | 0.5 |
+| `next_…`, three | **a new generation's net:** how long a fresh process needs when the programs of the earlier net are on disk. Then the earlier net's weights are written into the running programs: are the answers those of a fresh load, bit for bit? Then the answers at all seven sizes | 2.5 |
+| `search` | a search of 100 from 2,048 real positions, the same random numbers for every arm | 3 |
+| **`crews`, decides** | six processes at once, three crews for each of the six arms, all with the next generation's net. Each crew: time until the last process is ready, 6 s flat out, twice 10 s at the line's load | 18 |
+| `launch` | for information: why `lean16`'s captured graph is slow to launch. Single graphs, whole and without parts, in fp16 and bf16, and a list of what each consists of | 1 |
+
+About 35 minutes, 45 at most. If no compiled arm runs at all, the test stops after about 5 minutes and gives the gap back.
+
+**At the line's load** means: before each batch a process pauses for as long as a player's own work would take, 85 microseconds a row. With today's forward this gives the 38,900 real rows a second that play itself takes from the card on a quiet machine. So these windows show what the players gain, not what the card could give.
+
+A small simulation of these pauses gives play 1.27 times as long for a net that needs 1.46 times the card's time. The clock said 1.21 and 1.26 for that net. The control `today12` repeats this check on the card.
+
+## The rule, fixed before the start
+
+**The deciding number is generations a day against today's:**
+
+> 360 s / (76 s + 284 s / `p` + `s`)
+
+- 360 s is a generation on a quiet machine, 284 s of it are play.
+- `p` is rows a second at the line's load over today's, with six processes. **The lower end of its 95% range counts.**
+- `s` is how many seconds later than today's the last of the six processes is ready: the middle one of three crews, or the `next_…` cell if that took longer.
+
+| Play | `s` = 0 | 10 s | 20 s | 30 s |
+|---|---:|---:|---:|---:|
+| × 1.15 | 1.115 | 1.081 | 1.050 | 1.020 |
+| × 1.20 | 1.151 | 1.116 | 1.082 | 1.051 |
+| × 1.25 | 1.187 | 1.149 | 1.114 | 1.080 |
+| × 1.30 | 1.223 | 1.182 | 1.145 | 1.110 |
+
+```bash
+python -B cmptest.py read --out <bank>/run      # the driver runs it at its end; it prints VERDICT and NEXT
+```
+
+| Word | When | What follows |
+|---|---|---|
+| **GO** | at least 1.10, and good answers | The arm becomes a switch of the collect, off by default. Then the proof: four generations each way by the clock, about 75 minutes. Only the clock lets it onto the line |
+| **START FIRST** | below 1.10, but at least 1.10 with `s` = 0, and good answers | No switch yet. First a shorter start: programs built once and only loaded, or processes that stay and swap their weights. A test of the start alone takes about 10 minutes |
+| **NO** | below 1.10 even with `s` = 0, or the answers fail | Today's forward stays. [The learning test of the two convolutional shapes](https://github.com/jjoshua2/DeepFin/pull/2175) is next |
+| **UNREAD** | see below | Repair the cause; the same command keeps the finished cells and plays the rest |
+
+- **Why 1.10.** By the line's own growth it is worth about 15 Elo in the long run (160 × ln 1.10). It pays for the proof on the card within a day. Less would not be worth new code in the main line.
+- **Good answers** are the last test's limits: at most 1.25 times today's distance from the exact network in prior and value, never more than 0.010 and 0.006 on average and 0.10 at any position, and a search that chooses the exact network's move about as often as today's. Prior and value are checked **at all seven sizes**, because each is a program of its own.
+- **Which arm.** The one with the most generations among those with the best word. `today_compiled` is taken if it is at most 0.03 behind, because it needs no rewritten net.
+- **UNREAD**, if any of these holds:
+  - a cell of the decision is missing, or the card was not ours alone;
+  - a process did not run what its arm says;
+  - today's graphs are more than 15% off the last test's time;
+  - today's forward at the line's load is more than 10% off 38,900 real rows a second;
+  - play with `today12` takes less than 1.15 or more than 1.35 times as long;
+  - six processes gain over 1.10 times what the card's time alone allows, where one process launches fast enough to read that time.
+- **Nothing is played twice.** The deciding cell has no second try after a word.
+
+**My expectation:** play × 1.2 to 1.3. I give GO and START FIRST about the same chance, and NO one in ten. `lean16_once` is the most likely winner, because it traces once.
+
+## What the line would need after GO
+
+| | |
+|---|---|
+| Switch | A setting of the collect, off by default. It rounds batches up to the seven sizes, compiles in the main thread before the first search, and records what each process really ran. A check at every start: 512 positions against the exact network |
+| Programs | Built once for a pin, about 2 to 4 minutes, and kept in the run's folder with their digest. Without them a process compiles again: slow, not wrong |
+| Pin | The commit that merges the switch. It also fixes the torch version, because the programs depend on it |
+| Record | **The long line's own record does not allow this change:** it moves games. A new record goes on from a sealed end of a link, with the same settings and this one change |
+| Kit | An optional entry in the run table, which must leave the long line's digest as it is; the audit of a generation reads what was really run |
+| Earliest generation | The line made generation 511 on 2026-12-23 at 21:06, at about 6.3 minutes each. Switch, review, proof and kit take most of a day. **So link 2's end (generation 735) if everything passes at once, more likely link 3's end (855).** Not after 975, where the reading of day two is due |
+
+## What may mislead
+
+- **The pauses are regular, a player's work is not.** The simulation overstates the slower net's effect a little (1.27 against 1.21 and 1.26). The gain of a faster one may be overstated too. That is why the lower end counts, and why the clock has the last word.
+- **It is a quiet machine's number.** On a full one the start takes longer.
+- **One net, one card, one driver, one torch.** The programs depend on all of them.
+- **Other rounding moves games.** Equal games are not claimed, and strength is not measured.
+- **Best of three arms** is slightly flattered. The arms share most of their code, so this is small beside the clock's later test.
+
+## Files
+
+- Driver, arms, rule: [`cmptest.py`](source/2026-12-24-compiled-forward/cmptest.py.txt). The harness and the rewritten net are [the last test's files](source/2026-12-23-faster-self-play-forward/), unchanged.
+- Inputs: the last test's, and the net of the following generation.
+- Kept after the run: every reading, the answers, the dumped graphs.
+
+**Confounds:** none known. No other change of the line falls into this window.
+**Recovery:** nothing to undo. No run, net or setting is touched.
