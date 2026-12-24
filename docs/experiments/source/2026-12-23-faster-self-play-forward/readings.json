@@ -44,6 +44,22 @@
   "conv4x256+2": {"64": 0.628, "96": 0.964, "128": 1.085, "170": 1.334, "256": 1.921, "340": 2.528, "512": 3.853},
   "conv4x256+2:tuned": {"64": 0.629, "96": 0.961, "128": 1.088, "170": 1.336, "256": 1.926, "340": 2.534, "512": 3.869}
  },
+ "share_of_replays_still_waiting_when_the_last_was_launched": {
+  "today": {"64": 1.0, "96": 1.0, "128": 1.0, "170": 1.0, "256": 1.0, "340": 1.0, "512": 1.0},
+  "lean": {"64": 1.0, "96": 1.0, "128": 1.0, "170": 1.0, "256": 1.0, "340": 1.0, "512": 1.0},
+  "lean16": {"64": 0.4, "96": 0.37, "128": 0.4, "170": 0.57, "256": 0.57, "340": 1.0, "512": 1.0},
+  "conv6x224": {"64": 1.0, "96": 1.0, "128": 1.0, "170": 1.0, "256": 1.0, "340": 1.0, "512": 1.0},
+  "conv12x160": {"64": 1.0, "96": 1.0, "128": 1.0, "170": 1.0, "256": 1.0, "340": 1.0, "512": 1.0},
+  "conv4x256+2": {"64": 1.0, "96": 1.0, "128": 1.0, "170": 1.0, "256": 1.0, "340": 1.0, "512": 1.0}
+ },
+ "launch_ms_a_call_with_six_processes": {
+  "today": 1.12,
+  "lean16": 1.99,
+  "lean": 1.07,
+  "conv6x224:tuned": 0.79,
+  "conv12x160": 0.79,
+  "conv4x256+2": 0.82
+ },
  "parameters": {
   "conv6x224": 7189932,
   "conv12x160": 7186252,
@@ -65,9 +81,9 @@
   "lean16": {"roots": 2048, "answers_not_finite": 0, "same_move": 0.98584, "target_tv_mean": 0.01484, "root_value_mean": 0.00287}
  },
  "compiled_ms_by_rows": {
-  "lean16, captured": {"170": {"ms": 2.77, "seconds_until_ready": 2.1}, "512": {"ms": 6.263, "seconds_until_ready": 1.3}},
-  "lean16, compiled": {"170": {"ms": 1.441, "seconds_until_ready": 20.9}, "512": {"ms": 3.492, "seconds_until_ready": 16.0}},
-  "today, compiled": {"170": {"ms": 1.756, "seconds_until_ready": 27.9}, "512": {"ms": 5.565, "seconds_until_ready": 23.8}}
+  "lean16, captured": {"170": {"ms": 2.77, "launch_ms": 2.42, "seconds_until_ready": 2.1}, "512": {"ms": 6.263, "launch_ms": 1.35, "seconds_until_ready": 1.3}},
+  "lean16, compiled": {"170": {"ms": 1.441, "launch_ms": 0.67, "seconds_until_ready": 20.9}, "512": {"ms": 3.492, "launch_ms": 0.51, "seconds_until_ready": 16.0}},
+  "today, compiled": {"170": {"ms": 1.756, "launch_ms": 0.77, "seconds_until_ready": 27.9}, "512": {"ms": 5.565, "launch_ms": 0.83, "seconds_until_ready": 23.8}}
  },
  "words": {
   "lean": "NO",
