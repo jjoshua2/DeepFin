@@ -127,7 +127,7 @@ Every engine flag, with the default the argument parser really has:
 | `--c-visit` | 50.0 | Gumbel descent `c_visit` (UCI `CVisit`). |
 | `--policy-temp` | 1.0 | Prior temperature (UCI `PolicyTemperature`). |
 | `--halving-div` | 2 | Sequential-halving divisor (UCI `HalvingDiv`). |
-| `--repetition-draw` | `any_twofold` | Search-time twofold rule (UCI `RepetitionDraw`); see section 4. |
+| `--repetition-draw` | `in_tree_twofold` | Search-time twofold rule (UCI `RepetitionDraw`); see section 4. |
 | `--q-spread-floor` | 1e-08 | Completed-Q spread floor (UCI `QSpreadFloor`). |
 | `--interior-raw-value` | off | Complete unvisited moves in the descent from the node's raw network value (UCI `InteriorRawValue`). |
 | `--gumbel-scale` | 0.0 | Root Gumbel noise; 0 = deterministic (UCI `GumbelScale`). |
@@ -244,7 +244,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `QSpreadFloor` | string 1e-08..2.0 | 1e-08 | Floor on the completed-Q spread the value rescale divides by; 1e-08 = legacy. | no |
 | `InteriorRawValue` | check | false | What the descent uses as a node's own value when it fills in unvisited moves: false = its running mean, true = the network's raw value (the Gumbel MuZero paper's rule). Classic Gumbel only. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
-| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | any_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0). The PUCT descents (`UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those two, the later gos that search a carried tree such a search rebuilt. On those two, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | in_tree_twofold | Search-time twofold rule: `in_tree_twofold` counts only repeats of positions at or after the root (lc0); `any_twofold` counts a repeat of any earlier position of the game. The PUCT descents (`UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those two, the later gos that search a carried tree such a search rebuilt. On those two, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -304,7 +304,7 @@ to the setting depends on the option:
 |---|---|---|
 | `Hash`, `Threads`, `SearchWalkers`, `LeafGather`, `VLGather`, `MaxBatch`, `EvalCacheEntries`, `GumbelLeafCache`, `MultiPV`, `MoveOverheadMs`, `RPGOpenVPA`, `RPGMinVPA`, `RPGMinKeep` | clamped to the nearest bound, then applied: `info string Hash 512 is below the advertised minimum 1024; using 1024` | ignored: `info string Hash: 'abc' is not an integer; ignored` |
 | `ClockBatchMarginSigmas` | below 0 is clamped: `info string ClockBatchMarginSigmas -1.0 is below 0; using 0.0` | kept: `... is not a number; keeping ...` |
-| The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `QSpreadFloor`, `InteriorRawValue`, `GumbelScale`, `RepetitionDraw`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string), `info string RepetitionDraw: 'bogus' is not one of any_twofold / in_tree_twofold; keeping any_twofold` (combo), `... expected true/false, got 'abc'; keeping False` (check) |
+| The search options: `PolicyTemperature`, `CScale`, `CVisit`, `CScaleRoot`, `CVisitRoot`, `QVisitExpRoot`, `HalvingDiv`, `Topk`, `QSpreadFloor`, `InteriorRawValue`, `GumbelScale`, `RepetitionDraw`, `ChunkSims`, `VLossWeight`, `MinibatchSize`, `CPuct`, `CPuctFactor`, `CPuctBase`, `FpuReduction` | refused, the current value kept: `info string Topk: 1 is out of range [2, 256]; keeping 32` | kept: `info string Topk: 'abc' is not an integer; keeping 32` (spin), `info string PolicyTemperature: 'abc' is not a number; keeping 1.0` (string), `info string RepetitionDraw: 'bogus' is not one of any_twofold / in_tree_twofold; keeping in_tree_twofold` (combo), `... expected true/false, got 'abc'; keeping False` (check) |
 | `RPGOpenBudgetFrac` | refused, kept: `... is not a number in (0, 1]; keeping 0.5` | the same |
 | `UseVL`, `UseMultiGpuPUCV`, `VLStopAtPending`, `UCI_ShowWDL`, `Syzygy50MoveRule`, `Ponder` | not applicable | kept: `... expected true/false, got 'maybe'; keeping false` |
 | `SearchParallel`, `PUCVPendingMode` | not applicable | refused, kept: `info string SearchParallel: 'bogus' is not one of pucv / gumbel; keeping pucv` |
@@ -432,10 +432,11 @@ nothing.
   the opponent; drawn when every reply is proven, none is lost for the
   opponent and at least one is drawn; lost when every reply is proven won for
   the opponent. Otherwise it rebuilds the
-  tree and searches the position afresh. A position that repeats one from the
-  game is marked drawn and never searched, so after such a move the engine
-  always searches the new position from scratch instead of treating it as an
-  already proven draw. A line that ends drawn or lost while other moves
+  tree and searches the position afresh. A position that repeats one at or
+  after the root of the search is marked drawn and not searched, so after such
+  a move the engine searches the new position from scratch instead of treating
+  it as an already proven draw. One that repeats only an earlier position of
+  the game is searched like any other (`RepetitionDraw`, below). A line that ends drawn or lost while other moves
   are still unproven does not end the search, so such a `go depth` waits for
   `stop`, as before. `go nodes N` counts its visits and ends as usual;
   `go infinite` still waits for `stop`.
@@ -445,7 +446,7 @@ nothing.
   does not stop `go mate` on a drawn root for that reason; the score it reports
   can still read 0.00 there. `go depth` stops on it only once every root move
   is proven (above).
-- The two items above describe the default `RepetitionDraw any_twofold`; `RepetitionDraw in_tree_twofold` counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path; the pool and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search keep the default rule.
+- `RepetitionDraw in_tree_twofold` is the default since 2026-12-24 (#1581). It counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path. The pool and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search always use `any_twofold`: there every repeat of an earlier position of the game is a draw. With `any_twofold` the classic search does the same.
 - When the network thinks the root is winning, the search leaves out moves that
   draw at once. If every move it did search is then proven lost, the engine plays
   a move that ends the game drawn on the board (stalemate, insufficient material,

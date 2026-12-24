@@ -991,10 +991,62 @@ def test_uci_option_reaches_the_live_search() -> None:
     assert solved[REPETITION_DRAW_IN_TREE_TWOFOLD] != 2
 
 
+def test_the_engine_as_it_starts_searches_a_position_that_the_game_had_once(capsys: pytest.CaptureFixture[str]) -> None:
+    """The default of #1581, on the path the program takes (`_build_engine`, no
+    rule given): the move back into an earlier position of the game is searched,
+    not taken for a proven draw, and the losing side knows that it is losing.
+    `any_twofold`, the default until 2026-12-24, is the control."""
+    from chess_anti_engine.uci.__main__ import _build_engine
+    from chess_anti_engine.uci.engine import EngineOptions
+    from chess_anti_engine.uci.protocol import parse_command
+
+    seen = {}
+    choices: tuple[dict[str, Any], ...] = ({}, {"repetition_draw": REPETITION_DRAW_ANY_TWOFOLD})
+    for given in choices:
+        engine = _build_engine(
+            evaluator=MaterialEval(), primary_device="cpu", chunk_sims=256, topk=32, vloss_weight=3,
+            pucv_vloss_mode=0, max_batch=64, vl_gather=0, eval_cache_entries=0, use_multi_gpu_pucv=False,
+            input_extra_features="v2_threats", options=EngineOptions(), **given,
+        )
+        try:
+            capsys.readouterr()
+            engine.dispatch(parse_command(f"position fen {_REPRO_FEN} moves {' '.join(_REPRO_MOVES)}"))
+            engine.dispatch(parse_command("go nodes 256"))
+            engine._wait_for_search()
+            tree, root = engine._worker._tree, engine._worker._root_id
+            assert tree is not None
+            assert root is not None
+            child = tree.find_child(root, _idx(_repro_board(), "g8f6"))
+            said = capsys.readouterr().out
+            seen[bool(given)] = (engine._options.repetition_draw, tree.get_repetition_rule(), tree.get_solved_status(child),
+                                 "bestmove g8f6" in said, " score cp 0 " in said)
+        finally:
+            engine.close()
+            engine._worker.close()
+    assert seen[True] == (REPETITION_DRAW_ANY_TWOFOLD, 0, 2, True, True)
+    assert seen[False][:2] == (REPETITION_DRAW_IN_TREE_TWOFOLD, 1)
+    assert seen[False][2] != 2
+    assert seen[False][4] is False
+
+
+def test_only_the_engine_has_the_in_tree_rule_by_default() -> None:
+    """Self-play, the collects and the shared play shape keep the rule that
+    their data and matches were made with; a run changes it in its own settings."""
+    from chess_anti_engine.mcts.gumbel import PLAY_SEARCH_DEFAULTS
+    from chess_anti_engine.selfplay.config import SearchConfig
+    from chess_anti_engine.simple_rl.collect import CollectSettings
+
+    assert GumbelConfig().repetition_draw == REPETITION_DRAW_ANY_TWOFOLD
+    assert SearchConfig().gumbel_repetition_draw == REPETITION_DRAW_ANY_TWOFOLD
+    fields = {f.name: f.default for f in dataclasses.fields(CollectSettings)}
+    assert fields["repetition_draw"] == REPETITION_DRAW_ANY_TWOFOLD
+    assert "repetition_draw" not in PLAY_SEARCH_DEFAULTS
+
+
 def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`--repetition-draw in_tree_twofold` on a PUCT path must be announced at
+    """`--repetition-draw any_twofold` on a PUCT path must be announced at
     startup, as reaching only part of the search -- not NO EFFECT: the PUCT
     path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
     rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
@@ -1004,16 +1056,17 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
 
     engine = _make_engine()
     try:
+        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # default value
-        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
+        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_ANY_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
         for path in ("pucv", "pucv_pool"):
             monkeypatch.setattr(engine._worker, "realized_search_path", lambda p=path: p)
             engine.announce_inert_startup_options(("repetition_draw",))
             out = capsys.readouterr().out
-            assert "RepetitionDraw is in_tree_twofold at startup" in out, path
+            assert "RepetitionDraw is any_twofold at startup" in out, path
             assert "NO EFFECT" not in out, path
             assert "reaches only part of the live search" in out, path
             assert f"the {path} PUCT descent keeps any_twofold" in out, path
@@ -1023,7 +1076,7 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "rpg")
         engine.announce_inert_startup_options(("repetition_draw",))
         out = capsys.readouterr().out
-        assert "RepetitionDraw is in_tree_twofold at startup" in out
+        assert "RepetitionDraw is any_twofold at startup" in out
         assert "NO EFFECT" in out
         assert "rpg" in out
     finally:
@@ -1052,13 +1105,13 @@ def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
     }
     engine = _build_engine(
         evaluator=det(), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
-        repetition_draw=REPETITION_DRAW_IN_TREE_TWOFOLD, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
+        repetition_draw=REPETITION_DRAW_ANY_TWOFOLD, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
         input_extra_features="v2_threats", options=EngineOptions(), **multi,
     )
     try:
         assert engine._worker.realized_search_path() == path
         out = capsys.readouterr().out
-        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == (path != "gumbel")
+        assert ("RepetitionDraw is any_twofold at startup" in out) == (path != "gumbel")
         assert ("reaches only part of the live search" in out) == (path != "gumbel")
         assert "NO EFFECT" not in out
     finally:

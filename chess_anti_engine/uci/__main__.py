@@ -59,12 +59,12 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
-    REPETITION_DRAW_ANY_TWOFOLD,
     REPETITION_DRAW_RULES,
     GumbelConfig,
 )
 from chess_anti_engine.position import startpos
 from chess_anti_engine.mcts.search_options import (
+    DEFAULT_REPETITION_DRAW,
     MAX_CHUNK_SIMS,
     SEARCH_OPTIONS,
     SearchOption,
@@ -1171,7 +1171,7 @@ def _build_engine(
   # search every prior build ran.
     root_noise_scale: float = 0.0,
   # Search-time twofold rule (UCI `RepetitionDraw`, #1581).
-    repetition_draw: str = REPETITION_DRAW_ANY_TWOFOLD,
+    repetition_draw: str = DEFAULT_REPETITION_DRAW,
   # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
     q_spread_floor: float = 1e-8,
   # The descent's own-value rule (UCI `InteriorRawValue`); False = W/N.
@@ -1452,11 +1452,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--repetition-draw", choices=tuple(REPETITION_DRAW_RULES),
-        default=REPETITION_DRAW_ANY_TWOFOLD,
-        help="Search-time twofold rule (#1581): any_twofold (default, legacy: "
-             "an earlier occurrence anywhere in the game, pre-root history "
-             "included, is a draw) or in_tree_twofold (lc0: only an occurrence "
-             "at or after the root). The PUCT descents (UseVL, "
+        default=DEFAULT_REPETITION_DRAW,
+        help="Search-time twofold rule (#1581): in_tree_twofold (default, lc0: "
+             "only an occurrence at or after the root is a draw) or any_twofold "
+             "(legacy: an earlier occurrence anywhere in the game, pre-root "
+             "history included). The PUCT descents (UseVL, "
              "multi-GPU PUCT, root-parallel's intra-candidate search) keep "
              "any_twofold. Off classic Gumbel it reaches only the classic-"
              "Gumbel searches a go is routed to (`go ... searchmoves`, and on "
