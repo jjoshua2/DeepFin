@@ -49,7 +49,7 @@ These chances hang on the generations that the fit begins with. From generation 
 
 | Moment | What the card does |
 |---|---|
-| A-2175 is sealed | LM's closing reading, 1.3 to 3.8 hours, then LP's claim. About ten minutes idle |
+| A-2175 is sealed | LM's closing reading, 1.3 to 3.8 hours, then LP's claim. About ten minutes idle [G] |
 | A reading ends LM at A-975 | the [catch-up test](2026-12-24-catch-up-larger-net.md) is due by its own record: 6 to 11 hours. Then the first stage |
 | A reading ends LM at A-1455 | the catch-up test if it was due at A-975 and has not been played; then the first stage |
 | **The first stage is not ready** | **the line runs on with the unchanged recipe, under a bridge** |
@@ -255,7 +255,7 @@ So a thinned generation gives 0.40 GiB back and leaves 0.18 as long as its rows 
 |---|---|---|
 | **before the claim after A-855,** 2026-12-25 in the morning | at least 11 GiB, 30 to be safe. The thinning of the finished run VO is prepared and has not been carried out: 34.5 GiB [M] | none. Its list holds no row of generations 400 to 447 of lines F and M, which the larger-net test still names |
 | **before the claim after A-975,** right after the reading | **the training rows of 576 and later,** 67 GiB up to 975 | [the catch-up test](2026-12-24-catch-up-larger-net.md) needs 576 to 975. **NOT DUE** (+70 or more): they go at once. **Due:** they go when the test has its word. If the link after A-975 is claimed before that, its claim needs 5 GiB more from elsewhere |
-| **from the claim after A-1695 on,** every link | 8 GiB a link, 39 in all up to LP's first claim | none registered. Next in line are VP's generations, which nobody needs after the reading at 1,455 but for the fork's four nets |
+| **from the claim after A-1695 on,** every link | 8 GiB a link, 39 in all up to LP's first claim | none that I know of. VP's generations could be next, since the readings use only four of its nets, and only up to 975. That is to be checked in the records before anything goes |
 | **in form A** | 8 GiB a link, so about 70 for every 1,000 generations: 72 more up to A-3255, 184 up to A-4935 | none |
 
 - **Why 8 GiB a link with the rows gone:** two copies of the small files of all generations grow by 3.0, the claim's need by 1.6, the link's own small files by 1.5, its last sixteen averaged nets by 1.0 and the compiled programs by 0.9. The programs may be deleted when a link is sealed.
@@ -352,7 +352,7 @@ As in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery): every link's e
 - **290 generations a day** is LM's pace on a loaded machine with an allowance for breaks.
 - **The disk forecast** assumes that the packer keeps up and that others write nothing.
 
-**Not checked:** anything on the card; the room that VP's generations would give; whether VO's archive still reads today (it was read back twice on 12-23); a claim on the real link LM-13, which does not exist yet.
+**Not checked:** anything on the card; the room that VP's generations would give, and whether another record still names them; whether VO's archive still reads today (it was read back twice on 12-23); a claim on the real link LM-13, which does not exist yet.
 
 ## Files
 
