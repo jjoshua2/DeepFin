@@ -18,9 +18,9 @@ generations; only the newest sealed one is read, and none while ``<NAME>-HOLD`` 
 nothing is due and nothing when all is well.** Every look leaves ``B/<link>/<line>-<generation>.json`` with its numbers.
 
 Exit codes: 0 good, or nothing due; 3 FAULT; 2 the look failed, so nothing is known. Beside a line it runs from a checkout that is not the
-line's, and the end of this loop is the signal:
+line's, and the end of this loop is the signal. It ends with this program's exit code (``while python ..; do`` would end with 0 at a FAULT):
 
-    while CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 nice -n 19 python -B scripts/sealed_answers.py --links .. --name .. --books ..; do sleep 300; done
+    (while :; do CUDA_VISIBLE_DEVICES= OMP_NUM_THREADS=2 nice -n 19 python -B scripts/sealed_answers.py --links DIR --name LM --books B || exit; sleep 300; done)
 
 It writes only into B, which may not lie in a link, and opens the run's files for reading alone. It never comes near the card: it refuses a
 build of torch with CUDA, and an environment without ``CUDA_VISIBLE_DEVICES=`` (empty), by which the GPU gate knows that it is no GPU work.
@@ -222,15 +222,17 @@ def look_at(collect: Path, size: Size | None = None) -> dict[str, Any]:
 # ── Which generation ───────────────────────────────────────────────────────
 
 
-def newest(links: Path, name: str) -> tuple[Path, str, list[int]] | None:
-    """(the newest claimed link of the table ``name``, its line, the generations that it made and sealed)."""
+def newest(links: Path, name: str, generation: int | None = None) -> tuple[Path, str, list[int]] | None:
+    """(the newest claimed link of the table ``name``, its line, the generations that it made and sealed); of the links that made ``generation``,
+    when one is named."""
     runs = sorted(d for d in links.iterdir() if run_chain.named(d.name)[0] == name and run_chain.named(d.name)[1] is not None and (d / "start.json").exists())
-    if not runs:
-        return None
-    start = settled(runs[-1] / "start.json")
-    line = start["lines"][0]
-    made = sorted(int(p.parent.name[4:]) for p in (runs[-1] / line / "loop").glob("gen_*/phase.json"))
-    return runs[-1], line, [g for g in made if g > start["bases"][line]]
+    for run in reversed(runs):
+        start = settled(run / "start.json")
+        line = start["lines"][0]
+        made = [g for p in (run / line / "loop").glob("gen_*/phase.json") if (g := int(p.parent.name[4:])) > start["bases"][line]]
+        if generation is None or generation in made:
+            return run, line, sorted(made)
+    return None
 
 
 def due(links: Path, name: str, books: Path, every: int, run: Path, line: str, made: list[int]) -> bool:
@@ -250,7 +252,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--name", required=True, help="the line's table, for example LM")
     p.add_argument("--books", type=Path, required=True, help="a folder of this program's own")
     p.add_argument("--every", type=int, default=24, help="after so many generations a look is due again")
-    p.add_argument("--generation", type=int, help="of the newest link; read now, whatever is due, and its numbers are printed")
+    p.add_argument("--generation", type=int, help="of any link of the table; read now, whatever is due, and its numbers are printed")
     p.add_argument("--threads", type=int, default=2)
     a = p.parse_args(argv)
     links, books = a.links.resolve(), a.books.resolve()
@@ -258,15 +260,12 @@ def main(argv: list[str] | None = None) -> int:
         p.error("--every and --threads are at least 1")
     if in_a_link(books, links):
         p.error("--books lies in a link: nothing is written there")
-    link = newest(links, a.name)
+    link = newest(links, a.name, a.generation)
     if link is None:  # silence would look like a line that is well
-        p.error(f"no claimed link of {a.name} lies in {links}")
+        p.error(f"no claimed link of {a.name} lies in {links}" + ("" if a.generation is None else f" that made and sealed generation {a.generation}"))
     run, line, made = link
-    if a.generation is None:
-        if not due(links, a.name, books, a.every, run, line, made):
-            return GOOD
-    elif a.generation not in made:
-        p.error(f"{run.name} has no sealed generation {a.generation} of its own")
+    if a.generation is None and not due(links, a.name, books, a.every, run, line, made):
+        return GOOD
     g = a.generation or made[-1]
     said = f"{time.strftime('%F %T')} {run.name} {line}-{g}:"
     t0 = time.monotonic()

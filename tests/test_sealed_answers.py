@@ -7,6 +7,7 @@ import json
 import math
 import os
 from collections.abc import Iterator
+from dataclasses import asdict
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -162,6 +163,41 @@ def test_one_wrong_leaf_answer_is_a_fault(links: Path, monkeypatch: pytest.Monke
     assert any(x.startswith("single answers too far off: 1, the worst leaf_value by ") for x in found["faults"])
 
 
+def _form(monkeypatch: pytest.MonkeyPatch, form: str) -> None:
+    """The collect says that it ran this form."""
+    real = sa.settled
+    monkeypatch.setattr(sa, "settled", lambda p: {**real(p), "forward_form_realised": form} if p.name == "stats.json" else real(p))
+
+
+def test_the_compiled_forward_is_held_to_its_own_limits(links: Path, tmp_path: Path, cpu: list[int], monkeypatch: pytest.MonkeyPatch,
+                                                        capfd: pytest.CaptureFixture[str]) -> None:
+    """The running line's form, from its stats.json to the word. One answer is off by more than it may be, and by less than today's forward may."""
+    del cpu
+    assert _call(links, tmp_path / "todays") == sa.GOOD
+    with monkeypatch.context() as mp:
+        _form(mp, "lean16_compiled")
+        assert _call(links, tmp_path / "well") == sa.GOOD
+    assert [_book(tmp_path / x)["limits"] for x in ("todays", "well")] == [asdict(sa.LIMITS["module"]), asdict(sa.LIMITS["lean16_compiled"])]
+    assert capfd.readouterr() == ("", "")
+
+    def change(a: dict[str, np.ndarray]) -> None:
+        a["root_net_value"][0] += 0.08
+    _change(monkeypatch, change)
+    assert _call(links, tmp_path / "todays-off") == sa.GOOD
+    _form(monkeypatch, "lean16_compiled")
+    assert _call(links, tmp_path / "off") == sa.FAULT
+    assert "single answers too far off: 1, the worst root_value by 0.080 at " in capfd.readouterr().err
+
+
+def test_a_form_without_limits_is_no_pass(links: Path, tmp_path: Path, cpu: list[int], monkeypatch: pytest.MonkeyPatch,
+                                          capfd: pytest.CaptureFixture[str]) -> None:
+    del cpu
+    _form(monkeypatch, "lean17")
+    assert _call(links, tmp_path) == sa.UNKNOWN
+    assert "NOT CHECKED: ValueError: no limits are known for the forward 'lean17'" in capfd.readouterr().err
+    assert not (tmp_path / RUN).exists()
+
+
 def test_a_wrong_prior_at_the_roots_is_a_fault(links: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The even prior that the search puts in the place of one that is not a number."""
     def change(a: dict[str, np.ndarray]) -> None:
@@ -300,6 +336,14 @@ def test_the_first_look_at_a_link_and_then_one_every_24(line: Path, tmp_path: Pa
     assert _due(line, books) is None
     _seal(line, 760, 761)
     assert _due(line, books) == 761
+
+
+def test_a_named_generation_is_found_in_the_link_that_made_it(line: Path) -> None:
+    """The look back for the first bad generation may lead into the link before."""
+    found = {g: sa.newest(line, "LM", g) for g in (616, 735, 736, 615, 737, 901)}
+    assert {g: x and x[0].name for g, x in found.items()} == {
+        616: "LM-01-20261224", 735: "LM-01-20261224", 736: "LM-02-20261225",
+        615: None, 737: None, 901: None}  # the parent's copy, the one being played, another table's
 
 
 def test_a_link_without_a_generation_of_its_own_has_nothing_to_read(line: Path, tmp_path: Path) -> None:

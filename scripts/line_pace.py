@@ -15,6 +15,12 @@ in its log is not counted.
   DOES NOT PAY (3)   it is above
   NOT READ (4)       the log does not reach ``--last`` yet, or one side has fewer than ``--least`` quiet generations. This is no pass.
 
+**One way out when too few generations after are quiet.** Other work can only make a generation slower. So when the median of ALL of them is at
+or below the limit, quiet or not, the word is PAYS. When it is above, the busy hours may be the cause, and the word stays NOT READ.
+
+A generation whose time the supervisor could not know (``"ns": null``: it sealed a finished job whose start it had lost) stands in no median.
+Its training was timed, so its neighbours are judged as ever.
+
 The defaults are the values registered for LM (docs/experiments/2026-12-24-rl-long-line-compiled-forward.md). Reads two files; no card, no torch.
 """
 
@@ -22,36 +28,51 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import statistics
 import sys
 from pathlib import Path
+from typing import NamedTuple
 
 PAYS, DOES_NOT_PAY, NOT_READ = 0, 3, 4
 QUIET_MS, LEAST, GAIN = 140.0, 20, 1.10
 
 
-def generations(log: Path) -> dict[int, tuple[float, float]]:
-    """generation -> (seconds of the whole job, milliseconds of training an update). A resume writes the same line again."""
-    out = {}
+class Line(NamedTuple):
+    """What the log says of each generation."""
+
+    seconds: dict[int, float]  # of the whole job; a generation is missing here when the supervisor did not know
+    train_ms: dict[int, float]  # an update
+
+
+def generations(log: Path, last: int | None = None) -> Line:
+    """The generations up to ``last``. A resume writes the same line again."""
+    line = Line({}, {})
     with log.open() as f:
         for text in f:
             if text.startswith("health {"):
                 h = json.loads(text[len("health "):])
-                out[int(h["generation"])] = (h["ns"] / 1e9, 1000 * h["train_wall_s"] / h["updates"])
-    return out
+                g = int(h["generation"])
+                if last is not None and g > last:
+                    continue
+                line.train_ms[g] = 1000 * h["train_wall_s"] / h["updates"]
+                if h["ns"] is not None:
+                    line.seconds[g] = h["ns"] / 1e9
+    return line
 
 
-def quiet(line: dict[int, tuple[float, float]], limit_ms: float) -> list[int]:
-    return [g for g in sorted(line) if all(k in line and line[k][1] <= limit_ms for k in (g - 1, g, g + 1))]
+def quiet(line: Line, limit_ms: float) -> list[int]:
+    return [g for g in sorted(line.seconds) if all(line.train_ms.get(k, math.inf) <= limit_ms for k in (g - 1, g, g + 1))]
 
 
-def said(name: str, line: dict[int, tuple[float, float]], calm: list[int]) -> str:
-    def median(of: list[int]) -> str:
-        return f"{statistics.median(line[g][0] for g in of):.1f} s" if of else "-"
+def median(line: Line, of: list[int]) -> float:
+    return statistics.median(line.seconds[g] for g in of) if of else math.nan
 
-    busy = [g for g in line if g not in calm]
-    return (f"{name}: {len(line)} generations{f', {min(line)} to {max(line)}' if line else ''}; quiet {len(calm)}, median {median(calm)}; "
-            f"the others {len(busy)}, median {median(busy)}")
+
+def said(name: str, line: Line, calm: list[int]) -> str:
+    known, there = sorted(line.seconds), line.train_ms
+    return (f"{name}: {len(there)} generations{f', {min(there)} to {max(there)}' if there else ''}; quiet {len(calm)}, median {median(line, calm):.1f} s; "
+            f"all whose time is known {len(known)}, median {median(line, known):.1f} s")
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -65,21 +86,25 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.least < 1 or not a.gain >= 1 or not a.quiet_ms > 0:
         p.error("--least and --gain are at least 1, --quiet-ms is above 0")
-    before, after = generations(a.before), generations(a.after)
-    reached = a.last in after
-    after = {g: x for g, x in after.items() if g <= a.last}
-    calm = [quiet(x, a.quiet_ms) for x in (before, after)]
-    print(said("before", before, calm[0]))
-    print(said("after ", after, calm[1]))
-    why = [] if reached else [f"generation {a.last} is not in the log yet"]
-    why += [f"{len(c)} quiet generations {side}, {a.least} are needed" for side, c in zip(("before", "after"), calm, strict=True) if len(c) < a.least]
+    before, after = generations(a.before), generations(a.after, a.last)
+    calm, judged = quiet(before, a.quiet_ms), quiet(after, a.quiet_ms)
+    print(said("before", before, calm))
+    print(said("after ", after, judged))
+    old, over = median(before, calm), "in quiet hours"
+    limit = old / a.gain
+    why = [] if a.last in after.train_ms else [f"generation {a.last} is not in the log yet"]
+    if len(calm) < a.least:
+        why.append(f"{len(calm)} quiet generations before, {a.least} are needed")
+    if len(judged) < a.least:
+        few, judged, over = len(judged), sorted(after.seconds), "over all hours"
+        if len(judged) < a.least or not median(after, judged) <= limit:
+            why.append(f"{few} quiet generations after, {a.least} are needed, and the median of all is not at or below the limit")
     if why:
         print(f"NOT READ: {'; '.join(why)}. This is no pass")
         return NOT_READ
-    old, new = (statistics.median(x[g][0] for g in c) for x, c in zip((before, after), calm, strict=True))
-    limit = old / a.gain
+    new = median(after, judged)
     word = "PAYS" if new <= limit else "DOES NOT PAY"
-    print(f"{word}: {new:.1f} s against {old:.1f} s in quiet hours, {old / new:.3f} times as fast; the limit is {limit:.1f} s ({a.gain:g} times)")
+    print(f"{word}: {new:.1f} s {over} against {old:.1f} s in quiet hours, {old / new:.3f} times as fast; the limit is {limit:.1f} s ({a.gain:g} times)")
     return PAYS if new <= limit else DOES_NOT_PAY
 
 
