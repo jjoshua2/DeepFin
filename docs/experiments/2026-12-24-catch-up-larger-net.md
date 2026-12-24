@@ -39,7 +39,7 @@ Assumed: 222 generations a day (the median of the line's log times 1.259) [C], a
 
 - **To stay ahead for good** the gain has to reach 160 × ln(cost): 20 for 384 × 8 and 53 for 384 × 12 [C]. The expected 13 and 19 fall short. The lead would have to grow while the net catches up. BN's lead in loss did not grow over its one pass [M].
 - **A wrong switch,** given up after 480 generations, loses 2.4 days (384 × 8) or 3.0 days (384 × 12): 71 or 83 Elo of growth at that moment, of which 23 or 29 are still missing two weeks after the switch [C]. That is why a test comes first.
-- **If the growth slows, a larger net pays sooner,** because lost generations are worth less. With the expected gains 384 × 8 breaks even at a day-two reading of +72 and 384 × 12 at +39 [C]. These are soft numbers: over the ranges of gain and cost they run from about +30 to +200 and from about +20 to +100.
+- **If the growth slows, a larger net pays sooner,** because lost generations are worth less. With the expected gains 384 × 8 breaks even at a day-two reading of +72 and 384 × 12 at +39 [C]. These are soft numbers: with gains of 7 to 19 and 10 to 28 and the costs of the table they run from +32 to +135 and from +18 to +69 [C].
 
 ### How to switch
 
@@ -52,7 +52,7 @@ Assumed: 222 generations a day (the median of the line's log times 1.259) [C], a
 ## The long line
 
 The line runs as [LL](2026-12-23-rl-scratch-long-line.md) up to generation 615 and is to go on from there as LM with the compiled forward, by a record of its own from another author (#2188). If LM cannot start, LL goes on, and nothing changes here but the first condition [below](#conditions). **Its reading of day two stays what it was:** the mean strength of generations 972 to 975 minus that of 492 to 495, against Stockfish at 256 searches, as a
-point estimate. The law forecasts +104, a dying rate +42.
+point estimate, good to about ±21 Elo. The law forecasts +108, a dying rate at its best fit +66 ([LL's record, with VP's reading in the fit](2026-12-23-rl-scratch-long-line.md#what-vps-verdict-adds)). So the threshold does not separate the two; it says whether a larger net can pay.
 
 ## When the test is due
 
@@ -63,7 +63,8 @@ point estimate. The law forecasts +104, a dying rate +42.
 | UNREAD | | nothing. The test waits for the repeated reading |
 
 - **The threshold does not move after a reading,** neither that of 975 nor the cost cell's. +70 is where 384 × 8 about breaks even with the expected gain.
-- **If the reading spans other generations** than 480, the same growth counts: 103 × ln(later / earlier), taken between the middles of the two fours.
+- **If the reading comes later,** because a link closed early or the first one was UNREAD, everything here goes by the last generation **G** of its later four; the plan is G = 975. The threshold is then the same growth over the longer stretch: **103 × ln((G − 1.5) / 493.5)**, so +70 at 975 and +82 at 1,095. The test's rows,
+  its held-out generations and its opponent move with G as well (see [the test](#the-test)). So nobody chooses after a reading.
 - **Below +40 the line ends by its own rule.** Then a switch means that the next line starts with the larger net. Nothing else changes here.
 
 ## The cost cell
@@ -80,7 +81,7 @@ point estimate. The law forecasts +104, a dying rate +42.
 - **The trained nets decide for 384 × 12.** Untrained nets overstated its cost in BN (1.75 against 1.58 for a search [M]). There is no trained 384 × 8, so its excess over 1 is scaled by the same factor.
 - **A generation in seconds** = 190 × time a search + start + 41 × time an update + 45. 190 s is the play of our net in the proof [M], 41 and 45 s are the line's training and the rest [M]. The start is measured here. An update is counted by its launches: 1 for 8 blocks, 1.33 for 12 [M].
 - **The two rounds of a ratio are averaged.** A slow drift of the machine moves them in opposite directions and cancels. If they differ by more than 7%, the one that makes the larger net dearer counts.
-- **UNREAD** if a cell is missing, was paused, ran another forward or compiled programs anew; then the same command plays the missing and the faulty cells again and lays the faulty readings aside. Also if the nets do not take longer in the order of their size; then the upper bounds of the study count.
+- **UNREAD** if a cell is missing, was paused, ran another forward, compiled programs anew or played other games than the table says. The same command then lays the whole round aside and plays its five cells again, because a single cell played in a later gap would meet another machine than its partners. Also if the nets do not take longer in the order of their size; then the upper bounds of the study count.
 
 ```bash
 python -B costcell.py run  --out <bank>/run --pin <worktree>      # the driver; it reads at its end
@@ -113,8 +114,10 @@ Written before the cell. The first columns replace those of the table under "Whe
 | 1.56 | 71 | +29 | −33 / −15 / +7 |
 
 - **The line of the match** is twice the need by the law, because it is a direct match, in steps of 5 and at least +40.
-- **384 × 12 takes the place of 384 × 8** if it costs at most 1.06 times as much as 384 × 8. Then its larger expected gain (6 Elo more) outweighs the cost at the growth of the threshold. The line of the match then comes from its own cost.
-- **The costs are written into this record before the panel of generation 975 is played.** If there are none by then, the upper bounds of the study count: 384 × 8 at 1.16, so a line of +50.
+- **It is strict on purpose.** It counts with the law's 160, although the test only runs after a reading below 103. If growth has really slowed that far, a lead of 25 would be even at a reading of +70 and one of 18 at +50, for a cost of 1.13 [C]. But a reading is only good to about ±21 Elo, and a wrong switch loses days.
+  A net with exactly the expected lead (+26 in the direct match) therefore passes in only about 11% of cases [C].
+- **384 × 12 never takes the place of 384 × 8 by itself.** If it costs at most 1.06 times as much, its larger expected gain (6 Elo more) outweighs the cost at the growth of the threshold. The cell's reading then says that an amendment is worth writing, before the long line's reading.
+- **The costs are written into this record before the panel of the reading is played.** If there are none by then, the upper bounds of the study count: 384 × 8 at 1.16, so a line of +50.
 
 ### Checked on the CPU, before the card
 
@@ -125,28 +128,28 @@ Written before the cell. The first columns replace those of the table under "Whe
 
 ## The test
 
-**Hypothesis.** A net of 384 × 8 with today's smolgen, trained from new weights on the line's last 400 generations, leads the line's net at equal searches by at least the line of the match.
+**Hypothesis.** A net of 384 × 8 with today's smolgen, trained from new weights on the line's last 400 generations up to the reading, leads the line's net at equal searches by at least the line of the match.
 
 | | |
 |---|---|
 | Net | 384 × 8, 12 heads, today's smolgen, 23.3M learned numbers. New weights |
-| Rows | the line's generations 576 to 975, each row once: about 28M rows and 54,000 updates of 512 [C]. A generation that shares a game with a later one is left out, as in BN |
+| Rows | the 400 generations up to G, as planned 576 to 975, each row once: about 28M rows and 54,000 updates of 512 [C]. A generation that shares a game with a later one is left out, as in BN |
 | Learning rate | BN's schedule, stretched: 1e-3 with 500 updates of warm-up, and 2.5e-4 for the last 100 generations |
 | Everything else | the line's own training settings, by BN's tool |
-| Control | the line's own averaged net after generation 975 |
+| Control | the line's own averaged net after generation G |
 | Seeds | weights and order of the rows 2026122401, match 2026122402 |
 
-1. **Has it caught up?** The held-out policy loss on generations 968 to 975, averaged nets. If the new net's is more than **0.015** above the line's, no match is played. In VL2 a gap of 0.033 went with about 68 Elo [M], so 0.015 is about 30 [C]. The rows carry the line's own judgement and favour it, so the limit is not zero.
+1. **Has it caught up?** The held-out policy loss on the last 8 generations up to G, as planned 968 to 975, averaged nets. If the new net's is more than **0.015** above the line's, no match is played. In VL2 a gap of 0.033 went with about 68 Elo [M], so 0.015 is about 30 [C]. The rows carry the line's own judgement and favour it, so the limit is not zero.
 2. **The match:** 256 searches each, the line's play settings, openings that meet neither the training books nor those of the panels, both colours. **First 400 opening pairs; below +10 the test ends.** Otherwise 1,200 more, and all 1,600 count together.
 
 | Word | When | What follows |
 |---|---|---|
 | **SWITCH MAY BE REGISTERED** | the 1,600 pairs give at least the line of the match (+40 at the assumed cost), and their interval lies above zero | a record of its own for a line that goes on with this net |
-| **STRONGER, BUT DOES NOT PAY** | their interval lies above zero, but the point is below the line | the line keeps its net. This one is kept as a candidate for the engine, where a match at equal time decides |
+| **BELOW THE LINE** | their interval lies above zero, but the point is below the line | the line keeps its net. The new one is stronger at equal searches, but not by enough to be sure that it pays. It is kept as a candidate for the engine, where a match at equal time decides |
 | **STOP** | the first 400 pairs below +10, or the interval holds zero or lies below | the line keeps its net |
 | **NOT CAUGHT UP** | step 1 | no match. It says nothing about size, only that 400 generations were not enough |
-| **NOT DUE** | the reading was +70 or more | nothing is trained. Asking again needs a new record |
-| **INVALID** | a check of BN's tool fails | no reading; find the cause first |
+| **NOT DUE** | the reading was at the threshold (+70 at G = 975) or above | nothing is trained. Asking again needs a new record |
+| **INVALID** | a check of BN's tool fails, or a number is missing | no reading; find the cause first |
 
 **The deciding command,** from the test's own tool: `python -IBu cu_tool.py read --run <bank>/run --inputs <bank>/inputs --out <bank>/run/decision.json`. **The tool is not written yet.** It takes BN's tool as it is, with this plan and this rule. It comes with its tests and a review of its own if the test is due, and nothing starts without it.
 
@@ -170,12 +173,15 @@ Written before the cell. The first columns replace those of the table under "Whe
 
 The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at once and 3 after two weeks [C]. The training can be stopped between any two generations and goes on there.
 
+**This test takes the place of part B of [BN's plan](2026-12-23-bigger-net-stage1.md),** which also let a net catch up on the line's rows, but in the gaps between links, with a limit of 0.010 nats and a match at equal time that decides.
+
 **My expectation [G]:** the test becomes due in 40% of cases, and if it is played, the net passes in 20%.
 
 ## Conditions
 
 - **The compiled forward is on the line.** Without it 384 × 8 costs 1.32, needs 44 Elo instead of 20, and this test is not due.
-- **The rows of generations 576 to 975 stay on the run's disk** until the test is decided or not due: about 51 GB. The thinning of the line would remove them.
+- **The rows are there.** The training rows of generation 576 and later stay on the run's disk until the test is decided or not due, by the coordinator's decision of 2026-12-24: LM's packer gets `--rows-from 576` (#2188). Up to 975 that is about 51 GB. **Rows restored from the external archive count as well,**
+  if the packer's `restore` finds them equal to the sealed digests. If neither gives all 400 generations, the test does not start.
 - **The line's own record allows no change of net.** So nothing here changes the running line, and a switch needs a new record.
 
 ## What may mislead
@@ -186,6 +192,8 @@ The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at o
 - **Off-policy rows.** The new net learns from games that another net chose. VL2 showed that this route can fall short for reasons that have nothing to do with size. NOT CAUGHT UP is therefore no word on size.
 - **One pass, one seed, one shape,** and learning rates that are today's net's.
 - **Speed at play.** The match is at equal searches. The switch is about self-play, where the cost is counted in generations. For the engine a match at equal time would have to follow.
+- **The cost cell reads a larger net a little too cheap.** The last games of a short run leave the card half empty, and a cell plays 1,536 games, not the 3,840 of a generation. In VGR such a run read 1.21 where the loop had 1.26 [M]. The same share of error would make 1.16 out of 1.13 for 384 × 8, so a line of +50 instead of +40,
+  and 1.47 out of 1.39 for 384 × 12 [C]. The rule takes the costs as read; the strict line has to cover this.
 - **The cost cell runs on the machine as it is.** With slower players a larger net looks cheaper. The load is written down with every cell.
 
 **Confounds:** from generation 616 on the line's rows come from the compiled forward, the same network with other rounding. Both sides of every comparison here see the same rows.
@@ -194,7 +202,7 @@ The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at o
 
 ## Files
 
-- [`costcell.py`](source/2026-12-24-catch-up-larger-net/costcell.py.txt): the cost cell, the rule for what a cost changes, and the rule of the test (`due` and `word`), which the test's tool will use. Its driver is that of [the proof by the clock](source/2026-12-24-compiled-forward-clock/clocktest.py.txt), unchanged.
+- [`costcell.py`](source/2026-12-24-catch-up-larger-net/costcell.py.txt): the cost cell, the rule for what a cost changes, and the rule of the test (`due`, `generations` and `word`), which the test's tool will use. Its driver is that of [the proof by the clock](source/2026-12-24-compiled-forward-clock/clocktest.py.txt), unchanged.
 - [`study.py`](source/2026-12-24-catch-up-larger-net/study.py.txt): every calculated number above. It reads only what lies in this repository.
 - `tests/test_catch_up_record.py` ties both to the text.
 

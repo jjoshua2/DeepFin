@@ -43,11 +43,13 @@ PLAY_S, UPDATES_S, REST_S = 190.0, 41.0, 45.0
 UPDATES = {"256x8": 1.0, "384x8": 1.0, "384x12": 1.33}     # time of an update by the number of launches
 
 # ---- the catch-up test's rule, fixed before the reading of the long line at generation 975
-READING, LAW, SPAN = 70.0, 160.0, math.log(973.5 / 493.5)   # Elo: no test from this reading on; Elo an e-fold; e-folds between the reading's two fours
-GAIN = {"384x8": 13.0, "384x12": 19.0}  # expected against Stockfish: half of run BN's +38, and for 384 x 8 scaled by the loss
+PLANNED, FORK = 975, 495                # the last generations of the reading's two fours
+READING, LAW, SPAN = 70.0, 160.0, math.log((PLANNED - 1.5) / (FORK - 1.5))  # Elo: no test from this reading on; Elo an e-fold; e-folds between the two fours
+GAIN = {"384x8": 13.0, "384x12": 19.0}  # expected against Stockfish: half of run BN's +38; for 384 x 8 scaled by the logarithm of the numbers in the blocks
 LEAST, MOST, INSTEAD = 40.0, 60.0, 1.06
-#: The test itself: the line's generations that it trains on; nats that the new net's held-out policy loss may lie above the line's; opening pairs and Elo
-TEST = {"generations": (576, 975), "behind": 0.015, "first_pairs": 400, "first_least": 10.0, "pairs": 1600}
+#: The test itself: how many of the line's generations it trains on, and on how many of them the losses are read, both up to the reading's last one; nats that
+#: the new net's held-out policy loss may lie above the line's; opening pairs and Elo
+TEST = {"net": "384x8", "generations": 400, "held_out": 8, "behind": 0.015, "first_pairs": 400, "first_least": 10.0, "pairs": 1600}
 
 
 def need(c: float, slope: float = LAW) -> float:
@@ -66,20 +68,34 @@ def breaks_even(c: float, gain: float) -> float:
 
 
 def follows(cost: dict[str, float]) -> dict[str, Any]:
-    """What the measured costs mean for the catch-up test. They choose the net and the match's line, never the reading from which on a test is due."""
-    shape = "384x12" if cost["384x12"] <= INSTEAD * cost["384x8"] else "384x8"
-    line = switch_line(cost[shape])
-    return {"no_test_from_reading": READING, "net": shape, "line_of_the_match": line, "test": "as registered" if line <= MOST else "NOT WITHOUT AN AMENDMENT",
+    """What the measured costs mean for the catch-up test. They set the match's line, never the reading from which on a test is due, nor the net:
+    384 x 12 takes the place of 384 x 8 only by an amendment."""
+    line = switch_line(cost[TEST["net"]])
+    return {"no_test_from_reading": READING, "net": TEST["net"], "line_of_the_match": line, "test": "as registered" if line <= MOST else "NOT WITHOUT AN AMENDMENT",
+            "384x12_worth_an_amendment": cost["384x12"] <= INSTEAD * cost["384x8"],
             "need_by_the_law": {s: round(need(c), 1) for s, c in cost.items()}, "breaks_even_at_reading": {s: round(breaks_even(c, GAIN[s]), 1) for s, c in cost.items()}}
 
 
-def due(reading: float, earlier: float = 493.5, later: float = 973.5) -> bool:
-    """Is the test due after the long line's reading between these two generations (the middles of its fours)?"""
-    return reading < READING * math.log(later / earlier) / SPAN
+def threshold(last: int = PLANNED) -> float:
+    """The reading from which on no test is due, if the reading's later four ends with generation ``last``: the same growth an e-fold as +70 at 975."""
+    return READING * math.log((last - 1.5) / (FORK - 1.5)) / SPAN
+
+
+def due(reading: float, last: int = PLANNED) -> bool:
+    if not math.isfinite(reading):
+        raise ValueError("no reading")
+    return reading < threshold(last)
+
+
+def generations(last: int = PLANNED) -> dict[str, Any]:
+    """What the test reads of the line, all by the last generation of the reading."""
+    return {"rows": (last - TEST["generations"] + 1, last), "held_out": (last - TEST["held_out"] + 1, last), "control": last}
 
 
 def word(behind: float, line: float, first: float | None = None, whole: tuple[float, float] | None = None) -> str:
     """The test's word. ``first``: Elo of the first 400 pairs; ``whole``: of all 1,600 the point and the lower end of the interval."""
+    if not all(map(math.isfinite, (behind, line, *(() if first is None else (first,)), *(whole or ())))):
+        raise ValueError("a number is missing")
     if behind > TEST["behind"]:
         return "NOT CAUGHT UP"
     if first is None:
@@ -89,7 +105,7 @@ def word(behind: float, line: float, first: float | None = None, whole: tuple[fl
     if whole is None:
         return "MORE PAIRS OWED"
     point, low = whole
-    return "STOP" if low <= 0 else "SWITCH MAY BE REGISTERED" if point >= line else "STRONGER, BUT DOES NOT PAY"
+    return "STOP" if low <= 0 else "SWITCH MAY BE REGISTERED" if point >= line else "BELOW THE LINE"
 
 
 # ---------------------------------------------------------------- the child: one collect
@@ -131,16 +147,24 @@ class Driver(ck.Driver):
         self.made_by["script"] = hashlib.sha256(HERE.read_bytes() + ck.HERE.read_bytes()).hexdigest()
 
     def play(self, name: str, net: str, *more: str) -> bool:
-        path = self.out / f"{name}.json"
-        was = ck.load(path)
-        if "--fill" not in more and was.get("finished") and (bad := faults(name, net, was, inputs(self.dry))):
-            # ``child`` would keep it, and the reading would stay UNREAD for good
-            aside = self.out / "rejected"
-            aside.mkdir(exist_ok=True)
-            path.rename(aside / f"{name}.{len(list(aside.glob(f'{name}.*')))}.json")
-            ck.say(name, "is played again:", "; ".join(bad))
-        cmd = [str(HERE), "cell", "--name", name, "--net", net, "--out", str(path), *(["--dry", self.dry] if self.dry else []), *more]
+        cmd = [str(HERE), "cell", "--name", name, "--net", net, "--out", str(self.out / f"{name}.json"), *(["--dry", self.dry] if self.dry else []), *more]
         return self.child(name, cmd, NEED_S, LIMIT_S, self.out / NETS[net][0] / "gen_0001")
+
+    def whole_rounds(self) -> None:
+        """A round counts only if one start played all of it: a single cell played later would meet another machine than its partners. So of a round that is not
+        whole and sound every cell is laid aside, and is played again. ``child`` alone would keep a cell that finished with a fault for good."""
+        given, aside = inputs(self.dry), self.out / "rejected"
+        for k in (1, 2):
+            cells = {net: ck.load(self.out / f"{net}_{k}.json") for net in NETS}
+            bad = [b for net, c in cells.items() for b in faults(f"{net}_{k}", net, c, given)]
+            bad += [f"{net}_{k} is from other code" for net, c in cells.items() if c.get("finished") and c.get("made_by") != self.made_by]
+            if not bad or not any(cells.values()):
+                continue
+            aside.mkdir(exist_ok=True)
+            again = 1 + max((int(p.name.split(".")[1]) for p in aside.iterdir()), default=0)
+            for net in (n for n, c in cells.items() if c):
+                (self.out / f"{net}_{k}.json").rename(aside / f"{net}_{k}.{again}.json")
+            ck.say(f"round {k} is played again:", "; ".join(bad))
 
 
 def run(a: argparse.Namespace) -> None:
@@ -158,6 +182,7 @@ def run(a: argparse.Namespace) -> None:
     stop = threading.Event()
     if d.gate is not None:
         threading.Thread(target=ck.sampler, args=(d.out / "card.csv", stop), daemon=True).start()
+    d.whole_rounds()
     first = {shape: next(n for n in NETS if NETS[n][0] == shape) for shape in SHAPES}
     if all(d.play(f"fill_{shape}", net, "--fill") for shape, net in first.items()):
         all(d.play(f"{net}_{k}", net) for net, k in ORDER)       # ends at the first cell that did not finish
@@ -184,6 +209,9 @@ def faults(name: str, net: str, c: dict[str, Any], given: dict[str, Any]) -> lis
     bad = []
     if c["net"] != given["nets"][net]["sha256"]:
         bad.append(f"{name} played another net")
+    want = {**PLAY[NETS[net][1]], **given.get("change", {})}
+    if c["games"] != want["games"] or c["mean_plies_after_book"] > want.get("max_plies", math.inf):
+        bad.append(f"{name} played {c['games']} games of {c['mean_plies_after_book']:.0f} plies")
     if c.get("forward_form_realised") != FORM:
         bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
     if not c["timing_independent"] or c["paused_seconds"]:

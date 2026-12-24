@@ -125,6 +125,19 @@ def pays_from(gain: float, cost: float, days: float) -> float:
     return high
 
 
+def breaks_even(gains: tuple[float, float], costs_: tuple[float, float]) -> tuple[float, float]:
+    """The day-two readings at which a net just pays for good, from the least gain at the highest cost to the greatest at the lowest."""
+    span = math.log(973.5 / 493.5)
+    return gains[0] * span / math.log(costs_[1]), gains[1] * span / math.log(costs_[0])
+
+
+def not_so_cheap(cost: float, blocks: int) -> float:
+    """A cost, if the short run read too little of a larger net's excess, as VGR's did: 0.21 where the loop had 0.26. Seconds as in costcell.py."""
+    ours, rest = 190.0 + 20.0 + UPDATES_S + REST_S, {8: 22.0, 12: 27.0}[blocks] + UPDATES_S * UPDATE[blocks] + REST_S
+    a_search = (cost * ours - rest) / 190.0
+    return (190.0 * (1 + (a_search - 1) * 0.26 / 0.21) + rest) / ours
+
+
 def wrong_switch(cost: float, at: float = 975.0, generations: float = 480.0, days: float = 14.0) -> dict[str, float]:
     """A net without any lead, given up after ``generations`` of its own; the line goes back to where it switched."""
     gone = generations * cost / A_DAY
@@ -158,11 +171,14 @@ def main() -> None:
     print("\nahead after 14 days from generation ... on; lead after 14 days when the switch is at 975")
     for cost in (1.05, 1.10, 1.13, 1.16, 1.20, 1.25, 1.32, 1.39, 1.45, 1.56):
         print(f"  cost {cost}: " + "; ".join(f"gain {g}: {pays_from(g, cost, 14):.0f}, {lead(g, cost, 975, 14):+.0f}" for g in (20, 38, 60)))
+    for net, gains, between in (("384x8", (7.0, 19.0), (1.10, 1.16)), ("384x12", (10.0, 28.0), (1.32, 1.45))):
+        print(f"{net} breaks even at readings from {breaks_even(gains, between)[0]:+.0f} to {breaks_even(gains, between)[1]:+.0f}")
+    print(f"if a short run reads too little: 1.13 is {not_so_cheap(1.13, 8):.2f}, 1.39 is {not_so_cheap(1.39, 12):.2f}")
     for cost in (1.13, 1.39):
         print("a wrong switch at a cost of", cost, {k: round(v, 1) for k, v in wrong_switch(cost).items()})
     print("the line held for 7 hours", {k: round(v, 1) for k, v in held(7).items()})
     for line in (40.0, 50.0, 60.0):
-        print(f"a match with the line at +{line:.0f} passes", {t: f"{passes(t, line):.0%}" for t in (0, 10, 25, 40, 55, 70)})
+        print(f"a match with the line at +{line:.0f} passes", {t: f"{passes(t, line):.0%}" for t in (0, 10, 25, 26, 40, 55, 70)})
 
 
 if __name__ == "__main__":
