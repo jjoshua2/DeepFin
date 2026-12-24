@@ -3327,8 +3327,7 @@ static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
  * under: when the game advances and a carried subtree becomes the new root, a
  * leaf whose earlier occurrence now lies BEFORE the new root is no longer a
  * draw under REPETITION_DRAW_IN_TREE_TWOFOLD. LC0 reverts such terminals; so
- * does this. Walks every visited node of root's subtree with its board and,
- * for each unexpanded SOLVED_DRAW leaf that is a twofold by the legacy rule but
+ * does this. For each unexpanded SOLVED_DRAW leaf that is a twofold by the legacy rule but
  * not by the in-tree rule under this root (tablebase and other draws are left
  * alone):
  *   - subtracts its visits (and its W, alternating sign) from every ancestor up
@@ -3340,17 +3339,57 @@ static inline int32_t stored_append_leaf(StoredPrepState *s, TreeData *t,
  *     dropped with it (safe direction).
  * Twofold leaves are never network-evaluated (terminal on first visit), so
  * their W is exactly 0 and the visit revert leaves every ancestor's W intact.
+ *
+ * It runs on the clock of the first search after a move, so it does not replay
+ * the whole kept tree (0.4 us a visit: 0.2 s after a long think):
+ *   - no reversible move leads into the root: nothing before it can come back;
+ *   - only lines to a visited, unexpanded DRAW leaf are replayed. A scan of the
+ *     solved marks finds those leaves, and `line` marks them and their
+ *     ancestors up to root (a parent's id is below its child's). Not where the
+ *     subtree is a small part of the tree (many games in one tree): there the
+ *     scan would cost more than it saves;
+ *   - a line ends where the reversible run of moves starts at or after the
+ *     root: below it no position from before the root can come back.
  * Caller holds the GIL with no walker running. Returns leaves cleared, or -1
  * on allocation failure (tree untouched). */
 typedef struct { int32_t node; int32_t next_child; int8_t changed; } RepInvFrame;
 
+enum { REP_LINE_IN = 1, REP_LINE_OUT = 2 };  /* below root / not below it */
+
+/* Mark the lines from root to its visited, unexpanded DRAW leaves in
+ * line[node_count] (zeroed by the caller). Returns whether there is one. */
+static int rep_mark_draw_lines(const TreeData *t, int32_t root, uint8_t *line) {
+    const int32_t n = t->node_count;
+    int found = 0;
+    line[root] = REP_LINE_IN;
+    for (int32_t i = root + 1; i < n; i++) {
+        const int8_t *hit = (const int8_t *)memchr(t->solved + i, SOLVED_DRAW, (size_t)(n - i));
+        if (!hit) break;
+        i = (int32_t)(hit - t->solved);
+        if (t->expanded[i] || t->N[i] <= 0) continue;
+        int32_t top = i;
+        while (top > root && !line[top]) top = t->parent[top];
+        const uint8_t where = top >= root ? line[top] : REP_LINE_OUT;
+        for (int32_t k = i; k != top; k = t->parent[k]) line[k] = where;
+        found |= where == REP_LINE_IN;
+    }
+    return found;
+}
+
 static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
                                                 const CBoard *root_cb) {
     if (root < 0 || root >= t->node_count) return 0;
+    if (root_cb->hash_stack_len == 0) return 0;
     const int root_ply = (int)root_cb->ply;
+    uint8_t *line = NULL;
+    if (t->node_count / 256 <= t->N[root]) {
+        line = (uint8_t *)calloc((size_t)t->node_count, 1);
+        if (!line) return -1;
+        if (!rep_mark_draw_lines(t, root, line)) { free(line); return 0; }
+    }
     CBoard *boards = (CBoard *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(CBoard));
     RepInvFrame *st = (RepInvFrame *)malloc((size_t)(MCTS_MAX_PATH + 1) * sizeof(RepInvFrame));
-    if (!boards || !st) { free(boards); free(st); return -1; }
+    if (!boards || !st) { free(boards); free(st); free(line); return -1; }
     int64_t cleared = 0;
     int depth = 0;
     boards[0] = *root_cb;
@@ -3364,9 +3403,11 @@ static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
             int32_t off = t->children_offset[node];
             int32_t cid = t->child_node[off + j];
             int32_t n = t->N[cid];
-            if (n <= 0) continue;
+            if (n <= 0 || (line && line[cid] != REP_LINE_IN)) continue;
             boards[depth + 1] = boards[depth];
             cboard_push_index(&boards[depth + 1], t->child_action[off + j]);
+            if ((int)boards[depth + 1].ply - boards[depth + 1].hash_stack_len >= root_ply)
+                continue;
             if (!t->expanded[cid]) {
                 double q;
                 int8_t ts;
@@ -3402,6 +3443,7 @@ static int64_t tree_invalidate_pre_root_twofold(TreeData *t, int32_t root,
     }
     free(boards);
     free(st);
+    free(line);
     return cleared;
 }
 

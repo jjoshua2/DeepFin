@@ -32,6 +32,7 @@ from chess_anti_engine.mcts.headroom import MAX_NODES_PER_SIM
 from chess_anti_engine.mcts.gumbel import (
     PLAY_SEARCH_TARGET_BATCH,
     PLAY_SEARCH_VLOSS_WEIGHT,
+    REPETITION_DRAW_IN_TREE_TWOFOLD,
     GumbelConfig,
     _policy_logits_to_full,
     repetition_rule_code,
@@ -4288,6 +4289,22 @@ class SearchWorker:
         self._pucv_cboard = None
         self._pucv_pool_cboard = None
 
+    def _revert_pre_root_draws(self, root: Position, allowed_root_indices: set[int] | None) -> None:
+        """Under `in_tree_twofold`: take back the draw marks of a kept tree that
+        rested on a position now before the root (#1581). Here, before the
+        first chunk is sized, the clock sees the time it takes; inside that
+        chunk it came on top and went into the measured time of a chunk.
+        `run_gumbel_root_many_c` then finds the root clean and does not walk."""
+        tree, rid = self._tree, self._root_id
+        in_tree = repetition_rule_code(REPETITION_DRAW_IN_TREE_TWOFOLD)
+        if (tree is None or rid is None or repetition_rule_code(self._cfg.repetition_draw) != in_tree
+                or int(tree.get_repetition_rule()) != in_tree
+                or (allowed_root_indices is None and self.realized_search_path() != "gumbel")):
+            return
+        root_cb = self._root_cboard(root)
+        if tree.root_context_matches(rid, root_cb, True):
+            tree.invalidate_repetition_draws(rid, root_cb)
+
     def _pre_expand_root_for_pool(
         self,
         root: Position,
@@ -5819,6 +5836,7 @@ class SearchWorker:
             self.reset_tree()
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
+        self._revert_pre_root_draws(root, allowed_root_indices)
         _rate_nodes_before = self._tree_node_count()
         _rate_t0 = time.monotonic()
         self._pre_expand_root_for_pool(

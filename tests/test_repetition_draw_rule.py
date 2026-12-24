@@ -357,6 +357,95 @@ def test_a_root_that_moved_or_changed_ply_or_history_is_walked() -> None:
     assert tree.repetition_walks() == walks + 1                 # other history: walked
 
 
+def _draw_leaves(tree: MCTSTree, rid: int) -> set[int]:
+    out: set[int] = set()
+    todo = [rid]
+    while todo:
+        nid = todo.pop()
+        actions, visits = tree.get_children_visits(nid)
+        for a, v in zip(np.asarray(actions), np.asarray(visits)):
+            cid = tree.find_child(nid, int(a))
+            if v > 0 and tree.is_expanded(cid):
+                todo.append(cid)
+            elif v > 0 and tree.get_solved_status(cid) == 2:
+                out.add(cid)
+    return out
+
+
+@pytest.mark.parametrize("games", [1, 40])
+def test_the_walk_reverts_exactly_the_marks_that_a_replay_of_the_tree_finds(games: int) -> None:
+    """The walk replays only the lines to a draw leaf, and only as far as a
+    position from before the root can come back. With 40 games in one tree it
+    replays every line of the one it is asked for. Both must find what a
+    python-chess replay of the whole kept part finds, and touch no other draw.
+    The positions have pawn moves and captures in the tree, not only shuffles."""
+    reverted = kept = 0
+    for fen in (_BLOCKED_FEN, _SHUTTLE_FEN, "8/5k2/3p4/3P1p2/5P2/4K3/8/2B3n1 w - - 0 1"):
+        for before in (0, 4):
+            board = chess.Board(fen)
+            for _ in range(before // 4):       # there and back: the history before the search's root
+                for _ply in range(2):
+                    board.push(next(m for m in board.legal_moves if board.piece_type_at(m.from_square) == chess.KING))
+                for m in (board.move_stack[-2], board.move_stack[-1]):
+                    board.push(chess.Move(m.to_square, m.from_square))
+            out = run_gumbel_root_many_c(
+                None, [board.copy() for _ in range(games)], device="cpu", rng=np.random.default_rng(0),
+                cfg=_cfg(REPETITION_DRAW_IN_TREE_TWOFOLD, sims=1200 if games == 1 else 600), evaluator=ZeroEval(), vloss_weight=1)
+            tree, root = out[4], int(out[5][games // 2])
+            for a1, v1 in zip(*map(np.asarray, tree.get_children_visits(root))):
+                first = tree.find_child(root, int(a1))
+                if v1 == 0 or not tree.is_expanded(first):
+                    continue
+                b1 = board.copy()
+                b1.push(index_to_move(int(a1), b1))
+                for a2, v2 in zip(*map(np.asarray, tree.get_children_visits(first))):
+                    rid = tree.find_child(first, int(a2))
+                    if v2 == 0 or not tree.is_expanded(rid):
+                        continue
+                    b2 = b1.copy()
+                    b2.push(index_to_move(int(a2), b2))
+                    stale, draws = set(_stale_twofold_marks(tree, rid, b2)), _draw_leaves(tree, rid)
+                    assert tree.invalidate_repetition_draws(rid, _cb(b2)) == len(stale)
+                    assert _draw_leaves(tree, rid) == draws - stale
+                    reverted += len(stale)
+                    kept += len(draws - stale)
+    assert reverted > 15, reverted
+    assert kept > 15, kept
+
+
+def test_the_engine_walks_the_kept_tree_before_it_sizes_the_first_chunk(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inside the chunk the walk would run past the time that the chunk was cut
+    to, and would be measured as a part of it."""
+    from chess_anti_engine.uci.protocol import parse_command
+    from tests.test_uci_search_options import _make_engine, _setoption
+
+    engine = _make_engine()
+    worker, seen = engine._worker, []
+    size = worker._chunk_budget
+
+    def sized(allowed: set[int] | None) -> int:
+        seen.append(worker._tree.repetition_walks() if worker._tree is not None else None)
+        return size(allowed)
+
+    try:
+        _setoption(engine, f"setoption name RepetitionDraw value {REPETITION_DRAW_IN_TREE_TWOFOLD}")
+        engine.dispatch(parse_command(f"position fen {_BLOCKED_FEN}"))
+        engine.dispatch(parse_command("go nodes 512"))
+        engine._wait_for_search()
+        first = worker._tree
+        assert first is not None
+        assert first.repetition_walks() == 0
+        monkeypatch.setattr(worker, "_chunk_budget", sized)
+        engine.dispatch(parse_command(f"position fen {_BLOCKED_FEN} moves e1e2 e8f8"))
+        engine.dispatch(parse_command("go nodes 2048"))
+        engine._wait_for_search()
+        assert worker._tree is first, "the tree was not kept (vacuous)"
+        assert set(seen) == {1}
+        assert first.repetition_walks() == 1
+    finally:
+        worker.close()
+
+
 def _other_root_search(tree: MCTSTree, rid: int, board: chess.Board) -> None:
     """A search on the first root (node 0), an ancestor of ``rid``: its marks
     under ``rid`` are relative to node 0's ply."""
