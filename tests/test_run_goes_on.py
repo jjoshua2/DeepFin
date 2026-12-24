@@ -1,6 +1,6 @@
 """A line that goes on under another table, with its network run otherwise (run_table.FORWARD), on the CPU: a tiny LL-01, two links of LM
-with the net that torch compiled, and LN-01 with the loaded net again, by the real claim, supervisor, phase code and recount. Then two
-links of LP, a chain that begins anew where that one ended."""
+with the net that torch compiled, and LN-01 with the loaded net again, by the real claim, supervisor, phase code and recount. Then a
+link of LP, a chain that begins anew where that one ended."""
 
 from __future__ import annotations
 
@@ -180,14 +180,12 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
                 assert code == 0, "\n".join([f"{w.run.name} ended with {code}", *why])
                 out.counts.append(_verified(w))
             out.runs.append(parent := w.run)
-        out.anew, out.anew_counts, real = [], [], run_reading.nets_there
-        for link in (1, 2):
-            with rt.Walk(tmp, known["LP"], parent, link=link, reading=_read(parent) if link == 1 else None, known=known) as w, \
-                    patch.object(run_reading, "nets_there", lambda home, wanted: real(home, wanted[-1:])):  # the tiny fork made one net, not four
-                w.command.only_a_claim(w.a)
-                assert w.start() == 0
-                out.anew_counts.append(_verified(w))
-            out.anew.append(parent := w.run)
+        real = run_reading.nets_there
+        with rt.Walk(tmp, known["LP"], parent, link=1, reading=_read(parent), known=known) as w, \
+                patch.object(run_reading, "nets_there", lambda home, wanted: real(home, wanted[-1:])):  # the tiny fork made one net, not four
+            w.command.only_a_claim(w.a)
+            assert w.start() == 0
+            out.anew, out.anew_count = w.run, _verified(w)
         yield out
 
 
@@ -296,40 +294,64 @@ def test_a_table_says_what_it_changes(line, tmp_path, name, at, form, why):
 
 
 def test_a_chain_begins_anew_with_a_fork_and_readings_of_its_own(line):
-    assert [c["generation"] for c in line.anew_counts] == [8, 9]
-    assert [c["reading_due"] for c in line.anew_counts] == [None, 1]  # two generations after LN-01, and not the second of LL's
-    old, chains = line.runs[3], [read(run / "start.json")["parent"]["chain"] for run in line.anew]
-    assert chains[0]["fork"] == chains[1]["fork"]
-    assert chains[0]["fork"] == {"run": str(old), "end_sha256": sha(old / "end.json"), "line": "A", "base": 7, "revision": vp_tiny.REVISION["sha"],
-                                 "decision": chains[0]["fork"]["decision"], "closed": None, "resignations": None}
-    assert Path(chains[0]["fork"]["decision"]["file"]).is_file()
-    assert [[Path(x["run"]).name[:5] for x in c["links"]] for c in chains] == [[], ["LP-01"]]
-    assert [c["readings"] for c in chains] == [[], []]
+    assert (line.anew_count["generation"], line.anew_count["reading_due"]) == (8, None)
+    old, first = line.runs[3], read(line.anew / "start.json")["parent"]["chain"]
+    assert first == {"fork": {"run": str(old), "end_sha256": sha(old / "end.json"), "line": "A", "base": 7, "revision": vp_tiny.REVISION["sha"],
+                              "decision": first["fork"]["decision"], "closed": None, "resignations": None}, "links": [], "readings": []}
+    assert Path(first["fork"]["decision"]["file"]).is_file()
+    second = _claim(line, line.known["LP"], line.anew, link=2).a["parent"]["chain"]
+    assert (second["fork"], [Path(x["run"]).name[:5] for x in second["links"]], second["readings"]) == (first["fork"], ["LP-01"], [])
+    ended = {**second, "links": [*second["links"], {**second["links"][0], "base": 8}]}
+    assert (run_chain.generation(ended), run_chain.due(ended, run_table.Table(line.known["LP"]))) == (9, 0)  # its own first: two generations after LN-01
 
 
 def test_nothing_of_the_recipe_changes_where_a_chain_begins_anew(line):
-    first, last = _collect(line.anew[0], 8, "manifest"), _collect(line.runs[3], 7, "manifest")
+    first, last = _collect(line.anew, 8, "manifest"), _collect(line.runs[3], 7, "manifest")
     assert first["config"]["settings"] == last["config"]["settings"]
     assert first["opening_cursor_before"]["books"] == last["opening_cursor"]["books"]
-    assert sha(line.anew[0] / "A/loop/gen_0007/train/model.pt") == sha(line.runs[3] / "A/loop/gen_0007/train/model.pt")
+    assert sha(line.anew / "A/loop/gen_0007/train/model.pt") == sha(line.runs[3] / "A/loop/gen_0007/train/model.pt")
+
+
+ENDED = Path("/o/LM-02-20261231")
+CLOSED = {"cause": "failures", "last": 7, "amendment": None, "revision": "f" * 40, "rejected": False}
+
+
+def _begun_anew(d: dict, due: tuple[tuple[int, float], ...] = (), last: tuple[float | None, float | None] = (30.0, None)) -> dict:
+    """LP's chain from a made-up LM-02, which was closed at generation 7, four after its fork. ``due``: the readings of its table."""
+    link = {"run": str(ENDED), "end_sha256": "e", "revision": "d" * 40, "claimed": 1, "base": 5, "n": 2, "closed": CLOSED,
+            "resignations": {"played_out": 9, "wrong": 1}}
+    old, new = (run_table.Table(x) for x in (rt.a_chain(readings=due), _anew("LM-02", rt.a_chain(), last=last)))
+    return run_chain.begun_anew({"fork": {"base": 3}, "links": [link], "readings": []}, old, d, {"file": "/d", "sha256": "s"}, new)
 
 
 @pytest.mark.parametrize(("last", "point", "why"), [
     ((30.0, None), 30.0, None), ((30.0, None), 29.9, "says 29.9, and LP begins only from 30.0 on"), ((30.0, None), None, "says None"),
     ((None, 30.0), 29.9, None), ((None, 30.0), 30.0, "says 30.0, and LP begins only below 30.0"), ((None, 30.0), None, "says None"),
     ((10.0, 30.0), 9.0, "says 9.0, and LP begins only from 10.0 on and below 30.0")])
-def test_the_last_reading_of_the_old_chain_must_lie_where_the_table_says(line, tmp_path, last, point, why):
+def test_the_last_reading_of_the_old_chain_must_lie_where_the_table_says(last, point, why):
     with nullcontext() if why is None else pytest.raises(ValueError, match=re.escape(why)):
-        _claim(line, _anew("LN-01", line.known["LL"], last=last), line.runs[3], tmp=tmp_path, reading=_read(line.runs[3], point))
+        _begun_anew(_closing(ENDED, 7, point), last=last)
 
 
-def test_the_last_reading_is_named_and_is_the_one_made_there(line, tmp_path):
+def test_where_a_reading_was_due_no_closing_one_takes_its_place():
+    due: Any = ((2, 30.0),)
+    assert _begun_anew(_read(ENDED), due)["fork"]["base"] == 7
+    with pytest.raises(ValueError, match="at generation 7 a reading of LL was due, and the permit names a closing one"):
+        _begun_anew(_closing(ENDED, 7), due)
+    for other in (_closing(ENDED, 6), _closing(ENDED.with_name("LM-01-20261231"), 7)):
+        with pytest.raises(ValueError, match="the reading is of another generation"):
+            _begun_anew(other)
+
+
+def test_the_claim_asks_for_the_last_reading_that_was_made_there(line, tmp_path):
     with pytest.raises(ValueError, match="the reading is of another generation"):
         _claim(line, line.known["LP"], line.runs[3], tmp=tmp_path / "a", reading=_closing(line.runs[2], 6))
     with pytest.raises(ValueError, match="at generation 7 a chain ended: the permit must name its last reading"):
         _claim(line, line.known["LP"], line.runs[3], tmp=tmp_path / "b")
     with pytest.raises(ValueError, match="at generation 7 a reading of LN was due, and the permit names a closing one"):
         _claim(line, line.known["LP"], line.runs[3], tmp=tmp_path / "c", reading=_closing(line.runs[3], 7))
+    with pytest.raises(ValueError, match=re.escape("says 29.9, and LP begins only from 30.0 on")):
+        _claim(line, line.known["LP"], line.runs[3], tmp=tmp_path / "d", reading=_read(line.runs[3], 29.9))
 
 
 @pytest.mark.parametrize(("form", "why"), [
@@ -343,14 +365,9 @@ def test_a_chain_that_begins_anew_runs_its_network_as_the_old_one_did(line, tmp_
 
 
 def test_what_a_closed_last_link_leaves_goes_to_the_chain_that_begins_anew():
-    closed = {"cause": "failures", "last": 7, "amendment": None, "revision": "f" * 40, "rejected": False}
-    run = Path("/o/LM-02-20261231")
-    link = {"run": str(run), "end_sha256": "e", "revision": "d" * 40, "claimed": 1, "base": 5, "n": 2, "closed": closed,
-            "resignations": {"played_out": 9, "wrong": 1}}
-    ended = {"fork": {"base": 3}, "links": [link], "readings": []}
-    chain = run_chain.begun_anew(ended, run_table.Table(rt.a_chain()), _closing(run, 7), {"file": "/d", "sha256": "s"}, run_table.Table(_anew("LM-02", rt.a_chain())))
+    chain = _begun_anew(_closing(ENDED, 7))
     assert run_chain.carried(chain) == [{"played_out": 9, "wrong": 1}]
-    assert run_chain.closes_before(Path("/o/LP-01-20261231"), chain, []) == [("LM-02-20261231", closed, "d" * 40)]
+    assert run_chain.closes_before(Path("/o/LP-01-20261231"), chain, []) == [("LM-02-20261231", CLOSED, "d" * 40)]
     assert (run_chain.generation(chain), chain["links"], chain["readings"]) == (7, [], [])
 
 
@@ -428,6 +445,13 @@ def test_a_chain_begins_anew_only_where_the_old_one_did_not_go_on(line, tmp_path
         _lies(tmp_path, *beside[:3], **beside[3])
     with nullcontext() if why is None else pytest.raises(ValueError, match=why):
         _may(line, tmp_path, "LP-01", fork="LM-02")
+
+
+def test_a_later_link_of_it_asks_who_went_on_from_its_own_links(line, tmp_path):
+    for name, after in (("LM-02", "LM-01"), ("LP-01", "LM-02"), ("LN-01", "LP-01")):
+        _lies(tmp_path, name, after, 1, anew=name == "LP-01")
+    with pytest.raises(ValueError, match="LN-01-20261231 sealed generations of its own"):
+        _may(line, tmp_path, "LP-02", "LP-01", fork="LM-02")
 
 
 def test_the_old_line_does_not_go_on_beside_a_chain_that_began_anew(line, tmp_path):
@@ -542,8 +566,8 @@ def test_lp_is_lm_with_days_and_readings_of_its_own():
 
 def test_the_packer_thins_the_old_chains_last_link_once_the_new_one_has_its_copy(line):
     p = run_pack.Packer(line.tmp, "LL,LM,LN,LP", line.tmp / "B", line.tmp / "V", SimpleNamespace())  # pyright: ignore[reportArgumentType]
-    assert p.next_link(line.runs[3]) == [line.anew[0]]
-    assert p.original(line.anew[1], 7) == (line.runs[3] / "A/loop/gen_0007", line.runs[3])
+    assert p.next_link(line.runs[3]) == [line.anew]
+    assert p.original(line.anew, 7) == (line.runs[3] / "A/loop/gen_0007", line.runs[3])
 
 
 def test_the_packer_takes_the_links_of_both_names(line):

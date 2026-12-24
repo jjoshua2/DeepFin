@@ -43,6 +43,7 @@ from tests.run_tiny import changed
 
 MOVED = "[simple_rl] stamp collect_first_move generation=8 mono_ns=1 wall_ns=1 pid=1 proc=0/1\n"
 NEXT_PIN, OLD_PIN = "f" * 40, "d" * 40
+FORK = {"run": "/o/VP-20261222", "base": 4}  # as a chain of LL has it
 
 
 @pytest.fixture(autouse=True)
@@ -251,7 +252,7 @@ class Beside:
         self.file = tmp / "line.json"
         write(self.file, {"line": "LL", "table": "", "revision": "", "folder": str(tmp), "links": 3, "days": 2, "skipped": [], "repinned": [],
                           "goes_on_unread": [], **permit})
-        chain = {"fork": {"base": 4}, "readings": [], "links": [{"run": str(x), "claimed": self.now - 86400 * NS, "closed": None, "revision": OLD_PIN}
+        chain = {"fork": FORK, "readings": [], "links": [{"run": str(x), "claimed": self.now - 86400 * NS, "closed": None, "revision": OLD_PIN}
                                                                 for x in self.runs if x.name not in permit.get("skipped", [])]}
         self.a: dict[str, Any] = {"run": str(tmp / f"LL-{link:02d}-20261231"), "line_permit": {"file": str(self.file)}, "parent": {"chain": chain}, "revision": OLD_PIN}
 
@@ -392,7 +393,7 @@ def test_the_false_resignations_of_closed_links_in_a_row_add_up():
         return {"closed": {"cause": "failures", "last": 7, "amendment": None, "revision": NEXT_PIN, "rejected": False},
                 "generations": {"A": [{"played_out": played, "wrong": wrong}] * 2}}
 
-    chain: dict[str, Any] = {"fork": {"base": 4}, "links": [], "readings": []}
+    chain: dict[str, Any] = {"fork": FORK, "links": [], "readings": []}
     totals = []
     pst: dict[str, Any] = {"revision": OLD_PIN, "wall": 1, "bases": {"A": 4}, "n": {"A": 2}}
     for k, (played, wrong) in enumerate([(100, 1), (50, 2)]):
@@ -470,7 +471,7 @@ def test_a_second_unread_reading_in_a_row_needs_the_lines_permit(tmp_path):
 def test_a_reading_is_due_by_the_generations_since_the_last_one_held(readings, now, due):
     """An unread one is due again at the next link's end, and the next one's distance counts from where it was held."""
     table = SimpleNamespace(chain=SimpleNamespace(readings=[{"generations": 480}, {"generations": 480}]))
-    chain: dict[str, Any] = {"fork": {"base": 4}, "links": [{"base": now - 4, "n": 4}], "readings": [{"generation": g, "goes_on": x} for g, x in readings]}
+    chain: dict[str, Any] = {"fork": FORK, "links": [{"base": now - 4, "n": 4}], "readings": [{"generation": g, "goes_on": x} for g, x in readings]}
     with patch.object(run_table, "N_MIN", 4):
         assert run_chain.due(chain, table) == due  # pyright: ignore[reportArgumentType]
         chain["links"][-1]["n"] = 3
@@ -685,7 +686,7 @@ def test_a_close_clears_what_a_lost_supervisor_had_not_finished_writing(tmp_path
     from tests.test_run_table import Made
 
     table = rt.a_chain(n=4, base=rt.BASE_B, line="B")
-    w: Any = Made(tmp_path, table, chain={"fork": {"base": 9}, "links": [], "readings": []}, says=[(MOVED + "died\n", 1)] * 2)
+    w: Any = Made(tmp_path, table, chain={"fork": {**FORK, "base": 9}, "links": [], "readings": []}, says=[(MOVED + "died\n", 1)] * 2)
     with w:
         w.first = ("B", 12)
         assert [w.start(), w.resume()] == [EXIT_PAUSED, EXIT_STOPPED]
@@ -785,7 +786,7 @@ def test_a_generation_that_was_complete_without_a_record_is_named(tmp_path):
 def _made(tmp: Path, **kw: Any) -> Any:
     from tests.test_run_table import Made
 
-    return Made(tmp, rt.a_chain(n=4), chain=kw.pop("chain", {"fork": {"base": 9}, "links": [], "readings": []}), **kw)
+    return Made(tmp, rt.a_chain(n=4), chain=kw.pop("chain", {"fork": {**FORK, "base": 9}, "links": [], "readings": []}), **kw)
 
 
 def _lines(text: str, word: str) -> list[str]:
@@ -884,7 +885,7 @@ def test_false_resignations_carried_from_a_closed_link_stop_the_next_one(tmp_pat
     """Three wrong of 100 stop nothing alone. After 400 with 20 wrong they do."""
     links = [{"run": "/x", "claimed": 1, "base": 6, "n": 3, "closed": {"cause": "failures"}, "resignations": {"played_out": 400, "wrong": 20}}]
     for name, chain, code in (("alone", [], 0), ("after", links, EXIT_STOPPED)):
-        with _made(tmp_path / name, chain={"fork": {"base": 4}, "links": chain, "readings": []}, wrong={10: 3}) as w:
+        with _made(tmp_path / name, chain={"fork": FORK, "links": chain, "readings": []}, wrong={10: 3}) as w:
             assert w.start() == code
             if code:
                 assert "false resignation stop" in read(w.run / "stopped.json")["reason"]

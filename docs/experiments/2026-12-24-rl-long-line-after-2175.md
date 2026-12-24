@@ -357,7 +357,7 @@ As in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery): every link's e
 ## Files
 
 - [`study.py`](source/2026-12-24-rl-long-line-after-2175/study.py.txt): every calculated number above. It reads no file.
-- `scripts/runs/lp.py`: the table. `tests/test_after_2175_record.py` ties the numbers and the bridge to the text; `tests/test_run_goes_on.py` walks a tiny chain that begins anew through two links.
+- `scripts/runs/lp.py`: the table. `tests/test_after_2175_record.py` ties the numbers and the bridge to the text; `tests/test_run_goes_on.py` walks a tiny chain that begins anew.
 
 ## Verdict
 
