@@ -1,6 +1,6 @@
 # 2026-12-23 · FF · Is the network forward of self-play 1.5 times as fast when the same network is written differently?
 
-**Registration, before anything ran on the GPU. Not launched.** Someone who did not write this record reviews it, and a coordinator starts it. Forwards and single searches only: no game is played, no net is trained, no run is changed.
+**Ended on 2026-12-23: NO for the rewritten forward, GO ON for two of three convolutional shapes, and a compiled form as the better lead. See the [verdict](#verdict).** The text up to there is the registration, written before anything ran on the GPU. Forwards and single searches only: no game is played, no net is trained, no run is changed.
 A second part with its own switch and its own rule measures three convolutional nets, untrained, for their speed.
 
 ## Why
@@ -173,4 +173,89 @@ cells on other shapes have been answered meanwhile by [the shapes' record](2026-
 
 ## Verdict
 
-Open.
+**Read on 2026-12-23. The run took 22 minutes of the card, 20:13 to 20:35.**
+
+- **First part: NO.** The better form, `lean16`, gives 1.12 times as many rows a second as today's forward [1.09, 1.14]; 1.25 was the least. Its answers pass every limit. **Today's forward stays.**
+- **Second part: GO ON** for 6 × 224 and 12 × 160, **STOP** for 4 × 256 with attention.
+- **Two of our expectations were wrong.** We expected `lean16` at 1.7 to 2.5, and we expected every shape to stop.
+- **The GO ON is flattered by our own second line.** It compares the shapes with `lean16`, and `lean16` turned out slow. The same net compiled takes about half of its time, which removes most of the shapes' lead. So the compiled form should be tested before any shape learns.
+
+### First part
+
+| | Card alone | Six processes | Answers | Word |
+|---|---:|---:|---|---|
+| `lean` | × 1.05 | × 1.06 [1.04, 1.09] | as good as today's | NO |
+| `lean16` | × 1.16 | **× 1.12 [1.09, 1.14]** | as good as today's | **NO** |
+
+| Distance from the exact network | Limit | today | `lean` | `lean16` |
+|---|---:|---:|---:|---:|
+| prior, mean | 0.0079 | 0.0063 | 0.0061 | **0.0014** |
+| value, mean | 0.0054 | 0.0043 | 0.0043 | **0.0008** |
+| best prior move changed, of 4,096 | 63 | 44 | 36 | **6** |
+| same move after a search of 100 | 93.4% | 94.9% | 95.5% | **98.6%** |
+| policy target of these searches | 0.065 | 0.052 | 0.048 | **0.015** |
+
+- **No check failed.** Today's path gave 44,300 real rows a second. All 1.1 million answers inside the searches were numbers. Today's graphs took 9.6% (256 rows) and 7.0% (512 rows) longer than their known time. That is close to the limit of 10%, but it holds for all arms alike.
+- **Why the estimate failed.** `lean16` launches 180 kernels in place of 549, and at 64 rows it is no faster at all (1.81 against 1.80 ms). So the number of kernels is not what costs. The fits behind the estimate came from nets of other sizes; they did not hold for another way of writing one net.
+- **`lean16` rounds four times less than today's forward.** That alone is no reason to change: nobody has shown that today's rounding costs strength.
+- The cell `parts` is not used. It found gaps between the kernels, so its shares are not the card's.
+
+### Second part
+
+| Shape | Card alone, today = 1 | Six processes, against today | against `lean16` | Word |
+|---|---:|---:|---:|---|
+| 6 × 224 | × 3.10 | **× 2.92 [2.82, 3.02]** | × 2.59 [2.50, 2.69] | **GO ON** |
+| 12 × 160 | × 2.79 | **× 2.55 [2.49, 2.61]** | × 2.26 [2.21, 2.31] | **GO ON** |
+| 4 × 256 + 2 attention blocks | × 2.36 | × 2.17 [2.12, 2.22] | × 1.92 [1.88, 1.97] | STOP |
+
+We had expected 1.9 to 3.0, 1.6 to 2.6 and 1.3 to 2.4 for the card alone. The first two came out above that. The larger error was the other one: a shape was thought to need 3.5 times today's speed, because `lean16` was expected at 1.75. It needed 2.24.
+
+### Does something flatter the shapes?
+
+| Question | Answer |
+|---|---|
+| Untrained weights | **No.** The kernels and their sizes do not depend on the weights. The card's clock was the same after every crew (2,805 to 2,850 MHz) |
+| The `tuned` setting | **No.** Both settings take the same time within 1% on the card; the choice between them was chance |
+| Warm-up | **No, the other way.** The first crew of 6 × 224 was 3 to 4% slower than the later two |
+| **Batch norm folded into the weights** | **Yes, if such a net cannot be trained here.** Our weight averaging refuses nets with batch norm today. Another norm is not folded and costs time in play |
+| **The second line** | **Yes.** See the next section |
+| **What the nets can learn** | **Not measured.** They have 7.2M numbers against 16.0M. Much of ours is smolgen; in the blocks alone the shapes have more than our 3.7M |
+| **Generations a day** | **Yes, probably.** The printed × 1.23 to 1.49 rests on nets that were slower than ours. See below |
+
+**Do 2.9 times as many rows carry over?** Only in part. On a quiet machine play already takes 40,000 rows a second, 90% of what the card gives. A faster net soon waits for the players instead. A simple model of six players who queue for one card, set to that 90%, gives:
+
+| Forward | Play, quiet machine | Generations a day, quiet | full machine (about 62% of the card used) |
+|---|---:|---:|---:|
+| × 2.3 (about the compiled `lean16`) | × 1.09 to 1.47 | × 1.07 to 1.34 | × 1.04 to 1.10 |
+| × 2.92 (6 × 224) | × 1.11 to 1.55 | × 1.08 to 1.39 | × 1.05 to 1.11 |
+| infinitely fast | × 1.18 to 1.77 | × 1.13 to 1.53 | × 1.07 to 1.15 |
+
+The lower ends are for players who all work in step, the upper ends for work of random length. The model is rough: on a full machine it makes slower nets look cheaper than the clock did. So the truth may lie between these numbers and the printed ones. **Only the clock can tell, and that takes a few minutes:**
+[run BN's cell](2026-12-23-bigger-net-stage1.md#the-five-shapes) for untrained nets plays 768 short games a shape.
+
+### Outside the rule: the compiled form is a real lead
+
+The cell `fused` was for information. It timed `lean16` and today's net through `torch.compile`, at two batch sizes:
+
+| Milliseconds a forward | 170 rows | 512 rows |
+|---|---:|---:|
+| today's graphs, as played | 3.26 | 9.20 |
+| `lean16`, captured graph | 2.77 | 6.26 |
+| today's net, compiled | 1.76 | 5.57 |
+| **`lean16`, compiled** | **1.44** | **3.49** |
+| 6 × 224 | 1.01 | 2.86 |
+| 12 × 160 | 1.33 | 3.00 |
+
+- **It is the same net at 2.3 to 2.6 times today's speed,** by the card alone. Nothing has to be learnt again.
+- **6 × 224 is only 1.2 to 1.4 times as fast as that, and 12 × 160 about 1.1 to 1.2 times.** Neither would have passed the second line against it.
+- **If the compiled form keeps 2.3 with six processes, 6 × 224 would add at most about × 1.07 generations to it, or 11 Elo in the long run.** We had asked for 17 before a smaller net may try.
+- **Not shown:** the compiled form's answers, its speed with six processes, and the other eleven batch sizes of the line.
+- **What stands in its way is the start.** A size took 16 to 21 seconds to compile. A collect uses 13 sizes in six new processes in every generation. The project's own packages (`scripts/build_aot_packages.py`) are compiled once and take new weights; they have run in production before.
+
+### What follows
+
+1. **Today's forward stays.** No switch is written.
+2. **Next, by a record of its own:** the compiled `lean16`, first its answers and its speed with six processes, then real self-play by the clock, with the two shapes in BN's cell beside it.
+3. **The learning test of the two shapes gets its record, as the rule says, and waits for step 2.** If the compiled form works, it is the net that a shape has to beat.
+
+**Evidence.** [`readings.json`](source/2026-12-23-faster-self-play-forward/readings.json) holds every crew, the card's times, the answers and the hashes of the run's files. The tests compute both words again from it. The bank is `FORWARD-SPEED-20261223`.

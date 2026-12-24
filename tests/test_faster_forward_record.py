@@ -4,7 +4,10 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import math
 import sys
+import time
+import types
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -503,3 +506,89 @@ def test_each_arm_plays_once_in_each_round(made: Run) -> None:
         order = made.fwd.shape_order(arms)
         assert [sorted(order[k:k + n]) for k in (0, n, 2 * n)] == [arms] * 3
         assert all(len({order[k + i] for k in (0, n, 2 * n)}) >= 2 for i in range(n) if n > 3)
+
+
+@pytest.mark.parametrize("hangs", ["a window", "the end"])
+def test_a_real_crew_is_ended_at_its_limit(made: Run, tmp_path: Path, hangs: str) -> None:
+    """Real processes: one that gives no answer to a window, and one that does not end when it is told to."""
+    worker = tmp_path / "worker.py"
+    worker.write_text("import sys, time\nprint('{\"ready_s\": 0}', flush=True)\nsys.stdin.readline()\ntime.sleep(60)\n")
+    (made.out / "logs").mkdir()
+    crew = made.fwd.Crew(types.SimpleNamespace(out=made.out, python=[sys.executable, str(worker)], device="cpu", dry=False, env=None), "today", (4,), 2, 4)
+    try:
+        assert len(crew.lines(30.0)) == 2
+        begun = time.monotonic()
+        if hangs == "a window":
+            with pytest.raises(TimeoutError):
+                crew.window([[4]], 0.1, 0.5)
+        else:
+            crew.close(0.5)
+            assert all(p.poll() is not None for p in crew.procs)
+        assert time.monotonic() - begun < 10
+    finally:
+        crew.kill()
+
+
+# ---------------------------------------------------------------- the verdict, from the readings
+
+READINGS = json.loads((SOURCE / "readings.json").read_text())
+
+
+def _crews(part: str, arm: str) -> list[float]:
+    return [(a + b) / 2 for name, a, b in READINGS[part] if name == arm]
+
+
+@pytest.mark.parametrize(("arm", "want", "word"), [("lean", (1.04, 1.06, 1.09), "NO"), ("lean16", (1.09, 1.12, 1.14), "NO")])
+def test_the_verdict_of_the_first_part(made: Run, arm: str, want: tuple[float, ...], word: str) -> None:
+    got = made.fwd.interval(_crews("crews_first_part", arm), _crews("crews_first_part", "today"))
+    assert tuple(round(x, 2) for x in got) == want
+    assert made.fwd.judge(got[0], got[2], 1) == word == READINGS["words"][arm]
+
+
+@pytest.mark.parametrize(("arm", "today", "form"), [
+    ("conv6x224:tuned", (2.82, 2.92, 3.02), (2.50, 2.59, 2.69)),
+    ("conv12x160", (2.49, 2.55, 2.61), (2.21, 2.26, 2.31)),
+    ("conv4x256+2", (2.12, 2.17, 2.22), (1.88, 1.92, 1.97))])
+def test_the_verdict_of_the_second_part(made: Run, arm: str, today: tuple[float, ...], form: tuple[float, ...]) -> None:
+    f, mine = made.fwd, _crews("crews_second_part", arm)
+    a, b = (f.interval(mine, _crews("crews_second_part", x)) for x in ("today", "lean16"))
+    assert (tuple(round(x, 2) for x in a), tuple(round(x, 2) for x in b)) == (today, form)
+    assert ("GO ON" if a[0] >= f.SHAPE_TODAY and b[0] >= f.SHAPE_BEST else "STOP") == READINGS["words"][arm.split(":")[0]]
+
+
+def test_the_compiled_form_takes_most_of_the_shapes_lead() -> None:
+    card, compiled = READINGS["card_ms_by_rows"], READINGS["compiled_ms_by_rows"]["lean16, compiled"]
+    against = {k: [round(compiled[n]["ms"] / card[k][n], 1) for n in ("170", "512")] for k in ("conv6x224", "conv12x160")}
+    assert against == {"conv6x224": [1.4, 1.2], "conv12x160": [1.1, 1.2]}
+    assert [round(card["today"][n] / compiled[n]["ms"], 1) for n in ("170", "512")] == [2.3, 2.6]
+
+
+def _in_step(card: float, own: float) -> float:
+    """Forwards of six players in a unit of time, all of whose work has a fixed length."""
+    return 6 / max(6 * card, card + own)
+
+
+def _at_random(card: float, own: float) -> float:
+    """The same when every piece of work has a random length (exponential; mean value analysis of a closed queue)."""
+    waiting = rate = 0.0
+    for n in range(1, 7):
+        here = card * (1 + waiting)
+        rate = n / (here + own)
+        waiting = rate * here
+    return rate
+
+
+@pytest.mark.parametrize(("used", "play_s", "generation_s", "want"), [
+    (0.90, 284.0, 360.0, {2.3: (1.09, 1.47, 1.07, 1.34), 2.92: (1.11, 1.55, 1.08, 1.39), 1e9: (1.18, 1.77, 1.13, 1.53)}),
+    (0.62, 416.0, 616.0, {2.3: (1.06, 1.15, 1.04, 1.10), 2.92: (1.07, 1.17, 1.05, 1.11), 1e9: (1.12, 1.24, 1.07, 1.15)})])
+def test_what_a_faster_forward_brings_when_the_players_queue(used: float, play_s: float, generation_s: float, want: dict[float, tuple[float, ...]]) -> None:
+    for faster, numbers in want.items():
+        play = []
+        for rate in (_in_step, _at_random):
+            low, high = 0.0, 100.0
+            while high - low > 1e-9:            # the players' own work at which the card is used as much as it is today
+                own = (low + high) / 2
+                low, high = (own, high) if rate(1.0, own) > used else (low, own)
+            play.append(rate(1 / faster, low) / rate(1.0, low))
+        days = [generation_s / (generation_s - play_s + play_s / x) for x in play]
+        assert all(math.isclose(a, b, abs_tol=0.0055) for a, b in zip((*play, *days), numbers, strict=True)), (faster, play, days)
