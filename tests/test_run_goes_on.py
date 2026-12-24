@@ -338,7 +338,8 @@ def test_lm_is_ll_with_another_forward():
 
 def test_the_packer_takes_the_links_of_both_names(line):
     p = run_pack.Packer(line.tmp, "LL,LM", line.tmp / "B", line.tmp / "V", SimpleNamespace())  # pyright: ignore[reportArgumentType]
-    assert p.runs() == line.runs[:3]
+    assert p.runs() == [*line.runs[:3], line.lost]
+    assert p.own(line.lost) == []
     assert p.next_link(line.runs[0]) == [line.runs[1]]  # so LL-01 may be thinned once LM-01 has its copy
     assert p.original(line.runs[2], 4) == (line.runs[0] / "A/loop/gen_0004", line.runs[0])
     assert json.dumps([x.name for x in p.runs()]) == json.dumps(sorted(x.name for x in p.runs()))
