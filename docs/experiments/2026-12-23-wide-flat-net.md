@@ -1,5 +1,9 @@
 # 2026-12-23 · WF · Does a wide, flat net learn more than ours at the same cost?
 
+**Finished on 2026-12-24: [NO WINNER](#verdict-2026-12-24-no-winner).** The wide, flat net showed no lead over ours at the same cost. No match was played, and our shape stays.
+
+The registration follows as it was written, with its amendment.
+
 **Registration, before any training. Not launched.** Someone who did not write this record reviews it, and a coordinator starts it. It changes no run and plays no training games. It trains new nets on rows that are already
 banked. **The design of the nets and the opponent of the matches depend on run BTS.** The branch was first written down on 2026-12-23 at 14:56. After a review it was made unambiguous at about 15:10. **Both came before any loss of BTS's nets was read;** the commits of this file show it.
 
@@ -239,6 +243,63 @@ BTS has trained all three controls. A net alone is taken as 0.65 to 1.6 hours, e
 
 **Guess, before the run,** for matches against `ours`: `flat` wins in loss with a chance of 35% and goes on with 15%. `big` wins in loss with 15% and goes on with 7%.
 
-## Verdict
+## Verdict, 2026-12-24: NO WINNER
 
-Open.
+**`flat` showed no lead over our net, so no match was played, and our shape stays.** `flat` is 384 wide with 6 blocks and the small smolgen. Its word is NOT SHOWN. The deciding command gave this at 03:25, and all of the tool's checks passed. The reading came out the same when it was worked out again
+from the losses of every row with separate code.
+
+| Loss on new rows | `ours` | `flat` | `flat` minus `ours`, seed by seed | mean |
+|---|---:|---:|---|---:|
+| policy | 1.3962 | 1.3958 | +0.0066, −0.0027, −0.0052 | **−0.0005 [−0.0161, +0.0152]** |
+| value | 0.8002 | 0.8011 | +0.0004, +0.0018, +0.0004 | +0.0009 |
+
+- **The rule asked for a lead of 0.010; the measured one is 0.0005.** The guess before the run was a lead of 0.004 and a chance of 20 to 25% to win in loss.
+- **That is not proof that the two are equal.** The interval still holds a true lead of 0.010, and a deficit of 0.010 as well. The interval of the first rule is [−0.0111, +0.0102] and gives the same word.
+- **No trend:** after 18, 36, 53 and 71 generations the mean difference was +0.0044, −0.0001, +0.0022 and −0.0005.
+
+### Width against depth at equal cost
+
+**Together with BTS:** at our net's cost of a generation, a net that is half again as wide with two blocks fewer, and a small smolgen, ends level with ours, so this run shows no gain from trading depth and smolgen for width. Between the two nets with the small smolgen the wide, flat one was better with all three seeds, by 0.012
+on average, but it costs 9% more and the interval includes zero: a hint that width is worth more than the two blocks, and not a finding.
+
+| Policy loss, both with the small smolgen | BTS's `k`, 256 × 8 | `flat`, 384 × 6 | `flat` minus `k`, seed by seed | mean |
+|---|---:|---:|---|---:|
+| on new rows | 1.4080 | 1.3958 | −0.0026, −0.0165, −0.0175 | **−0.0122 [−0.0331, +0.0087]** |
+| cost of a generation | 0.93 | 1.02 | | |
+
+This comparison was registered as a report without a verdict. No deeper net at our cost has been trained, so nothing here says what more depth would do.
+
+### The scatter: plan with 0.006
+
+**The difference between the two nets of one seed varied by 0.0062 from seed to seed,** 2.6 times as much as in BTS (0.0024). In BTS the two nets of a seed went up and down together. Here they did not: `ours` was best with the first seed and `flat` worst with it. BTS's number rested on three pairs, and so does this one: a ratio this large
+comes up by chance in about one case of four, so it is not shown that the scatter is really larger. But 0.006 is also what two nets give that do not go together and each scatter by BTS's 0.0043.
+
+At a spread of 0.0062 the amended rule sees less than its table says (400,000 made-up runs each). Chance to win in loss:
+
+| Seeds | true lead 0 | 0.005 | 0.010 | 0.015 | 0.020 |
+|---|---:|---:|---:|---:|---:|
+| **3, as here** | 0.2% | 4% | **25%** | 56% | 78% |
+| 4 | 0.1% | 5% | 39% | 83% | 98% |
+| 6 | 0.0% | 4% | 49% | 96% | 100% |
+
+**Later runs with new nets should plan with a spread of about 0.006.** That includes [run LK](2026-12-23-two-link-nets.md), which has the same interval. Its table already covers this: it has rows for 0.0047 and for 0.008. This record changes nothing there: if LK's rule or its seeds are to change, its own record has to say so before its first net trains.
+
+### What else the numbers say
+
+- **A net with 1.7 times the numbers in its blocks learned hardly more by heart.** The loss on new rows is higher than on trained rows by 0.0449 in `flat`, 0.0435 in `ours` and 0.0424 in `k`.
+- **A sharp attention was no sign of a bad net here,** in the one net that had it. The largest attention score of `k384x6_3` was above 60 in 58 of 71 generations and reached 99.9 in the 13th. Against `ours`, this was the best seed. A limit of 60, as BTS had it for links, would have struck it out.
+- **The cost came out as expected:** `flat` 1.015, 384 × 5 with the small smolgen 0.869, `big` 1.307. The two known nets were within 1% of their known times. An update is counted by its launches, as registered. By the card alone a training pass of `flat` takes 1.25 times as long as ours. If that
+  decided, a generation of `flat` would cost 1.09, above the limit of 1.05. That could only speak against `flat`.
+
+### What follows
+
+- **Closed:** a net 384 wide with 6 (or 5) blocks and the small smolgen is no replacement for ours by the evidence of one pass at today's rates.
+- **The next net to ask about is 384 × 5 with today's smolgen.** The registered condition is met: `flat` leads `k` by 0.010 or more on average and did not win. This starts nothing. By the scale above that net would lead ours by about 0.010, at an expected 0.94 of our cost. With three seeds it would win in loss in about one case in four, and
+  with this rule more seeds bring that to no more than one in two. So its record needs another rule before any net trains, for example one that asks for less because the net is cheaper.
+- **Open as before:** other learning rates for wide nets, more than one pass, nets that choose their own games, and links in place of smolgen (run LK). LK's opponent stays `ours`, because WF has no winner.
+
+**The run:** 1 hour 47 minutes from the first step to the reading; the estimate for this path was 1.9 to 4.1 hours. The first seed trained alone for 48 minutes, the second and third beside each other for 51. Every step ended at its first start. The three controls were scored again and gave the same losses as in BTS, to the bit. The two nets of each seed were
+served the same 4,900,947 rows in the same order, each row once, in 9,606 updates.
+
+**Evidence:** [`decision.json`](source/2026-12-23-wide-flat-net/decision.json), as the deciding command wrote it (sha256 `2866b0e19e538b38…`). [`readings.json`](source/2026-12-23-wide-flat-net/readings.json) has the losses of every net after 18, 36, 53 and 71 generations and the readings of the cost; the tests work out the numbers of this verdict from it.
+[`identities.json`](source/2026-12-23-wide-flat-net/identities.json) has size and sha256 of the raw files, which stay in the bank `WIDE-FLAT-20261223`, a folder below the external operations folder. The tool that ran is [the one in this folder](source/2026-12-23-wide-flat-net/wf_tool.py.txt), at commit `0e74960e69f2c05c131a40b39b6c3748fa6e112e`.

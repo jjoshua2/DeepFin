@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import math
+import statistics
 import sys
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -593,3 +595,112 @@ def test_two_matches_are_pooled_over_their_openings(wf: Any) -> None:
     assert wf.match_word([{"elo": 24.0, "low": 2.0, "problems": []}] * 2, {"elo": 24.1, "low": -1.0}, wf.RULE["flat"]) == "STOP"
     with pytest.raises(SystemExit):
         wf.pooled([one, {("other",): 0.5}])
+
+
+# ---------------------------------------------------------------- the verdict
+
+EVIDENCE = SOURCE / "2026-12-23-wide-flat-net"
+SEEDS = "123"
+
+
+def _evidence(name: str) -> dict[str, Any]:
+    return json.loads((EVIDENCE / f"{name}.json").read_text())
+
+
+def _verdict() -> str:
+    return (RECORDS / "2026-12-23-wide-flat-net.md").read_text().split("\n## Verdict, 2026-12-24: NO WINNER\n")[1]
+
+
+def _signed(x: float, digits: int = 4) -> str:
+    return f"{x:+.{digits}f}".replace("-", "−")
+
+
+def _cells(text: str, start: str) -> list[str]:
+    (line,) = [x for x in text.splitlines() if x.startswith(start)]
+    return [x.strip(" *") for x in line.strip("|").split("|")]
+
+
+def test_the_verdicts_losses_are_those_of_the_readings(wf: Any) -> None:
+    """Every number of the two tables of losses, from the losses of the single nets; and the run's own decision says the same."""
+    read, decision, text = _evidence("readings"), _evidence("decision"), _verdict()
+    losses = read["loss_on_new_rows_after_generation"]
+
+    def apart(net: str, other: str, kind: str = "policy", after: int = 71) -> list[float]:
+        return [losses[f"{net}_{s}"][str(after)][kind] - losses[f"{other}_{s}"][str(after)][kind] for s in SEEDS]
+
+    def interval(d: list[float], games: float) -> str:
+        mean, half = statistics.mean(d), math.hypot(1.96 * games, wf.RULE["pairs"] * statistics.stdev(d) / math.sqrt(3))
+        return f"{_signed(mean)} [{_signed(mean - half)}, {_signed(mean + half)}]"
+
+    def level(net: str, kind: str) -> str:
+        return f"{statistics.mean(losses[f'{net}_{s}']['71'][kind] for s in SEEDS):.4f}"
+
+    games = read["games_standard_error"]
+    flat, k = apart("k384x6", "ours"), apart("k384x6", "k")
+    assert _cells(text, "| policy |") == ["policy", level("ours", "policy"), level("k384x6", "policy"), ", ".join(map(_signed, flat)), interval(flat, games["k384x6 minus ours"])]
+    value = apart("k384x6", "ours", "value")
+    assert _cells(text, "| value |") == ["value", level("ours", "value"), level("k384x6", "value"), ", ".join(map(_signed, value)), _signed(statistics.mean(value))]
+    assert _cells(text, "| on new rows |") == ["on new rows", level("k", "policy"), level("k384x6", "policy"), ", ".join(map(_signed, k)), interval(k, games["k384x6 minus k"])]
+    trend = [_signed(statistics.mean(apart("k384x6", "ours", after=n))) for n in (18, 36, 53, 71)]
+    assert f"the mean difference was {', '.join(trend[:3])} and {trend[3]}" in text
+    gaps = {n: statistics.mean(losses[f"{n}_{s}"]["71"]["policy"] - read["policy_loss_on_trained_rows"][f"{n}_{s}"] for s in SEEDS) for n in ("k384x6", "ours", "k")}
+    assert "by {k384x6:.4f} in `flat`, {ours:.4f} in `ours` and {k:.4f} in `k`".format(**gaps) in text
+    assert f"varied by {statistics.stdev(flat):.4f} from seed to seed" in text
+    top = read["largest_attention_score"]["k384x6_3"]
+    assert f"was above 60 in {top['generations_above_60']} of 71 generations and reached {top['most']:.1f} in the {top['in_generation']}th" in text
+
+    ran = decision["standing"]["compared"]["k384x6"]
+    assert (decision["verdict"], decision["problems"], decision["matches"], decision["standing"]["words"]) == ("NO WINNER", [], {}, {"k384x6": "NOT SHOWN"})
+    assert ran["by_seed"] == pytest.approx(flat, abs=1e-6)
+    assert list(decision["reported"]["minus_k_of_bts"]["k384x6"].values()) == pytest.approx(k, abs=1e-6)
+    assert interval(flat, games["k384x6 minus ours"]) == f"{_signed(ran['policy'])} [{_signed(ran['low'])}, {_signed(ran['high'])}]"     # the run drew games, the readings did not
+    low, high = ran["interval_over_runs"]
+    assert f"[{_signed(low)}, {_signed(high)}]" in text
+
+
+def test_the_verdicts_costs_are_those_of_the_readings(wf: Any) -> None:
+    cost, text = _evidence("readings")["cost"], _verdict()
+    sizes, bts = cost["forward_batch_sizes"], wf.bts
+
+    def search(net: str) -> float:
+        rounds = [[sum(k * float(np.interp(n, sizes, r)) for n, k in bts.MIX.items()) for r in cost["forward_ms_by_round"][x]] for x in (net, "ours")]
+        return statistics.median(a / b for a, b in zip(*rounds, strict=True))
+
+    def update(net: str) -> float:
+        return bts.update_ms(cost["launches"][net], cost["launches"]["ours"], statistics.median(cost["training_pass_ms"][net]))
+
+    c = {n: bts.cost(search(n), update(n) / update("ours")) for n in cost["launches"]}
+    assert c == pytest.approx(_evidence("decision")["standing"]["generation_cost"], abs=1e-4)
+    assert f"`flat` {c['k384x6']:.3f}, 384 × 5 with the small smolgen {c['k384x5']:.3f}, `big` {c['k384x8']:.3f}" in text
+    assert _cells(text, "| cost of a generation |")[1:3] == [f"{c['k']:.2f}", f"{c['k384x6']:.2f}"]
+    assert f"it costs {c['k384x6'] / c['k'] - 1:.0%} more" in text
+    assert all(abs(search(n) / known - 1) < 0.01 for n, known in wf.KNOWN.items() if n in c)
+    card = statistics.median(cost["training_pass_ms"]["k384x6"]) / statistics.median(cost["training_pass_ms"]["ours"])
+    assert f"takes {card:.2f} times as long as ours" in text
+    assert f"would cost {bts.cost(search('k384x6'), card):.2f}, above the limit of 1.05" in text
+    blocks = cost["learned_numbers_in_blocks"]
+    assert f"with {blocks['k384x6'] / blocks['ours']:.1f} times the numbers in its blocks" in text
+    assert cost["learned_numbers"] == {n: wf.PARAMETERS[n] for n in cost["learned_numbers"]}
+
+
+def test_the_raw_files_are_named_by_what_they_are() -> None:
+    """The tools that ran are the copies in this repository, and the files that the verdict rests on are in the manifest."""
+    ids, text = _evidence("identities"), _verdict()
+
+    def digest(path: Path) -> str:
+        return hashlib.sha256(path.read_bytes()).hexdigest()
+
+    sealed, raw = ids["seal"]["files"], ids["raw_files"]
+    for name, slug in (("gr_tool", "2026-12-21-grow-12-blocks-replay"), ("bn_tool", "2026-12-23-bigger-net-stage1"), ("bts_tool", "2026-12-23-small-bt6"),
+                       ("read_cell", "2026-12-23-nets-side-by-side"), ("wf_tool", EVIDENCE.name)):
+        assert digest(SOURCE / slug / f"{name}.py.txt") == sealed[f"scripts/{name}.py"], name
+    assert digest(EVIDENCE / "decision.json") == raw["run/decision.json"]["sha256"]
+    assert f"(sha256 `{raw['run/decision.json']['sha256'][:16]}…`)" in text
+    assert all(f"`{ids[x]}`" in text for x in ("bank", "pin"))
+    assert {x["sha"] for n, x in _evidence("decision")["code"].items() if n.startswith("k384x6")} == {ids["pin"]}
+    scores = {f"run/scores/{n}_{s}_w{w}.npz" for n in ("k384x6", "ours") for s in SEEDS for w in (18, 36, 53, 71)}
+    assert scores | {"run/scores/rows.npz", "run/depth/cost_1.json"} <= set(raw)
+    others = ids["read_from_other_runs"]["SMALL-BT6-20261223"]
+    assert others["run/scores/rows.npz"] == raw["run/scores/rows.npz"]
+    assert others["run/decision.json"]["sha256"] == digest(SOURCE / "2026-12-23-small-bt6/decision.json")
+    assert all(len(f["sha256"]) == 64 for f in (*raw.values(), *others.values()))

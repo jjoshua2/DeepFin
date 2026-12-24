@@ -1,0 +1,165 @@
+{
+ "arms": [
+  "k384x6_1",
+  "k384x6_2",
+  "k384x6_3",
+  "ours_1",
+  "ours_2",
+  "ours_3"
+ ],
+ "code": {
+  "k384x6_1": {
+   "dirty": false,
+   "sha": "0e74960e69f2c05c131a40b39b6c3748fa6e112e"
+  },
+  "k384x6_2": {
+   "dirty": false,
+   "sha": "0e74960e69f2c05c131a40b39b6c3748fa6e112e"
+  },
+  "k384x6_3": {
+   "dirty": false,
+   "sha": "0e74960e69f2c05c131a40b39b6c3748fa6e112e"
+  },
+  "ours_1": {
+   "dirty": false,
+   "sha": "3e3e72b5672d2925b3e2a3891398574d463c3f9e"
+  },
+  "ours_2": {
+   "dirty": false,
+   "sha": "6bb77e809421393e54661222fbd3e00c89a0a989"
+  },
+  "ours_3": {
+   "dirty": false,
+   "sha": "6bb77e809421393e54661222fbd3e00c89a0a989"
+  }
+ },
+ "left_out": {
+  "big": "not trained: decided 2026-12-23, before any net of this run trained; it could hardly win (the record's amendment)"
+ },
+ "matches": {},
+ "problems": [],
+ "recorded_pass": null,
+ "registered_plan": true,
+ "reported": {
+  "levels": {
+   "k384x6_1": {
+    "policy": 1.3997961182238414,
+    "policy_gap": 0.0448475957853991,
+    "value": 0.8012007247563517,
+    "value_gap": -0.004670746045010943
+   },
+   "k384x6_2": {
+    "policy": 1.3927730106855711,
+    "policy_gap": 0.04486402040729498,
+    "value": 0.800575406733488,
+    "value_gap": -0.004778920749452187
+   },
+   "k384x6_3": {
+    "policy": 1.3947575744610372,
+    "policy_gap": 0.04502696802369588,
+    "value": 0.8015206193177457,
+    "value_gap": -0.004282925054768905
+   },
+   "ours_1": {
+    "policy": 1.3932213360510861,
+    "policy_gap": 0.04115155745845711,
+    "value": 0.8007876092008737,
+    "value_gap": -0.00249030771476233
+   },
+   "ours_2": {
+    "policy": 1.3954796173808783,
+    "policy_gap": 0.04458239268155295,
+    "value": 0.7987345978537213,
+    "value_gap": -0.006780121069129619
+   },
+   "ours_3": {
+    "policy": 1.3999771109492385,
+    "policy_gap": 0.04484951618776467,
+    "value": 0.8010962789983489,
+    "value_gap": -0.0048966636429582655
+   }
+  },
+  "minus_k_of_bts": {
+   "k384x6": {
+    "1": -0.0025957838896464303,
+    "2": -0.016515463173904177,
+    "3": -0.017518710677111304
+   }
+  },
+  "take_outs": {}
+ },
+ "rule": {
+  "behind": 0.02,
+  "big": {
+   "both": 50.0,
+   "first": 50.0
+  },
+  "flat": {
+   "both": 24.0,
+   "first": 10.0
+  },
+  "most": 1.05,
+  "pairs": 4.303,
+  "win_seeds": 3
+ },
+ "rule_of_the_losses": {
+  "drop": 0.01,
+  "graph_apart": 0.001,
+  "largest_score": 60.0,
+  "law": 160.0,
+  "match_go": 30.0,
+  "most": 1.05,
+  "most_edge": 1.1,
+  "share_play": 0.82,
+  "share_train": 0.18,
+  "value": 0.003,
+  "win": -0.01
+ },
+ "standing": {
+  "big": "k384x8",
+  "broke": {},
+  "compared": {
+   "k384x6": {
+    "by_seed": [
+     0.006574782172755311,
+     -0.002706606695307201,
+     -0.005219536488201282
+    ],
+    "games_standard_error": 0.001275945692213784,
+    "high": 0.015184601643731081,
+    "interval_over_runs": [
+     -0.011126533319393277,
+     0.01022562597889103
+    ],
+    "low": -0.016085508984233325,
+    "of_seeds": [
+     "1",
+     "2",
+     "3"
+    ],
+    "policy": -0.0004504536702511228,
+    "run_scatter": 0.0035310200787582765,
+    "seeds": 3,
+    "spread_of_differences": 0.006212419659311476,
+    "value": 0.0008927549182139449
+   }
+  },
+  "generation_cost": {
+   "k": 0.9324916578951683,
+   "k384x5": 0.8690370283276014,
+   "k384x6": 1.0154094314558637,
+   "k384x8": 1.3067289474250985,
+   "ours": 1.0
+  },
+  "nets": [
+   "k384x6"
+  ],
+  "opponent": "ours",
+  "owed": [],
+  "winners": [],
+  "words": {
+   "k384x6": "NOT SHOWN"
+  }
+ },
+ "verdict": "NO WINNER"
+}
