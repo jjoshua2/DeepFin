@@ -178,7 +178,7 @@ def test_a_net_still_loses_early_by_the_first_rule(lk: Any, tmp_path: Path) -> N
 
 @pytest.mark.parametrize(("ours", "leads", "words"), [
     ((0.0, 0.03, -0.03), (-0.015, -0.017, -0.016), ("NOT SHOWN", "WINS")),       # both nets of a seed move together: only the differences see the lead
-    ((0.0, 0.0, 0.0), (-0.012, -0.030, -0.021), ("WINS", "NOT SHOWN")),         # the differences scatter: t for three of them is wider
+    ((0.0, 0.0, 0.0), (-0.38, -0.98, -0.68), ("WINS", "NOT SHOWN")),              # the differences scatter (far more than a seed's own noise): t is wider
     ((0.0, 0.03, -0.03), (0.008, 0.009, 0.007), ("NOT SHOWN", "LOSES")),
     ((0.0, 0.03, -0.03), (-0.009, -0.0091, -0.0089), ("NOT SHOWN", "NOT SHOWN"))])     # sure, but a lead under 0.010
 def test_three_seeds_are_judged_by_their_differences(lk: Any, tmp_path: Path, ours: tuple[float, ...], leads: tuple[float, ...], words: tuple[str, str]) -> None:
