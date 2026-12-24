@@ -428,7 +428,11 @@ class _Collected(Exception):
 
 @pytest.mark.parametrize(("arm", "players", "games"), [("S", 6, 3840), ("E", 8, 3840), ("A", 1, 640)])
 def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str, players: int, games: int) -> None:
-    """``cell`` itself, with a collect that only looks at what it was given: the line's settings, and nothing changed but the players and the forward."""
+    """``cell`` itself, with a collect that only looks at what it was given: the line's settings, and nothing changed but the players and the forward. Then the
+    collect's own start of its processes, with a context that starts none: every player, also one alone, gets the timers' entry."""
+    import multiprocessing
+    from types import SimpleNamespace
+
     from dataclasses import asdict, replace
 
     from chess_anti_engine.simple_rl import collect
@@ -441,8 +445,17 @@ def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path,
     seen: dict[str, Any] = {}
 
     def collected(**given: Any) -> None:
-        seen.update(given, entry=collect._proc_main)
-        raise _Collected
+        seen.update(given)
+        collect._run_procs([SimpleNamespace(settings=given["settings"], proc=p) for p in range(given["settings"].collect_procs)])      # type: ignore[misc]
+
+    class Context:
+        def Process(self, *, target: Any, args: Any, name: str) -> Any:
+            targets.append(target)
+            if len(targets) == players:
+                raise _Collected
+            return None
+    targets: list[Any] = []
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _: Context())
     monkeypatch.setattr(clock, "tie_to_driver", lambda: None)
     monkeypatch.setattr(collect, "collect_generation", collected)
     monkeypatch.setattr(collect, "_proc_main", collect._proc_main)      # put back afterwards
@@ -452,8 +465,8 @@ def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path,
         clock.cell(argparse.Namespace(name=f"{arm}0", arm=arm, index=0, run=str(tmp_path / "play"), out=str(tmp_path / "out.json"), dry=str(tmp_path / "known.json"), fill=False))
     assert seen["settings"] == replace(line, forward_form="lean16_compiled", collect_procs=players, games=games)
     assert (seen["generation"], seen["checkpoint"], seen["gen_dir"]) == (533, tmp_path / "net.pt", tmp_path / "play/gen_0533/collect")
-    assert seen["entry"].__name__ == "player_main"
-    assert Path(sys.modules[seen["entry"].__module__].__file__ or "") == bank / "timers.py"
+    assert [t.__name__ for t in targets] == ["player_main"] * players
+    assert Path(sys.modules[targets[0].__module__].__file__ or "") == bank / "timers.py"
 
 
 def test_who_else_used_the_processor(clock: Any) -> None:
