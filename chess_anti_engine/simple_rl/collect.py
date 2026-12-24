@@ -1318,6 +1318,27 @@ _VRAM_SAFETY = 1.10
 # at full speed. Refuse above 83% of total (27.0 GiB on the 5090), never at 100%.
 VRAM_USABLE_FRACTION = 0.83
 
+# One player of the scratch line with the compiled forward, a second measured domain beside the fit above, which
+# charges it about three times what it takes. Measured in the clock of 2026-12-24 (docs/experiments/2026-12-24-player-count.md):
+# five whole collects of 6 players x 128 games at 100 / 16 searches with lean16_compiled. nvidia-smi's memory.used of the
+# whole card, read every 2.1 s (92 to 116 readings a collect), peaked at 9,809 MiB, 3,425 with no player: 1,064 a
+# player. A peak between two readings is not seen and the allocator's own was not recorded, hence x 1.5. The programs are
+# compiled before the players start, by one process (1,184 MiB above the idle card). Every limit below is one of that
+# measurement, and one step outside any of them has the charge above; only the players may be up to 8, marked extrapolated.
+_COMPILED_PLAYER_MIB = 1064.0
+_COMPILED_PLAYER_MARGIN = 1.5
+_COMPILED_PLAYER_PROCS = 6          # measured
+_COMPILED_PLAYER_MAX_PROCS = 8
+_COMPILED_PLAYER_SIMS = 100
+_COMPILED_PLAYER_BOARDS = 128
+_COMPILED_PLAYER_FORWARD_ROWS = 512
+_COMPILED_PLAYER_LEAF_ROWS = 4096
+_COMPILED_PLAYER_PARAMETERS = 16_001_237  # s256x8, by unique storage
+_COMPILED_PLAYER_ARCH: dict[str, Any] = {
+    "kind": "transformer", "embed_dim": 256, "embed_dim_by_layer": None, "num_layers": 8, "num_heads": 8, "ffn_mult": 1.5,
+    "ffn_mult_by_layer": None, "use_smolgen": True, "smolgen_mode": "per_layer", "policy_encoding": "lc0_1858",
+    "input_extra_features": "v2_threats"}
+
 # Default (collect processes, games per process) on CUDA when neither flag is
 # given, by --sims: the first row whose max_sims >= sims. Measured 2026-11-20
 # (docs/simple_rl_loop.md, "Collect processes"): at 16 sims 8 x 64 forwards
@@ -1468,6 +1489,30 @@ def vram_charge(settings: CollectSettings) -> tuple[float, list[str]]:
     return d["need_gib"], d["why"]
 
 
+def _parameters(state: dict[str, Any]) -> int:
+    """How many parameters a checkpoint's model has: tensors that share their storage (the tied Smolgen weight) count once."""
+    return sum({t.untyped_storage().data_ptr(): int(t.numel()) for t in state.values()}.values())
+
+
+def compiled_players(settings: CollectSettings, checkpoint: Path) -> bool:
+    """Whether these are the players whose memory was measured with the compiled forward (``_COMPILED_PLAYER_MIB``): the
+    same net by shape and parameter count, forward, chunks and search arm, and no more games, searches or players."""
+    if not (settings.forward_form == "lean16_compiled" and settings.collect_evaluator == "per-process" and not settings.collect_devices
+            and settings.search_heads_only and (int(settings.topk), bool(settings.root_full_width)) == (16, False)
+            and max(int(settings.sims), int(settings.fast_sims)) <= _COMPILED_PLAYER_SIMS
+            and int(settings.concurrency) <= _COMPILED_PLAYER_BOARDS
+            and int(settings.collect_procs) <= _COMPILED_PLAYER_MAX_PROCS
+            and realised_eval_chunk_rows(settings) == _COMPILED_PLAYER_FORWARD_ROWS
+            and realised_eval_max_batch(settings) <= _COMPILED_PLAYER_LEAF_ROWS):
+        return False
+    import torch
+
+    payload = torch.load(str(checkpoint), map_location="cpu", weights_only=True)
+    arch = payload.get("arch") or {}
+    return ({k: arch.get(k, "absent") for k in _COMPILED_PLAYER_ARCH} == _COMPILED_PLAYER_ARCH
+            and _parameters(payload["model"]) == _COMPILED_PLAYER_PARAMETERS)
+
+
 def vram_need_gib(settings: CollectSettings) -> float:
     """Conservative peak VRAM of ``collect_procs`` processes at these settings (GiB)."""
     return vram_charge(settings)[0]
@@ -1538,13 +1583,17 @@ def _gpu_memory(settings: CollectSettings, *, in_driver: bool | None = None) -> 
     return int(free), int(total), "torch"
 
 
-def check_vram(settings: CollectSettings) -> dict[str, Any] | None:
+def check_vram(settings: CollectSettings, checkpoint: Path | None = None) -> dict[str, Any] | None:
     """Refuse before any work when K processes would not fit in usable GPU memory.
 
     Usable = min(free, VRAM_USABLE_FRACTION x total): past ~83% of the card the
     collect slows down instead of failing (measured). K is pinned (it sets every
     process's RNG stream), so it is never stepped down silently: the refusal names
     the value that would fit.
+
+    ``checkpoint``: the net the players will load. Where it and the settings are the measured ones
+    (``compiled_players``), each player is charged what was measured, with a margin, on top of what the card
+    holds at this moment, whoever holds it.
 
     With ``collect_devices`` each listed device is checked for the processes
     ``proc_device`` puts on it, and the record is ``{"devices": {device:
@@ -1557,15 +1606,25 @@ def check_vram(settings: CollectSettings) -> dict[str, Any] | None:
             d: _check_vram_one(replace(settings, device=d, collect_procs=n, collect_devices=()),
                                in_driver=k == 1, device_note=f" on {d} ({n} of {k} processes)")
             for d, n in procs_per_device(settings).items()}}
-    return _check_vram_one(settings)
+    return _check_vram_one(settings, compiled=checkpoint is not None and compiled_players(settings, checkpoint))
 
 
 def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
-                    device_note: str = "") -> dict[str, Any]:
+                    device_note: str = "", compiled: bool = False) -> dict[str, Any]:
     """``check_vram`` for the ``collect_procs`` processes sharing ``device``."""
     free, total, source = _gpu_memory(settings, in_driver=in_driver)
     usable = min(free, VRAM_USABLE_FRACTION * total) / 2**30
     detail = vram_settings_detail(settings)
+    fit, charge = "chunked fit (3 x 128 games, 64 sims, 512 / 1024 / 2048-row forwards)", {}
+    if compiled:
+        # what is on the card now stays there beside the players, so it comes off the usable part and not off the whole card
+        usable = (VRAM_USABLE_FRACTION * total - (total - free)) / 2**30
+        k = int(settings.collect_procs)
+        fit = f"compiled players ({_COMPILED_PLAYER_PROCS} x {_COMPILED_PLAYER_BOARDS} games, {_COMPILED_PLAYER_SIMS} sims)"
+        detail.update(per_proc_mib=_COMPILED_PLAYER_MIB, safety=_COMPILED_PLAYER_MARGIN,
+                      need_gib=_COMPILED_PLAYER_MARGIN * _COMPILED_PLAYER_MIB * k / 1024.0,
+                      why=[f"--collect-procs {k} (measured: {_COMPILED_PLAYER_PROCS})"] if k != _COMPILED_PLAYER_PROCS else [])
+        charge = {"charge": "compiled_players", "used_gib": (total - free) / 2**30}
     need, why = detail["need_gib"], detail["why"]
     extrapolated = bool(why)
     record = {"free_gib": free / 2**30, "total_gib": total / 2**30, "usable_gib": usable, "need_gib": need,
@@ -1573,10 +1632,11 @@ def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
               "extrapolated_because": why,
               # every term of the per-process charge (MiB, before the x safety factor), for the manifest
               **{k: detail[k] for k in ("knot_mib", "line_mib", "line_ratio", "line_floor_applied", "forward_rows",
-                                        "leaf_rows", "reserved_row_mib", "per_proc_mib", "safety")}}
+                                        "leaf_rows", "reserved_row_mib", "per_proc_mib", "safety")},
+              **charge}
     if extrapolated:
-        print(f"[simple_rl] GPU memory check: {need:.1f} GiB is EXTRAPOLATED, outside the measured chunked "
-              f"fit (3 x 128 games, 64 sims, 512 / 1024 / 2048-row forwards): {'; '.join(why)}", flush=True)
+        print(f"[simple_rl] GPU memory check: {need:.1f} GiB is EXTRAPOLATED, outside the measured {fit}: {'; '.join(why)}",
+              flush=True)
     if need > usable:
         per = need / int(settings.collect_procs)
         fit = int(usable // per)
@@ -1587,7 +1647,7 @@ def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
         raise ValueError(
             f"--collect-procs {settings.collect_procs}{device_note} x --concurrency {settings.concurrency} at --sims "
             f"{settings.sims} needs about {need:.1f} GiB of GPU memory ({per:.1f} GiB per process, fitted peak x "
-            f"{_VRAM_SAFETY}{', extrapolated' if extrapolated else ''}), but only {usable:.1f} GiB is usable: {free / 2**30:.1f} of {total / 2**30:.1f} GiB "
+            f"{detail['safety']}{', extrapolated' if extrapolated else ''}), but only {usable:.1f} GiB is usable: {free / 2**30:.1f} of {total / 2**30:.1f} GiB "
             f"free, and the measured usable limit is ~{VRAM_USABLE_FRACTION:.0%} of the card (31.0 GB of 32 ran "
             f"22% slower than 25.9 GB). Free the GPU, lower --concurrency, or {advice}")
     return record
@@ -3634,7 +3694,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         owner_timeout_s()
     elif owner_trace is not None:
         raise ValueError("owner_trace needs collect_evaluator 'shared': a per-process collect has no owner to write it")
-    vram = check_shared_vram(settings) if shared else check_vram(settings)
+    vram = check_shared_vram(settings) if shared else check_vram(settings, checkpoint)
     import torch
 
     gen_dir = Path(gen_dir)

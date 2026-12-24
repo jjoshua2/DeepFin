@@ -984,7 +984,7 @@ def test_the_driver_checks_the_owners_vram_and_keeps_its_own_visible_devices(
     collect may be a per-process one, gets its own value back."""
     _configure(monkeypatch, tmp_path / "audit")
     monkeypatch.setattr(collect, "check_shared_vram", lambda s: {"checked": s.collect_evaluator})
-    monkeypatch.setattr(collect, "check_vram", lambda _s: pytest.fail("the per-process VRAM check ran"))
+    monkeypatch.setattr(collect, "check_vram", lambda *_a: pytest.fail("the per-process VRAM check ran"))
     if visible is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     else:
