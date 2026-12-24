@@ -1216,8 +1216,9 @@ CPU parity alone cannot establish CUDA graph parity or throughput.
 Off by default (`module`: the loaded net under bf16 autocast). `lean16_compiled` runs the same net rewritten in
 fp16 (`model/fast_forward.py`) and compiled by torch, with one program for each of seven batch sizes (64, 96, 128,
 170, 256, 340, 512). Measured in [run FC](experiments/2026-12-24-compiled-forward.md): 1.32 times the rows at the
-long line's load, a start about 14 s later, answers closer to the exact network than the default's. The proof by the
-clock is [run FK](experiments/2026-12-24-compiled-forward-clock.md).
+long line's load, a start about 14 s later, answers closer to the exact network than the default's. By the
+clock whole generations came 1.26 times as often a day [1.12, 1.41], less beside other work on the processor
+([run FK](experiments/2026-12-24-compiled-forward-clock.md#verdict)).
 
 **It is another rounding, so the games differ.** The setting is pinned in the run settings, the plan and the manifest.
 It needs `--search-heads-only`, `--collect-evaluator per-process`, forwards of at most 512 rows, and the net design of

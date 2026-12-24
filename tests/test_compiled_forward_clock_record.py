@@ -1,10 +1,13 @@
-"""docs/experiments/2026-12-24-compiled-forward-clock.md: its rule reads made-up runs as the record says."""
+"""docs/experiments/2026-12-24-compiled-forward-clock.md: its rule reads made-up runs as the record says, and the run's own readings give its verdict."""
 from __future__ import annotations
 
 import argparse
 import copy
+import hashlib
 import importlib.util
 import json
+import math
+import statistics
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -201,3 +204,67 @@ def test_the_driver_waits_for_a_test_that_exists(clock: Any) -> None:
     assert said == "PASSED"
     assert f"def {name}(" in (DOCS.parents[1] / file).read_text()
     assert all((DOCS.parents[1] / f).is_file() for f in clock.CUDA_TESTS)
+
+
+# ---- the run itself
+
+SOURCE = DOCS / "source/2026-12-24-compiled-forward-clock"
+READINGS = json.loads((SOURCE / "readings.json").read_text())
+
+
+def test_the_verdict_follows_from_the_readings(clock: Any) -> None:
+    got = clock.decide(READINGS["cells"], READINGS["known"])
+    assert {**got, "to_look_at": clock.outside(READINGS["cells"], READINGS["range_of_the_last_twelve"])} == READINGS["decision"]
+    assert (got["verdict"], got["problems"], got["not_into_the_line_before_it_is_explained"]) == ("GO", [], [])
+    low, mid, high = got["generations_a_day"]
+    assert f"**Generations a day: {mid:.3f} [{low:.3f}, {high:.3f}].**" in RECORD.read_text()
+
+
+def _table(heading: str) -> list[list[str]]:
+    """The rows of the first table below ``heading``, without its head."""
+    lines = RECORD.read_text().split(heading, 1)[1].splitlines()
+    first = next(i for i, x in enumerate(lines) if x.startswith("|"))
+    rows = []
+    for x in lines[first:]:
+        if not x.startswith("|"):
+            break
+        rows.append([c.strip().strip("*") for c in x.strip("|").split("|")])
+    return [rows[0], *rows[2:]]
+
+
+def test_the_tables_hold_the_readings(clock: Any) -> None:
+    cells, shares = READINGS["cells"], clock.shares(READINGS["cells"])
+    for i, row in enumerate(_table("## Verdict")[1:5]):
+        m, f = cells[f"M{i}"], cells[f"F{i}"]
+        assert row == [str(m["generation"]), f"{m['seconds']:.1f}", f"{f['seconds']:.1f}", f"{m['rows']:,} / {f['rows']:,}", f"{shares[i]:.3f}"]
+    head, *rows = _table("### Why the gain grows")
+    names = [x.strip("`") for x in head[1:]]
+    assert names == [f"{f}{i}" for f, i in clock.ORDER] + ["again"]
+    for row, key, places in zip(rows, ("last_process_ready_s", "after_that_s", "load_of_the_machine", "card_in_use_percent"), (1, 0, 1, 0), strict=True):
+        assert row[1:] == [f"{cells[n][key]:.{places}f}" for n in names]
+
+
+def test_the_expectation_for_the_line(clock: Any) -> None:
+    x = clock.shares(READINGS["cells"])
+    assert [round(clock.days(math.sqrt(a * b)), 2) for a, b in (x[:2], x[2:])] == [1.19, 1.33]
+    saved = [READINGS["cells"][f"M{i}"]["seconds"] - READINGS["cells"][f"F{i}"]["seconds"] for i in range(4)]
+    assert (round(sum(saved) / 4), round(min(saved)), round(max(saved))) == (81, 57, 105)
+
+
+def test_the_numbers_outside_the_range_are_as_many_as_chance_gives() -> None:
+    looks = 4 * len(READINGS["range_of_the_last_twelve"])
+    assert (looks, round(looks * 2 / 13, 1), len(READINGS["decision"]["to_look_at"])) == (28, 4.3, 4)
+    for key, pair in READINGS["pairs_F_minus_M"].items():
+        got = [READINGS["cells"][f"F{i}"][key] - READINGS["cells"][f"M{i}"][key] for i in range(4)]
+        assert pair["differences"] == pytest.approx(got, abs=1e-5)
+        assert abs(pair["standard_errors"]) < 1.6
+        assert pair["standard_errors"] == pytest.approx(statistics.mean(got) / (statistics.stdev(got) / 2), abs=0.01)
+
+
+def test_the_run_can_be_identified() -> None:
+    known = json.loads((SOURCE / "identities.json").read_text())
+    assert known["code"]["sha256"] == hashlib.sha256((SOURCE / "clocktest.py.txt").read_bytes()).hexdigest() == known["seal"]["files"]["scripts/clocktest.py"]
+    assert {f"run/{c}.json" for c in READINGS["cells"]} | {"run.log", "run/card.csv", "run/decision.json"} <= set(known["raw_files"])
+    assert all(len(x["sha256"]) == 64 for x in known["raw_files"].values())
+    for g, one in enumerate(READINGS["known"], 533):
+        assert known["seal"]["files"][f"inputs/net_{g}.pt"] == one["net_sha256"]

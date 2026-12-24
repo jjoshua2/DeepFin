@@ -1,0 +1,647 @@
+{
+ "cells": {
+  "M0": {
+   "form": "M",
+   "generation": 533,
+   "games": 3840,
+   "rows": 75906,
+   "seconds": 307.096048085019,
+   "wall_seconds": 302.0425933600054,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "gumbel_search_calls": 3210,
+   "gumbel_leaf_batches": 70157,
+   "draw_rate": 0.14348958333333334,
+   "mean_game_plies": 94.91953125,
+   "target_entropy": 0.4851046219986014,
+   "prior_entropy": 1.2026893289621434,
+   "false_resign_rate": 0.01639344262295082,
+   "net": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "digest": "a35e7aadb001c4a301098f88fda97c04fc94a303fb6c1ae2d02c5b450b6fafe7",
+   "least_free_mib": 72316,
+   "begun_after_s": 0,
+   "last_process_ready_s": 3.5,
+   "after_that_s": 298.6,
+   "load_of_the_machine": 9.3,
+   "card_in_use_percent": 88,
+   "compiled_forward": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "F0": {
+   "form": "F",
+   "generation": 533,
+   "games": 3840,
+   "rows": 74258,
+   "seconds": 249.68861575896153,
+   "wall_seconds": 244.8107410640223,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "forward_form_realised": "lean16_compiled",
+   "gumbel_search_calls": 3098,
+   "gumbel_leaf_batches": 68229,
+   "draw_rate": 0.13984375,
+   "mean_game_plies": 92.96901041666666,
+   "target_entropy": 0.4876299666572167,
+   "prior_entropy": 1.2002805815878088,
+   "false_resign_rate": 0.0,
+   "net": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "digest": "0baa086c2a0444e86ea598dadf0c8e98cd71899ad4cc1a9059fca94de9352289",
+   "least_free_mib": 65398,
+   "begun_after_s": 348,
+   "last_process_ready_s": 43.1,
+   "after_that_s": 201.7,
+   "load_of_the_machine": 11.2,
+   "card_in_use_percent": 66,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001401,
+     "value_mean": 0.000312
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001426,
+     "value_mean": 0.000379
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001411,
+     "value_mean": 0.000331
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.00139,
+     "value_mean": 0.000315
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001342,
+     "value_mean": 0.000315
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001521,
+     "value_mean": 0.000346
+    }
+   ]
+  },
+  "F1": {
+   "form": "F",
+   "generation": 534,
+   "games": 3840,
+   "rows": 74884,
+   "seconds": 243.85672426997917,
+   "wall_seconds": 238.70506212796317,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "forward_form_realised": "lean16_compiled",
+   "gumbel_search_calls": 3274,
+   "gumbel_leaf_batches": 69414,
+   "draw_rate": 0.15598958333333332,
+   "mean_game_plies": 93.93828125,
+   "target_entropy": 0.4929811903121511,
+   "prior_entropy": 1.196925602172447,
+   "false_resign_rate": 0.015151515151515152,
+   "net": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "digest": "157c94fd9c29f71eadfd0e5c6ef35301d4c65c28236446bfbc8834ca20d0911f",
+   "least_free_mib": 63808,
+   "begun_after_s": 629,
+   "last_process_ready_s": 39.6,
+   "after_that_s": 199.1,
+   "load_of_the_machine": 11.5,
+   "card_in_use_percent": 69,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001309,
+     "value_mean": 0.000395
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.00126,
+     "value_mean": 0.000393
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001199,
+     "value_mean": 0.000364
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001415,
+     "value_mean": 0.000367
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001445,
+     "value_mean": 0.000398
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001228,
+     "value_mean": 0.000387
+    }
+   ]
+  },
+  "M1": {
+   "form": "M",
+   "generation": 534,
+   "games": 3840,
+   "rows": 74783,
+   "seconds": 320.8908890460152,
+   "wall_seconds": 315.78620410495205,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "gumbel_search_calls": 3105,
+   "gumbel_leaf_batches": 68998,
+   "draw_rate": 0.14661458333333333,
+   "mean_game_plies": 94.02109375,
+   "target_entropy": 0.4944318862028016,
+   "prior_entropy": 1.196611806231664,
+   "false_resign_rate": 0.007407407407407408,
+   "net": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "digest": "66d8190270297f6f8725696e668d5c9e75869006a006d760368315c8d946f938",
+   "least_free_mib": 72084,
+   "begun_after_s": 907,
+   "last_process_ready_s": 4.2,
+   "after_that_s": 311.6,
+   "load_of_the_machine": 11.4,
+   "card_in_use_percent": 84,
+   "compiled_forward": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "M2": {
+   "form": "M",
+   "generation": 535,
+   "games": 3840,
+   "rows": 75017,
+   "seconds": 300.7474337909953,
+   "wall_seconds": 296.24676162499236,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "gumbel_search_calls": 3060,
+   "gumbel_leaf_batches": 69241,
+   "draw_rate": 0.1390625,
+   "mean_game_plies": 94.30807291666666,
+   "target_entropy": 0.48786308596472,
+   "prior_entropy": 1.1973367577883587,
+   "false_resign_rate": 0.011320754716981131,
+   "net": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "digest": "3ce85df800708caf0df28a4179d724c2b06e0e66b4179ebc3eb21b21aa2eb7ba",
+   "least_free_mib": 71571,
+   "begun_after_s": 1261,
+   "last_process_ready_s": 4.2,
+   "after_that_s": 292.1,
+   "load_of_the_machine": 10.3,
+   "card_in_use_percent": 89,
+   "compiled_forward": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "F2": {
+   "form": "F",
+   "generation": 535,
+   "games": 3840,
+   "rows": 74327,
+   "seconds": 215.512399980973,
+   "wall_seconds": 211.4171143170097,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "forward_form_realised": "lean16_compiled",
+   "gumbel_search_calls": 3045,
+   "gumbel_leaf_batches": 68101,
+   "draw_rate": 0.14895833333333333,
+   "mean_game_plies": 93.32135416666667,
+   "target_entropy": 0.48367398337531337,
+   "prior_entropy": 1.1997026509697923,
+   "false_resign_rate": 0.00423728813559322,
+   "net": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "digest": "4ddcff5f44ac17f05896dab322ad754ce338e75ec9c361e1f051b40d5711ab5a",
+   "least_free_mib": 62895,
+   "begun_after_s": 1590,
+   "last_process_ready_s": 26.1,
+   "after_that_s": 185.3,
+   "load_of_the_machine": 8.7,
+   "card_in_use_percent": 67,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001319,
+     "value_mean": 0.000384
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001559,
+     "value_mean": 0.000383
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001235,
+     "value_mean": 0.000387
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001157,
+     "value_mean": 0.000388
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001482,
+     "value_mean": 0.000399
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001484,
+     "value_mean": 0.00038
+    }
+   ]
+  },
+  "F3": {
+   "form": "F",
+   "generation": 536,
+   "games": 3840,
+   "rows": 74557,
+   "seconds": 199.37422323296778,
+   "wall_seconds": 194.93216749595013,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "forward_form_realised": "lean16_compiled",
+   "gumbel_search_calls": 3121,
+   "gumbel_leaf_batches": 68626,
+   "draw_rate": 0.14348958333333334,
+   "mean_game_plies": 93.50677083333333,
+   "target_entropy": 0.4780414027738054,
+   "prior_entropy": 1.1923960915429206,
+   "false_resign_rate": 0.016129032258064516,
+   "net": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "digest": "be702dfdc3f2f0bfa2eec25e0f472793ce0aa3457d68e612c924d7eab16d5936",
+   "least_free_mib": 61732,
+   "begun_after_s": 1843,
+   "last_process_ready_s": 19.1,
+   "after_that_s": 175.8,
+   "load_of_the_machine": 9.0,
+   "card_in_use_percent": 71,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.00123,
+     "value_mean": 0.00033
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001261,
+     "value_mean": 0.000316
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001316,
+     "value_mean": 0.000304
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001286,
+     "value_mean": 0.000282
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001259,
+     "value_mean": 0.000304
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001219,
+     "value_mean": 0.000318
+    }
+   ]
+  },
+  "M3": {
+   "form": "M",
+   "generation": 536,
+   "games": 3840,
+   "rows": 74502,
+   "seconds": 304.4777765079634,
+   "wall_seconds": 299.6100061259931,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "gumbel_search_calls": 3258,
+   "gumbel_leaf_batches": 69083,
+   "draw_rate": 0.14427083333333332,
+   "mean_game_plies": 93.40442708333333,
+   "target_entropy": 0.4852920454810385,
+   "prior_entropy": 1.1984061216575257,
+   "false_resign_rate": 0.007662835249042145,
+   "net": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "digest": "2497630d09cecd85bdb62245c694f73f307dcfc10b7a2ea8d6f193127d0f4bd7",
+   "least_free_mib": 58170,
+   "begun_after_s": 2068,
+   "last_process_ready_s": 4.2,
+   "after_that_s": 295.4,
+   "load_of_the_machine": 9.2,
+   "card_in_use_percent": 88,
+   "compiled_forward": [
+    null,
+    null,
+    null,
+    null,
+    null,
+    null
+   ]
+  },
+  "again": {
+   "form": "F",
+   "generation": 533,
+   "games": 3840,
+   "rows": 74258,
+   "seconds": 222.8732036399888,
+   "wall_seconds": 217.2328007190372,
+   "paused_seconds": 0.0,
+   "timing_independent": true,
+   "finished": true,
+   "forward_form_realised": "lean16_compiled",
+   "gumbel_search_calls": 3098,
+   "gumbel_leaf_batches": 68229,
+   "draw_rate": 0.13984375,
+   "mean_game_plies": 92.96901041666666,
+   "target_entropy": 0.4876299666572167,
+   "prior_entropy": 1.2002805815878088,
+   "false_resign_rate": 0.0,
+   "net": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "digest": "0baa086c2a0444e86ea598dadf0c8e98cd71899ad4cc1a9059fca94de9352289",
+   "least_free_mib": 57982,
+   "begun_after_s": 2418,
+   "last_process_ready_s": 25.9,
+   "after_that_s": 191.4,
+   "load_of_the_machine": 10.0,
+   "card_in_use_percent": 68,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001401,
+     "value_mean": 0.000312
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001426,
+     "value_mean": 0.000379
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001411,
+     "value_mean": 0.000331
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.00139,
+     "value_mean": 0.000315
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001342,
+     "value_mean": 0.000315
+    },
+    {
+     "programs": 7,
+     "from_disk": 7,
+     "breaks": 0,
+     "prior_mean": 0.001521,
+     "value_mean": 0.000346
+    }
+   ]
+  }
+ },
+ "known": [
+  {
+   "generation": 533,
+   "games": 3840,
+   "net_sha256": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "digest": "a35e7aadb001c4a301098f88fda97c04fc94a303fb6c1ae2d02c5b450b6fafe7",
+   "rows": 75906
+  },
+  {
+   "generation": 534,
+   "games": 3840,
+   "net_sha256": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "digest": "66d8190270297f6f8725696e668d5c9e75869006a006d760368315c8d946f938",
+   "rows": 74783
+  },
+  {
+   "generation": 535,
+   "games": 3840,
+   "net_sha256": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "digest": "3ce85df800708caf0df28a4179d724c2b06e0e66b4179ebc3eb21b21aa2eb7ba",
+   "rows": 75017
+  },
+  {
+   "generation": 536,
+   "games": 3840,
+   "net_sha256": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "digest": "2497630d09cecd85bdb62245c694f73f307dcfc10b7a2ea8d6f193127d0f4bd7",
+   "rows": 74502
+  }
+ ],
+ "range_of_the_last_twelve": {
+  "draw_rate": [
+   0.13541666666666666,
+   0.14739583333333334
+  ],
+  "mean_game_plies": [
+   92.10703125,
+   94.91953125
+  ],
+  "target_entropy": [
+   0.47465794567183095,
+   0.4950176655270425
+  ],
+  "prior_entropy": [
+   1.196611806231664,
+   1.2136694414629918
+  ],
+  "rows": [
+   73186,
+   75906
+  ],
+  "false_resign_rate": [
+   0.0037313432835820895,
+   0.01639344262295082
+  ],
+  "batches_a_search": [
+   20.416325336454065,
+   22.756629741524
+  ]
+ },
+ "pairs_F_minus_M": {
+  "target_entropy": {
+   "differences": [
+    0.00253,
+    -0.00145,
+    -0.00419,
+    -0.00725
+   ],
+   "mean": -0.00259,
+   "standard_errors": -1.25
+  },
+  "prior_entropy": {
+   "differences": [
+    -0.00241,
+    0.00031,
+    0.00237,
+    -0.00601
+   ],
+   "mean": -0.00143,
+   "standard_errors": -0.79
+  },
+  "mean_game_plies": {
+   "differences": [
+    -1.95052,
+    -0.08281,
+    -0.98672,
+    0.10234
+   ],
+   "mean": -0.72943,
+   "standard_errors": -1.55
+  },
+  "rows": {
+   "differences": [
+    -1648,
+    101,
+    -690,
+    55
+   ],
+   "mean": -545.5,
+   "standard_errors": -1.33
+  },
+  "draw_rate": {
+   "differences": [
+    -0.00365,
+    0.00937,
+    0.0099,
+    -0.00078
+   ],
+   "mean": 0.00371,
+   "standard_errors": 1.07
+  }
+ },
+ "false_resignations_played_out": {
+  "M": {
+   "played_out": 1040,
+   "wrong": 11
+  },
+  "F": {
+   "played_out": 1002,
+   "wrong": 9
+  }
+ },
+ "fill_seconds": 83.9,
+ "decision": {
+  "same_games_as_the_line": "4 of 4",
+  "problems": [],
+  "the_same_games_twice": true,
+  "share_of_todays_time": [
+   0.8311,
+   0.7589,
+   0.7232,
+   0.6543
+  ],
+  "share": [
+   0.6308,
+   0.7391,
+   0.8661
+  ],
+  "generations_a_day": [
+   1.1181,
+   1.2591,
+   1.411
+  ],
+  "verdict": "GO",
+  "not_into_the_line_before_it_is_explained": [],
+  "to_look_at": [
+   "F0: false_resign_rate 0, usual 0.003731 to 0.01639",
+   "F1: draw_rate 0.156, usual 0.1354 to 0.1474",
+   "F2: draw_rate 0.149, usual 0.1354 to 0.1474",
+   "F3: prior_entropy 1.192, usual 1.197 to 1.214"
+  ]
+ }
+}
