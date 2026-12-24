@@ -13,6 +13,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.simple_rl.common import seed_for
 from scripts import run_chain, run_checks, run_table, vo_checks, vo_search
 from scripts.runs.lo import table as lo_table
 from scripts.tied_prepare import read
@@ -74,6 +75,7 @@ def test_the_claim_looks_at_the_seeds_that_the_new_players_will_draw(line, tmp_p
     assert [len(x) for x in drawn] == [1, 2, 2]
     assert len(set().union(*drawn)) == 5
     w = _claims(line, line.known["LO"], 0, tmp_path)
+    monkeypatch.setattr(vo_checks, "_seed", lambda *parts: seed_for(77, *parts))  # the tiny line's own base seed (vp_tiny.RECIPE)
     checks, asked, real = w.command.checks, (w.a["parent"], w.a["table"]), vo_checks._drawn_seeds
     assert checks.unused_draws(*asked)["A"]["seeds_planned"] == 2 + 2  # two players, the openings and the training
     for seed in drawn[1]:
