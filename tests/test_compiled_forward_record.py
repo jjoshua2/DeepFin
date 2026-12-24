@@ -4,6 +4,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import sys
+import types
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 from typing import Any
@@ -58,6 +59,8 @@ class Run:
         self.load = 45800.0
         self.waiting, self.slow = 0.9, 1.0      # replays still waiting at the last launch; how much slower the compiled arms are alone than with six processes
         self.skip: set[str] = set()
+        self.without: set[str] = set()          # arms that did not enter the deciding cell
+        self.swapped = True
         self.facts = {a: {"form": {c.SLOWER: "today", "lean16_once": "lean16_compiled"}.get(a, a), "weights": "float16" if a.startswith("lean16") else "float32", "graphs": True,
                           "blocks": 12 if a == c.SLOWER else 8, "stats": {"replays": 9, "captures": 7, "eager_over_max_rows": 0, "eager_over_max_graphs": 0},
                           **({"programs": 1 if a == "lean16_once" else 7, "breaks": 0} if a in c.COMPILED else {})} for a in self.play}
@@ -84,13 +87,13 @@ class Run:
                     k, x = POSITIONS - POSITIONS % n, self.off_at.get((arm, n), off)
                     dump.update({f"policy@{n}": (policy + x * a)[:k * MOVES], f"wdl@{n}": (wdl + x * b)[:k]})
                 np.savez(self.out / f"next_{arm}.npz", **dump)
-                self.put(f"next_{arm}", {"ready_s": self.first[arm], "swapped": {"equal": True}})
+                self.put(f"next_{arm}", {"ready_s": self.first[arm], "swapped": {"equal": self.swapped}})
         self.put("search", {"arms": {k: {"against fp32": {"same_move": 0.95, "target_tv_mean": 0.02}, "answers": {"rows": 9000, "not_finite": 0}, "roots": 2048}
                                      for k in ("fp32", *self.off)}})
         self.put("crews", {"order": list(self.c.ORDER), "runs": [
             {"arm": arm, "ready_s": self.ready[arm], "workers": [{"facts": self.facts[arm], "by_size_s": dict.fromkeys(SIZES, 1.0), "memory": {"peak_host_mib": 2000.0}}],
              "windows": [{"kind": k, "rows_per_s": 56000 * self.flat[arm] if k == "flat" else self.load * self.play[arm], "workers": [{"facts": self.facts[arm]}]}
-                         for k, _ in self.c.WINDOWS]} for arm in self.c.ORDER]})
+                         for k, _ in self.c.WINDOWS]} for arm in self.c.ORDER if arm not in self.without]})
         return self.c.decide(self.out)
 
 
@@ -175,6 +178,63 @@ def test_answers_that_were_never_compared_are_unread(made: Run, cell: str) -> No
     assert made.decide()["verdict"] == "UNREAD"
 
 
+@pytest.mark.parametrize("fault", ["it failed", "it did not find its programs"])
+def test_an_arm_that_cannot_play_takes_nothing_from_the_others(made: Run, fault: str) -> None:
+    if fault == "it failed":
+        made.skip.add("next_lean16_once")
+    else:
+        made.first["lean16_once"] = 150.0
+    made.without = {"lean16_once"}
+    r = made.decide()
+    assert set(made.c.out_of_play(made.out)) == {"lean16_once"}
+    assert (r["verdict"], r["arm"], r["arms"]["lean16_once"]["word"]) == ("GO", "lean16_compiled", "UNREAD")
+    made.without = set(made.c.COMPILED)
+    assert made.decide()["verdict"] == "UNREAD"
+
+
+def test_the_deciding_cell_ends_with_the_first_crew_that_fails(made: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, played = made.c, []
+
+    class Crew:
+        def __init__(self, _d: Any, arm: str, *_: Any) -> None:
+            played.append(arm)
+
+        def lines(self, _limit: float) -> list[dict[str, Any]]:
+            if len(played) == 2:
+                raise RuntimeError("a worker ended")
+            return [{"ready_s": 1.0}]
+
+        def window(self, *_: Any) -> dict[str, Any]:
+            return {"rows_per_s": 1.0}
+
+        def close(self, _limit: float) -> None: ...
+        def kill(self) -> None: ...
+    monkeypatch.setattr(c, "Crew", Crew)
+    d = types.SimpleNamespace(dry=False, out=made.out, made_by={}, procs=6, gate=None, left=lambda: 2000.0, kept=lambda _: False, may_start=lambda: None, held=lambda: None,
+                              ask_gate=lambda: (None, []))
+    assert not c.crews(d, c.ORDER, SIZES, [[64]])
+    assert played == list(c.ORDER[:2])
+    assert not json.loads((made.out / "crews.json").read_text())["finished"]
+
+
+def test_pauses_cannot_make_a_gain_larger(made: Run) -> None:
+    for arm in made.c.COMPILED:
+        made.flat[arm], made.play[arm] = 1.15, 1.50
+    r = made.decide()
+    assert r["verdict"] == "UNREAD"
+    assert "flat out" in r["because"]
+
+
+@pytest.mark.parametrize("swapped", [True, False])
+def test_processes_that_stay_are_advised_only_if_swapped_weights_arrive(made: Run, swapped: bool) -> None:
+    made.swapped = swapped
+    for arm in made.c.COMPILED:
+        made.ready[arm] = 60.0
+    r = made.decide()
+    assert r["verdict"] == "START FIRST"
+    assert ("are no way out" in made.c.what_follows(r)) is not swapped
+
+
 def test_only_an_unread_run_is_played_anew(made: Run) -> None:
     made.decide()
     with pytest.raises(SystemExit):
@@ -215,6 +275,20 @@ def test_the_record_says_what_the_code_does(cmp: Any) -> None:
     assert all(f"`{a}`" in text for a in (*cmp.ARMS, cmp.SLOWER))
 
 
+def test_the_pauses_give_the_lines_own_load(cmp: Any) -> None:
+    """85 microseconds a row: play's own 38,900 rows a second with today's forward, and about the clock's answer for the 12-block net."""
+    p = _load("players", "2026-12-24-compiled-forward")
+    now = p.real_rows_per_s(own_us=cmp.OWN_US)
+    assert abs(now / cmp.F.QUIET_ROWS - 1) < 0.01
+    assert round(now / p.real_rows_per_s(1 / 1.46, own_us=cmp.OWN_US), 2) == 1.27
+    slow = [p.real_rows_per_s(2.3, pace) / p.real_rows_per_s(1.0, pace) for pace in (1.0, 1.08)]
+    assert 0.03 < slow[1] - slow[0] <= 0.055
+    for pace in (p.QUIET, 1.08):              # neither sanity limit is reached by a card 8% slower than on 2026-12-23
+        today = p.real_rows_per_s(pace=pace, beside_ms=2.0)
+        assert abs(today / cmp.F.QUIET_ROWS - 1) < cmp.LOAD_BAND
+        assert cmp.SLOWER_BAND[0] < today / p.real_rows_per_s(1 / 1.46, pace, beside_ms=2.0) < cmp.SLOWER_BAND[1]
+
+
 def test_rows_are_rounded_up_to_a_compiled_size(cmp: Any) -> None:
     assert [cmp.padded_rows(n, SIZES) for n in (16, 64, 65, 166, 384, 512, 680, 1536, 1190)] == [64, 64, 96, 170, 512, 512, 682, 1536, 1194]
 
@@ -234,6 +308,25 @@ class Broken(Net):
     def forward(self, x: torch.Tensor) -> torch.Tensor:
         torch._dynamo.graph_break()
         return super().forward(x)
+
+
+@pytest.mark.parametrize("arm", ["today_compiled", "lean16_compiled", "lean16_once"])
+def test_the_collects_evaluator_takes_every_compiled_arm(cmp: Any, monkeypatch: pytest.MonkeyPatch, arm: str) -> None:
+    """The real class refuses a compiled net when it builds its graphs. So it is built around the plain one, and runs the compiled one."""
+    from chess_anti_engine.inference import _eager_graph_refusal
+
+    def refusal(net: Any) -> str | None:
+        return _eager_graph_refusal(net, use_cuda=True, pad_to_buckets=False, legal_bf16=False)
+
+    def build(net: Any, _device: str) -> Any:
+        assert refusal(net) is None
+        return types.SimpleNamespace(model=net, evaluate_inplace_async=lambda n, **_: (torch.zeros(n), torch.zeros(n), None))
+    monkeypatch.setitem(sys.modules, "fwdlib", types.SimpleNamespace(on_card=lambda _: True, collect_evaluator=build))
+    monkeypatch.setitem(sys.modules, "cardtypes", types.SimpleNamespace())
+    monkeypatch.setattr(cmp, "network", lambda *_: Net())
+    ev = cmp.evaluator(arm, "cuda")
+    assert "compile" in str(refusal(ev.model))
+    assert [len(x) for x in ev.evaluate_inplace_async(100, slot=0)[:2]] == [100, 100]
 
 
 @pytest.fixture

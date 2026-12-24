@@ -30,6 +30,9 @@ All use the collect's own evaluator with captured graphs. Only the net's code di
 - **The seven sizes are 64, 96, 128, 170, 256, 340 and 512 rows.** The line's own order of batches is played, with 16 and 32 rows as 64. A compiled arm rounds any other number up to the next size.
 - **A compiled arm cannot silently run uncompiled.** By itself torch gives up after eight sizes and goes on without a word. Here that raises an error, and so does a net that does not compile as one piece. Every process also reports how many programs it holds.
 
+- **The collect's evaluator refuses a compiled net while its graphs are on,** so that nobody takes one speed for the other. The test builds it around the plain net and puts the compiled one in before the first forward. A later switch has to lift this refusal in the production code on purpose.
+- **An arm that cannot run is left out and named UNREAD;** the others keep their word. The same holds for an arm whose new process needs more than 100 s: it has not found its programs on disk, and its crews would use up the gap.
+
 ## The run
 
 | Cell | What it does | Minutes, about |
@@ -45,7 +48,7 @@ About 35 minutes, 45 at most. If no compiled arm runs at all, the test stops aft
 
 **At the line's load** means: before each batch a process pauses for as long as a player's own work would take, 85 microseconds a row. With today's forward this gives the 38,900 real rows a second that play itself takes from the card on a quiet machine. So these windows show what the players gain, not what the card could give.
 
-A small simulation of these pauses gives play 1.27 times as long for a net that needs 1.46 times the card's time. The clock said 1.21 and 1.26 for that net. The control `today12` repeats this check on the card.
+[A small simulation](source/2026-12-24-compiled-forward/players.py.txt) of these pauses gives play 1.27 times as long for a net that needs 1.46 times the card's time. The clock said 1.21 and 1.26 for that net. The control `today12` repeats this check on the card.
 
 ## The rule, fixed before the start
 
@@ -71,7 +74,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 | Word | When | What follows |
 |---|---|---|
 | **GO** | at least 1.10, and good answers | The arm becomes a switch of the collect, off by default. Then the proof: four generations each way by the clock, about 75 minutes. Only the clock lets it onto the line |
-| **START FIRST** | below 1.10, but at least 1.10 with `s` = 0, and good answers | No switch yet. First a shorter start: programs built once and only loaded, or processes that stay and swap their weights. A test of the start alone takes about 10 minutes |
+| **START FIRST** | below 1.10, but at least 1.10 with `s` = 0, and good answers | No switch yet. First a shorter start: programs built once and only loaded, or processes that stay and swap their weights, if the run shows that swapped weights arrive. A test of the start alone takes about 10 minutes |
 | **NO** | below 1.10 even with `s` = 0, or the answers fail | Today's forward stays. [The learning test of the two convolutional shapes](https://github.com/jjoshua2/DeepFin/pull/2175) is next |
 | **UNREAD** | see below | Find the cause; the same command plays what is missing, and a finished cell at fault is set aside and played anew |
 
@@ -82,9 +85,10 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
   - a cell of the decision is missing, or the card was not ours alone;
   - a process did not run what its arm says;
   - today's graphs are more than 15% off the last test's time;
-  - today's forward at the line's load is more than 10% off 38,900 real rows a second;
+  - today's forward at the line's load is more than 13% off 38,900 real rows a second;
   - play with `today12` takes less than 1.15 or more than 1.35 times as long;
-  - six processes gain over 1.10 times what the card's time alone allows, where one process launches fast enough to read that time.
+  - an arm gains more at the line's load than flat out, beyond the scatter of both;
+  - six processes gain over 1.10 times what the card's time alone allows, where one process launches fast enough to read that time. The reading names an arm for which it is not.
 - **Nothing is played twice after a word.** Only UNREAD allows a cell to be played anew.
 
 **My expectation:** play × 1.2 to 1.3. I give GO and START FIRST about the same chance, and NO one in ten. `lean16_once` is the most likely winner, because it traces once.
@@ -93,7 +97,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 
 | | |
 |---|---|
-| Switch | A setting of the collect, off by default. It rounds batches up to the seven sizes, compiles in the main thread before the first search, and records what each process really ran. A check at every start: 512 positions against the exact network |
+| Switch | A setting of the collect, off by default. It lifts the evaluator's refusal of compiled nets for this one case, rounds batches up to the seven sizes, compiles in the main thread before the first search, and records what each process really ran. A check at every start: 512 positions against the exact network |
 | Programs | Built once for a pin, about 2 to 4 minutes, and kept in the run's folder with their digest. Without them a process compiles again: slow, not wrong |
 | Pin | The commit that merges the switch. It also fixes the torch version, because the programs depend on it |
 | Record | **The long line's own record does not allow this change:** it moves games. A new record goes on from a sealed end of a link, with the same settings and this one change |
@@ -103,6 +107,7 @@ python -B cmptest.py read --out <bank>/run      # the driver runs it at its end;
 ## What may mislead
 
 - **The pauses are regular, a player's work is not.** The simulation overstates the slower net's effect a little (1.27 against 1.21 and 1.26). The gain of a faster one may be overstated too. That is why the lower end counts, and why the clock has the last word.
+- **A slow card flatters.** If today's graphs need 8% more time than on 2026-12-23, `p` reads up to 0.05 higher, by the same simulation.
 - **It is a quiet machine's number.** On a full one the start takes longer.
 - **One net, one card, one driver, one torch.** The programs depend on all of them.
 - **Other rounding moves games.** Equal games are not claimed, and strength is not measured.

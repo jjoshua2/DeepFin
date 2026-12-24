@@ -35,17 +35,18 @@ SLOWER = "today12"                      # today's code with 12 blocks in place o
 ORDER = ("today", "lean16_compiled", "lean16", ONCE, "today_compiled", SLOWER,
          ONCE, "today_compiled", SLOWER, "today", "lean16_compiled", "lean16",
          SLOWER, "lean16", "lean16_compiled", "today_compiled", "today", ONCE)
-DRY_SIZES = (4, 8, 64)
+DRY_SIZES = (4, 8)
 
 # ---- the rule, fixed before the run (docs/experiments/2026-12-24-compiled-forward.md)
 GO = 1.10                               # times as many generations a day, by the lower end of the range, the longer start paid for
 PLAY_S, GENERATION_S = 284.0, 360.0     # seconds of play and of a whole generation on a quiet machine
 OWN_US = 85.0                           # a player's own work before a leaf batch, microseconds a row: today's forward then gives play's own 38,900 rows a second
-LOAD_BAND = 0.10                        # so far may today's forward be from those 38,900 rows
+LOAD_BAND = 0.13                        # so far may today's forward be from those 38,900 rows
 SLOWER_BAND = (1.15, 1.35)              # play with the control takes so many times as long; the clock said 1.21 and 1.26 (run VGR)
 SIMPLER = 0.03                          # today's own code is preferred if it is at most this much behind
 WINDOWS = (("flat", 6.0), ("load", 10.0), ("load", 10.0))
 CREWS_S = 1150.0                        # time kept for the deciding cell
+NOT_FOUND_S = 100.0                     # a new process that needs longer has not found its programs on disk: its crews would use up the gap
 
 
 def script_digest() -> str:
@@ -108,9 +109,13 @@ def evaluator(arm: str, device: str, net: dict[str, Any] | None = None, weights:
     model = L.random_net(device, num_layers=12) if arm == SLOWER else network(form, device, weights)
     if not L.on_card(device) and form != "lean16" and not compile_it:
         cardtypes.as_on_card(model, torch.bfloat16)      # the rehearsal: the card's number formats by hand
-    ev = L.collect_evaluator(compiled(model, compile_it == "once") if compile_it else model, device)
-    if compile_it:                       # a search asks for any number of rows; every new number would be a new compile
-        ask, sizes = ev.evaluate_inplace_async, F.MIX_SIZES if L.on_card(device) else (*DRY_SIZES, 512)
+    ev = L.collect_evaluator(model, device)
+    if compile_it:
+        # The evaluator refuses a compiled net while its graphs are on, so that nobody takes the one speed for the other. Here the graphs are meant to record
+        # the compiled forward: they read the evaluator's net at their first capture, and nothing has run yet.
+        ev.model = compiled(model, compile_it == "once")
+        # A search asks for any number of rows; every new number would be a new compile.
+        ask, sizes = ev.evaluate_inplace_async, F.MIX_SIZES if L.on_card(device) else (*DRY_SIZES, 16, 64, 512)
 
         def asked(n: int, **k: Any) -> Any:
             p, w, e = ask(padded_rows(n, sizes), **k)
@@ -257,8 +262,22 @@ def nodes(file: Path) -> dict[str, int]:
     return {w: k for w in ("KERNEL", "MEMCPY", "MEMSET", "HOST", "EMPTY", "EVENT", "MEM_ALLOC", "MEM_FREE", "CONDITIONAL") if (k := len(re.findall(rf"\b{w}", text)))}
 
 
+def out_of_play(out: Path) -> dict[str, str]:
+    """Compiled arms that cannot play, and why. They are left out of the searches and of the deciding cell; the others lose nothing by their failure."""
+    got = {}
+    for arm in COMPILED:
+        broken = [c for c in (f"one_{arm}", f"next_{arm}") if not F.cell_of(out, c).get("finished")]
+        ready = F.cell_of(out, f"next_{arm}").get("ready_s", 0.0)
+        if broken:
+            got[arm] = "did not finish: " + ", ".join(f"logs/{c}.log" for c in broken)
+        elif ready > NOT_FOUND_S and F.cell_of(out, "one_today").get("device") != "cpu":
+            got[arm] = f"a new process needed {ready:.0f} s: it did not find its programs on disk. Its start has to be repaired before its speed is worth a reading"
+    return got
+
+
 def cell(a: argparse.Namespace) -> None:
     if a.kind not in ("next", "launch"):
+        F.SEARCH_ARMS = tuple(x for x in F.SEARCH_ARMS if x not in out_of_play(Path(a.out).parent))
         return F.cell(a)
     import numpy as np
     import torch
@@ -351,7 +370,7 @@ def crews(d: Any, order: Sequence[str], sizes: Sequence[int], plan: list[list[in
         r: dict[str, Any] = {"arm": arm, "procs": d.procs, "windows": []}
         crew = Crew(d, arm, sizes, d.procs, max(sum(c) for c in plan))
         try:
-            ready = crew.lines(min(400.0 if d.dry else 180.0, rest() - length))
+            ready = crew.lines(min(400.0 if d.dry else 240.0, rest() - length))
             r["ready_s"], r["workers"] = max(g["ready_s"] for g in ready), ready
             for kind, seconds in WINDOWS:
                 if rest() < seconds + 1:
@@ -373,6 +392,9 @@ def crews(d: Any, order: Sequence[str], sizes: Sequence[int], plan: list[list[in
         if problem:
             F.say("crews stopped: the card was not ours alone after this crew:", problem)
             raise SystemExit(8)
+        if not crew_complete(r):         # the cell counts only as a whole: the other crews would only use up the gap
+            F.say("crews stopped: this crew did not finish")
+            return False
     out["finished"] = all(crew_complete(r) for r in out["runs"])
     F.write(path, out)
     return bool(out["finished"])
@@ -390,7 +412,7 @@ def run(a: argparse.Namespace) -> None:
         threading.Thread(target=F.sampler, args=(d.out / "card.csv", stop), daemon=True).start()
     if a.redo:
         F.redo(d.out, a.redo)
-    sizes, plan, n = (DRY_SIZES, [[8], [4], [64]], ("--positions", str(a.positions))) if d.dry else (F.MIX_SIZES, F.mix_plan(), ("--positions", str(a.positions)))
+    sizes, plan, n = (DRY_SIZES, [[8], [4], [8]], ("--positions", str(a.positions))) if d.dry else (F.MIX_SIZES, F.mix_plan(), ("--positions", str(a.positions)))
     for arm in ARMS:
         d.child(f"one_{arm}", "one", sizes, "--arm", arm, *n, limit=420, reserve=CREWS_S)
     if not any(F.cell_of(d.out, f"one_{arm}").get("finished") for arm in COMPILED):
@@ -400,7 +422,7 @@ def run(a: argparse.Namespace) -> None:
         for arm in COMPILED:
             d.child(f"next_{arm}", "next", sizes, "--arm", arm, *n, reserve=CREWS_S)
         d.child("search", "search", sizes, "--roots", str(a.roots), limit=600, reserve=CREWS_S)
-        crews(d, ORDER[:6] if d.dry else ORDER, sizes, plan)
+        crews(d, [x for x in (ORDER[:6] if d.dry else ORDER) if x not in out_of_play(d.out)], sizes, plan)
         d.child("launch", "launch", (4,) if d.dry else (64, 170), limit=180, reserve=0)
     stop.set()
     read(a)
@@ -505,7 +527,11 @@ def decide(out: Path) -> dict[str, Any]:
 
     def ready(arm: str) -> float:
         return median([r["ready_s"] for r in m["runs"] if r["arm"] == arm])
+    absent = out_of_play(out)
     for arm in ("lean16", *COMPILED):
+        if not rows(m, arm, "load"):
+            res["arms"][arm] = {"word": "UNREAD", "generations": 0.0, "why": absent.get(arm, "it did not play in the deciding cell")}
+            continue
         flat, load3 = (F.interval(rows(m, arm, kind), rows(m, "today", kind)) for kind in ("flat", "load"))
         alone = F.mean_ms(F.cell_of(out, "one_today")) / F.mean_ms(F.cell_of(out, f"one_{arm}")) if on_card and F.cell_of(out, f"one_{arm}").get("finished") else math.nan
         first = F.cell_of(out, f"next_{arm}")
@@ -517,7 +543,10 @@ def decide(out: Path) -> dict[str, Any]:
         if arm not in COMPILED:
             continue
         ok, why = quality(out, arm, table)
-        if doubt := "" if math.isnan(alone) else F.too_much(flat[1], alone):   # not a number: one process could not launch fast enough to read the card's time
+        r["card_alone_was_read"] = not math.isnan(alone)    # else one process could not launch fast enough to read the card's time, and it says nothing
+        if load3[0] > flat[2]:
+            ok, why = None, f"it gained x{load3[1]:.2f} at the line's load and only x{flat[1]:.2f} flat out: pauses cannot make a gain larger"
+        elif r["card_alone_was_read"] and (doubt := F.too_much(flat[1], alone)):
             ok, why = None, doubt
         elif not first.get("finished"):
             ok, why = None, "its start with a new net was never measured"
@@ -528,16 +557,25 @@ def decide(out: Path) -> dict[str, Any]:
     top, own = res["arms"][ranked[0]], res["arms"]["today_compiled"]
     best = "today_compiled" if own["word"] == top["word"] and top["generations"] - own["generations"] <= SIMPLER else ranked[0]
     r = res["arms"][best]
+    if "flat_out" not in r:
+        return {**res, "verdict": "UNREAD", "because": f"{best}: {r['why']}"}
     return {**res, "verdict": r["word"], "arm": best, "because": f"{best}: {r['generations']:.2f} times as many generations a day by the lower end "
             f"({r['generations_if_the_processes_stay']:.2f} without the longer start of {r['start_costs_s']:.0f} s); answers {r['answers']}: {r['why']}"}
 
 
 NEXT = {
     "GO": "build the arm as a switch of the collect, off by default, and prove it: four generations each way by the clock (about 75 minutes). The main line takes it up with a record of its own",
-    "START FIRST": "the forward is worth it, its start is not paid for: try programs built once and loaded, or processes that stay and swap their weights. No switch before that",
+    "START FIRST": "the forward is worth it, its start is not paid for: no switch yet. First try programs that are built once and only loaded",
     "NO": "today's forward stays. The learning test of the two convolutional shapes is next",
     "UNREAD": "no verdict: find the cause named above. A cell that is missing or did not finish: the same command plays it. A finished cell at fault: "
               'REDO="<cell> ..." bash launch.sh sets it aside and plays it anew (crews for the start, the load and the control, one_today for a wrong time)'}
+
+
+def what_follows(res: dict[str, Any]) -> str:
+    if res["verdict"] != "START FIRST":
+        return NEXT[res["verdict"]]
+    return NEXT["START FIRST"] + (", or processes that stay and swap their weights" if res["arms"][res["arm"]]["swapped"] else
+                                  ". Processes that stay are no way out: weights written into the running programs did not give the answers of a fresh load")
 
 
 def read(a: argparse.Namespace) -> None:
@@ -560,14 +598,18 @@ def read(a: argparse.Namespace) -> None:
         print(f"== launch, {k}:", {n: (round(x["launch_idle_ms"], 2), round(x["launch_behind_others_ms"], 2), x["nodes"]) for n, x in r.items() if n != "error"}, r.get("error", ""))
     res = decide(out)
     for k, r in res["arms"].items():
+        if "flat_out" not in r:
+            print(f"== {k}: UNREAD, {r['why']}")
+            continue
         print(f"== {k}: rows a second flat out x{r['flat_out'][1]:.2f}, at the line's load x{r['at_the_lines_load'][1]:.3f} [{r['at_the_lines_load'][0]:.3f}, {r['at_the_lines_load'][2]:.3f}]; "
               f"ready in {r['ready_s']:.0f} s, {r['start_costs_s']:.0f} s later than today; generations a day x{r['generations']:.3f} (middle {r['generations_middle']:.3f}, processes that stay "
-              f"{r['generations_if_the_processes_stay']:.3f}); {r['host_mib']:.0f} MiB of memory a process {r.get('word', '')}")
+              f"{r['generations_if_the_processes_stay']:.3f}); {r['host_mib']:.0f} MiB of memory a process; "
+              + ("" if r.get("card_alone_was_read", True) else "NOT CHECKED against the card's time alone, which could not be read; ") + r.get("word", ""))
     if F.cell_of(out, "one_today").get("device") == "cpu":
         res["rehearsal"] = True
         print("REHEARSAL ON THE CPU: its speeds mean nothing. The rule would have said:")
     print("VERDICT:", res["verdict"], "|", res["because"])
-    print("NEXT:", NEXT[res["verdict"]], flush=True)
+    print("NEXT:", what_follows(res), flush=True)
     F.write(out / "decision.json", res)
 
 
