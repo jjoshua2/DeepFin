@@ -168,16 +168,16 @@ def run_pipeline_case(monkeypatch, *, stage=None, group=1, inplace=True, cleanup
 
         monkeypatch.setattr(gumbel_c, "MCTSTree", TreeProxy)
     if stage == "transform":
-        transform = gumbel_c._policy_logits_to_full
+        transform = gumbel_c.apply_policy_temp
 
         def fail_transform(*args, **kwargs):
-            if receipts:
-                assert not pending()  # Result transforms follow synchronization.
+            if receipts:  # a leaf batch's rows, on their way to C, while the other group's forward runs
+                assert len(pending()) == 1
                 state["raised"] = True
                 raise primary
             return transform(*args, **kwargs)
 
-        monkeypatch.setattr(gumbel_c, "_policy_logits_to_full", fail_transform)
+        monkeypatch.setattr(gumbel_c, "apply_policy_temp", fail_transform)
 
     monkeypatch.setattr(inference.torch.cuda, "Stream", Stream)
     monkeypatch.setattr(inference.torch.cuda, "Event", Event)

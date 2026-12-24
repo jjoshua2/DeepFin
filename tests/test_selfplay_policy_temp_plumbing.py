@@ -465,10 +465,12 @@ class _LeafTransportRecorder:
   # tree's API and the transport gate is not perturbed by the recorder.
         return getattr(object.__getattribute__(self, "_tree"), name)
 
-    def continue_gumbel_sims(self, pol: np.ndarray, wdl: np.ndarray) -> Any:
+    def continue_gumbel_sims(self, pol: np.ndarray, wdl: np.ndarray, policy_columns: np.ndarray | None = None) -> Any:
         raw = self._evaluator.last_leaf_policy
         assert raw is not None, "the dense leaf arm ran without an evaluator call"
         got = np.asarray(pol, dtype=np.float32)
+        if policy_columns is not None:  # what C reads for every action: its column, or the fill value without one
+            got = np.where(policy_columns >= 0, got[:, policy_columns], np.float32(-1e9))
         rows = int(got.shape[0])
         want = policy_batch_to_full_if_needed(
             np.asarray(raw[:rows], dtype=np.float32) / np.float32(self._temp),
@@ -476,7 +478,7 @@ class _LeafTransportRecorder:
         )
         self.dense_leaf_batches += 1
         self.residuals.append(float(np.max(np.abs(got.astype(np.float64) - want))))
-        return self._tree.continue_gumbel_sims(pol, wdl)
+        return self._tree.continue_gumbel_sims(pol, wdl, policy_columns)
 
     def continue_gumbel_sims_legal_bf16(self, pol: np.ndarray, wdl: np.ndarray) -> Any:
         self.bf16_leaf_batches += 1
@@ -502,9 +504,9 @@ def test_the_dense_leaf_prior_is_tempered_exactly_once(temp: float, width: int) 
     so this same assertion runs at T=1.0, where both a leaf ``T^2`` and a wholly
     untempered leaf are arithmetic no-ops and must stay green.
 
-    Both leaf widths are covered because ``_policy_logits_to_full`` divides
-    BEFORE it scatters: production's compact ``lc0_1858`` head exercises the
-    composition, a full-4672 evaluator exercises the division alone.
+    Both leaf widths are covered: production's compact ``lc0_1858`` rows reach the
+    tree as they are, with the column of every action (``_continue_sims``); a
+    full-4672 evaluator's rows are read by action. Both are divided once.
     """
     ev = _StubEvaluator(legal_bf16=False, policy_width=width)
     from chess_anti_engine.mcts._mcts_tree import MCTSTree

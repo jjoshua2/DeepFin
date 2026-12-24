@@ -506,6 +506,9 @@ one process, GPU otherwise idle. Every collect below has the same
 | graphs (the old `--collect-cuda-graphs`) | 3,763 | 122.5 |
 | graphs, the new default (run twice) | 3,760 / 3,613 | 122.5 / 127.5 |
 
+The search reads the net's own 1,858 policy columns where the evaluator wrote
+them (`gumbel_c._continue_sims`); only the roots are widened to 4,672 actions.
+
 The two runs of the new default differ by about 4%, so treat any gain under
 about 5% as noise. These candidates were measured and not taken:
 - **Graph row cap 1024 / 2048 instead of 512:** 3,778 / 3,787 games/h, with

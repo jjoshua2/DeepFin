@@ -71,7 +71,7 @@ def run_tail_case(monkeypatch, *, inplace, budgets=(4, 12), fault=None, cleanup=
                     return getattr(self.tree, name)
 
                 def continue_gumbel_sims(self, *values, **options):
-                    if sys._getframe(1).f_code.co_name == "_drain_sequential":
+                    if sys._getframe(2).f_code.co_name == "_drain_sequential":  # past _continue_sims
                         fail()
                     return self.tree.continue_gumbel_sims(*values, **options)
 

@@ -2815,11 +2815,24 @@ static int32_t gss_prepare_batch(
     return s->n_leaves - old_n_leaves;
 }
 
+/* The evaluator's float32 policy rows. `cols` NULL: a row is the full 4672-wide
+ * policy. Else a row is the net's own `width` logits and cols[action] is the
+ * column of an action, or -1 for an action that the net has no logit for, which
+ * reads GSS_MISSING_LOGIT -- the value that policy_batch_to_full fills in. */
+typedef struct { const float *data; int32_t width; const int32_t *cols; } DensePolicy;
+#define GSS_MISSING_LOGIT (-1e9f)
+static inline float dense_policy_logit(const DensePolicy *p, int32_t row, int32_t action) {
+    const float *logits = p->data + (size_t)row * (size_t)p->width;
+    if (!p->cols) return logits[action];
+    const int32_t col = p->cols[action];
+    return col >= 0 ? logits[col] : GSS_MISSING_LOGIT;
+}
+
 /* Run expand + backprop for all stored leaves using GPU eval results.
  * Pure C, no GIL needed. */
 static void gss_finish_batch(
     TreeData *t, StoredPrepState *s,
-    const float *pol_data, const float *wdl_data, int vloss_weight)
+    const DensePolicy *pol, const float *wdl_data, int vloss_weight)
 {
     for (int32_t li = 0; li < s->n_leaves; li++) {
         int32_t nid = s->leaf_ids[li];
@@ -2831,13 +2844,12 @@ static void gss_finish_batch(
         double q = wdl_logits_to_q((double)wdl[0], (double)wdl[1], (double)wdl[2]);
 
         if (!__atomic_load_n(&t->expanded[nid], __ATOMIC_ACQUIRE) && n_legal > 0) {
-            const float *logits = pol_data + li * 4672;
             double priors_stack[256];
             double *priors = (n_legal <= 256) ? priors_stack
                                                : (double *)malloc(n_legal * sizeof(double));
             if (priors) {
                 for (int32_t j = 0; j < n_legal; j++)
-                    priors[j] = (double)logits[legal[j]];
+                    priors[j] = (double)dense_policy_logit(pol, li, legal[j]);
                 softmax_inplace(priors, n_legal);
                 tree_expand(t, nid, legal, priors, n_legal);
                 if (priors != priors_stack) free(priors);
@@ -2955,11 +2967,11 @@ static int32_t gss_step_per_board(TreeData *t, StoredPrepState *s, GumbelSimStat
 /* Leaf li's logit for its j-th legal move: from the cache for a hit, else from
  * its row of the dense (4672-wide) or compact legal-bf16 policy. */
 static inline float lec_leaf_logit(const StoredPrepState *s, int32_t li, int32_t r, int32_t j,
-                                   const int32_t *legal, const float *pol_dense,
+                                   const int32_t *legal, const DensePolicy *pol_dense,
                                    const uint16_t *pol_bf16) {
     if (r < 0) return s->hit_logits[s->legal_offset[li] + j];
     if (pol_bf16) return bf16_bits_to_float(pol_bf16[s->row_legal_offset[r] + j]);
-    return pol_dense[(size_t)r * GSS_POLICY_SIZE + (size_t)legal[j]];
+    return dense_policy_logit(pol_dense, r, legal[j]);
 }
 
 /* gss_finish_batch / gss_finish_batch_legal_bf16 with the leaf cache on: the
@@ -2969,7 +2981,7 @@ static inline float lec_leaf_logit(const StoredPrepState *s, int32_t li, int32_t
  * indexed by row). Each row of a cacheable leaf is then inserted. With no rows
  * (every leaf a hit) the evaluator arrays are never read and may be NULL. */
 static void gss_finish_batch_mapped(TreeData *t, StoredPrepState *s, GumbelSimState *g,
-                                    const float *pol_dense, const uint16_t *pol_bf16,
+                                    const DensePolicy *pol_dense, const uint16_t *pol_bf16,
                                     const float *wdl_data) {
     LeafEvalCacheObject *c = g->lec;
     const int vloss_weight = g->sel.vloss_weight;
@@ -6633,22 +6645,24 @@ refused:
 
 
 /*
- * continue_gumbel_sims(pol_logits, wdl_logits)
+ * continue_gumbel_sims(pol_logits, wdl_logits, policy_columns=None)
  *
  * Feed GPU eval results back and continue simulation.
  * Returns n_leaves (int) for next GPU eval, or None if done.
  */
 static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *args) {
-    PyObject *pol_obj, *wdl_obj;
+    PyObject *pol_obj, *wdl_obj, *cols_obj = Py_None;
 
-    if (!PyArg_ParseTuple(args, "OO", &pol_obj, &wdl_obj))
+    if (!PyArg_ParseTuple(args, "OO|O", &pol_obj, &wdl_obj, &cols_obj))
         return NULL;
 
+    PyArrayObject *cols_arr = NULL;
+    if (cols_obj != Py_None && !(cols_arr = FROMANY_1D(cols_obj, NPY_INT32))) return NULL;
     PyArrayObject *pol_arr = FROMANY_2D(pol_obj, NPY_FLOAT32);
     PyArrayObject *wdl_arr = FROMANY_2D(wdl_obj, NPY_FLOAT32);
 
     if (!pol_arr || !wdl_arr) {
-        Py_XDECREF(pol_arr); Py_XDECREF(wdl_arr);
+        Py_XDECREF(pol_arr); Py_XDECREF(wdl_arr); Py_XDECREF(cols_arr);
         return NULL;
     }
 
@@ -6657,21 +6671,34 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
 
     if (g->phase != 1) {
         PyErr_SetString(PyExc_RuntimeError, "continue_gumbel_sims called but simulation not in needs_eval state");
-        Py_DECREF(pol_arr); Py_DECREF(wdl_arr);
+        Py_DECREF(pol_arr); Py_DECREF(wdl_arr); Py_XDECREF(cols_arr);
         return NULL;
     }
-    /* gss_finish_batch indexes rows as li*4672 / li*3 (raw stride assumption),
+    int32_t pol_width = GSS_POLICY_SIZE;
+    if (cols_arr) {
+        /* Every column is read unchecked in the leaf loop: check the table once here. */
+        pol_width = (int32_t)PyArray_DIM(pol_arr, 1);
+        const int32_t *cols = (const int32_t *)PyArray_DATA(cols_arr);
+        int ok = PyArray_DIM(cols_arr, 0) == GSS_POLICY_SIZE;
+        for (int32_t a = 0; ok && a < GSS_POLICY_SIZE; a++) ok = cols[a] >= -1 && cols[a] < pol_width;
+        if (!ok) {
+            PyErr_Format(PyExc_ValueError, "policy columns must be %d entries in [-1, %d)", GSS_POLICY_SIZE, pol_width);
+            Py_DECREF(pol_arr); Py_DECREF(wdl_arr); Py_DECREF(cols_arr);
+            return NULL;
+        }
+    }
+    /* gss_finish_batch indexes rows as li*pol_width / li*3 (raw stride assumption),
      * so column counts must match EXACTLY; a mismatched array would silently
      * read out of bounds and backprop garbage into the tree. With the leaf
      * cache on the evaluator answered the ROWS, not every leaf. */
     const int32_t rows = g->lec ? s->n_rows : s->n_leaves;
     if (PyArray_DIM(pol_arr, 0) < rows ||
-        PyArray_DIM(pol_arr, 1) != GSS_POLICY_SIZE) {
+        PyArray_DIM(pol_arr, 1) != pol_width) {
         PyErr_Format(PyExc_ValueError,
             "pol must have shape (>=%d, %d); got (%ld, %ld)",
-            rows, GSS_POLICY_SIZE,
+            rows, pol_width,
             (long)PyArray_DIM(pol_arr, 0), (long)PyArray_DIM(pol_arr, 1));
-        Py_DECREF(pol_arr); Py_DECREF(wdl_arr);
+        Py_DECREF(pol_arr); Py_DECREF(wdl_arr); Py_XDECREF(cols_arr);
         return NULL;
     }
     if (PyArray_DIM(wdl_arr, 0) < rows || PyArray_DIM(wdl_arr, 1) != 3) {
@@ -6679,20 +6706,21 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
             "wdl must have shape (>=%d, 3); got (%ld, %ld)",
             rows,
             (long)PyArray_DIM(wdl_arr, 0), (long)PyArray_DIM(wdl_arr, 1));
-        Py_DECREF(pol_arr); Py_DECREF(wdl_arr);
+        Py_DECREF(pol_arr); Py_DECREF(wdl_arr); Py_XDECREF(cols_arr);
         return NULL;
     }
 
-    const float *pol_data = (const float *)PyArray_DATA(pol_arr);
+    const DensePolicy pol = {(const float *)PyArray_DATA(pol_arr), pol_width,
+                             cols_arr ? (const int32_t *)PyArray_DATA(cols_arr) : NULL};
     const float *wdl_data = (const float *)PyArray_DATA(wdl_arr);
 
     /* Finish batch (expand + backprop) and continue simulation */
     Py_BEGIN_ALLOW_THREADS
 
     if (g->lec)
-        gss_finish_batch_mapped(&self->tree, s, g, pol_data, NULL, wdl_data);
+        gss_finish_batch_mapped(&self->tree, s, g, &pol, NULL, wdl_data);
     else
-        gss_finish_batch(&self->tree, s, pol_data, wdl_data, g->sel.vloss_weight);
+        gss_finish_batch(&self->tree, s, &pol, wdl_data, g->sel.vloss_weight);
 
     /* Reset stored state for next batch */
     stored_reset_batch(s);
@@ -6701,6 +6729,7 @@ static PyObject *MCTSTree_continue_gumbel_sims(MCTSTreeObject *self, PyObject *a
 
     Py_DECREF(pol_arr);
     Py_DECREF(wdl_arr);
+    Py_XDECREF(cols_arr);
 
     /* Continue simulation */
     return gss_advance(self);
@@ -7369,7 +7398,8 @@ static PyMethodDef MCTSTree_methods[] = {
     {"start_gumbel_sims", (PyCFunction)MCTSTree_start_gumbel_sims, METH_VARARGS,
      "start_gumbel_sims(...) -> n_leaves or None. Start gumbel simulation state machine."},
     {"continue_gumbel_sims", (PyCFunction)MCTSTree_continue_gumbel_sims, METH_VARARGS,
-     "continue_gumbel_sims(pol, wdl) -> n_leaves or None. Feed GPU results, continue sim."},
+     "continue_gumbel_sims(pol, wdl, policy_columns=None) -> n_leaves or None. Feed GPU results, continue sim.\n"
+     "pol is 4672 wide; with policy_columns (int32[4672]: each action's column in pol, -1 for none) it has the net's width."},
     {"continue_gumbel_sims_legal_bf16", (PyCFunction)MCTSTree_continue_gumbel_sims_legal_bf16, METH_VARARGS,
      "continue_gumbel_sims_legal_bf16(compact_policy_bf16_bits, wdl_float32) -> n_leaves or None."},
     {"get_pending_legal_indices", (PyCFunction)MCTSTree_get_pending_legal_indices, METH_NOARGS,
@@ -8946,8 +8976,10 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * silent, data-affecting semantic, so stale binaries must fail fast.
      * 12 = batch_process_ply's optional exact_draw flags (#1777): a proven-draw
      * row stores search WDL (0, 1, 0). Selfplay passes them on every ply, so a
-     * stale .so would raise "takes at most 20 arguments" mid-collect. */
-    if (PyModule_AddIntConstant(m, "ABI_VERSION", 12) < 0) {
+     * stale .so would raise "takes at most 20 arguments" mid-collect.
+     * 13 = continue_gumbel_sims's optional policy columns: the evaluator's
+     * 1858-wide rows are read in place instead of being widened to 4672. */
+    if (PyModule_AddIntConstant(m, "ABI_VERSION", 13) < 0) {
         Py_DECREF(m);
         return NULL;
     }

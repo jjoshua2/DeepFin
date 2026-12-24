@@ -74,6 +74,7 @@ from chess_anti_engine.mcts.gumbel import (
     _completed_q_transform,
     _gumbel,
     _policy_logits_to_full,
+    apply_policy_temp,
     policy_temp_active,
     assert_c_path_can_run,
     gumbel_policy_diagnostics,
@@ -90,7 +91,7 @@ from chess_anti_engine.mcts.sampling import sample_action_with_temperature
 from chess_anti_engine.utils.numpy_helpers import softmax_1d as _softmax
 from chess_anti_engine.mcts.solved_root import SolvedRootWitnessUnavailable
 from chess_anti_engine.mcts import leaf_cache as _leaf_cache
-from chess_anti_engine.moves import POLICY_SIZE
+from chess_anti_engine.moves import COMPACT_POLICY_SIZE, FULL_TO_COMPACT_POLICY, POLICY_SIZE
 
 
 def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
@@ -103,6 +104,19 @@ def _apply_repetition_rule(tree: MCTSTree, code: int) -> None:
     at every entry point rather than silently running the legacy rule.
     """
     tree.set_repetition_rule(int(code))
+
+
+def _continue_sims(tree: MCTSTree, pol_logits: np.ndarray, wdl: np.ndarray, *, cfg: GumbelConfig) -> int | None:
+    """Back up an evaluated leaf batch and go on to the next one (its leaf count, or None when the search is done).
+
+    The rows go to C as the evaluator wrote them, 1858 or 4672 wide: C reads each legal move's logit at its own
+    column. Nothing is widened to 4672 first -- that copy was the largest single cost of a self-play process
+    (2026-12-24), about 19 KB written a leaf for some 30 values read. The caller's rows are read before this
+    returns and are never kept, so a view of the evaluator's output buffer may be passed, as for ``wdl``."""
+    pol = apply_policy_temp(np.asarray(pol_logits, dtype=np.float32), cfg=cfg)
+    if pol.ndim == 2 and pol.shape[1] == COMPACT_POLICY_SIZE:
+        return tree.continue_gumbel_sims(pol, wdl, FULL_TO_COMPACT_POLICY)
+    return tree.continue_gumbel_sims(pol, wdl)
 
 
 def _zero_pad_rows(buf: np.ndarray, live: int, rows: int) -> None:
@@ -374,7 +388,9 @@ def _start_gumbel_trailing_args(
 # gumbel_buffer_full_flushes(), which this module reads after every search.
 # Raised to 12 for batch_process_ply's exact_draw flags (#1777): selfplay passes
 # them on every ply, so a stale .so would die mid-collect on the argument count.
-_REQUIRED_MCTS_ABI = 12
+# Raised to 13 for continue_gumbel_sims's optional policy columns: every search
+# with a compact (1858-wide) net passes them on its first batch (_continue_sims).
+_REQUIRED_MCTS_ABI = 13
 
 # Mirrors the VLOSS_MODE_* defines in _mcts_tree.c (205-206). LEGACY scores a
 # pending leaf as a loss (parallel-PUCT pessimism); VIRTUAL_MEAN scores it at
@@ -2249,10 +2265,7 @@ def run_gumbel_root_many_c(
                 _tp0 = _time.perf_counter()
                 _wdl_slice = wdl_t[:nl].numpy()
                 _tb_override(_trees[g], tb_probe, _wdl_slice)
-                _n_leaves[g] = _trees[g].continue_gumbel_sims(
-                    _policy_logits_to_full(pol_t[:nl].numpy(), cfg=cfg),
-                    _wdl_slice,
-                )
+                _n_leaves[g] = _continue_sims(_trees[g], pol_t[:nl].numpy(), _wdl_slice, cfg=cfg)
                 _t_prepare += _time.perf_counter() - _tp0
 
   # Main pipelined loop: GPU(g) overlaps with C tree walks(other).
@@ -2281,7 +2294,7 @@ def run_gumbel_root_many_c(
                     if _pending_g1 is not None:
                         _tp0 = _time.perf_counter()
                         _tb_override(_trees[1], tb_probe, _pending_g1[1])
-                        _n_leaves[1] = _trees[1].continue_gumbel_sims(*_pending_g1)
+                        _n_leaves[1] = _continue_sims(_trees[1], *_pending_g1, cfg=cfg)
                         _t_prepare += _time.perf_counter() - _tp0
                         _pending_g1 = None
                     _drain_sequential(1)
@@ -2310,7 +2323,7 @@ def run_gumbel_root_many_c(
                 if _pending_g1 is not None:
                     _tp0 = _time.perf_counter()
                     _tb_override(_trees[1], tb_probe, _pending_g1[1])
-                    _n_leaves[1] = _trees[1].continue_gumbel_sims(*_pending_g1)
+                    _n_leaves[1] = _continue_sims(_trees[1], *_pending_g1, cfg=cfg)
                     _t_prepare += _time.perf_counter() - _tp0
                     _pending_g1 = None
 
@@ -2325,10 +2338,7 @@ def run_gumbel_root_many_c(
                         _tp0 = _time.perf_counter()
                         _wdl0 = wdl_t0[:nl0].numpy()
                         _tb_override(_trees[0], tb_probe, _wdl0)
-                        _n_leaves[0] = _trees[0].continue_gumbel_sims(
-                            _policy_logits_to_full(pol_t0[:nl0].numpy(), cfg=cfg),
-                            _wdl0,
-                        )
+                        _n_leaves[0] = _continue_sims(_trees[0], pol_t0[:nl0].numpy(), _wdl0, cfg=cfg)
                         _t_prepare += _time.perf_counter() - _tp0
                         _drain_sequential(0)
                         break
@@ -2349,7 +2359,6 @@ def run_gumbel_root_many_c(
                 else:
                     pol_np0 = pol_t0[:nl0].numpy().copy()
                     wdl_np0 = wdl_t0[:nl0].numpy().copy()
-                pol_np0 = _policy_logits_to_full(pol_np0, cfg=cfg)
 
       # 4) Submit GPU for group 1 (async — safe: group 0 results consumed below)
                 if _n_leaves[1] is not None:
@@ -2369,7 +2378,7 @@ def run_gumbel_root_many_c(
       #    (uses copied numpy arrays — safe from pinned buffer reuse)
                 _tp0 = _time.perf_counter()
                 _tb_override(_trees[0], tb_probe, wdl_np0)
-                _n_leaves[0] = _trees[0].continue_gumbel_sims(pol_np0, wdl_np0)
+                _n_leaves[0] = _continue_sims(_trees[0], pol_np0, wdl_np0, cfg=cfg)
                 _t_prepare += _time.perf_counter() - _tp0
 
       # 6) Sync GPU(1), copy results for next iteration's step 2.
@@ -2391,15 +2400,9 @@ def run_gumbel_root_many_c(
       # in step (4) of next iter — safe to alias. Legacy path shares one output
       # buffer across both submits, so we must clone before submit(slot=0).
                     if _inplace:
-                        _pending_g1 = (
-                            _policy_logits_to_full(_pol1[:_nl1].numpy(), cfg=cfg),
-                            _wdl1[:_nl1].numpy(),
-                        )
+                        _pending_g1 = (_pol1[:_nl1].numpy(), _wdl1[:_nl1].numpy())
                     else:
-                        _pending_g1 = (
-                            _policy_logits_to_full(_pol1[:_nl1].numpy().copy(), cfg=cfg),
-                            _wdl1[:_nl1].numpy().copy(),
-                        )
+                        _pending_g1 = (_pol1[:_nl1].numpy().copy(), _wdl1[:_nl1].numpy().copy())
             else:
                 raise RuntimeError(f"pipeline loop did not converge in {_max_iters} iterations")
         except BaseException as error:
@@ -2618,8 +2621,7 @@ def run_gumbel_root_many_c(
                 if _use_legal_bf16:
                     n_leaves = tree.continue_gumbel_sims_legal_bf16(pol_all, wdl_all)
                 else:
-                    pol_all = _policy_logits_to_full(pol_all, cfg=cfg)
-                    n_leaves = tree.continue_gumbel_sims(pol_all, wdl_all)
+                    n_leaves = _continue_sims(tree, pol_all, wdl_all, cfg=cfg)
                 _t_prepare += _time.perf_counter() - _tp0
                 if abandon_fn is not None and n_leaves is not None and abandon_fn():
                     # The batch just encoded is discarded unevaluated.
