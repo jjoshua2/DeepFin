@@ -200,7 +200,7 @@ python scripts/line_pace.py --before LL/line.log --after LM/line.log --last 735
 - **The check can fail:** LL's log read against itself gives `DOES NOT PAY`.
 - **If the training itself has another speed at LM's pin,** the check errs on the safe side. Slower training leaves no generation quiet, and the word is `NOT READ`. Faster training lets busier hours in, and they only make LM look slower.
 
-**Known when this was written:** the generations 616–623 took 252 to 316 s, A-616 with the making of the programs 369 s. They trained at 144 to 178 ms an update, so none of them is quiet.
+**Known when the limits were set:** the generations 616–623 took 252 to 316 s, A-616 with the making of the programs 369 s. They trained at 144 to 178 ms an update, so none of them is quiet. Up to A-635, seen since, none has counted as quiet either, and no limit was changed.
 
 **What it does not show:** what the forward alone does. The code changed with it ([Confounds](#confounds)), and FK is the measurement. The making of the programs, 86 s once a link, is less than a second a generation and is left out.
 
@@ -212,13 +212,13 @@ python scripts/line_pace.py --before LL/line.log --after LM/line.log --last 735
 
 | Distance from the exact network | Compiled forward, seen | Today's forward, seen | Net of a generation earlier | Allowed |
 |---|---:|---:|---:|---:|
-| moves' probabilities, mean | 0.0012–0.0014 | 0.0066 | 0.040 | 0.0035 |
+| moves' probabilities, mean | 0.0011–0.0014 | 0.0066 | 0.040 | 0.0035 |
 | W − L, mean | 0.0006–0.0013 | 0.0039–0.0044 | 0.020–0.027 | 0.003 |
 | moves' probabilities, largest | 0.007 | 0.027 | 0.15 | 0.10 |
 | W − L, largest | 0.008 | 0.032 | 0.16 | 0.05 |
 
-- **Seen** are readings of this program: LM's A-617, A-618, A-621 and A-622 and FK's F at 534; for today's forward LL's A-600; the older net is A-621 against the net of A-619 instead of A-620.
-- **The rounding differs from net to net.** At A-617 the mean of W − L was 0.0013, nearly twice that of A-618. The limits leave room for that.
+- **Seen** are readings of this program: LM's A-617, A-618, A-621, A-622, A-625 and A-631 and FK's F at 533 to 535; for today's forward LL's A-600; the older net is A-621 against the net of A-619 instead of A-620.
+- **The rounding differs from net to net.** By the check before play, A-617 was the furthest off of LM's first 20 nets in W − L. In play its mean was 0.0013, nearly twice that of A-618. The limit is more than twice as wide.
 - **If one answer in 500 is lost** (the search stores it as a draw), one look shows it with 97% probability.
 - **It reads the first generation it finds of every link, and then one in 24.**
 
