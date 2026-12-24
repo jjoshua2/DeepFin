@@ -40,7 +40,7 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
     with patch("tests.test_simple_rl_resume.TINY_ARCH", {**DESIGN, "num_layers": 1}), \
             patch.object(vp_tiny, "RECIPE", [*vp_tiny.RECIPE, "--eval-chunk-rows", "96"]), patch.object(vp_tiny, "N", {"A": 1, "B": 1, "H": 1}), \
             rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as vp, patch.object(run_table, "N_MIN", 1), rt.around(vp):
-        ll = rt.a_chain(vp.probe, n=1, readings=((2, 40.0), (2, 30.0)))
+        ll = changed(rt.a_chain(vp.probe, n=1, readings=((2, 40.0), (2, 30.0))), ("chain", "links"), 4)
         known = {"LL": ll, "LM": _table("LM", "LL-01", COMPILED, ll), "LN": _table("LN", "LM-02", "module", ll)}
         out = SimpleNamespace(tmp=tmp, vp=vp, known=known, runs=[], counts=[])
         parent = vp.run
@@ -48,7 +48,8 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
             reading = None if held is None else {"run": str(parent), "generation": held, "reading": 1, "goes_on": True, "point": 52.0, "least": 40.0,
                                                  "opponents": {"100": ["n1024"], "256": ["n1536"]}}
             with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known) as w:
-                w.command.only_a_claim(w.a)
+                if name != "LL":  # a first link looks for four nets of the fork, which made one here
+                    w.command.only_a_claim(w.a)
                 code = w.start()
                 assert code == 0, sorted((w.run / "jobs").glob("*.log"))[-1].read_text()[-3000:]
                 out.counts.append(w.recount())
