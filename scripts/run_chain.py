@@ -63,11 +63,17 @@ def own(chain: dict, t: Table) -> list[dict]:
     return [x for x in chain["links"] if named(Path(x["run"]).name)[0] == t.name]
 
 
+def behind(chain: dict) -> list[str]:
+    """The runs of the chain's links, and first of all that of the link where it began anew."""
+    fork = chain["fork"]["run"]
+    return [*([fork] if named(Path(fork).name)[1] is not None else []), *(x["run"] for x in chain["links"])]
+
+
 def passed_by(run: Path, chain: dict) -> list[str]:
     """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it, or from the link where it began
     anew. One without a start record may have been about to. So a second chain cannot begin anew where one did already, also when the
     first one's reading has sent the line back: nothing here can tell that one from a chain that runs."""
-    there = {x["run"] for x in (chain["fork"], *chain["links"]) if named(Path(x["run"]).name)[1] is not None}
+    there = set(behind(chain))
     beside = [d for d in sorted(run.parent.iterdir()) if there and str(d) not in there and named(d.name)[1] is not None
               and named(d.name)[0] != named(run.name)[0]]
     return [d.name for d in beside if not os.path.lexists(d / "start.json") or read(d / "start.json")["parent"]["run"] in there]
@@ -213,7 +219,7 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
     check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
     mine = {Path(x["run"]).name for x in own(chain, t)}
-    check(all(Path(x["run"]).parent == run.parent for x in chain["links"]), "the links of a line lie side by side")
+    check(all(Path(x).parent == run.parent for x in behind(chain)), "the links of a line lie side by side")  # else no neighbour is seen
     beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")

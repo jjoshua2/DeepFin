@@ -312,7 +312,7 @@ A chain could go on under another table only as the same chain: with its fork, i
 - **`"anew"`:** the chain begins at the last link of another one. That link is its fork, and its days and readings count from there.
 - **`parent.last_reading`,** `[least, below]`: the claim recounts the last reading made at that link, a registered or a closing one, and refuses unless its point lies there. An UNREAD one is refused. Where the old table had a reading due, no closing one takes its place, so nobody can read twice and choose.
 - **`run_change.forward_form`** must say how the old chain ran its network, and it goes on so.
-- **Only one chain goes on from a link.** The old line cannot go on beside the new one, and the new one is refused where the old one, or another new one, has sealed a generation. All that could go on from one link take the same lock for their claim.
+- **Only one chain goes on from a link.** The old line cannot go on beside the new one, and the new one is refused where the old one, or another new one, has sealed a generation. All that could go on from one link take the same lock for their claim, and they lie in the same folder as that link.
 - **What a closed last link leaves** (its count of wrong resignations, the pin that its `close` names) goes to the new chain's first link. A second close for the same cause needs an amendment, also when the first one was in the old chain.
 
 LL's and LM's tables keep their digests. Nothing in self-play or training changes.

@@ -469,6 +469,15 @@ def test_a_later_link_of_it_asks_who_went_on_from_its_own_links_and_its_fork(lin
         _may(line, tmp_path, "LP-02", "LP-01", fork="LM-02")
 
 
+def test_a_chain_begins_anew_beside_the_link_where_the_old_one_ended(line, tmp_path, monkeypatch):
+    """In another folder it would see nobody who went on from there, and hold another lock."""
+    monkeypatch.setattr(run_reading, "nets_there", lambda *a: None)
+    for name, links, fork in (("LP-01", (), "../elsewhere/LM-02"), ("LP-02", ("../elsewhere/LP-01",), "LM-02")):
+        with pytest.raises(ValueError, match="the links of a line lie side by side"):
+            _may(line, tmp_path, name, *links, fork=fork)
+    _may(line, tmp_path, "LP-01", fork="../elsewhere/VP")  # which is no link
+
+
 def test_a_second_line_from_a_run_without_links_stands_in_no_ones_way(line, tmp_path, monkeypatch):
     """Only where a chain ended does a first link ask who went on: from VP's end a panel may choose several."""
     monkeypatch.setattr(run_reading, "nets_there", lambda *a: None)
