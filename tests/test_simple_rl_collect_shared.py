@@ -534,6 +534,7 @@ def test_cpu_identity_through_a_real_worker_kill_and_resume(tmp_path: Path, monk
             stats, gen = _collect(tmp_path, clean.name, 2, _collect_settings(mode),
                                   owner_trace=tmp_path / f"{mode}-owner.jsonl" if mode != "per-process" else None)
         assert (stats["games"], stats["collect_procs"], stats["evaluator_mode"]) == (6, 2, "eager_cpu")
+        assert all(p["heap"]["set"] for p in stats["procs"])  # simple_rl/player_heap.py, first thing in every worker
         if mode == "per-process":
             assert "shared_owner" not in stats
             assert all("search_device" not in p for p in stats["procs"])

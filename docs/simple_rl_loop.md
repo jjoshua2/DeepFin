@@ -610,6 +610,14 @@ How a generation is split:
   `seeds.collect_procs` lists every process's seed and `stats.procs` every
   process's record. The process directories are removed once the manifest is
   written.
+- **Memory of a process:** a player allocates and frees arrays of 5 to 30 MB on
+  every ply, which glibc by itself hands back and faults in anew. A spawned
+  process therefore first tells it to keep them (`simple_rl/player_heap.py`).
+  No value changes. `stats.procs[k].heap` says whether it was `set`, whether it
+  `acted` (a 24 MiB block came from the heap and stayed there; null if the C
+  library cannot say), and the page faults of the play. With one process the
+  play is in the driver's own process, whose allocator is left alone (`set`
+  false).
 - **Gates over the merge:** `buffer_full_flushes` is the sum over processes (any
   flush refuses the seal). `eval_max_batch_realised` and `evaluator_mode` are the
   processes' common value; if they disagree the field is null (`"mixed"` for the

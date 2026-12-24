@@ -99,6 +99,8 @@ def test_k2_collect_merges_deterministically(tmp_path: Path, monkeypatch: pytest
     assert manifest["seeds"]["collect_procs"] == [collect_mod.proc_seed(_settings(2), 1, k) for k in range(2)]
     assert [p["proc"] for p in a_stats["procs"]] == [0, 1]
     assert all(p["games"] == 2 and p["evaluator_mode"] == "eager_cpu" for p in a_stats["procs"])
+    # Every spawned player set its allocator, saw it act, and counted its page faults (simple_rl/player_heap.py).
+    assert all(p["heap"]["set"] and p["heap"]["acted"] in (True, None) and p["heap"]["page_faults"] > 0 for p in a_stats["procs"])
     assert a_stats["buffer_full_flushes"] == 0
     assert a_stats["evaluator_mode"] == "eager_cpu"
     starts = (a / "starts.txt").read_text().splitlines()
@@ -111,7 +113,8 @@ def test_k2_collect_merges_deterministically(tmp_path: Path, monkeypatch: pytest
     # The cursor advances by --games exactly as for one process.
     assert manifest["opening_cursor"]["books"]["1"]["pos"] == 4
     # K = 1 is the same opening draw, a different RNG stream per game.
-    _, one = _collect(tmp_path, "one", 1)
+    one_stats, one = _collect(tmp_path, "one", 1)
+    assert one_stats["procs"][0]["heap"]["set"] is False  # it plays in the driver's process, whose allocator is left alone
     assert (one / "starts.txt").read_text() == (a / "starts.txt").read_text()
     assert content_digest(one)["content_sha256"] != da["content_sha256"]
 

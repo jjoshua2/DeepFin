@@ -40,7 +40,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.mcts.gumbel import GumbelConfig
-from chess_anti_engine.simple_rl import compiled_forward
+from chess_anti_engine.simple_rl import compiled_forward, player_heap
 from chess_anti_engine.simple_rl.common import (
     COLLECT_SETTINGS_ADDED_SINCE,
     SF_OPPONENT_PID_TUNING_DEFAULTS,
@@ -2515,6 +2515,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
     interior_before = _interior_counters()
     leaf_cache_before = _leaf_cache_counters()
+    faults_before = player_heap.page_faults()
     model_sha = checkpoint_sha256 or sha256_file(checkpoint)
     journal = _Journal(proc_dir / JOURNAL)
     from chess_anti_engine.simple_rl.common import STOP_FILE
@@ -2796,6 +2797,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             # leaf rows the network did not see, hits / leaves the share saved (mcts/leaf_cache.py).
             "leaf_cache": _counter_delta(leaf_cache_before, _leaf_cache_counters()),
             "leaf_rows_required": required_leaf_rows(settings),
+            # The allocator setting of a spawned player, whether it acted, and the page faults since its net was ready.
+            "heap": player_heap.facts(faults_before),
             # A shared worker's client reports the owner's graphs and the per-process cap; the collect's own
             # record is the owner's evaluator (stats.json shared_owner).
             **evaluator_graph_record(evaluator if shared is None or shared.cuda_graphs else None),
@@ -2984,6 +2987,7 @@ def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
 
 def _proc_main(spec: ProcSpec) -> None:
     """Entry point of a spawned collect process."""
+    player_heap.keep_large_buffers()
     _enter_proc(spec)
     _play_proc(spec)
     # Everything the driver reads is durable now: the shards and games.jsonl (made durable at each commit), and
@@ -3103,6 +3107,7 @@ def _assert_no_gpu_fds(fd_dir: Path) -> None:
 def _shared_search_main(spec: ProcSpec, arch: dict[str, Any], checkpoint_sha256: str, layout: Any, name: str,
                         pipe: Any) -> None:
     """Entry point of a shared collect's search worker: CUDA hidden, its evaluator is the owner."""
+    player_heap.keep_large_buffers()
     import contextlib
 
     from chess_anti_engine.stockfish.uci import _child_reap_guard
