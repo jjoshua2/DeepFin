@@ -675,3 +675,10 @@ def test_the_banks_tools_that_run_from_older_checkouts_are_known_by_name(world, 
     assert f"({tool})" in decide(world).reasons[0]
     world.proc.add(900, 1, argv, environ=["CUDA_VISIBLE_DEVICES="])
     assert decide(world).status == "OK"
+
+
+def test_no_test_can_hold_a_real_device(held):
+    """The guard in ``conftest.py``. The path names nothing, so that a missing guard opens nothing either."""
+    with pytest.raises(AssertionError, match="give its Seams a dev_root"):
+        g.hold_gpu_device("/dev/no-such-gpu")
+    assert held == []
