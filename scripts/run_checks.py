@@ -294,8 +294,8 @@ class Checks:
         """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
         job would pass the gate and be refused by the collect. The learn step in the same job takes less (4.7 GiB at its peak,
         docs/experiments/2026-12-18-rl-scratch-vk-katago-arms.md)."""
-        fit, asks = (max(self.collect_needs_mib(parent, table, net=x).values()) for x in (False, True))
-        return min(round(fit) + SHARED_SPARE_MIB, round(asks) + SHARED_SPARE_MEASURED_MIB)
+        fit, asks = (self.collect_needs_mib(parent, table, net=x) for x in (False, True))
+        return max(round(need) + (SHARED_SPARE_MIB if need == fit[x] else SHARED_SPARE_MEASURED_MIB) for x, need in asks.items())
 
     def fits_the_card(self, parent: dict, table: dict[str, dict]) -> None:
         """Every line's collect can run on this GPU with nothing beside it: the collect's own demand and its own limit. One that

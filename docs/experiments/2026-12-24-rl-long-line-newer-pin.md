@@ -23,6 +23,8 @@
 python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --decision-out O/decision.json
 ```
 
+**LM's driver is ended before anybody lifts the hold** in which it waits after A-855. A driver that still runs would claim LM's link 3 at once. Nothing would be played twice, because LO's claim is refused then, but the change would be lost until A-975.
+
 **If LO is not ready when A-855 is sealed, nothing waits.** LM's link 3 runs at LM's pin. LO can then start after it, from A-975, by a dated amendment of `parent.kind` (`LM-03`) and `chain.links` (10).
 
 **LM ends without a closing reading** when LO goes on, as LL did, because LO takes over its fork and its readings.
@@ -33,7 +35,7 @@ The pin is main after the merge of this record and of #2199.
 
 | Change | Games and rows | Expected |
 |---|---|---|
-| #2199: no 2 MiB pages for numpy, one disk sync of `games.jsonl` in place of one a game | the same, byte for byte | 3 to 20 s a generation [estimate of its author] |
+| #2199: no 2 MiB pages for numpy, one disk sync of `games.jsonl` in place of one a game | the same | 3 to 20 s a generation [estimate of its author] |
 | #2193: the collect charges the compiled players the memory they were measured at | the same | none with six players; without it eight are refused |
 | This record's code (below) | the same | the line can run beside other work on the card with less free memory |
 
@@ -65,20 +67,22 @@ The amendment changes `PLAYERS` in `scripts/runs/lo.py` to 8, and with it two ro
 
 ## Later pins
 
-LL allowed another pin only for a repair without which the line cannot go on, and LM allowed none. **LO allows newer code at a change of link when it is proven to change nothing in the data:**
+LL allowed another pin only for a repair without which the line cannot go on, and LM allowed none. **LO allows newer code at a change of link when it is proven to change nothing in the data and nothing in the yardstick:**
 
-1. **What may come in:** repairs and faster code that leave games, rows and nets as they are, byte for byte.
-2. **What may not,** whatever it gains: anything that plays other games or rounds otherwise. That is the leaf cache, another forward, another number of players, another torch, and two generations at a time. Each of them needs a table.
+1. **What may come in:** repairs and faster code that leave the games, the rows and the training as they are.
+2. **What may not,** whatever it gains. Each of these needs a table:
+   - **Anything that plays other games or rounds otherwise:** the leaf cache, another forward, another number of players, another torch, two generations at a time.
+   - **Anything that changes what the learn step computes,** or the order in which it sees the rows. On the card this cannot be proven equal: [the same training repeated there gave another net](2026-11-22-rl-run1-gen2-results.md), with another recipe and an older pin. How the step loads its rows or writes its files may change.
+   - **Anything that changes the yardstick:** what a reading plays or how it counts (the match program, the engine's search, the opponents, the openings), and every limit, stop and audit. The reading at A-1455 takes the games of 972 to 975 from the reading before. With other code in between, the difference would stand in the +30.
 3. **The proof, before the claim:**
 
 | Proof | Passed when |
 |---|---|
-| **A replay on the card at the new pin:** the self-play of the last generation before the change, from the same net, openings and seeds. In the hold between two links, about five minutes | `games.jsonl` and every file of rows are equal to the sealed ones, byte for byte |
-| **The learn step,** if anything that it runs has changed: the replay goes on with it, from the same files | net, average and optimizer are equal to the sealed ones |
-| **The same without the card:** two small generations at both pins on the CPU | equal games, rows, nets, averages and optimizers |
-| **The list of what differs between the two pins,** in everything that the job, the supervisor and the audit run, with a word on each | somebody who did not write the changes has read the list and the proofs |
+| **A replay on the card at the new pin:** the self-play of the last generation before the change, from the same net, openings and seeds. In the hold between two links, about five minutes | `games.jsonl` is equal byte for byte, and `content_digest` gives the same digest for the rows. Not the files of the rows themselves: they hold the time at which they were written |
+| **Two small generations at both pins on the CPU** | equal games and rows by the same measure, equal nets, averages and optimizers |
+| **The list of what differs between the two pins** in everything that the job, the supervisor, the audit, the readings and the match program run, with a word on each | somebody who did not write the changes has read the list and the proofs, and finds nothing of point 2 in it |
 
-   **What is there for it:** the replay of self-play and the comparison on the CPU, both used before LM's start. The replay of the learn step on the card has to be written by whoever first changes something in it.
+   **What is there for it:** the comparison on the CPU, and a replay of generation 533 with inputs laid out for it. For the last generation before a change, its net and manifests have to be laid out in the same way and its digest taken from the sealed files.
 4. **The change is a new permit of the line** (a new file with the new pin). No table changes. The old checkout stays until the line has ended.
 5. **A proof that fails or is missing** leaves the next link at the old pin. The line does not wait for a pin.
 6. **The verdict names every pin with its first generation,** and a dated note here says what came in.
@@ -96,7 +100,7 @@ If a fault shows up after such a change, the next link goes back to the pin befo
 [LP](https://github.com/jjoshua2/DeepFin/pull/2200) (a record of its own, not merged yet) says what the line does when its table or its growth ends. **The two meet in three places:**
 
 - **LP's parent.** Its table names LM's link 13. When LO runs, that is LO's link 11, by the dated amendment that LP's record provides for. The bridge from A-975 begins at `LO-01`, the one from A-1455 at `LO-05`.
-- **Faster loops.** What is the same bit for bit (LP calls it "blocks") may come in under [the rule for later pins](#later-pins). The leaf cache and two lanes need the table that LP describes.
+- **Faster loops.** What leaves games, rows, training and readings as they are (LP's "blocks", if that is proven) may come in under [the rule for later pins](#later-pins). The leaf cache and two lanes need the table that LP describes.
 - **The disk plan** is LP's.
 
 ## Registered values

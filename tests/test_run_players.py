@@ -132,6 +132,16 @@ def test_the_audit_asks_for_the_players_that_the_table_says(line):
             phases[1].collect_check()
 
 
+def test_a_base_line_that_did_not_run_as_its_own_table_says_is_refused(line):
+    """The table before said the compiled forward, and its link recorded the loaded net: that is a fault, and no change of this table's."""
+    said = run_table.Table({**line.known["LL"], "run_change": {"forward_form": "lean16_compiled"}})
+    checks = run_checks.Checks(line.known["LO"], 1)
+    bound = {"loop": str(line.runs[0] / "A/loop"), "base": FIRST}
+    checks._base_as_claimed(bound, run_table.Table(line.known["LL"]))
+    with pytest.raises(ValueError, match="forward_form: the base line recorded module, and not what its own table says"):
+        checks._base_as_claimed(bound, said)
+
+
 def test_only_a_chain_changes_the_number_of_players():
     """In a run with arms it is part of a deeper search's lever (run_table.LEVERS), and no table changes it to what it is."""
     with pytest.raises(ValueError, match=re.escape("nothing reads run_change.collect_procs")):
@@ -158,10 +168,12 @@ def test_a_later_link_may_be_claimed_at_another_pin(line, tmp_path, monkeypatch)
 
 
 def test_lo_is_lm_from_its_second_link_on():
-    lm, lo = (run_table.load(x) for x in ("LM", "LO"))
+    lm, lo = run_table.load("LM"), lo_table(6)
     assert run_table.Table(lm).digest == LM_DIGEST  # the one in LM's permit
     assert {k for k in lm if lm[k] != lo[k]} == {"name", "record", "parent", "chain"}
     assert (lo["parent"]["kind"], {**lo["chain"], "links": 13}) == ("LM-02", lm["chain"])
+    n = lm["lines"]["A"]["generations"]
+    assert 855 + n * lo["chain"]["links"] == 615 + n * lm["chain"]["links"] == 2175  # LM began after A-615, and LO after two links more
     run_chain.goes_on(run_checks.Checks(lm, 2), run_table.Table(lo))
 
 
