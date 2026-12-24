@@ -38,6 +38,7 @@ ORDER = (("S", 0), ("E", 0), ("E", 1), ("S", 1), ("S", 2), ("E", 2), ("E", 3), (
 T95_3 = 3.182                           # two-sided 95 % quantile of Student's t, three degrees of freedom
 
 # ---- the rule, fixed before the run (docs/experiments/2026-12-24-player-count.md)
+NOT_DECIDED = 1.12                      # a range that reaches past this has not ruled out what the model expects
 GO, GO_LOW = 1.065, 1.00                # sealed games an hour of E over S: the middle of the four pairs, and the lower end of its 95 % range
 PLAY_S, GENERATION_S = 225.0, 357.0     # a collect with the compiled forward and a whole generation: x 1.065 games an hour are x 1.04 generations a day
 CARD_LIMIT_MIB = 24 * 1024              # the whole card, whoever holds it
@@ -157,6 +158,8 @@ class Card:
     """Looks at the card once a second and writes down: clock, the card's state, the machine's load, its free memory in MiB. Remembers a card above the limit, and
     when it last had a reading: without readings nothing would stop a full card."""
 
+    EVERY_S = 1.0
+
     def __init__(self, path: Path, read: Callable[[], str] = smi) -> None:
         self.path, self.read, self.stop, self.over, self.seen = path, read, threading.Event(), 0, time.monotonic()
 
@@ -171,14 +174,16 @@ class Card:
                 self.over = max(self.over, used)
 
     def run(self) -> None:
-        while not self.stop.wait(1.0):
+        while not self.stop.wait(self.EVERY_S):
             self.look()
 
 
-def peak(path: Path, since: float) -> dict[str, int] | None:
+def peak(path: Path, since: float) -> dict[str, float] | None:
+    """The card's memory during a cell, how often it was read, and the machine's mean load."""
     rows = [r.split(",") for r in path.read_text().splitlines()] if path.exists() else []
-    used = [int(r[1]) for r in rows if float(r[0]) >= since]
-    return {"card_peak_mib": max(used), "card_before_mib": used[0], "looks": len(used)} if used else None
+    rows = [r for r in rows if float(r[0]) >= since]
+    used = [int(r[1]) for r in rows]
+    return {"card_peak_mib": max(used), "card_before_mib": used[0], "looks": len(used), "load": sum(float(r[-2]) for r in rows) / len(rows)} if used else None
 
 
 TICK = os.sysconf("SC_CLK_TCK")
@@ -205,6 +210,42 @@ def tracer(path: Path, cell_pid: int, stop: threading.Event) -> None:
             f.flush()
 
 
+def every_process() -> dict[tuple[str, str], tuple[str, str, float]]:
+    """(pid, start) -> parent, name, processor seconds so far. The name alone, never a command line."""
+    out = {}
+    for p in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            head, _, rest = p.read_text().rpartition(")")
+            f = rest.split()
+            out[(p.parent.name, f[19])] = (f[1], head.partition("(")[2], (int(f[11]) + int(f[12])) / TICK)
+    return out
+
+
+class Neighbours:
+    """Who else used the processor while a cell ran: every process but the driver and what it started."""
+
+    def __init__(self) -> None:
+        self.began, self.first = time.monotonic(), every_process()
+        self.last: dict[tuple[str, str], tuple[str, float]] = {}
+
+    def look(self) -> None:
+        now = every_process()
+        parent = {pid: up for (pid, _), (up, _, _) in now.items()}
+        for (pid, start), (_, name, used) in now.items():
+            above: str | None = pid
+            while above and above != str(os.getpid()):
+                above = parent.get(above)
+            if above is None:
+                self.last[(pid, start)] = (name, used - self.first.get((pid, start), ("", "", 0.0))[2])
+
+    def shares(self) -> dict[str, Any]:
+        """Processors in use on average, by name of the process, the largest first."""
+        seconds, by_name = max(1e-9, time.monotonic() - self.began), {}
+        for name, used in self.last.values():
+            by_name[name] = by_name.get(name, 0.0) + used / seconds
+        return {"all": round(sum(by_name.values()), 2), "largest": {n: round(v, 2) for n, v in sorted(by_name.items(), key=lambda x: -x[1])[:8] if v >= 0.01}}
+
+
 def trace_sums(path: Path) -> list[dict[str, float]]:
     """What each player had used when it was last seen, and its largest resident memory; those with less than a second of work left out."""
     last: dict[str, list[str]] = {}
@@ -224,6 +265,7 @@ class Driver:
         (self.out / "tmp").mkdir(exist_ok=True)
         self.made_by = {"script": script_digest(), "timers": hashlib.sha256((HERE.parent / "timers.py").read_bytes()).hexdigest(),
                         "code": subprocess.run(["git", "--no-optional-locks", "-C", str(self.code), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()}
+        self.launch = time.time_ns()
         self.generations = load(Path(a.dry) if a.dry else BANK / "inputs/generations.json")["generations"]
         self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "MALLOC_", "GLIBC_TUNABLES", "CLOCK_"))}
         self.env.update(CLOCK_DRIVER=str(os.getpid()), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", TMPDIR=str(self.out / "tmp"))
@@ -287,15 +329,19 @@ class Driver:
         with (self.out / f"logs/{name}.log").open("w") as log:
             p = subprocess.Popen([sys.executable, "-B", *cmd], env={**self.env, "PYTHONPATH": str(self.code), "CLOCK_CODE": str(self.code), "CLOCK_TIMERS": str(self.out / "timers" / name)}, cwd=self.code,
                                  stdout=log, stderr=subprocess.STDOUT)
+            beside_us = Neighbours()
             seen = threading.Event()
             looker = threading.Thread(target=tracer, args=(self.out / f"trace_{name}.csv", p.pid, seen), daemon=True)
             looker.start()
             try:
                 end = time.monotonic() + min(limit, self.left())
-                blind = False
+                blind, looked = False, t0
                 while p.poll() is None and not self.card.over and not blind and time.monotonic() < end:
                     time.sleep(0.2)
                     blind = time.monotonic() - max(t0, self.card.seen) > BLIND_S
+                    if time.monotonic() - looked >= 5.0:
+                        beside_us.look()
+                        looked = time.monotonic()
                 rc: int | str | None = p.poll()
                 if self.card.over:
                     rc = f"stopped: {self.card.over} MiB on the card, the limit is {CARD_LIMIT_MIB}"
@@ -307,13 +353,14 @@ class Driver:
                     p.wait()
                 seen.set()
                 looker.join()
+                beside_us.look()
         beside = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them
         r = load(path)
         if beside or rc != 0:
             r = {**r, "cell": name, "finished": False, "why": "; ".join(beside) or f"exit {rc}, see logs/{name}.log"}
         elif r.get("timing_independent") is False:
             r = {**r, "finished": False, "why": "it was paused or resumed"}
-        write(path, {**r, "made_by": self.made_by, "over_the_card_limit_mib": 0 if beside else self.card.over, "least_free_mib": least_free(self.out / "card.csv", t0),
+        write(path, {**r, "made_by": self.made_by, "launch": self.launch, "neighbours": beside_us.shares(), "over_the_card_limit_mib": 0 if beside else self.card.over, "least_free_mib": least_free(self.out / "card.csv", t0),
                      "card": peak(self.out / "card.csv", t0), "process": trace_sums(self.out / f"trace_{name}.csv"),
                      "ready_s": ready_after((self.out / f"logs/{name}.log").read_text(errors="replace"))})
         say(name, "exit", rc, f"{time.monotonic() - t0:.0f} s, {self.left():.0f} s left", r.get("why", ""))
@@ -326,6 +373,58 @@ class Driver:
             kept.parent.mkdir(exist_ok=True)
             place.rename(kept)
         return bool(r["finished"])
+
+    def set_aside(self, name: str, why: str, *, again: bool) -> None:
+        """Keep a cell's result, games, log and traces under a new name, where no reading counts them and no later cell writes. ``again``: it is played again
+        for a problem of its own, which happens once."""
+        to = self.out / "aside" / f"{name}.{time.time_ns()}"
+        to.mkdir(parents=True)
+        for old in (self.out / "kept" / name, self.out / "timers" / name, self.out / f"trace_{name}.csv", self.out / f"logs/{name}.log"):
+            if old.exists():
+                old.rename(to / (f"{old.parent.name}_{name}" if old.is_dir() else old.name))
+        write(to.with_name(to.name + ".json"), {**load(self.out / f"{name}.json"), "cell": name, "set_aside": why, "played_again_for_it": again})
+        (self.out / f"{name}.json").unlink()
+        say(name, "set aside under a new name:", why)
+
+    def may_repeat(self, name: str) -> bool:
+        return not any(x["cell"] == name and x["played_again_for_it"] for x in asides(self.out))
+
+    def wrong(self, arm: str, i: int) -> list[str]:
+        """A finished cell's own problems, and those of its pair, which are laid to the eight."""
+        cells = {n: load(self.out / f"{n}.json") for n in (f"S{i}", f"E{i}")}
+        name = f"{arm}{i}"
+        return own_problems(name, cells[name], self.generations[i]) + (pair_problems(i, cells) if arm == "E" else []) if cells[name].get("finished") else []
+
+    def whole_pairs(self) -> None:
+        """Before a launch goes on with what an earlier one left. The machine is another one hours later, so a pair counts only if it was played in one go: of a
+        pair that has only one good half, that half is set aside and both are played."""
+        for i in range(4):
+            pair = {f"{arm}{i}": load(self.out / f"{arm}{i}.json") for arm in ARMS}
+            bad = {}
+            for name, c in pair.items():
+                if not c.get("finished"):
+                    bad[name] = "it did not finish"
+                elif c["made_by"] != self.made_by:
+                    bad[name] = "made by other code or scripts"
+                elif why := self.wrong(name[0], i):
+                    if not self.may_repeat(name):
+                        bad = {}        # it was played again already: the reading names it, and somebody looks
+                        break
+                    bad[name] = "; ".join(why)
+            for name in (n for n, c in pair.items() if c and bad):
+                own = bad.get(name)
+                self.set_aside(name, own or "its other half is played again, and a pair counts only if it was played in one go",
+                               again=own is not None and bool(pair[name].get("finished")) and pair[name]["made_by"] == self.made_by)
+
+    def deciding(self, arm: str, i: int, need: float) -> bool:
+        """Play a cell of the pairs. One that finished with a problem is played once more at once, so that its pair is still played in one go."""
+        name = f"{arm}{i}"
+        if not self.collect(name, arm, i, need=need):
+            return False
+        if (why := self.wrong(arm, i)) and self.may_repeat(name) and self.left() >= need:
+            self.set_aside(name, "; ".join(why), again=True)
+            return self.collect(name, arm, i, need=0.0)
+        return True
 
     def collect(self, name: str, arm: str, index: int, *more: str, need: float = 0.0) -> bool:
         play = self.out / "play"
@@ -354,8 +453,9 @@ def run(a: argparse.Namespace) -> None:
     if d.gate is not None:
         d.child("copy", [str(HERE.with_name("copytime.py")), str(d.out / "copy.json")], 60.0, 120.0, d.out / "none")     # a reading: without it the clock goes on
     if not d.card.over and d.collect("fill", "S", 0, "--fill"):
-        for arm, i in ORDER:
-            if not d.collect(f"{arm}{i}", arm, i, need=330.0):
+        d.whole_pairs()
+        for n, (arm, i) in enumerate(ORDER):
+            if not d.deciding(arm, i, need=280.0 if n % 2 else 560.0):       # no half is begun without time for the other
                 break
         else:
             d.collect("A3", "A", 3, need=240.0)
@@ -387,39 +487,54 @@ def middle_and_range(x: Sequence[float]) -> tuple[float, float, float]:
     return math.exp(m - half), math.exp(m), math.exp(m + half)
 
 
+def asides(out: Path) -> list[dict[str, Any]]:
+    return [load(p) for p in sorted((out / "aside").glob("*.json"))]
+
+
+def own_problems(name: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
+    """What keeps one cell from counting, whatever the others are."""
+    if not c.get("finished"):
+        return [f"{name} did not finish ({c.get('why', 'not started')})"]
+    bad = []
+    if c["games"] != known["games"] or c["net"] != known["net_sha256"]:
+        bad.append(f"{name} did not play generation {known['generation']}")
+    if c.get("forward_form_realised") != "lean16_compiled":
+        bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
+    if not c["timing_independent"] or c["paused_seconds"]:
+        bad.append(f"{name} was paused or resumed")
+    if c["buffer_full_flushes"]:
+        bad.append(f"{name} flushed a full buffer")
+    if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
+        bad.append(f"{name} compiled programs anew")
+    if ((c.get("card") or {}).get("looks") or 0) < LOOKS_A_SECOND * c["seconds"] or c.get("least_free_mib") is None:
+        bad.append(f"{name}: the memory of the card and the machine was not watched")
+    if c["collect_procs"] != len(c["process_seconds"]) or len(c["players"]) != c["collect_procs"]:
+        bad.append(f"{name}: not every player is on record")
+    return bad
+
+
+def pair_problems(i: int, cells: dict[str, dict[str, Any]]) -> list[str]:
+    s, e = cells.get(f"S{i}", {}), cells.get(f"E{i}", {})
+    if not (s.get("finished") and e.get("finished")):
+        return []
+    bad = []
+    if e["collect_procs"] <= s["collect_procs"] or e["digest"] == s["digest"]:
+        bad.append(f"E{i} did not have more players than S{i}")
+    if e["openings"] != s["openings"]:
+        bad.append(f"E{i} and S{i} did not start from the same openings")
+    if e.get("launch") != s.get("launch"):
+        bad.append(f"E{i} and S{i} were not played in one go")
+    return bad
+
+
 def problems(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> list[str]:
     """What makes the clock unreadable."""
-    bad, first = [], next((cells[n] for n in (f"{a}{i}" for a, i in ORDER) if cells.get(n, {}).get("finished")), {})
-    for arm, i in ORDER:
-        name = f"{arm}{i}"
-        c = cells.get(name, {})
-        if not c.get("finished"):
-            bad.append(f"{name} did not finish ({c.get('why', 'not started')})")
-            continue
-        if c["games"] != known[i]["games"] or c["net"] != known[i]["net_sha256"]:
-            bad.append(f"{name} did not play generation {known[i]['generation']}")
-        if c.get("forward_form_realised") != "lean16_compiled":
-            bad.append(f"{name} ran the forward {c.get('forward_form_realised', 'module')}")
-        if not c["timing_independent"] or c["paused_seconds"]:
-            bad.append(f"{name} was paused or resumed")
-        if c["buffer_full_flushes"]:
-            bad.append(f"{name} flushed a full buffer")
-        if any(p["from_disk"] < p["programs"] for p in c["compiled_forward"]):
-            bad.append(f"{name} compiled programs anew")
-        if ((c.get("card") or {}).get("looks") or 0) < LOOKS_A_SECOND * c["seconds"] or c.get("least_free_mib") is None:
-            bad.append(f"{name}: the memory of the card and the machine was not watched")
-        if c["made_by"] != first.get("made_by"):
-            bad.append(f"{name} was not made by the same code and scripts as the first cell")
-        if c["collect_procs"] != len(c["process_seconds"]) or len(c["players"]) != c["collect_procs"]:
-            bad.append(f"{name}: not every player is on record")
-    for i in range(4):
-        s, e = cells.get(f"S{i}", {}), cells.get(f"E{i}", {})
-        if s.get("finished") and e.get("finished"):
-            if e["collect_procs"] <= s["collect_procs"] or e["digest"] == s["digest"]:
-                bad.append(f"E{i} did not have more players than S{i}")
-            if e["openings"] != s["openings"]:
-                bad.append(f"E{i} and S{i} did not start from the same openings")
-    return bad
+    names = [(f"{arm}{i}", i) for arm, i in ORDER]
+    first = next((cells[n] for n, _ in names if cells.get(n, {}).get("finished")), {})
+    bad = [w for n, i in names for w in own_problems(n, cells.get(n, {}), known[i])]
+    bad += [f"{n} was not made by the same code and scripts as the first cell" for n, _ in names
+            if cells.get(n, {}).get("finished") and cells[n]["made_by"] != first["made_by"]]
+    return bad + [w for i in range(4) for w in pair_problems(i, cells)]
 
 
 def other_games(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> list[str]:
@@ -446,12 +561,14 @@ def decide(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) ->
     low, mid, high = middle_and_range(x)
     out.update(games_an_hour={n: round(games_an_hour(cells[n])) for n in (f"{a}{i}" for i in range(4) for a in ARMS)}, eight_over_six=[round(v, 4) for v in x],
                middle_and_range=[round(v, 4) for v in (low, mid, high)], generations_a_day=[round(days(v), 4) for v in (low, mid, high)])
-    return {**out, "verdict": "GO" if mid >= GO and low >= GO_LOW else "SLOWER" if high < 1.0 else "NO GAIN SHOWN"}
+    return {**out, "verdict": "GO" if mid >= GO and low >= GO_LOW else "SLOWER" if high < 1.0 else "NOT DECIDED" if high > NOT_DECIDED else "NO GAIN SHOWN"}
 
 
 FOLLOWS = {"GO": "a record of its own proposes eight players for the line, with the peak measured here in the memory charge",
+           "NOT DECIDED": "the line stays at six players for now; the range is too wide to be evidence against eight",
            "NO GAIN SHOWN": "the line stays at six players", "SLOWER": "the line stays at six players", "NOT USABLE": "the line stays at six players; the charge for eight is taken back",
-           "UNREAD": "the same command again plays what is missing; if six players gave other games than the known, that is explained first"}
+           "UNREAD": "the same command again plays what is missing, always whole pairs; a cell that kept its problem when it was played again, or six players that gave other "
+                     "games than the known, are explained first"}
 
 
 def mean_table(c: dict[str, Any]) -> dict[str, float]:
@@ -463,13 +580,16 @@ def mean_table(c: dict[str, Any]) -> dict[str, float]:
 
 def readings(cells: dict[str, dict[str, Any]]) -> None:
     names = [n for n in (*(f"{a}{i}" for i in range(4) for a in ARMS), "A3") if cells.get(n, {}).get("finished")]
-    print("\ncell  games/h  seconds  last ready, s  first to last player's end, s  card peak (before), MiB   a player's most, MiB: host, card  host least free, MiB")
+    print("\ncell  games/h  seconds  last ready, s  first to last player's end, s  card peak (before), MiB   a player's most, MiB: host, card  host least free, MiB  mean load")
     for n in names:
         c = cells[n]
         k, p = c.get("card") or {}, c["players"]
         print(f"{n:4} {games_an_hour(c):8.0f} {c['seconds']:8.1f} {max(c['ready_s'], default=0):14.1f} {min(c['process_seconds']):15.1f} {max(c['process_seconds']):7.1f}"
               f" {k.get('card_peak_mib', 0):16} ({k.get('card_before_mib', 0)}) {max((q['largest_resident_mib'] for q in p), default=0):20}"
-              f" {max(((q['card_peak'] or {}).get('reserved_mib', 0) for q in p), default=0):6} {c.get('least_free_mib') or 0:12}")
+              f" {max(((q['card_peak'] or {}).get('reserved_mib', 0) for q in p), default=0):6} {c.get('least_free_mib') or 0:12} {k.get('load', 0.0):15.1f}")
+    print("\nprocessors that others used meanwhile, on average, by name")
+    for n in names:
+        print(f"{n:4}", json.dumps(cells[n].get("neighbours")))
     tables = {n: mean_table(cells[n]) for n in names}
     groups = {"six": [t for n, t in tables.items() if n[0] == "S"], "eight": [t for n, t in tables.items() if n[0] == "E"], "alone": [t for n, t in tables.items() if n[0] == "A"]}
     keys = next((list(t) for t in tables.values() if t), [])
@@ -490,6 +610,7 @@ def read(a: argparse.Namespace) -> None:
     given = load(Path(a.dry) if a.dry else BANK / "inputs/generations.json")
     cells = {p.stem: load(p) for p in out.glob("*.json")}
     res = decide(cells, given["generations"])
+    res["set_aside"] = [f"{x['cell']}: {x['set_aside']}{' (played again for it)' if x['played_again_for_it'] else ''}" for x in asides(out)]
     write(out / "decision.json", res)
     readings(cells)
     print(json.dumps(res, indent=1))

@@ -1045,7 +1045,7 @@ size. Forward rows are min(leaf buffer, `--eval-chunk-rows`).
   16, heads only, at most 128 games a process, 100 searches and 8 processes. One step outside any of these has the charge
   above. What the card holds at that moment comes off its usable part (`used_gib`), so somebody else's job counts beside
   the players. **More than six players are extrapolated until the [clock of eight](experiments/2026-12-24-player-count.md)
-  has measured them, and no line takes this charge up before that.**
+  has measured them, and no line plays with more than six on this charge before a decision of its own after that.**
 - When no process count fits, the refusal says to lower `--concurrency`.
 - **The usable limit is measured:** 8 × 96 at 16 sims peaked at 31.0 GB of 32 and ran
   22% slower than 6 × 96 at 25.9 GB, which ran at full speed.

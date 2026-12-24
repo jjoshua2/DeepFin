@@ -38,7 +38,10 @@ They say that more players help while the card has time and memory to spare, and
 
 - **The games of `S` are known.** Run FK sealed them for these four generations with this forward.
 - **The games of `E` cannot be the same.** A player's seed names the number of players. They start from the same openings, each once, which is checked.
-- **`E0` is also the proof of memory.** The card is looked at once a second. Above 24 GiB, whoever holds it, the cell is stopped, nothing more is played, and the answer is NOT USABLE. If the card cannot be read for 20 s, the cell is stopped too, as unread.
+- **A pair counts only if it was played in one go.** After a stop between its halves both are played again. FK's five compiled collects took 199 to 250 s, and the same games took 250 and 223 s half an hour apart, so a half from another hour is no partner. The lone half is kept under a new name and not counted.
+- **A finished cell with a problem is played once more,** at once. The first one is kept under a new name with its games, and the verdict names it. If the problem comes again, the run is unread and somebody looks.
+- **A quiet processor, as far as it is ours.** Our agents start no side job during the run, and the start refuses while one of theirs is running. The owner's own jobs go on. The machine's mean load and the processors that every other program used are written down for each collect, as a reading.
+- **`E0` is also the proof of memory.** The card is looked at once a second. Above 24 GiB the cell is stopped, nothing more is played, and the answer is NOT USABLE. If another job is found on the card then, the run is only unread. If the card cannot be read for 20 s, the cell is stopped too, as unread.
 
 ## The rule, fixed before the start
 
@@ -47,14 +50,15 @@ They say that more players help while the card has time and memory to spare, and
 | Word | When | What follows |
 |---|---|---|
 | **GO** | the middle is at least 1.065 and the lower end at least 1.00 | a record of its own proposes eight players for the line, with the peak measured here in the memory charge |
-| **NO GAIN SHOWN** | otherwise, unless it is slower | the line stays at six |
+| **NOT DECIDED** | neither GO nor SLOWER, and the upper end is above 1.12 | the line stays at six for now. This is no evidence against eight: the range has not ruled out what the model expects |
+| **NO GAIN SHOWN** | neither GO nor SLOWER, and the upper end is at most 1.12 | the line stays at six |
 | **SLOWER** | the upper end is below 1.00 | the line stays at six |
-| **NOT USABLE** | the card passed 24 GiB in a cell of `E` with nobody else on it, or less than 20 GiB of the machine's memory stayed free in one. This goes before the clock | the line stays at six, and the charge for eight is taken back |
-| **UNREAD** | a cell of `S` gives other games than the known, or a cell did not finish, was paused, had another job beside it, compiled programs anew, was not watched for memory all the time, was made by other code or scripts than the first, or did not start from its partner's openings | the same command plays what is missing. If `S` gave other games, that is explained first |
+| **NOT USABLE** | the card passed 24 GiB in a cell of `E` with nobody else on it, or less than 20 GiB of the machine's memory stayed free in one, whoever took it. This goes before the clock | the line stays at six, and the charge for eight is taken back |
+| **UNREAD** | a cell of `S` gives other games than the known, or a cell did not finish, was paused, had another job beside it, compiled programs anew, was not watched for memory all the time, was made by other code or scripts than the first, or did not start from its partner's openings | the same command plays what is missing, always whole pairs. If `S` gave other games, or a cell kept its problem when it was played again, that is explained first |
 
 **Why 1.065.** A collect takes about 225 s of a generation's 357 s, so 1.065 times the games an hour are 1.04 times the generations a day (357 / (132 + 225 / r)). Below that a change of the line is not worth its new checks.
 
-**My expectation:** the middle at about 1.08, GO about even.
+**My expectation:** the middle at about 1.08, GO about even. How often the rule can say GO depends on how much a pair's ratio spreads. By the reviewer's simulation, a true 1.12 is GO in all runs at 3%, in 83% at 5%, in 70% at 6% and in 48% at 8%; a true 1.08 in 78, 49, 38 and 25%. Neighbouring compiled cells of FK differed by 3, 8 and 11%.
 
 ## Readings without a verdict
 
@@ -70,7 +74,7 @@ The collect refuses eight players today: it charges 3.5 GiB a player, a fit of N
 - **Compiling at the start** was done by one process before the players began, 1,184 MiB above the idle card.
 - **The new charge** is 1.5 times 1,064 MiB a player, 12.5 GiB for eight. What the card holds at that moment comes off its usable part, so another job still counts.
 - **It holds only for this shape:** `lean16_compiled`, this net by shape and parameter count, 512-row chunks, topk 16, at most 128 games a player, 100 searches and 8 players. Everything else keeps the old charge.
-- **No line may take the new charge up before this run has measured it at eight players.** That holds for six players too: until then no pin of a line contains the commit.
+- **Six players are measured; eight are not until this run.** After the merge a line's next pin asks for 9.4 GiB instead of 21.2 with its six players. No line plays with eight on this charge before a decision of its own after this run.
 
 ## What 1,024 games in flight instead of 768 change in the data
 
@@ -81,7 +85,7 @@ The collect refuses eight players today: it charges 3.5 GiB a player, a fit of N
 - **Other games.** Each player has another seed and another share of the openings. The first generation with eight players cannot be compared with one of six game by game. An identity check stays at six.
 - **Other batches.** The net's answers differ in the last digits with the size of a batch, as they do now from ply to ply.
 - **The order in the sealed files** changes, eight shards instead of six. The learner draws its own order over the whole window.
-- **The end of a generation is longer in share, not in data.** From the lengths of the four generations: with six players 768 games (20%) are in flight when the last opening is dealt, and boards stand empty in 35 to 43% of the turns. With eight it is 1,024 games (27%) and 43 to 49%. That costs card time and is part of the clock.
+- **The end of a generation is longer in share, not in data.** From the lengths of the four generations: with six players 768 games (20%) are in flight when the last opening is dealt, and some boards stand empty in 35 to 43% of the turns. With eight it is 1,024 games (27%) and 43 to 49%. That costs card time and is part of the clock.
 - **A stopped collect.** The line's supervisor never goes on with a partial generation: it moves it aside and plays it whole, so nothing changes but the work lost. A resume by hand would play up to 1,024 games again instead of 768, with their moves so far forced.
 
 The run prints rows, plies a game with their error, draws, resignations and tablebase results of both forms.
@@ -90,6 +94,10 @@ The run prints rows, plies a game with their error, draws, resignations and tabl
 
 The line pins six players in three places: the table of the parent's collect, the seeds in the checks of a sealed generation, and the band for evaluator calls a ply. The supervisor's own memory check does not know the net and would go on refusing eight. All of that belongs to the record that proposes it.
 
+## Changes before the start
+
+On 2026-12-24, after the first review and before any reading: whole pairs only, one repeat for a cell with a problem, the word NOT DECIDED, the quiet processor and the reading of other programs. The deciding number, its limits and the order of the cells are those of the first version.
+
 ## Files
 
-The driver, the timers and the copy test, as they will run: [`playcount.py.txt`](source/2026-12-24-player-count/playcount.py.txt), [`timers.py.txt`](source/2026-12-24-player-count/timers.py.txt), [`copytime.py.txt`](source/2026-12-24-player-count/copytime.py.txt). `tests/test_player_count_record.py` holds the rule against made-up runs and the timers against a small real collect. The start refuses while the bank is on HOLD, while the line is not held, while another job of ours is on the card, or if a file differs from the sealed ones.
+The driver, the timers and the copy test, as they will run: [`playcount.py.txt`](source/2026-12-24-player-count/playcount.py.txt), [`timers.py.txt`](source/2026-12-24-player-count/timers.py.txt), [`copytime.py.txt`](source/2026-12-24-player-count/copytime.py.txt). `tests/test_player_count_record.py` holds the rule against made-up runs, plays the driver with stand-in cells, and holds the timers against a small real collect. The start refuses while the bank is on HOLD, while the line is not held, while another job of ours is on the card, or if a file differs from the sealed ones.

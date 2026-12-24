@@ -770,6 +770,23 @@ def test_another_net_has_the_old_charge(change: dict[str, Any], tmp_path: Path) 
     assert not collect_mod.compiled_players(_PLAYERS, _net(tmp_path / "net.pt", **change))
 
 
+def test_an_arch_key_that_is_absent_is_not_one_that_is_none(tmp_path: Path) -> None:
+    net = _net(tmp_path / "net.pt")
+    payload = torch.load(net, weights_only=True)
+    assert payload["arch"].pop("embed_dim_by_layer") is None
+    torch.save(payload, net)
+    assert not collect_mod.compiled_players(_PLAYERS, net)
+
+
+def test_a_refusal_names_the_factor_it_used(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    net, eight = _net(tmp_path / "net.pt"), replace(_PLAYERS, collect_procs=8)
+    _card(monkeypatch, 20.0)
+    with pytest.raises(ValueError, match=r"1\.6 GiB per process, fitted peak x 1\.5, extrapolated"):
+        collect_mod.check_vram(eight, net)
+    with pytest.raises(ValueError, match=r"3\.5 GiB per process, fitted peak x 1\.1, extrapolated"):
+        collect_mod.check_vram(eight)
+
+
 def test_a_shared_or_spread_collect_has_the_old_charge(tmp_path: Path) -> None:
     net = _net(tmp_path / "net.pt")
     assert not collect_mod.compiled_players(replace(_PLAYERS, collect_devices=("cuda:0", "cuda:1")), net)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import json
+import logging
+import math
 import os
 import shutil
 import subprocess
@@ -60,7 +62,7 @@ def _cells(faster: tuple[float, ...]) -> dict[str, dict[str, Any]]:
                 "forward_form_realised": "lean16_compiled", "compiled_forward": [{"programs": 7, "from_disk": 7}] * k, "buffer_full_flushes": 0,
                 "collect_procs": k, "process_seconds": [200.0] * k, "players": [{}] * k, "seconds": (220.0 + i) / (x if arm == "E" else 1.0),
                 "over_the_card_limit_mib": 0, "least_free_mib": 50000, "card": {"card_peak_mib": 12000, "looks": 200},
-                "made_by": {"code": "one", "script": "one", "timers": "one"}}
+                "made_by": {"code": "one", "script": "one", "timers": "one"}, "launch": 1}
     return cells
 
 
@@ -74,8 +76,10 @@ def test_the_deciding_number_is_the_records(clock: Any, bank: Path) -> None:
     assert "the middle is at least 1.065 and the lower end at least 1.00" in text
     assert "the upper end is below 1.00" in text
     assert "Above 24 GiB" in text
+    assert clock.NOT_DECIDED == 1.12
+    assert "the upper end is above 1.12" in text
     assert "less than 20 GiB of the machine's memory" in text
-    assert set(clock.FOLLOWS) == {"GO", "NO GAIN SHOWN", "SLOWER", "NOT USABLE", "UNREAD"}
+    assert set(clock.FOLLOWS) == {"GO", "NO GAIN SHOWN", "NOT DECIDED", "SLOWER", "NOT USABLE", "UNREAD"}
     assert all(f"| **{word}** |" in text for word in clock.FOLLOWS)
     assert f"`{' '.join(f'{arm}{i}' for arm, i in clock.ORDER)}`" in text
     assert [arm for arm, _ in clock.ORDER] == list("SEESSEES")
@@ -86,8 +90,9 @@ def test_the_deciding_number_is_the_records(clock: Any, bank: Path) -> None:
 
 @pytest.mark.parametrize(("faster", "word"), [
     ((1.10, 1.12, 1.09, 1.14), "GO"), ((1.07, 1.068, 1.07, 1.066), "GO"), ((1.06, 1.065, 1.06, 1.065), "NO GAIN SHOWN"),
-    ((1.40, 1.00, 1.30, 0.90), "NO GAIN SHOWN"),        # a good middle, but a range that reaches below today's
-    ((0.90, 1.05, 0.92, 1.04), "NO GAIN SHOWN"),        # a middle below today's, but a range that reaches above it
+    ((1.40, 1.00, 1.30, 0.90), "NOT DECIDED"),          # a good middle, but a range that reaches below today's
+    ((0.97, 1.03, 0.97, 1.02), "NO GAIN SHOWN"),        # a middle below today's, but a range that reaches above it
+    ((1.12, 1.01, 1.13, 1.02), "NOT DECIDED"),          # what the model expects is not ruled out
     ((1.0, 1.0, 1.0, 1.0), "NO GAIN SHOWN"), ((0.95, 0.94, 0.95, 0.94), "SLOWER")])
 def test_the_words(clock: Any, faster: tuple[float, ...], word: str) -> None:
     got = clock.decide(_cells(faster), KNOWN)
@@ -96,6 +101,12 @@ def test_the_words(clock: Any, faster: tuple[float, ...], word: str) -> None:
     assert got["eight_over_six"] == pytest.approx(faster, abs=1e-4)
     low, mid, high = got["middle_and_range"]
     assert low < mid < high
+
+
+def test_the_range_is_students_with_three_degrees_of_freedom(clock: Any) -> None:
+    """Worked by hand: logarithms 0.08, 0.10, 0.10, 0.12 have the mean 0.10 and the standard deviation 0.01633; half the range is 3.182 of that over 2."""
+    got = clock.middle_and_range([math.exp(x) for x in (0.08, 0.10, 0.10, 0.12)])
+    assert [math.log(x) for x in got] == pytest.approx([0.10 - 0.02598, 0.10, 0.10 + 0.02598], abs=1e-5)
 
 
 def _change(name: str, **what: Any) -> Any:
@@ -113,7 +124,7 @@ def _change(name: str, **what: Any) -> Any:
     (_change("E1", card=None), "E1: the memory of the card and the machine was not watched"), (_change("E2", least_free_mib=None), "E2: the memory"),
     (_change("E1", card={"card_peak_mib": 12000, "looks": 30}), "E1: the memory"),       # it was read for a while only
     (_change("S3", made_by={"code": "older", "script": "one", "timers": "one"}), "S3 was not made by the same code"),       # left from an earlier run
-    (_change("E1", players=[{}] * 7), "E1: not every player is on record"),
+    (_change("E1", launch=2), "E1 and S1 were not played in one go"), (_change("E1", players=[{}] * 7), "E1: not every player is on record"),
     (_change("E0", collect_procs=6, process_seconds=[200.0] * 6, players=[{}] * 6), "E0 did not have more players than S0"),
     (_change("E0", digest="rows0"), "E0 did not have more players than S0"),
     (_change("E2", openings="others"), "E2 and S2 did not start from the same openings")])
@@ -211,6 +222,169 @@ def test_a_card_that_cannot_be_read_stops_the_running_cell(clock: Any, tmp_path:
     assert clock.load(tmp_path / "run/E1.json")["card"]["looks"] >= 3
 
 
+STAND_IN = """
+import json, os, sys, time
+from pathlib import Path
+a = dict(zip(sys.argv[2::2], sys.argv[3::2])) if "--fill" not in sys.argv else {"--name": "fill", "--out": sys.argv[sys.argv.index("--out") + 1]}
+name, plan = a["--name"], json.loads(Path(os.environ["STAND_IN_PLAN"]).read_text())
+seen = Path(os.environ["STAND_IN_PLAN"]).with_name("played")
+nth = seen.read_text().split().count(name) if seen.exists() else 0
+with seen.open("a") as f:
+    f.write(name + "\\n")
+time.sleep(0.3)
+what = plan["faults"].get(name, [])
+if nth < len(what) and what[nth] == "stop":
+    sys.exit(1)
+if name != "fill":
+    place = Path(a["--run"]) / f"gen_{533 + int(a['--index']):04d}/collect"
+    place.mkdir(parents=True)
+    (place / "games").write_text(f"{name} {nth}")
+    (Path(os.environ["CLOCK_TIMERS"])).mkdir(parents=True)
+Path(a["--out"]).write_text(json.dumps({**plan["cells"].get(name, {"finished": True}), **(what[nth] if nth < len(what) and what[nth] else {})}))
+"""
+
+
+class _Run:
+    """The real driver and reading over stand-in cells, launch after launch. ``faults``: what each cell does the first, second, ... time it is played."""
+
+    def __init__(self, clock: Any, tmp: Path, monkeypatch: pytest.MonkeyPatch, faults: dict[str, list[Any]]) -> None:
+        self.clock, self.out, self.plan = clock, tmp / "run", tmp / "plan.json"
+        (tmp / "known.json").write_text(json.dumps({"generations": KNOWN}))
+        cells = _cells((1.12, 1.12, 1.12, 1.12))
+        cells["A3"] = {**cells["S3"], "collect_procs": 1, "process_seconds": [90.0], "players": [{}]}
+        for c in cells.values():
+            for key in ("made_by", "launch", "card", "least_free_mib", "over_the_card_limit_mib"):      # the driver's to write
+                del c[key]
+            c.update(seconds=c["seconds"] / 100, players=[{"live_rows": 1, "us_a_row": {"play": 1.0, "own": 1.0}, "largest_resident_mib": 1, "card_peak": None, "timers_s": 0.0}
+                                                         for _ in c["players"]], ready_s=[], rows=1, plies_a_game=1.0, plies_error=0.1)
+        self.plan.write_text(json.dumps({"cells": cells, "faults": faults}))
+        script = _bank(tmp) / "stand_in.py"
+        script.write_text(STAND_IN)
+        monkeypatch.setenv("STAND_IN_PLAN", str(self.plan))
+        monkeypatch.setattr(clock, "HERE", script)
+        monkeypatch.setattr(clock.Card, "EVERY_S", 0.05)
+        monkeypatch.setattr(clock.signal, "signal", lambda *_: None)
+        self.args = argparse.Namespace(out=str(self.out), code=str(ROOT), dry=str(tmp / "known.json"), minutes=45.0)
+
+    def launch(self) -> tuple[str, list[str], dict[str, Any]]:
+        """-> the verdict, the cells that this launch played, the decision"""
+        played = self.plan.with_name("played")
+        before = len(played.read_text().split()) if played.exists() else 0
+        self.clock.run(self.args)
+        got = json.loads((self.out / "decision.json").read_text())
+        return got["verdict"], played.read_text().split()[before:], got
+
+    def games(self, name: str) -> list[str]:
+        return sorted(p.read_text() for p in (self.out / "aside").glob(f"{name}.*/kept_{name}/games"))
+
+
+ALL = ["fill", "S0", "E0", "E1", "S1", "S2", "E2", "E3", "S3", "A3"]
+
+
+def test_a_whole_run_and_the_same_command_again(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {})
+    assert run.launch()[:2] == ("GO", ALL)
+    verdict, played, got = run.launch()
+    assert (verdict, played, got["set_aside"]) == ("GO", [], [])
+    # cells of other code are no cells of this run
+    assert set(json.loads((run.out / "E2.json").read_text())["made_by"]) == {"code", "script", "timers"}
+    for n, part in enumerate(("code", "script", "timers"), 1):
+        late = json.loads((run.out / "E2.json").read_text())
+        (run.out / "E2.json").write_text(json.dumps({**late, "made_by": {**late["made_by"], part: "older"}}))
+        verdict, played, got = run.launch()
+        assert (verdict, played) == ("GO", ["S2", "E2"])
+        assert len(got["set_aside"]) == 2 * n
+    before = clock.Driver(run.args).made_by
+    for name in ("stand_in.py", "timers.py"):       # and each part follows its file
+        with (tmp_path / name).open("a") as f:
+            f.write("# changed\n")
+        after = clock.Driver(run.args).made_by
+        assert after != before
+        before = after
+
+
+def test_a_cell_with_a_problem_is_played_once_more_at_once_and_kept_under_a_new_name(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    anew = {"compiled_forward": [{"programs": 7, "from_disk": 6}] * 8}
+    run = _Run(clock, tmp_path, monkeypatch, {"E1": [anew], "E3": [{"openings": "others"}, {"openings": "others"}]})
+    verdict, played, got = run.launch()
+    assert played == ["fill", "S0", "E0", "E1", "E1", "S1", "S2", "E2", "E3", "S3", "A3"]       # E3's fault shows only beside S3, which comes after it
+    assert verdict == "UNREAD"
+    assert run.games("E1") == ["E1 0"]                  # its games are still there
+    assert any(x.startswith("E1: E1 compiled programs anew") and "played again for it" in x for x in got["set_aside"])
+    assert not any("E1" in x for x in got["problems"])
+    for _ in range(3):                                  # E3 keeps its problem: it is played once more in all, and then somebody has to look
+        verdict, played, got = run.launch()
+    assert (verdict, played) == ("UNREAD", [])
+    assert run.plan.with_name("played").read_text().split().count("E3") == 2
+    assert "E3 and S3 did not start from the same openings" in got["problems"]
+
+
+@pytest.mark.parametrize("how", ["stop", {"timing_independent": False}], ids=["stopped", "paused"])
+def test_after_a_stop_inside_a_pair_both_halves_are_played_again(clock: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, how: Any) -> None:
+    run = _Run(clock, tmp_path, monkeypatch, {"S1": [how]})
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("UNREAD", ["fill", "S0", "E0", "E1", "S1"])
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("GO", ["E1", "S1", "S2", "E2", "E3", "S3", "A3"])
+    assert run.games("E1") == ["E1 0"]                  # the lone half is kept and not counted
+    assert ["other half" in x for x in got["set_aside"]] == [True, False]
+    assert not any("played again for it" in x for x in got["set_aside"])
+
+
+class _Collected(Exception):
+    pass
+
+
+@pytest.mark.parametrize(("arm", "players", "games"), [("S", 6, 3840), ("E", 8, 3840), ("A", 1, 640)])
+def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str, players: int, games: int) -> None:
+    """``cell`` itself, with a collect that only looks at what it was given: the line's settings, and nothing changed but the players and the forward."""
+    from dataclasses import asdict, replace
+
+    from chess_anti_engine.simple_rl import collect
+    from tests.test_simple_rl_collect_procs import _PLAYERS
+    line = replace(_PLAYERS, forward_form="module", seed=2026120601)
+    (tmp_path / "manifest.json").write_text(json.dumps(asdict(line)))
+    (tmp_path / "before.json").write_text("{}")
+    (tmp_path / "net.pt").write_text("a net")
+    (tmp_path / "known.json").write_text(json.dumps({"generations": [{"generation": 533, "net": "net.pt", "manifest": "manifest.json", "previous_manifest": "before.json"}]}))
+    seen: dict[str, Any] = {}
+
+    def collected(**given: Any) -> None:
+        seen.update(given, entry=collect._proc_main)
+        raise _Collected
+    monkeypatch.setattr(clock, "tie_to_driver", lambda: None)
+    monkeypatch.setattr(collect, "collect_generation", collected)
+    monkeypatch.setattr(collect, "_proc_main", collect._proc_main)      # put back afterwards
+    monkeypatch.setenv("CLOCK_CODE", str(ROOT))
+    monkeypatch.syspath_prepend(str(bank))
+    with pytest.raises(_Collected):
+        clock.cell(argparse.Namespace(name=f"{arm}0", arm=arm, index=0, run=str(tmp_path / "play"), out=str(tmp_path / "out.json"), dry=str(tmp_path / "known.json"), fill=False))
+    assert seen["settings"] == replace(line, forward_form="lean16_compiled", collect_procs=players, games=games)
+    assert (seen["generation"], seen["checkpoint"], seen["gen_dir"]) == (533, tmp_path / "net.pt", tmp_path / "play/gen_0533/collect")
+    assert seen["entry"].__name__ == "player_main"
+    assert Path(sys.modules[seen["entry"].__module__].__file__ or "") == bank / "timers.py"
+
+
+def test_who_else_used_the_processor(clock: Any) -> None:
+    """Our own child does not count as somebody else; a process outside this one's family does, by its name."""
+    code = "import time\nt=time.process_time()\nwhile time.process_time()-t<1.0: pass\nprint('worked',flush=True)\ntime.sleep(30)"
+    others = clock.Neighbours()
+    child = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE, text=True)
+    try:
+        assert child.stdout is not None
+        assert child.stdout.readline() == "worked\n"
+        others.look()
+        assert str(child.pid) not in {pid for pid, _ in others.last}
+        assert str(os.getpid()) not in {pid for pid, _ in others.last}
+        assert (str(os.getppid()) in {pid for pid, _ in others.last}) is (os.getppid() > 0)
+    finally:
+        child.kill()
+        child.wait()
+    others.began = time.monotonic() - 10.0
+    others.last = {("7", "1"): ("engine", 20.0), ("8", "1"): ("engine", 10.0), ("9", "1"): ("small", 1.0), ("10", "1"): ("idle", 0.0)}
+    assert others.shares() == {"all": pytest.approx(3.1, abs=0.02), "largest": {"engine": pytest.approx(3.0, abs=0.02), "small": pytest.approx(0.1, abs=0.01)}}
+
+
 def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> None:
     """A small real collect with two players, plain and with the timers, each in its own process: the same games, and a table whose parts add up."""
     _bank(tmp_path)
@@ -250,6 +424,10 @@ def test_the_timers_reach_every_player_and_change_no_game(tmp_path: Path) -> Non
         assert p["live_rows"] > p["counts"]["board_plies"] > 0
         assert p["counts"]["searches"] == p["counts"]["search_call"] == p["counts"]["turns"]      # (the search logs its split in ms: nothing, in games so small)
         assert p["seconds"]["search_call"] > 0
+        assert p["counts"]["records"] == p["counts"]["turns"]
+        assert p["counts"]["root_batch"] == p["counts"]["turns"]
+        assert p["seconds"]["records"] > 0
+        assert p["seconds"]["root_batch"] > 0
         assert t["finishing games"] > 0
         assert sum(v for k, v in t.items() if k not in ("play", "own")) == pytest.approx(t["play"])
         assert t["own"] == pytest.approx(t["play"] - t["wait for the card"])
@@ -273,6 +451,44 @@ def test_a_wait_inside_a_call_is_counted_once(bank: Path) -> None:
     assert timers.T["wait"] >= 0.2
     assert timers.T["roots"] < 0.1
     assert timers.N == {"wait": 1, "roots": 1}
+
+
+def test_the_evaluators_calls_are_timed_where_a_real_player_makes_them(bank: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The names that only a player on the card uses: the wait, the start of the programs, and both ways into the evaluator."""
+    import torch
+
+    import chess_anti_engine.selfplay as selfplay
+    from chess_anti_engine import inference
+    from chess_anti_engine.mcts import gumbel_c
+    from chess_anti_engine.selfplay import manager, network_turn
+    for owner, name in ((inference._EagerForwardGraphs, "run"), (network_turn, "_run_gumbel_root_many_c"),
+                        (network_turn, "_append_records_via_c"), (network_turn, "_evaluate_root_batch"), (manager, "run_network_turn"), (manager, "play_batch"), (selfplay, "play_batch")):
+        monkeypatch.setattr(owner, name, getattr(owner, name))       # put back afterwards
+    log = logging.getLogger(gumbel_c.__name__)
+    monkeypatch.setattr(log, "handlers", [])
+    monkeypatch.setattr(log, "level", log.level)
+    monkeypatch.setattr(log, "propagate", log.propagate)
+    waits: list[str] = []
+
+    class Event:        # torch built without CUDA has only a name here
+        def synchronize(self) -> None:
+            waits.append("wait")
+            time.sleep(0.2)
+    monkeypatch.setattr(torch.cuda, "Event", Event)
+
+    def roots(_self: Any, _rows: int) -> str:
+        torch.cuda.Event().synchronize()
+        return "roots"
+    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace", roots)
+    monkeypatch.setattr(inference.DirectGPUEvaluator, "evaluate_inplace_async", lambda _self, _rows: "leaves")
+    timers = _load(bank, "timers")
+    timers.install()
+    evaluator = inference.DirectGPUEvaluator.__new__(inference.DirectGPUEvaluator)
+    assert (evaluator.evaluate_inplace(1), evaluator.evaluate_inplace_async(1)) == ("roots", "leaves")
+    assert waits == ["wait"]
+    assert timers.N == {"wait": 1, "evaluator_roots": 1, "evaluator_leaves": 1}
+    assert timers.T["wait"] >= 0.2
+    assert timers.T["evaluator_roots"] < 0.1
 
 
 def test_the_wait_is_not_a_players_own_time(bank: Path) -> None:

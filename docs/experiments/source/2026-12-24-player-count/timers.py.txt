@@ -123,7 +123,7 @@ def player_main(spec: Any) -> None:
         import torch
         install()
         done = play(s)
-        used, calls = resource.getrusage(resource.RUSAGE_SELF), sum(N.values())
+        used, calls = resource.getrusage(resource.RUSAGE_SELF), sum(v for k, v in N.items() if k != "board_plies")       # that one counts rows
         card = {"allocated_mib": torch.cuda.max_memory_allocated() >> 20, "reserved_mib": torch.cuda.max_memory_reserved() >> 20} if torch.cuda.is_initialized() else None
         out = {"proc": s.proc, "seconds": T, "counts": N, "card_peak": card, "live_rows": int(T.get("search_live_leaves", 0)) + N.get("board_plies", 0), "us_a_row": table(T, N),
                "processor_s": [used.ru_utime, used.ru_stime], "largest_resident_mib": used.ru_maxrss >> 10, "page_faults": used.ru_minflt,

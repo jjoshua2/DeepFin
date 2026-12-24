@@ -1826,8 +1826,10 @@ What to know about it:
   time the child starts with `--own-gpu`: it does not ask to share, so it waits until nobody holds the card, and when it runs out of
   memory there, that counts as its own failure. A cell of the panel ends unsealed and is played again.
 - **Where the needs come from.** 26,025 MiB is the 21,929 that the collect's own check demands before it plays (`check_vram`,
-  four processes at 200 searches; six at 100 need 21,732), and 4,096 to spare. The only measured peak of that shape is much
-  lower: 8.6 GiB on the whole card, 3.3 of it in use before
+  four processes at 200 searches; six at 100 need 21,732 by the same fit), and 4,096 to spare. A collect that is given its
+  net asks for less where its very shape was measured: 9,576 for six players with the compiled forward
+  (`collect.compiled_players`). The supervisor does not name the net and keeps to the fit. The only measured peak of four
+  processes at 200 searches is much lower: 8.6 GiB on the whole card, 3.3 of it in use before
   ([VN's record](experiments/2026-12-19-rl-scratch-vn-short-value-and-deeper-collection.md)). The games against Stockfish were
   never measured. 12,440 MiB is the 8,344 at which two larger nets peaked in the arena with the same evaluator, desktop included,
   and 4,096 to spare.
