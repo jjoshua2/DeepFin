@@ -49,6 +49,7 @@ from chess_anti_engine.mcts.search_options import (
     SEARCH_OPTIONS,
     SearchOption,
     SearchValue,
+    default_repetition_draw,
     inert_reason,
     realized_rows,
     scope_note,
@@ -965,6 +966,7 @@ class Engine:
         self._gil_probe = GilContentionProbe(interval_s=0.010) if gil_profile else None
         self._worker.set_max_tree_mb(self._options.hash_mb)
         self._leaf_tb_noted: str | None = None
+        self._rule_noted: str | None = None
   # The C table-set generation this engine loaded (``tb_root``), released on
   # clear/close only while it is still the loaded one; and the refusal line
   # of a SyzygyPath the C prober refused, repeated on every isready.
@@ -2024,6 +2026,7 @@ class Engine:
             # names the real board: its ponderhit phase searches the same one.
             ponderhit_root = search_root if cmd.args.ponder else None
         self._note_leaf_tb_inactive()
+        self._note_repetition_rule()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
         limits = self._effective_go_limits(cmd.args, search_root.cboard())
@@ -4215,27 +4218,39 @@ class Engine:
             )
         self._leaf_tb_noted = mode
 
-    def announce_inert_startup_options(self, fields: tuple[str, ...]) -> None:
+    def _note_repetition_rule(self) -> None:
+        """Say once per path that its descent does not run the
+        `in_tree_twofold` that the options name: `UseVL` or a pool switched on
+        after the start leaves the option where it was."""
+        path = self._worker.realized_search_path()
+        if path != self._rule_noted:
+            self.announce_inert_startup_options(("repetition_draw",), when="")
+
+    def announce_inert_startup_options(self, fields: tuple[str, ...], *, when: str = " at startup") -> None:
         """Startup twin of the `setoption` NO EFFECT / part-of-the-search
-        notices, for ``fields`` whose startup value is off its registry
-        default: a startup flag the realized search path cannot read, or reads
+        notices, for ``fields`` whose startup value is off the default of the
+        realized path: a startup flag the realized search path cannot read, or reads
         in only part of the search, is reported, not silently run."""
         path = self._worker.realized_search_path()
         values = self._worker.realized_search_values()
+        if "repetition_draw" in fields:
+            self._rule_noted = path
         for opt in SEARCH_OPTIONS:
-            if opt.field not in fields or self._options.search_value(opt.field) == opt.default:
-                continue
             value = self._options.search_value(opt.field)
+            default = (default_repetition_draw(classic=path == "gumbel")
+                       if opt.field == "repetition_draw" else opt.default)
+            if opt.field not in fields or value == default:
+                continue
             why = inert_reason(opt, path, values)
             scope = scope_note(opt, path)
             if why is not None:
                 _println(
-                    f"info string {opt.name} is {value} at startup — NO EFFECT on the "
+                    f"info string {opt.name} is {value}{when} — NO EFFECT on the "
                     f"live search: {why}. Use `searchconfig` to see every realized value."
                 )
             elif scope is not None:
                 _println(
-                    f"info string {opt.name} is {value} at startup — reaches only part "
+                    f"info string {opt.name} is {value}{when} — reaches only part "
                     f"of the live search: {scope}. Use `searchconfig` to see every "
                     "realized value."
                 )

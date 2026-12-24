@@ -985,6 +985,11 @@ def test_uci_option_reaches_the_live_search() -> None:
             assert worker._root_id is not None
             child = worker._tree.find_child(worker._root_id, _idx(_repro_board(), "g8f6"))
             solved[rule] = worker._tree.get_solved_status(child) if child >= 0 else None
+            # The kept tree holds the marks of its own rule: another rule starts without it, the same one keeps it.
+            _setoption(engine, f"setoption name RepetitionDraw value {rule}")
+            assert worker._tree is not None
+            _setoption(engine, f"setoption name RepetitionDraw value {RULES[1 - RULES.index(rule)]}")
+            assert worker._tree is None
         finally:
             engine._worker.close()
     assert solved[REPETITION_DRAW_ANY_TWOFOLD] == 2
@@ -1046,7 +1051,7 @@ def test_only_the_engine_has_the_in_tree_rule_by_default() -> None:
 def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """`--repetition-draw any_twofold` on a PUCT path must be announced at
+    """`--repetition-draw in_tree_twofold` on a PUCT path must be announced at
     startup, as reaching only part of the search -- not NO EFFECT: the PUCT
     path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
     rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
@@ -1056,17 +1061,16 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
 
     engine = _make_engine()
     try:
-        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # default value
-        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_ANY_TWOFOLD)
+        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
         engine.announce_inert_startup_options(("repetition_draw",))
         assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
         for path in ("pucv", "pucv_pool"):
             monkeypatch.setattr(engine._worker, "realized_search_path", lambda p=path: p)
             engine.announce_inert_startup_options(("repetition_draw",))
             out = capsys.readouterr().out
-            assert "RepetitionDraw is any_twofold at startup" in out, path
+            assert "RepetitionDraw is in_tree_twofold at startup" in out, path
             assert "NO EFFECT" not in out, path
             assert "reaches only part of the live search" in out, path
             assert f"the {path} PUCT descent keeps any_twofold" in out, path
@@ -1076,21 +1080,23 @@ def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
         monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "rpg")
         engine.announce_inert_startup_options(("repetition_draw",))
         out = capsys.readouterr().out
-        assert "RepetitionDraw is any_twofold at startup" in out
+        assert "RepetitionDraw is in_tree_twofold at startup" in out
         assert "NO EFFECT" in out
         assert "rpg" in out
     finally:
         engine._worker.close()
 
 
+@pytest.mark.parametrize("rule", [REPETITION_DRAW_IN_TREE_TWOFOLD, None])
 @pytest.mark.parametrize("path", ["gumbel", "pucv_pool"])
 def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
-    path: str, capsys: pytest.CaptureFixture[str],
+    path: str, rule: str | None, capsys: pytest.CaptureFixture[str],
 ) -> None:
     """The wiring: the real `_build_engine` (what `--repetition-draw` reaches)
     makes the announcement after the search path is installed. (The off-classic
     case was the walker pool until it was deleted, #1786; it is now the
-    two-device PUCT pool.)"""
+    two-device PUCT pool.) Given no rule, the engine names the one that its own
+    search runs, and has nothing to announce."""
     from chess_anti_engine.encoding.encode import input_plane_count
     from chess_anti_engine.uci.__main__ import _build_engine
     from chess_anti_engine.uci.engine import EngineOptions
@@ -1105,15 +1111,51 @@ def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
     }
     engine = _build_engine(
         evaluator=det(), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
-        repetition_draw=REPETITION_DRAW_ANY_TWOFOLD, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
+        repetition_draw=rule, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
         input_extra_features="v2_threats", options=EngineOptions(), **multi,
     )
     try:
         assert engine._worker.realized_search_path() == path
         out = capsys.readouterr().out
-        assert ("RepetitionDraw is any_twofold at startup" in out) == (path != "gumbel")
-        assert ("reaches only part of the live search" in out) == (path != "gumbel")
+        said = path != "gumbel" and rule is not None
+        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == said
+        assert ("reaches only part of the live search" in out) == said
+        runs = REPETITION_DRAW_ANY_TWOFOLD if path != "gumbel" else REPETITION_DRAW_IN_TREE_TWOFOLD
+        assert engine._options.repetition_draw == engine._worker._cfg.repetition_draw == (rule or runs)
         assert "NO EFFECT" not in out
+    finally:
+        engine._worker.close()
+
+
+def test_the_first_handshake_names_the_rule_that_the_search_will_run() -> None:
+    """The handshake is answered before the engine is built, from the arguments."""
+    from chess_anti_engine.uci.__main__ import _build_parser, _engine_search_kwargs, _startup_engine_options
+
+    for given in (None, *RULES):
+        for mode, pool in (("pucv", False), ("pucv", True), ("gumbel", False), ("gumbel", True)):
+            args = _build_parser().parse_args(["--checkpoint", "x", *(("--repetition-draw", given) if given else ())])
+            options = _startup_engine_options(args, search_parallel=mode, restore_multi_gpu_pucv=pool)
+            runs = REPETITION_DRAW_IN_TREE_TWOFOLD if (mode, pool) == ("pucv", False) else REPETITION_DRAW_ANY_TWOFOLD
+            assert options.repetition_draw == _engine_search_kwargs(args)["repetition_draw"] == (given or runs), (given, mode, pool)
+
+
+def test_a_puct_path_switched_on_later_says_once_that_it_has_the_other_rule(capsys: pytest.CaptureFixture[str]) -> None:
+    from chess_anti_engine.uci.protocol import parse_command
+    from tests.test_uci_search_options import _make_pucv_engine, _setoption
+
+    engine = _make_pucv_engine()
+    try:
+        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
+        _setoption(engine, "setoption name UseVL value false")
+        said = []
+        for change in (None, "true", None):
+            if change:
+                _setoption(engine, f"setoption name UseVL value {change}")
+            engine.dispatch(parse_command("go nodes 64"))
+            engine._wait_for_search()
+            said.append("RepetitionDraw is in_tree_twofold — reaches only part of the live search" in capsys.readouterr().out)
+        assert engine._worker.realized_search_path() == "pucv"
+        assert said == [False, True, False]
     finally:
         engine._worker.close()
 

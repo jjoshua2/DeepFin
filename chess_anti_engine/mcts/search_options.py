@@ -41,6 +41,7 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
+    REPETITION_DRAW_ANY_TWOFOLD,
     REPETITION_DRAW_IN_TREE_TWOFOLD,
     REPETITION_DRAW_RULES,
 )
@@ -163,6 +164,15 @@ _PUCT = PLAY_PUCT_DEFAULTS
 # alone: `GumbelConfig`, self-play, the collects and the other play-path tools
 # keep `any_twofold` until their own configuration says otherwise.
 DEFAULT_REPETITION_DRAW = REPETITION_DRAW_IN_TREE_TWOFOLD
+
+
+def default_repetition_draw(*, classic: bool) -> str:
+    """The twofold rule of an engine that was given none: the one its search
+    runs. Only the classic Gumbel search has the in-tree rule; the multi-GPU
+    pools and `UseVL` descend with `any_twofold` whatever the option says."""
+    return DEFAULT_REPETITION_DRAW if classic else REPETITION_DRAW_ANY_TWOFOLD
+
+
 # The default chunk budget, mirrored from `uci/__main__.py --chunk-sims`.
 DEFAULT_CHUNK_SIMS = 2048
 # Largest chunk the int32 tree-id headroom covers: the UCI search stops while
@@ -246,7 +256,8 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "the game, the history before the root included, is scored as an "
         "exact draw the first time the search reaches it. The PUCT descents (pucv, "
         "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
-        "rule. It still reaches the classic-Gumbel searches a go can be "
+        "rule, so an engine that starts on a multi-GPU pool has any_twofold as "
+        "its default. It still reaches the classic-Gumbel searches a go can be "
         "routed to (`go ... searchmoves` on every path, the `go mate N` hunt "
         "on pucv / pool) and the later gos that search a carried "
         "tree such a search rebuilt. Which notice an option gets is judged "
