@@ -41,7 +41,7 @@ print('SEES ' + json.dumps({'env': dict(os.environ), 'cwd': os.getcwd(), 'argv':
 class Bench:
     """A run whose supervisor is this process: its directory as far as ``launch``, the conductor and a job read it."""
 
-    def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, most: int = 3, block: bool = True) -> None:
+    def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, most: int = 3, block: bool = True, ahead: dict | None = None) -> None:
         self.at, self.run = at, at / "TB-01-20261231"
         for x in ("attempts", "jobs", "programs", "home"):
             (self.run / x if x in ("attempts", "jobs") else at / x).mkdir(parents=True)
@@ -51,13 +51,15 @@ class Bench:
         si: dict[str, Any] = {"run": str(self.run), "permit": str(permit), "pin": sha(permit), "gpu_python": sys.executable, "shared_need_mib": 7000}
         if block:
             si["block"] = {"generations": most, "lanes": 1}
+        if ahead is not None:
+            si["block"]["players_ahead"], si["players_ahead"] = True, ahead
         write(self.run / "start.json", si)
         write(self.run / "attempts/00.json", {"k": 0, "pid": os.getpid(), "argv": me[1:]})
         self.card = at / "programs/card.json"
         self.shows()
-        made = bt.programs(at / "programs", conductor=("card", "holds"))
-        write(at / "programs/world.json", {"top": os.getpid(), "programs": made})
-        monkeypatch.setenv(bt.WORLD, str(at / "programs/world.json"))
+        made, self.world = bt.programs(at / "programs", conductor=("card", "holds")), at / "programs/world.json"
+        write(self.world, {"top": os.getpid(), "programs": made})
+        monkeypatch.setenv(bt.WORLD, str(self.world))
         monkeypatch.setenv("HOME", str(at / "home"))
         monkeypatch.setattr(run_block, "PROGRAM", Path(made["conductor"]))
         for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
@@ -313,6 +315,205 @@ def test_a_job_that_asks_for_the_card_alone_gets_such_a_conductor(bench, alone):
     b = bench()
     r = b.launch(ADMITTED + "import os\nprint(open(f'/proc/{os.getppid()}/cmdline').read().split(chr(0))[-2])", more=["--own-gpu"] if alone else [])
     assert (r.code, r.text.splitlines()[-1] == "--own-gpu") == (0, alone)
+
+
+# ── The next job, ahead of its turn ────────────────────────────────────────
+
+ROOM = {"held_mib": 2128, "free_mib": 10722, "usable_share": 0.83, "host_gib": 26}  # two players beside a learn step
+# A job as its conductor sees it. Started ahead it says that it has begun, waits for its turn and then puts its words into its log. Its number is its argument.
+STARTS = ADMITTED + """import json, os, signal, socket, sys, time
+n, fd = int(sys.argv[1]), os.environ.pop('RUN_STARTED_AHEAD', None)
+def there(name):
+    while not os.path.exists(name):
+        time.sleep(0.01)
+def ended(name):
+    pid = open(name).read()
+    try:
+        while open(f'/proc/{pid}/stat').read().rpartition(')')[2].split()[0] != 'Z':
+            time.sleep(0.01)
+    except (FileNotFoundError, ProcessLookupError):
+        pass
+if fd is not None:
+"""
+BEGINS = """    open(f'pid-{n}', 'w').write(str(os.getpid()))
+    os.rename(f'pid-{n}', f'waits-{n}')
+"""
+WAITS = BEGINS + """    link, said = socket.socket(fileno=int(fd)), b''
+    while not said.endswith(b'\\n'):
+        said += link.recv(4096) or sys.exit('nobody is there')
+"""
+GOES = """    words, log = os.pread(1, 1 << 20, 0), os.open(json.loads(said)['log'], os.O_WRONLY | os.O_APPEND)
+    os.dup2(log, 1)
+    os.write(1, words + b'RUN_AHEAD {"players": 2}\\n')
+"""
+SEALS = "open(f'sealed-{n}', 'w').close()\n"  # the collect of this job
+MEETS = SEALS + "there(f'waits-{n + 1}')\n"
+WHOLE = STARTS + WAITS + GOES
+
+
+class Jobs(Bench):
+    """A bench on which a job may be started ahead: these are known beforehand, as those of a walk."""
+
+    def __init__(self, at: Path, monkeypatch: pytest.MonkeyPatch, *says: str, room: dict | None = None, **more: Any) -> None:
+        super().__init__(at, monkeypatch, ahead={**ROOM, **(room or {})}, **more)
+        self.says, self.marker = says, at / "TB-HOLD"
+        self.walk.next_job = self.next_job
+
+    def next_job(self, label: str) -> dict | None:
+        n = int(label.partition("-")[2])
+        return None if n == len(self.says) else {"label": f"A-{n + 1}", "argv": [sys.executable, "-c", self.says[n], str(n + 1)], "after": str(self.run / f"sealed-{n}"),
+                                                 "unless": str(self.marker)}
+
+    def makes(self) -> SimpleNamespace:
+        return self.launch(self.says[self.n], [str(self.n + 1)])
+
+    def pid(self, n: int) -> int:
+        """Of the job that was started ahead as the ``n``th."""
+        return int((self.run / f"waits-{n}").read_text())
+
+
+@pytest.fixture
+def jobs(tmp_path, monkeypatch) -> Iterator[Any]:
+    made: list[Jobs] = []
+
+    def make(*says: str, **more: Any) -> Jobs:
+        made.append(Jobs(tmp_path / str(len(made)), monkeypatch, *says, **more))
+        return made[-1]
+
+    yield make
+    for b in made:
+        b.walk.end_block("the test ends")
+    assert all(b.alone() for b in made)
+
+
+def test_the_next_job_waits_beside_this_one_and_goes_on_in_its_turn(jobs):
+    """Each log is what it is without: the block's words, the job's own word from the gate, its work."""
+    b = jobs(WHOLE + MEETS + "print('made 1')", WHOLE + MEETS + "print('made', os.getpid())", WHOLE + SEALS + "print('made 3')")
+    first = b.makes()
+    assert first.text.splitlines()[-4:] == ['RUN_AHEAD {"why": "it begins a block"}', "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", "made 1"]
+    b.shows(memory_used=3000 + ROOM["held_mib"])  # the players that wait
+    second = b.makes()
+    assert second.text.splitlines() == [
+        f'RUN_BLOCK {{"conductor": {first.place["conductor"]}, "first": "A-1", "index": 1}}',
+        'RUN_GPU {"foreign": [], "memory_used_mib": 5128, "own_mib": 2128, "status": "OK", "utilisation_pct": null}',
+        "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", 'RUN_AHEAD {"players": 2}', f"made {b.pid(2)}"]
+    third = b.makes()
+    assert third.place == {"conductor": first.place["conductor"], "first": "A-1", "index": 2}
+    assert [(r.code, r.interrupted, run_block.ahead(r.text, "RUN")) for r in (first, second, third)] == [(0, None, 0), (0, None, 2), (0, None, 2)]
+    for r in (first, second, third):
+        b.walk.admission(r.text, 0)
+    assert not (b.run / "waits-4").exists()  # a block of three
+
+
+LEAVES = "it was started ahead and ended with "
+
+
+@pytest.mark.parametrize(("case", "why"), [
+    ("hold", "TB-HOLD lies beside the run"), ("card", "3000 of the card's 32607 MiB are in use, and the players and the learn step may take 24064"),
+    ("memory", "25 GiB of the machine's memory are free, and 26 are wanted"), ("unsealed", "the generation before it ended first"),
+    ("lost", LEAVES + "-9"), ("failed", LEAVES + "1"), ("other", "another job was started ahead"), ("gone", "it could not be started ahead: FileNotFoundError")])
+def test_a_job_that_does_not_run_ahead_is_started_in_its_turn(jobs, case, why):
+    """And its log says why."""
+    dies = {"lost": "os.kill(os.getpid(), signal.SIGKILL)", "failed": "raise ValueError('no such net')"}.get(case)
+    this = {"unsealed": "time.sleep(1)", "other": MEETS, "lost": MEETS + "ended('waits-2')", "failed": MEETS + "ended('waits-2')"}.get(case, SEALS + "time.sleep(1.5)")
+    b = jobs(WHOLE + this, (WHOLE if dies is None else STARTS + "    print('it loads', flush=True)\n" + BEGINS + "    " + dies + "\n") + "print('made')",
+             room={"free_mib": 24064} if case == "card" else None)
+    if case == "hold":
+        b.marker.touch()
+    if case == "memory":
+        b.world.write_text(json.dumps({**read(b.world), "memory_gib": 25}))
+    if case == "gone":
+        named = b.next_job
+        b.walk.next_job = lambda label: None if (job := named(label)) is None else {**job, "argv": ["/no/such/program"]}
+    assert b.makes().code == 0
+    if case == "other":
+        b.says = (b.says[0], b.says[1] + "\n")
+    r = b.makes()
+    assert (r.code, r.place["index"], r.text.splitlines()[-1]) == (0, 1, "made")
+    said, = (x for x in r.text.splitlines() if x.startswith("RUN_AHEAD "))
+    assert json.loads(said.partition(" ")[2])["why"].startswith(why)
+    assert run_block.ahead(r.text, "RUN") == 0
+    b.walk.admission(r.text, 0)
+    lost = [x for x in r.text.splitlines() if x.startswith("ahead: ")]
+    assert ("ahead: it loads" in lost, any("no such net" in x for x in lost)) == (dies is not None, case == "failed")
+    if case == "other":
+        assert not (Path("/proc") / str(b.pid(2))).exists()
+
+
+STUBBORN = STARTS + "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + BEGINS + "    time.sleep(600)\nprint('made')"
+
+
+def test_a_hold_ends_a_job_that_waits_while_the_one_before_it_goes_on(jobs):
+    b = jobs(WHOLE + MEETS + "open('../TB-HOLD', 'w').close()\nended('waits-2')\nprint('it is gone')", STUBBORN)
+    r = b.makes()
+    assert (r.code, r.text.splitlines()[-1]) == (0, "it is gone")
+    b.marker.unlink()
+    assert run_block._line(b.makes().text, "RUN_AHEAD") == {"why": "TB-HOLD lies beside the run"}
+
+
+def test_a_job_that_waits_ends_before_its_memory_can_stop_the_supervisor(jobs):
+    """With so little left the supervisor would pause the run at its next job. Once the players are gone it is free again."""
+    b = jobs(WHOLE + MEETS + """at = '../programs/world.json'
+world = json.load(open(at))
+open(at + '.new', 'w').write(json.dumps({**world, 'memory_gib': 19}))
+os.rename(at + '.new', at)
+ended('waits-2')
+print('it is gone')""", WHOLE + "print('made')", room={"host_gib": 1})
+    r = b.makes()
+    assert (r.code, r.text.splitlines()[-1]) == (0, "it is gone")
+    assert run_block._line(b.makes().text, "RUN_AHEAD") == {"why": "only 19 GiB of the machine's memory are free, and the supervisor starts no job with less than 20"}
+
+
+@pytest.mark.parametrize("waiting", [WHOLE, STUBBORN])
+@pytest.mark.parametrize("how", ["failed", "killed", "conductor", "stop", "memory"])
+def test_whatever_ends_the_block_ends_the_job_that_waits(jobs, monkeypatch, how, waiting):
+    ends = {"failed": "sys.exit(3)", "killed": "os.kill(os.getpid(), signal.SIGKILL)", "conductor": "os.kill(os.getppid(), signal.SIGKILL)\ntime.sleep(600)",
+            "stop": "open('ready', 'w').close()\ntime.sleep(600)", "memory": ""}[how]
+    b = jobs(WHOLE + MEETS + ends, waiting)
+    monkeypatch.setattr(vn_control, "stop_reason", lambda *a: "marker" if (b.run / "ready").exists() else None)
+    r = b.makes()
+    if how == "memory":
+        b.shows(memory_used=gpu_gate.DEFAULT_MEMORY_CEILING_MIB + ROOM["held_mib"] + 1)
+        assert "gpu_gate: rl_run_block: REFUSED: GPU memory.used" in b.makes().text  # the block was over, and the gate refused the next one
+    else:
+        assert (r.code, r.interrupted) == {"failed": (3, None), "killed": (-9, None), "conductor": (-9, None), "stop": (-15, "marker")}[how]
+    assert not (Path("/proc") / str(b.pid(2))).exists()
+    assert b.alone()
+
+
+def test_a_job_that_is_lost_at_its_turn_leaves_its_words_to_the_log(jobs):
+    """Marked: the log says that it was not let in, for it had not said so there itself."""
+    b = jobs(WHOLE + MEETS, STARTS + WAITS + "    print('it goes', flush=True)\n    sys.exit(5)")
+    assert b.makes().code == 0
+    r = b.makes()
+    assert (r.code, run_block.ahead(r.text, "RUN")) == (5, None)
+    assert r.text.splitlines()[2:] == ["ahead: gpu_gate: rl_run_phase: OK inherited", "ahead: RUN_ADMITTED", "ahead: it goes"]
+    assert not b.walk.admitted(r.text)
+
+
+def test_the_log_and_the_sealed_collect_must_agree_on_the_players_that_loaded_ahead(tmp_path):
+    """At every record and in a recount. A generation without an output has nothing to compare."""
+    walk: Any = object.__new__(run_control.Run)
+    walk.si, walk.dest = {"block": {"generations": 3, "lanes": 1, "players_ahead": True}}, lambda spec: tmp_path
+    (tmp_path / "collect").mkdir()
+    at = {"first": "A-1", "index": 0, "conductor": 7}
+
+    def recorded(said: str | None, sealed: dict | None, done: bool = True) -> dict:
+        (tmp_path / "collect/stats.json").unlink(missing_ok=True)
+        if sealed is not None:
+            write(tmp_path / "collect/stats.json", sealed)
+        walk.trace = [{"attempt": 0, "code": 0, "gpu": {"status": "OK"}}]
+        log = "\n".join([f"RUN_BLOCK {json.dumps(at)}", *([] if said is None else [f"RUN_AHEAD {said}"])])
+        walk.in_its_place({"kind": "generation", "label": "A-1"}, {"block": at}, log, done)
+        return walk.trace[-1]
+
+    assert recorded('{"players": 2, "loading_seconds": 1.0}', {"loaded_ahead": 2})["players_ahead"] == 2
+    assert recorded('{"why": "it begins a block"}', {})["players_ahead"] == 0
+    assert "players_ahead" not in recorded(None, None)
+    assert "players_ahead" not in recorded(None, {}, done=False)
+    for said, sealed in (('{"players": 2}', {}), ('{"players": 2}', {"loaded_ahead": 1}), ('{"why": "it begins a block"}', {"loaded_ahead": 2}), (None, {})):
+        with pytest.raises(ValueError, match="players had loaded ahead by the log of A-1, and not by its sealed collect"):
+            recorded(said, sealed)
 
 
 # ── The walk ───────────────────────────────────────────────────────────────
@@ -647,7 +848,13 @@ def test_a_table_may_ask_for_blocks_and_every_other_table_stays_as_it_is(monkeyp
     assert run_table.Table(asks).block == {"generations": 12, "lanes": 1}
     assert run_table.Table(asks).digest != run_table.Table(chain).digest
     assert "block" in run_table.block(asks)
-    for value, why in (({"generations": 12, "lanes": 2}, "the second lane is not built"), ({"generations": 12, "lanes": 3}, "block.lanes"),
+    for flag in (True, False):
+        table = run_table.Table({**chain, "block": {**asks["block"], "players_ahead": flag}})
+        assert table.block == {"generations": 12, "lanes": 1, "players_ahead": flag}
+        assert table.digest != run_table.Table(asks).digest
+        assert "`block.players_ahead`" in run_table.block(table.table)
+    for value, why in (({"generations": 12, "lanes": 1, "players_ahead": 1}, "block.players_ahead"), ({"generations": 12, "lanes": 1, "players_ahead": None}, "block.players_ahead"),
+                       ({"generations": 12, "lanes": 2}, "the second lane is not built"), ({"generations": 12, "lanes": 3}, "block.lanes"),
                        ({"generations": 1, "lanes": 1}, "block.generations"), ({"generations": 12.0, "lanes": 1}, "block.generations"),
                        ({"generations": 12}, "lanes"), ({"lanes": 1}, "generations"), ({"generations": 12, "lanes": 1, "ahead": 1}, "ahead"),
                        ({"generations": True, "lanes": 1}, "block.generations"), (None, "block"), ({}, "block")):

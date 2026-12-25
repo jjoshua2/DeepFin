@@ -134,6 +134,31 @@ def test_the_audit_asks_for_the_players_that_the_table_says(line):
             phases[1].collect_check()
 
 
+def test_the_audit_knows_the_players_that_loaded_ahead(line):
+    """All of them or none, each with the net that the generation before played, and only where the run's table asks for it."""
+    with patch.object(run_table, "load", line.known.get), patch.object(run_table, "check_record", lambda *a: None), rt.around(line.vp):
+        phase = run_checks.of_run(line.runs[1]).phase(line.runs[1], "A", FIRST + 1)
+        net = read(phase.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+        assert net != read(phase.d / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+        sealed, real = read(phase.d / "collect/stats.json"), run_checks.read
+        assert phase.collect_check()
+
+        def says(*nets: str, count: int | None = None) -> None:
+            stats = {**sealed, "loaded_ahead": len(nets) if count is None else count,
+                     "procs": [{**p, **({"loaded_ahead": {"net_sha256": nets[k]}} if k < len(nets) else {})} for k, p in enumerate(sealed["procs"])]}
+            with patch.object(run_checks, "read", lambda p: stats if Path(p) == phase.d / "collect/stats.json" else real(p)):
+                phase.collect_check()
+
+        with pytest.raises(ValueError, match="2 players had loaded ahead"):
+            says(net, net)
+        phase.start = {**phase.start, "players_ahead": {}}
+        says()
+        says(net, net)
+        for nets, count in (((net,), None), ((net, "0" * 64), None), ((net, net), 1), ((), 2)):
+            with pytest.raises(ValueError, match="had loaded ahead"):
+                says(*nets, count=count)
+
+
 def test_a_base_line_that_did_not_run_as_its_own_table_says_is_refused(line):
     """The table before said the compiled forward, and its link recorded the loaded net: that is a fault, and no change of this table's."""
     said = run_table.Table({**line.known["LL"], "run_change": {"forward_form": "lean16_compiled"}})
@@ -189,3 +214,29 @@ def test_the_place_for_eight_players_is_the_only_other_table():
     t = run_table.Table(eight)
     assert (t.lines["A"].settings["collect_procs"], t.run_change["forward_form"]) == (8, "lean16_compiled")
     run_chain.goes_on(run_checks.Checks(run_table.load("LM"), 2), t)
+
+
+def test_the_claim_reckons_with_players_that_load_beside_a_learn_step(line, tmp_path, monkeypatch):
+    """What it finds goes into the start record. Players whose memory nobody has measured are refused, and so is a card on which both do not fit."""
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.utils import gpu_gate
+
+    table = {**line.known["LO"], "block": {"generations": 2, "lanes": 1, "players_ahead": True}}
+    with pytest.raises(ValueError, match="the memory of these players, or of this net's learn step beside them, was never measured"):
+        _claims(line, table, 0, tmp_path / "other")
+    monkeypatch.setattr(collect, "compiled_players", lambda *a: True)
+    w, off = (_claims(line, {**table, "block": {**table["block"], "players_ahead": flag}}, 0, tmp_path / str(flag)) for flag in (True, False))
+    both = 2 * 1064 + 5020
+    assert w.a["players_ahead"] == {"held_mib": 2 * 1064, "free_mib": 1.5 * both, "usable_share": 0.83, "host_gib": 20 + 7 + 2 * 3}
+    assert "players_ahead" not in off.a
+    checks = w.command.checks
+    assert [checks.registered(w.a), off.command.checks.registered(off.a)] == [True, True]
+    assert not checks.registered({k: x for k, x in w.a.items() if k != "players_ahead"})
+    assert not off.command.checks.registered({**off.a, "players_ahead": w.a["players_ahead"]})
+    idle, asked = gpu_gate.memory_ceiling(Path.home())[0], (w.a["parent"], w.a["table"])
+    monkeypatch.setattr(run_checks, "card_mib", lambda: (idle + 1.5 * both + 1) / 0.83)
+    checks.fits_the_card(*asked)
+    monkeypatch.setattr(run_checks, "card_mib", lambda: (idle + 1.5 * both - 1) / 0.83)
+    off.command.checks.fits_the_card(*asked)
+    with pytest.raises(ValueError, match=re.escape(f"block.players_ahead: up to {idle} MiB of the idle card, and 10722 for the players and the learn step")):
+        checks.fits_the_card(*asked)

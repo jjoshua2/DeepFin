@@ -26,6 +26,9 @@ last generation fails.
     block               may be left out, and is for a chain only: its generations are made in blocks (scripts/run_block.py)
       generations       how many at most share one pass of the GPU gate, at least 2
       lanes             1: a generation begins when the one before it is sealed and checked, as without a block. 2 is refused: not built
+      players_ahead     may be left out, as false. true: the players of the next generation start and load while the one before it learns, and
+                        get their net when it is sealed and checked. The claim refuses players whose memory beside a learn step is not
+                        measured, or does not fit
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
                         ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
                         recipe and panel.order is []

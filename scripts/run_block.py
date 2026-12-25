@@ -18,6 +18,16 @@ What holds:
     (``RUN_BLOCK``, ``RUN_GPU``). The supervisor checks at every record, and again in a recount, that a generation begins a block with a
     full pass of its own or follows on the one before it.
 
+With ``block.players_ahead`` the conductor starts the next generation's job as soon as the collect of the one that runs is sealed, while that one
+learns. This job loads the processes of its collect (chess_anti_engine/simple_rl/players_ahead.py) and waits. All else is as above: the supervisor asks for it in
+its turn, when the generation before it is sealed and checked, and then its conductor lets it go on, in its log and with its checks, and gives its players their
+net. So the order of the work, and with it every bit, is the same.
+
+  - What the players hold on the card beside the learn step is reckoned at the claim, which refuses what does not fit, and looked at before the start.
+  - It ends with the block, whatever ends that, and when a HOLD lies beside the run none is started. A generation whose job was not started ahead, or was lost
+    while it waited, is started in its turn like any other.
+  - The log of every generation says how many of its players had loaded ahead, or why none had (``RUN_AHEAD``), and the supervisor compares it with the sealed collect.
+
 Here is the supervisor's side of it. No torch.
 """
 
@@ -39,6 +49,7 @@ PROGRAM = Path(__file__).resolve().parent / "rl_run_block.py"
 TOOL = "rl_run_block"
 INHERITED = ("OK inherited",)  # the gate's word for a job inside a block
 ANSWER_S = 120  # the conductor's look at the card takes a second, and at most four of nvidia-smi's own limits
+LINK = "RUN_STARTED_AHEAD"  # in the environment of a job that was started ahead of its turn: the descriptor of its link to the conductor
 
 
 # ── The processes ──────────────────────────────────────────────────────────
@@ -84,22 +95,22 @@ class Block:
         self.heard = rest
         return json.loads(word)
 
-    def _asks(self, label: str, command: list[str], log: str) -> None:
+    def _asks(self, label: str, command: list[str], log: str, more: dict) -> None:
         self.goes_on = False
-        self.link.sendall(json.dumps({"label": label, "argv": command, "log": log}).encode() + b"\n")
+        self.link.sendall(json.dumps({"label": label, "argv": command, "log": log, **more}).encode() + b"\n")
 
-    def first(self, label: str, command: list[str], log: str) -> Job:
+    def first(self, label: str, command: list[str], log: str, **more: Any) -> Job:
         """The job that the block begins with. It waits for the gate, and its log tells of that. A conductor that has ended already gives it its own
-        exit code."""
+        exit code. ``more``: ``next``, the job after it, when that one may be started ahead (rl_run_block.Ahead)."""
         with contextlib.suppress(OSError):
-            self._asks(label, command, log)
+            self._asks(label, command, log, more)
         self.made = 1
         return Job(self)
 
-    def begins(self, label: str, command: list[str], log: str) -> Job | str:
+    def begins(self, label: str, command: list[str], log: str, **more: Any) -> Job | str:
         """A further job, which the conductor starts, or why it does not: then the block is over."""
         try:
-            self._asks(label, command, log)
+            self._asks(label, command, log, more)
         except OSError:
             return "its conductor has ended"
         word = self.hears(ANSWER_S)
@@ -151,6 +162,12 @@ def _line(log: str, word: str) -> dict | None:
 def place(log: str, tag: str) -> dict | None:
     """Where in its block a job was: {"first": the block's first job, "index": from 0, "conductor": a pid}; None: the log does not say it once."""
     return _line(log, f"{tag}_BLOCK")
+
+
+def ahead(log: str, tag: str) -> int | None:
+    """How many players of this generation had loaded before its turn: {"players": how many, ...} or {"why": why none had}. None: the log does not say it once."""
+    said = _line(log, f"{tag}_AHEAD")
+    return None if said is None else said.get("players", 0)
 
 
 def told(log: str, tag: str) -> bool:

@@ -19,6 +19,7 @@ What waits and what ends, beside VP's rules:
     fails after it has played is counted as in every run before.
   - In a run whose table has a ``block`` the generations are started by the conductor of one, which has passed the gate
     (scripts/run_block.py). A conductor that is lost counts as its child would. When the child had finished, its generation is sealed.
+    With ``players_ahead`` in it the conductor may start a job before this supervisor asks for it, and that job waits.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
@@ -126,9 +127,13 @@ class Run(vp_control.Run):
         why = [x for x in log.read_text(errors="replace").splitlines() if x.startswith("gpu_gate: ") and "REFUSED" in x]
         self.says(ns, refusals == 1, f"the GPU for {label}, refused {refusals} times. {why[-1][:300] if why else 'The gate gave no reason'}")
 
+    @property
+    def marker(self) -> Path:
+        return self.run.parent / f"{self.CHECKS.t.name}-HOLD"
+
     def hold(self, label: str, reserve: int) -> None:
         self.end_ahead()  # a wait may last for days, and the rows before this job are all taken
-        marker, begun = self.run.parent / f"{self.CHECKS.t.name}-HOLD", time.monotonic_ns()
+        marker, begun = self.marker, time.monotonic_ns()
         first = True
         while os.path.lexists(marker):
             self.end_block(f"{marker.name} lies beside the run")  # its conductor holds the card
@@ -173,7 +178,7 @@ class Run(vp_control.Run):
     def accept(self, spec: dict, path: Path, rec: dict, reserve: int, refusals: dict[int, int]) -> bool:
         done = super().accept(spec, path, rec, reserve, refusals)
         if "block" in self.si:
-            self.in_its_place(spec, rec, path.with_suffix(".log").read_text())
+            self.in_its_place(spec, rec, path.with_suffix(".log").read_text(), done)
         if rec["interrupted"] == NOT_PLAYED:
             text = path.with_suffix(".log").read_text()
             check((self.admitted(text) or rec["output"] is False) and not played(text) and rec["complete"] is False
@@ -252,18 +257,32 @@ class Run(vp_control.Run):
                 self.end_block(f"{request['label']} was refused, stopped or failed")
 
     # Blocks (scripts/run_block.py)
+    def puts_away(self, child: Any) -> None:
+        """Where players may load ahead, the group of a block that goes on can hold the next job. That nothing of this one is left in it, the conductor has seen
+        (rl_run_block.alone_again)."""
+        if not (isinstance(child, run_block.Job) and child.block.goes_on and self.si["block"].get("players_ahead")):
+            super().puts_away(child)
+
     def begin(self, label: str, argv: list[str], **popen: Any) -> run_block.Job:
         """The job in the open block, or in a new one when there is none or that one is over."""
         self.playing, log = None, str(popen["stdout"].name)
+        more = {"next": self.next_job(label)} if self.si["block"].get("players_ahead") else {}
         if self.block is not None:
-            job = self.block.begins(label, argv, log)
+            job = self.block.begins(label, argv, log, **more)
             if isinstance(job, run_block.Job):
                 self.playing = job
                 return job
             self.end_block(job)
         self.block = run_block.Block(run_block.argv(self.si, self.start_hash, "--own-gpu" in argv), **popen)
-        self.playing = self.block.first(label, argv, log)
+        self.playing = self.block.first(label, argv, log, **more)
         return self.playing
+
+    def next_job(self, label: str) -> dict | None:
+        """The generation after this one, for the conductor to start ahead (rl_run_block.Ahead); None: this one is the run's last."""
+        k = [j["label"] for j in self.plan].index(label)
+        here, after = self.plan[k], next(iter(self.plan[k + 1:]), None)
+        return None if after is None else {"label": after["label"], "argv": self.argv(after), "after": str(self.dest(here) / "collect/manifest.json"),
+                                           "unless": str(self.marker)}
 
     def end_block(self, why: str) -> None:
         """Nothing is said of a block whose first job was refused: it made nothing, and ``waits`` speaks of the refusals. A line here for every
@@ -287,8 +306,9 @@ class Run(vp_control.Run):
             return True
         return False
 
-    def in_its_place(self, spec: dict, rec: dict, log_text: str) -> None:
-        """Every generation of a run with blocks was made inside one, and none was made there out of its turn."""
+    def in_its_place(self, spec: dict, rec: dict, log_text: str, done: bool) -> None:
+        """Every generation of a run with blocks was made inside one, and none was made there out of its turn. Where players may load ahead, the log of one that
+        is sealed says of how many that is so."""
         at = run_block.place(log_text, self.TAG) if spec["kind"] == "generation" else None
         check(rec.get("block") == at or rec.get("recovered") is not None, "the job's place in its block")
         if at is None:
@@ -297,6 +317,10 @@ class Run(vp_control.Run):
         self.trace[-1]["block"] = at
         before = self.trace[-2] if len(self.trace) > 1 else {}
         check(run_block.follows(self.trace[-1], before, spec["label"], self.si["block"]["generations"]), f"{spec['label']} says {at}, which follows on nothing")
+        stats = self.dest(spec) / "collect/stats.json"
+        if self.si["block"].get("players_ahead") and done and stats.exists():
+            loaded = self.trace[-1]["players_ahead"] = run_block.ahead(log_text, self.TAG)
+            check(loaded == read(stats).get("loaded_ahead", 0), f"{loaded} players had loaded ahead by the log of {spec['label']}, and not by its sealed collect")
 
     def audit(self, spec: dict) -> dict:
         key = (run_ahead.audit, spec["line"], spec["generation"])
@@ -353,6 +377,8 @@ class Command:
             start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
         if checks.t.block is not None:
             more["block"] = dict(checks.t.block)
+            if checks.t.block.get("players_ahead"):
+                more["players_ahead"] = checks.players_ahead(start["parent"], start["table"])
         return {**start, **more, "definition": dict(checks.definition), "shared_need_mib": checks.shared_need_mib(start["parent"], start["table"])}
 
     def plan_of(self, si: dict) -> list[dict]:

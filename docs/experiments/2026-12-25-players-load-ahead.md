@@ -1,0 +1,151 @@
+# The next generation's players load while the trainer works
+
+**BUILT, OFF; its clock test (LA) is REGISTERED, not launched (2026-12-25).** In a line made in [blocks](2026-12-24-generations-in-blocks.md) the players of the next
+generation can now start while the generation before it still learns. They load everything that does not depend on the new net, wait, and get their net when it is
+sealed and checked. The order of the work is today's, so every game is the same, bit for bit. **Calculated: 20 to 25 s less a generation, 1.07 to 1.11 times as many a day.**
+No line may ask for it before the clock test below has passed on the card.
+
+Every number here says whether it was measured, calculated or guessed.
+
+## What it is
+
+One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true}`. A table without it runs as before and keeps its digest.
+
+1. The supervisor names the next generation's job to the block's conductor together with the one that starts now.
+2. As soon as the running job has sealed its collect, its own players have ended. The conductor then looks at the card, at the machine's memory and for a HOLD, and starts the next job.
+3. That job passes the gate as every job of the block does, loads torch and starts its players. They load the code, the tablebases, the card and the compiled programs with the net, the positions and the settings
+   of the collect that has just been sealed. Then all of them wait. No check is made ahead, and nothing is written into the run.
+4. When the generation before is sealed and the supervisor has checked it, the supervisor asks for the next job as it always did. The conductor looks at the card and tells the waiting job to go on.
+   From there on it is the job that it would be if it started then: the same checks in the same order, its log, its folder.
+5. Its collect draws the openings and hands every player its part. The player reads the net from its file, writes the weights into the programs that already run, compares every one, and lets the
+   programs answer the same test positions as after any start. Only then does it play.
+
+The code: `chess_anti_engine/simple_rl/players_ahead.py` (the players), `Ahead` in `scripts/rl_run_block.py` (the conductor's side), `goes_ahead` in `scripts/rl_run_phase.py` (the job's side).
+
+### Why the games are the same
+
+- A player's random numbers come from its seed and the number of the game, and the seed is set after its part has come. The openings' cursor is read from the sealed collect of the generation before, at the same point as today.
+- The weights of the search net are made from the checkpoint by the same code. They are copied to where the programs read them, and compared one by one.
+- The player takes a checkpoint only if the file has the digest that the job has read from the sealed net. It knows no other net but the one it loaded with, and it cannot play without its part.
+- If the settings, the number of players or the run's folder differ from those it has loaded for, the collect is refused.
+
+### What it costs in memory
+
+On the card, in MiB. The first four are measured by earlier records, the others are calculated from them.
+
+| what | six players | eight |
+| --- | --- | --- |
+| the idle card; the gate allows up to 4,608 | 3,425 to 3,837 | same |
+| one waiting player: the most that one takes at play ([P8](2026-12-24-player-count.md)) | 1,064 | 1,064 |
+| the learn step above the idle card ([nets side by side](2026-12-23-nets-side-by-side.md)) | 5,020 | 5,020 |
+| what may be used of the card's 32,607: 83 % | 27,064 | 27,064 |
+| the players while they wait | 6,384 | 8,512 |
+| the players and the learn step, with half as much again as a margin | 17,106 | 20,298 |
+| with the fullest idle card that the gate allows | 21,714 | 24,906 |
+
+- **The claim refuses** a table whose players or net are not the measured ones, and one that does not fit by the last line. The numbers go into the start record.
+- **The conductor looks again** before it starts players: what is in use now, with the players and the learn step on top, must stay below the 27,064 MiB, and of the machine's memory 45 GiB must be
+  free for six players: the 20 without which the supervisor starts no job, 18 for the players and 7 for the learn step (both measured in the line). If not, the generation starts in its turn, and its log says why.
+- **Before it lets them go on** it compares the memory in use with the idle ceiling and the waiting players' share. If more is in use, somebody else is there: the block is over.
+- **The collect's own check** asks a loaded crew only for the margin, because what was measured is in use already.
+
+### What ends players that wait
+
+| what happens | what follows |
+| --- | --- |
+| the learn step fails, or its job is lost | the block ends and the waiting job with it. A resume starts cold |
+| a HOLD | the waiting job ends within half a second, the running generation comes to its end, and nothing starts until the HOLD is gone |
+| a PAUSE, or the owner's play script, which lays both down | the supervisor stops the whole process group of the block at its next look, a quarter of a second later: the job that runs, the one that waits, and all players. A player has no handler that could delay it |
+| the conductor is lost | the kernel ends the waiting job with it, and its players with that |
+| the supervisor is lost | the conductor ends the waiting job at its next look |
+| the machine has less than 20 GiB free | the waiting job ends and gives its memory back, so that the supervisor need not pause the run; the next generation starts in its turn |
+| the waiting job is lost | the next generation starts in its turn, and its log holds the last words of the lost job, marked |
+| one waiting player is lost | the others are ended, and the job starts its players anew in its turn, and says so |
+| the compiled programs are due to be made anew | the job waits without players, and its collect makes the programs as today |
+| the first generation of a block | starts cold, as today |
+
+### What the receipts say
+
+- The log of every generation in such a block has one line `RUN_AHEAD`: how many players had loaded and how long that took, or why none had.
+- `stats.json` and every player's record say `loaded_ahead`: the digest of the net it had loaded with, the seconds of loading, and the seconds it waited.
+- The job record and the end seal have `players_ahead`. The supervisor compares the three at every record and again in a recount: all players or none, and each loaded with the net that played the generation before.
+
+## What it can save
+
+Medians of 119 generations of the line, without blocks [measured], and what becomes of them:
+
+| part of a generation | s | with players ahead |
+| --- | --- | --- |
+| the supervisor between two jobs | 5.1 | stays |
+| the job's start to the gate | 6.4 | the block saves about 4.3 of it; the rest falls into the learn step |
+| the gate to the collect | 3.3 | about 2 fall into the learn step (guessed) |
+| the collect's start to the last player's first move | 23.9 | about 4 stay: the net, its weights, the test answers (guessed) |
+| the play, the seal, the learn step, the receipt | 246 | stay |
+
+So **20 to 25 s** by this step alone [calculated], of 245 s in a quiet hour and 288 s in a busy one [measured]: 1.07 to 1.11 times as many generations a day. The plan's figure for this step was 1.15. It assumed that the play begins right after
+the last update. The 12.4 s between them, the receipt (7.3) and the supervisor's check (5.1), are what the players still wait for here, on purpose: they get no net that is not sealed and checked. Handing it over at the seal of the learn step is
+a possible next step, with a rule of its own for a generation that is refused after its players have begun.
+
+## The proof on the processor
+
+A tiny net, and the real supervisor, conductor, jobs and players as processes that find, stop and outlive each other (`tests/block_tiny.py`, as for the blocks). Not real are the card
+(numbers from a file), the identity collect, and the limits that a tiny net cannot meet. Compared is the content of every file of every generation: games, openings, rows, nets with the optimizer's
+state, what was presented, and the reports without their clocks.
+
+- **Three generations, two players, the loaded net** (`tests/test_run_block_line.py`, in every test run): a block whose players load ahead holds the same as single jobs. In the second and the third
+  generation both players had loaded ahead, each with the net that the generation before played.
+- **One collect by itself** (`tests/test_players_ahead.py`, in every test run): the same games and rows as processes that start with the net, for the loaded net and for the one that torch compiles. With the older net
+  the games are others, so the comparison can see one. Other settings, a net file with another digest and a lost link are refused, and nothing is sealed.
+- **The conductor by itself** (`tests/test_run_block.py`, in every test run): each reason not to start a job ahead, and whatever can end one that waits.
+- **The slow part** of the line test, which no default run holds: a block of four with four players and the compiled net; three lines of four that lose a process twelve times, while players load, while they wait, at their
+  turn and at the start of their collect; and a HOLD and a PAUSE while they wait. It runs once in the repository's checks, at a commit that takes the mark `slow` off for that run. Its result will stand here.
+
+## The clock test LA
+
+**Hypothesis.** On the card a generation ends 20 to 25 s sooner when the next one's players load beside the learn step, with the same games and the same net.
+
+**What is played.** Sealed generations 641 to 643 of the line, on copies. A cell is the line's time from the seal of one collect to the seal of the next: the learn step of a generation (641 or 642) and then the whole
+collect of the next (642 or 643), as two jobs of one block. The conductor and everything about the waiting job is the line's own code; only the supervisor's and the job's checks between two generations are left out, 12 s in either order [calculated].
+
+- `T`, today's order in a block: the second job starts when the first has ended.
+- `A`, players ahead: the conductor starts it beside the learn step.
+
+**The control** is `T` of the same half, on the same card, minutes apart, and it plays the same games. The order is T A A T, one half after the other in opposite directions, so that a steady drift cancels.
+
+**The one number that decides:** the seconds of a cell, with the 12 s that no cell has. For each half `T / A`, and the mean of the two.
+
+```bash
+bash <bank>/launch.sh         # in a gap of the line; the word is the last line of run.log and "verdict" in run-<n>/decision.json
+```
+
+**The rule, fixed before the run.**
+
+| word | when | what follows |
+| --- | --- | --- |
+| LOAD AHEAD | the mean is at least **1.04** | the line's next table may ask for `players_ahead`, once this change is reviewed |
+| TODAY'S ORDER | the mean is below 1.04 | it stays off. It is worth less than half of what was calculated, and not worth one more way to fail |
+| DOES NOT FIT | the conductor's own looks refuse the players for memory, or the card passes 24 GiB | the claim's numbers are wrong. It stays off until they are measured anew |
+| NOT THE SAME DATA | a cell gives other games or rows than the line sealed; or a learn step ends on another net beside the players, while alone it ends on the line's | no line uses it until the difference is explained here |
+| UNREAD | anything else: a stop, another job on the card, a cell with a fault | the same command plays all of it again |
+
+If one half is above the mark and the other below, four more cells are played, A T T A, and the mean of all four pairs decides. A word is never played away.
+
+**How sure is that.** If two cells of the same work differ by 2 % (guessed), the mean of two pairs is good to 2 %. Then a true 1.09 fails about once in a hundred, and a true 1.00 passes about once in fifty [calculated].
+
+**Cost.** About 22 minutes of the card: 80 s for the programs [measured in P8], four cells of 270 to 300 s and the gate [calculated]. 41 with the second round, 45 at most. That is five generations of the line, 0.04 to 0.2 Elo two weeks later [calculated in the plan].
+If it passes it has paid for itself after about 55 generations, four hours.
+
+**Kill rule.** The driver stops by itself when the card passes 24 GiB, when it cannot be read for 20 s, when less than 8 GiB of the machine's memory are free, when a job takes longer than its limit, and at 45 minutes.
+
+**Recovery.** It writes only into its own folder. Whatever ends the driver, the block ends with it, and the log names the two commands that give the card back to the line. The line's state is not touched.
+
+**Readings without a verdict:** when each part of a cell began and ended, how long the players waited, the memory on the card with waiting players against the 6,384 MiB of the claim, the learn step beside loading players against alone, and the load of other programs.
+
+**Confounds.** The pinned code is newer than the line's. If a cell of `T` gives other games than the line sealed, the code differs and not the order, and the word is NOT THE SAME DATA all the same.
+
+## Not checked
+
+- Nothing ran on the card. The seconds are calculated. What a waiting player holds there is taken from players at play, and what a learn step takes from another test of the same net; the two were never side by side.
+- Six players were never started ahead, only two and four, on the processor.
+- A player that hangs while it loads is waited for without a limit, as one that hangs at its start today.
+- The kills were tried with the loaded net and two players, not with the compiled one: who ends whom does not depend on it.

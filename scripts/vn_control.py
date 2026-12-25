@@ -553,7 +553,7 @@ class Run:
                         break
                     time.sleep(0.25)
             finally:
-                stop_child_group(child)
+                self.puts_away(child)
             end, done = time.monotonic_ns(), time.time_ns()
             code = child.returncode
             os.fsync(f.fileno())  # the record holds its digest: a crash must not cut the log behind a synced record
@@ -569,6 +569,10 @@ class Run:
         active.unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": end, "done": done, "code": code,
                 "log": sha(log), "interrupted": stop, "attempt": request["attempt"]}
+
+    def puts_away(self, child: Any) -> None:
+        """A job has ended, or must: nothing of it is left after this. A later run may know that already."""
+        stop_child_group(child)
 
     def classify(self, spec: dict, rec: dict, log_text: str) -> None:
         """Mark a just-finished launch before its record is written. Validity rejections are terminal."""
