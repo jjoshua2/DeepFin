@@ -306,21 +306,24 @@ def _ends_at_a_signal(clear: Callable[[], None]) -> None:
         signal.signal(s, end)
 
 
-def _end_with(parent: int) -> None:
+def _end_with(parent: int, clear: Callable[[], None]) -> None:
     while os.getppid() == parent:
         time.sleep(1)
-    os._exit(1)
+    try:
+        clear()
+    finally:
+        os._exit(1)
 
 
 def _child(cell: dict[str, Any], inputs: Path, out: Path, device: str, small: Sequence[int] | None, parent: int) -> None:
     """The process of one cell, with a log of its own. It ends with the process that started it, and its engines end with it."""
-    threading.Thread(target=_end_with, args=(parent,), daemon=True).start()
     log = os.open(out / "logs" / f"{cell['label']}.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND)
     os.dup2(log, 1)
     os.dup2(log, 2)
     from scripts import bt4_node_odds_match as runner
 
     _ends_at_a_signal(runner._reap_children)
+    threading.Thread(target=_end_with, args=(parent, runner._reap_children), daemon=True).start()
     try:
         play_cell(cell, inputs, out / "cells" / cell["label"], device, small)
     finally:

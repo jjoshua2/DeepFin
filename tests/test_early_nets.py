@@ -280,6 +280,14 @@ def test_the_published_nets_lead(theirs, word):
     assert e.read(reading(0.1, -50, -theirs))["published"] == word
 
 
+def test_a_sweep_leaves_only_its_own_word_unread():
+    swept = dict.fromkeys(range(200), 0.0)
+    out = e.read({**reading(120, 40, 0), "A-615_published-896": swept})
+    assert (out["word"], out["published"]) == ("FOUR TIMES AS MUCH FROM A GAME", "UNREAD")
+    out = e.read({**reading(120, 40, -230), "A-615_35162": swept})
+    assert (out["word"], out["published"]) == ("UNREAD", "CARD USE")
+
+
 def test_the_later_waves_report_and_do_not_decide():
     first = reading(60, -60, -230)
     alone = e.read(first)
