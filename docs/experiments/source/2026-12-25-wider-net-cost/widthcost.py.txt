@@ -1,0 +1,648 @@
+"""What does a wider net cost in the long line? Today's 256 x 8 against 384 x 5, 384 x 6 and 384 x 8, each with the line's compiled collect and its real learn step.
+
+    widthcost.py run  --out <bank>/run-<n> --code <worktree> [--minutes 45]     the driver (never imports torch); ends with the reading
+    widthcost.py read --out <bank>/run-<n>                                      the reading alone
+    widthcost.py crew | learn ...                                               the driver's children
+
+A cell is one crew of six players and, when it is done, one learn step. Each net has two cells, the second round in the opposite order. All cells play the same sealed games of
+the line (forced.py), so they search the same positions with the same number of searches, and no game is shorter or longer for one net than for another. All learn steps make the
+same updates from the same rows. ``playcount.py`` is the harness of the eight-player test, unchanged: from it come the looks at the card, at the machine's memory and at the other
+programs. The care for the child processes and the question to the GPU gate are run SC's. Nothing is written outside --out, and what a cell made is deleted once it has been
+compared."""
+from __future__ import annotations
+
+import argparse
+import bisect
+import hashlib
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import playcount as pc
+
+HERE = Path(__file__).resolve()
+BANK = HERE.parents[1]
+OURS, WIDE = "256x8", ("384x5", "384x6", "384x8")
+NETS = (OURS, *WIDE)
+#: Two rounds, the second backwards, so that a steady drift of the machine cancels. Today's net stands in the middle: if the time runs out, only a wide net loses its second cell.
+ORDER = tuple(f"{n}-1" for n in reversed(NETS)) + tuple(f"{n}-2" for n in NETS)
+
+# ---- the rule, fixed before the run (docs/experiments/2026-12-25-wider-net-cost.md)
+ARITHMETIC = {"384x5": 1.30, "384x6": 1.54, "384x8": 2.03}       # times today's, as in the break-even table
+ELO_A_FACTOR_E = 160.0                  # what 2.72 times the generations are worth, by the growth law
+PAYS, TOO_MUCH = 25.0, 38.0             # Elo that a doubling of the arithmetic must bring to pay for the net: up to here it is in, above it is out
+REST_S = 30.7                           # of a generation of the line, what no net changes: the seal, the rows' copy, the checks, the change of jobs. Median of A-740 to A-769
+T95 = {1: 12.706, 2: 4.303, 3: 3.182}   # two-sided 95 % quantile of Student's t
+LEAST_SCATTER = 0.004                   # of a cell's seconds: four quiet collects of P8 lay so far apart. A smaller one of three degrees of freedom is luck
+MOST_OTHER_GAMES = 0.002                # so many of the games may end otherwise than the line's before a cell does not count
+ALL_BOARDS = 0.95                       # of a player's boards at play, and it counts as full: a finished game may leave its board empty for a turn
+
+# ---- limits
+NEED_S = {"256x8": 200.0, "384x5": 200.0, "384x6": 215.0, "384x8": 270.0}        # no cell begins with less time left
+CELL_LIMIT_S, FILL_LIMIT_S = 480.0, 300.0
+HOST_LEAST_FREE_MIB = 8 * 1024          # below it a cell is stopped: the machine must not begin to swap
+STAMP = re.compile(r"\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)")
+
+
+def inputs(dry: str) -> tuple[Path, dict[str, Any]]:
+    path = Path(dry).resolve() if dry else BANK / "inputs/known.json"
+    return path.parent, pc.load(path)
+
+
+def net_of(cell: str) -> str:
+    return cell.rpartition("-")[0]
+
+
+def digest_of(*files: Path) -> str:
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- the children
+
+def begin() -> None:
+    """End with the driver, and run its worktree: this Python has an installed copy of the package too, that of the live checkout."""
+    pc.tie_to_driver()
+    import chess_anti_engine
+    if (code := Path(str(chess_anti_engine.__file__)).resolve().parents[1]) != Path(os.environ["PYTHONPATH"]):
+        raise SystemExit(f"this process runs the code of {code}")
+
+
+def crew(a: argparse.Namespace) -> None:
+    """Collect the first games of the line's generation again, with the net ``--net``."""
+    begin()
+    from dataclasses import replace
+
+    import forced
+
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+    base, known = inputs(a.dry)
+    run, g = Path(a.run), int(known["generation"])
+    names = dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed"))
+    settings = replace(load_settings(argparse.Namespace(settings_json=str(base / "play/manifest.json"), **names)), games=int(known["games"]))
+    before = run / f"gen_{g - 1:04d}/collect"
+    before.mkdir(parents=True)
+    shutil.copyfile(base / "play/previous.json", before / "manifest.json")
+    (before / "games.jsonl").touch()        # the collect counts openings played before: here none, which changes no game
+    if a.programs:
+        (run / "forward-cache").symlink_to(Path(a.programs), target_is_directory=True)
+    forced.first_openings(collect, int(known["games_of_the_generation"]))
+    collect._proc_main, collect._fill_main = forced.player_main, forced.fill_main
+    if a.fill:                              # only the programs, which a run pays once
+        def stop(_: list[Any]) -> Any:
+            pc.write(Path(a.out), {"filled": pc.load(run / "forward-cache/filled.json")})
+            sys.stdout.flush()
+            os._exit(0)
+        collect._run_procs = stop
+    net = base / f"nets/{a.net}.pt"
+    stats = collect.collect_generation(gen_dir=run / f"gen_{g:04d}/collect", generation=g, checkpoint=net, train_jsonl=base / "play/train.jsonl", settings=settings)
+    keep = ("rows", "games", "wall_seconds", "paused_seconds", "timing_independent", "forward_form_realised", "gumbel_search_calls", "gumbel_leaf_batches", "buffer_full_flushes",
+            "collect_procs", "prior_entropy", "target_entropy", "top1_agreement", "mean_root_visited_children")
+    pc.write(Path(a.out), {"net": digest_of(net), "compiled_forward": [p.get("compiled_forward") for p in stats["procs"]], **{k: stats[k] for k in keep if k in stats}})
+
+
+def learn(a: argparse.Namespace) -> None:
+    """The line's learn step on the line's rows, from the net ``--net`` with a fresh optimizer. As in the line's job, torch is loaded and the older rows are read while the crew
+    plays. Then it waits for the driver's word."""
+    begin()
+    import torch
+
+    from chess_anti_engine.simple_rl import learn as step
+    from chess_anti_engine.simple_rl.collect import _make_durable
+    from chess_anti_engine.simple_rl.read_ahead import ReadAhead
+    base, _ = inputs(a.dry)
+    run, net = Path(a.run), base / f"nets/{a.net}.pt"
+    settings = step.TrainSettings(**json.loads((base / "learn/settings.json").read_text()))
+    (run / "gen_0002").mkdir(parents=True)
+    for name in ("gen_0001", "gen_0002/collect", "probe.npz"):
+        (run / name).symlink_to(base / "learn" / name)
+    if a.until_build:                       # a look at the copies without the card: everything up to the trainer, which is not built
+        from dataclasses import replace
+
+        def built(*_a: Any, **_k: Any) -> Any:
+            print(f"{a.net}: the copies are good up to the trainer's construction, {(time.monotonic_ns() - released) / 1e9:.1f} s after the word", flush=True)
+            os._exit(0)
+        step.build_trainer, settings = built, replace(settings, device="cpu", use_amp=False)
+    with ReadAhead(run, 2, settings) as ahead:
+        ahead.start()
+        ahead._wait()
+        Path(a.out).with_suffix(".primed").touch()
+        sys.stdin.readline()
+        released = time.monotonic_ns()
+        done = step.train_generation(run_dir=run, generation=2, init_checkpoint=net, prev_trainer_checkpoint=None, settings=settings, ahead=ahead, resume_files=False)
+        used = {"rows_ahead": ahead.rows_used, "ledger_ahead": ahead.ledger_used}
+    _make_durable(run / "gen_0002", [run / "gen_0002"])
+    arch = json.loads((run / "gen_0002/train/manifest.json").read_text())["config"]["arch"]
+    pc.write(Path(a.out), {"released_ns": released, "done_ns": time.monotonic_ns(), "updates": done["updates"], "window_rows": done["window_rows"], "updates_s": done["wall_seconds"],
+                           "shape": [arch["embed_dim"], arch["num_heads"], arch["num_layers"]], "losses": done["losses"],
+                           "reserved_mib": torch.cuda.max_memory_reserved() >> 20 if torch.cuda.is_initialized() else 0, **used})
+
+
+# ---------------------------------------------------------------- the driver
+
+def adopt() -> None:
+    """A player whose crew was killed becomes a child of this process and not of init. So until it is gone, the gate's scan and the looks at other programs know it as ours."""
+    import ctypes
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+
+
+class Stopped(Exception):
+    """Why a cell was ended before its children were through."""
+
+
+class Kid:
+    """One child of the driver, with its log. ``told``: it waits for a word."""
+
+    def __init__(self, name: str, log: Path, cmd: Sequence[str], env: dict[str, str], cwd: Path, *, told: bool = False) -> None:
+        self.name, self.log = name, log
+        with log.open("w") as f:
+            self.launched = time.monotonic()
+            self.p = subprocess.Popen([sys.executable, "-B", *cmd], env=env, cwd=cwd, stdin=subprocess.PIPE if told else subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+
+    def ended(self) -> bool:
+        rc = self.p.poll()
+        if rc:
+            raise Stopped(f"{self.name} ended with {rc}, see {self.log.name}")
+        return rc is not None
+
+    def go(self) -> None:
+        assert self.p.stdin is not None
+        try:
+            self.p.stdin.write(b"go\n")
+            self.p.stdin.close()
+        except OSError:
+            raise Stopped(f"{self.name} did not wait for its word, see {self.log.name}") from None
+
+
+class Driver:
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.out, self.code, self.dry = Path(a.out).resolve(), Path(a.code).resolve(), a.dry
+        self.budget, self.started = 60.0 * a.minutes, time.monotonic()
+        self.base, self.known = inputs(a.dry)
+        head = subprocess.run(["git", "--no-optional-locks", "-C", str(self.code), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "MALLOC_", "GLIBC_TUNABLES", "CLOCK_", "WIDTH_"))}
+        self.env.update(CLOCK_DRIVER=str(os.getpid()), PYTHONPATH=str(self.code), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                        NUMPY_MADVISE_HUGEPAGE="0", TMPDIR=str(self.out / "tmp"))         # as the line's own jobs at this pin
+        self.gate = None
+        if self.dry:
+            self.env.update(CUDA_VISIBLE_DEVICES="", CXX="/usr/bin/g++")
+        else:
+            sys.path.insert(0, str(self.code))
+            from chess_anti_engine.utils import gpu_gate
+            self.gate = gpu_gate
+            gpu_gate.require_gpu_idle("width_cost")
+            if gpu_gate.ENV_PASSED in os.environ:
+                self.env[gpu_gate.ENV_PASSED] = os.environ[gpu_gate.ENV_PASSED]
+            assert "torch" not in sys.modules
+        (self.out / "tmp").mkdir(parents=True)          # only now: a launch that the gate refused leaves no run behind
+        pc.write(self.out / "made_by.json", {"scripts": digest_of(*(HERE.with_name(n) for n in ("widthcost.py", "forced.py", "playcount.py"))), "code": head})
+        self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")         # a rehearsal has no card, but goes the same way
+        self.kids: list[Kid] = []
+        self.nets: list[str] = []
+        self.began = self.deadline = self.looked = math.inf
+        self.beside = pc.Neighbours()
+
+    def left(self) -> float:
+        return math.inf if self.dry else self.budget - (time.monotonic() - self.started)
+
+    def ask_gate(self) -> list[str]:
+        """Why the GPU gate, asked afresh and without its override, refuses; empty if nobody else is on the card. The memory of our last child may need a moment to be
+        given back, so the gate is asked for up to two minutes. But a job that it names is none of ours (``adopt``) and was there, even if it would be gone the next time. Only
+        a look at the card is no job."""
+        if self.gate is None:
+            return []
+        env = {k: v for k, v in os.environ.items() if k not in (self.gate.ENV_PASSED, self.gate.ENV_ALLOW)}
+        for i in range(12):
+            d = self.gate.check("width_cost", env=env)
+            if d.passed or i == 11 or any(": pid " in r and "nvidia-smi" not in r for r in d.reasons):
+                return [] if d.passed else d.reasons
+            time.sleep(5)
+        return []
+
+    # ---- children
+
+    def kid(self, name: str, cmd: Sequence[str], place: Path, env: dict[str, str], *, told: bool = False) -> Kid:
+        k = Kid(name, place / f"{name}.log", [str(HERE), *cmd, "--out", str(place / f"{name}.json"), *(["--dry", self.dry] if self.dry else [])], {**self.env, **env}, self.code, told=told)
+        self.kids.append(k)
+        return k
+
+    def attend(self, until: Callable[[], bool]) -> None:
+        """Wait, and look after the running cell: the children, the card, the clock."""
+        while not until():
+            for k in self.kids:
+                k.ended()
+            now = time.monotonic()
+            if self.card.over:
+                raise Stopped(f"{self.card.over} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}")
+            if now - max(self.began, self.card.seen) > pc.BLIND_S:
+                raise Stopped(f"the card's memory could not be read for {pc.BLIND_S:.0f} s")
+            if now > self.deadline:
+                raise Stopped("time limit")
+            if now - self.looked >= 5.0:
+                self.beside.look()
+                self.looked = now
+                if (free := pc.free_mib()) < HOST_LEAST_FREE_MIB:
+                    raise Stopped(f"only {free} MiB of the machine's memory are free")
+            time.sleep(0.05)
+
+    def end_kids(self) -> None:
+        """Also when a signal stops the driver: our own children, by their handles. The players of a crew end with it."""
+        for k in self.kids:
+            if k.p.poll() is None:
+                k.p.kill()
+                k.p.wait()
+
+    def wait(self, limit: float, steps: Callable[[], None]) -> str:
+        """Do ``steps``, which wait for children. -> why it was stopped, or nothing"""
+        self.card.over, self.beside = 0, pc.Neighbours()
+        self.began = self.looked = time.monotonic()
+        self.deadline = self.began + min(limit if not self.dry else math.inf, self.left() - 5.0)
+        try:
+            steps()
+        except Stopped as exc:
+            return str(exc)
+        finally:
+            self.end_kids()
+        return ""
+
+    def fill(self, net: str) -> bool:
+        """The programs of a net, which a run pays once, and the card alone with them."""
+        place, self.kids = self.out / f"fill-{net}", []
+        place.mkdir()
+
+        def steps() -> None:
+            self.attend(self.kid("crew", ["crew", "--net", net, "--run", str(place / "crew"), "--fill"], place, {"WIDTH_ALONE": str(place / "alone.json")}).ended)
+        why = self.wait(FILL_LIMIT_S, steps)
+        pc.say(f"programs of {net}: {time.monotonic() - self.began:.0f} s, {self.left():.0f} s left", why)
+        return not why
+
+    def play(self, cell: str) -> dict[str, Any]:
+        """One cell, from the crew's first process to the end of the learn step, and then the look at the games."""
+        if not self.dry and (BANK / "HOLD").exists():
+            pc.say("HOLD appeared: stopped before", cell)
+            raise SystemExit(3)
+        net, place, self.kids = net_of(cell), self.out / cell, []
+        (place / "turns").mkdir(parents=True)
+
+        def steps() -> None:
+            players = self.kid("crew", ["crew", "--net", net, "--run", str(place / "crew"), "--programs", str(self.out / f"fill-{net}/crew/forward-cache")], place,
+                               {"WIDTH_GAMES": str(self.base / "play"), "WIDTH_TURNS": str(place / "turns")})
+            self.attend(lambda: "stamp collect_first_move" in players.log.read_text() or players.ended())
+            learner = self.kid("learner", ["learn", "--net", net, "--run", str(place / "learner")], place, {}, told=True)       # reads the older rows while the crew plays
+            self.attend(lambda: players.ended() and ((place / "learner.primed").exists() or learner.ended()))
+            learner.go()
+            self.attend(learner.ended)
+        why = self.wait(CELL_LIMIT_S, steps)
+        self.beside.look()
+        others = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them
+        zero = self.kids[0].launched
+        c: dict[str, Any] = {"cell": cell, "finished": not (why or others), "why": "; ".join([*others, *([why] if why else [])]), "others": bool(others), "zero": zero}
+        for k in self.kids:
+            told = pc.load(place / f"{k.name}.json")
+            c[k.name] = {**told, **stamps(k.log.read_text(errors="replace"), zero), **{x: told[f"{x}_ns"] / 1e9 - zero for x in ("released", "done") if f"{x}_ns" in told}}
+        c["players"], turns = [pc.load(p) for p in sorted((place / "turns").glob("player_*.json"))], turns_of(place, zero)
+        c["speed"], c["full_for"] = full_speed(turns) if turns and all(turns) else (0.0, 0.0)
+        c["turns"] = [len(t) for t in turns]
+        c["games"] = self.games(place / f"crew/gen_{self.known['generation']:04d}/collect/games.jsonl")
+        c["memory"] = {who: memory(self.out / "card.csv", *span) for who, span in spans(c).items()}
+        c.update(took_s=time.monotonic() - self.began, neighbours=self.beside.shares(), looks=len(looks(self.out / "card.csv", self.began)),
+                 least_free_mib=pc.least_free(self.out / "card.csv", self.began), over_the_card_limit_mib=0 if others else self.card.over)
+        pc.write(place / "cell.json", c)
+        for made in ("crew", "learner"):        # half a gigabyte a cell, and compared: the logs, the turns and cell.json are the evidence
+            shutil.rmtree(place / made, ignore_errors=True)
+        pc.say(cell, f"{c['took_s']:.0f} s, {self.left():.0f} s left", c["why"])
+        return c
+
+    def games(self, path: Path) -> dict[str, Any]:
+        """Are they the line's?"""
+        from mkinputs import digest
+        if not path.exists():
+            return {}
+        lines = [json.loads(x) for x in path.read_text().splitlines()]
+        return {"games": len(lines), "digest": digest(lines), "rows": sum(x["rows"] for x in lines), "plies": sum(len(x["moves"]) for x in lines)}
+
+    def next(self, cell: str) -> bool:
+        """Play a cell, and once more at once if it ended with a problem of its own; what it left goes under a new name. A net that is too large for the card is left out from
+        there on. False if the run ends here."""
+        for again in (False, True):
+            need = 0.0 if self.dry else NEED_S[net_of(cell)]
+            if self.left() < need:
+                pc.say(cell, f"is not played{' again' if again else ''}: {self.left():.0f} s are left, it needs {need:.0f}")
+                return False
+            c = self.play(cell)
+            if c["others"]:
+                pc.say("the run ends here:", c["why"])
+                return False
+            if c["over_the_card_limit_mib"]:
+                pc.say(net_of(cell), "is not played again:", c["why"])
+                self.nets.remove(net_of(cell))
+                return True
+            if not (why := problems(cell, c, self.known)):
+                return True
+            pc.say(cell, "does not count:", "; ".join(why))
+            if not again:
+                (self.out / cell).rename(self.out / f"{cell}.first")
+        return True
+
+
+def number(p: Path) -> int:
+    return int(n) if (n := p.name.rpartition("-")[2]).isdigit() else 0
+
+
+def earlier(out: Path) -> dict[str, dict[str, str]]:
+    """The words of the launches before this one."""
+    return {p.name: pc.load(p / "decision.json").get("words", {}) for p in sorted(out.parent.glob("run-*"), key=number) if number(p) < number(out)}
+
+
+def run(a: argparse.Namespace) -> None:
+    if not a.dry and (BANK / "HOLD").exists():
+        pc.say("HOLD present: not started")
+        raise SystemExit(1)
+    had = {n: w for words in earlier(Path(a.out).resolve()).values() for n, w in words.items() if w != "UNREAD"}
+    if set(had) == set(WIDE):
+        pc.say("not started: every net has its word, and a word is not played away:", had)
+        raise SystemExit(1)
+
+    def stopped(num: int, _frame: Any) -> None:
+        pc.say("the time is up" if num == signal.SIGALRM else f"signal {num}", ": stopped, with the running cell")
+        raise SystemExit(128 + num)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
+        signal.signal(s, stopped)
+    adopt()
+    d = Driver(a)
+    if not a.dry:               # the cells end earlier by themselves. This is for all that can take longer: a question to the gate, a child that does not die
+        signal.setitimer(signal.ITIMER_REAL, d.left())
+    pc.say("start", d.out, f"{d.budget / 60:.0f} minutes")
+    d.card.seen = time.monotonic()
+    threading.Thread(target=d.card.run, daemon=True).start()
+    try:
+        d.nets = [net for net in NETS if d.fill(net)]
+        for cell in ORDER:
+            if OURS in d.nets and net_of(cell) in d.nets and not d.next(cell):
+                break
+    finally:                    # also after HOLD, a signal or a fault of this file: what was played is read, and has a word
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        d.card.stop.set()
+        d.end_kids()
+        read(a)
+    pc.say("done")
+
+
+# ---------------------------------------------------------------- what a cell was
+
+def stamps(log: str, zero: float) -> dict[str, Any]:
+    """The moments that the line's own code wrote into a log, in seconds from ``zero``. The players' first moves come as a list."""
+    at: dict[str, list[float]] = {}
+    for name, ns in STAMP.findall(log):
+        at.setdefault(name, []).append(int(ns) / 1e9 - zero)
+    one = {"started": "collect_started", "played": "collect_played", "sealed": "collect_sealed", "build": "trainer_build_started", "updating": "updates_started", "updated": "last_update",
+           "read_out": "post_train_readings"}
+    return {**({"first": sorted(at["collect_first_move"])} if "collect_first_move" in at else {}), **{k: at[v][-1] for k, v in one.items() if v in at}}
+
+
+def looks(path: Path, since: float, until: float = math.inf) -> list[list[str]]:
+    rows = [r.split(",") for r in path.read_text().splitlines()] if path.exists() else []
+    return [r for r in rows if since <= float(r[0]) <= until]
+
+
+def memory(path: Path, since: float, until: float) -> dict[str, float]:
+    """The whole card between two moments: its memory at the most in MiB, and how much of the time it was in use."""
+    rows = looks(path, since, until)
+    return {"peak_mib": max(int(r[1]) for r in rows), "in_use": round(statistics.mean(int(r[2]) for r in rows), 1)} if rows else {}
+
+
+def spans(c: dict[str, Any]) -> dict[str, tuple[float, float]]:
+    """When the crew played, and when the learn step had the card to itself, by the clock of the looks."""
+    crew, learner, zero = c.get("crew", {}), c.get("learner", {}), c["zero"]
+    return {**({"crew": (zero + max(crew["first"]), zero + crew["played"])} if {"first", "played"} <= set(crew) else {}),
+            **({"learner": (zero + learner["updating"], zero + learner["read_out"])} if {"updating", "read_out"} <= set(learner) else {})}
+
+
+def turns_of(place: Path, zero: float) -> list[list[tuple[float, int, int]]]:
+    """Of each player its turns: when it ended, its boards, the rows evaluated by then. A last line that was cut off does not count."""
+    out = []
+    for p in sorted((place / "turns").glob("player_*.csv"), key=lambda p: int(p.stem.rpartition("_")[2])):
+        rows = [x.split(",") for x in p.read_text().splitlines(keepends=True) if x.endswith("\n")]
+        out.append([(int(t) / 1e9 - zero, int(b), int(n)) for t, b, n in rows])
+    return out
+
+
+def full_speed(turns: Sequence[Sequence[tuple[float, int, int]]]) -> tuple[float, float]:
+    """(evaluations a second while every player has its boards full, for how long that was): from the last player's first turn to the first player's last turn of that kind"""
+    most, start = max(b for t in turns for _, b, _ in t), max(t[0][0] for t in turns)
+    end = min(max((at for at, b, _ in t if b >= ALL_BOARDS * most), default=start) for t in turns)
+
+    def upto(t: Sequence[tuple[float, int, int]], moment: float) -> float:
+        k = bisect.bisect_right([x[0] for x in t], moment)
+        if k in (0, len(t)):
+            return t[0 if k == 0 else -1][2]
+        (x, _, m), (y, _, n) = t[k - 1], t[k]
+        return m + (moment - x) / (y - x) * (n - m)
+    return (sum(upto(t, end) - upto(t, start) for t in turns) / (end - start), end - start) if end > start else (0.0, 0.0)
+
+
+def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
+    """What keeps a cell from counting."""
+    if not c:
+        return [f"{cell} was not played"]
+    if not c.get("finished"):
+        return [f"{cell} did not finish: {c.get('why')}"]
+    bad, k, learner, net = [], c["crew"], c["learner"], known["nets"][net_of(cell)]
+    if not {"started", "first", "played", "sealed"} <= set(k) or not {"released", "build", "updating", "updated", "read_out", "done"} <= set(learner) or len(c["players"]) != known["players"]:
+        return [f"{cell}: not everything that belongs to it is on record"]
+    if k["net"] != net["sha256"] or learner["shape"] != net["shape"]:
+        bad.append(f"{cell}: another net than {net_of(cell)}")
+    if k["forward_form_realised"] != "lean16_compiled" or any(not p or p["from_disk"] < p["programs"] for p in k["compiled_forward"]):
+        bad.append(f"{cell}: not the compiled forward, or it was compiled anew")
+    if not k["timing_independent"] or k["paused_seconds"] or k["buffer_full_flushes"]:
+        bad.append(f"{cell}: paused, resumed, or a full buffer was flushed")
+    left = sum(p["not_played"] for p in c["players"])
+    if [p["searched_plies"] for p in c["players"]] != known["searched_plies"] or left > MOST_OTHER_GAMES * sum(known["searched_plies"]) or c["games"]["games"] != known["games"]:
+        bad.append(f"{cell}: not the line's games: {left} of their plies were not played")
+    elif c["games"]["digest"] != known["digest"] and abs(c["games"]["rows"] - known["rows"]) > MOST_OTHER_GAMES * known["rows"]:
+        bad.append(f"{cell}: {c['games']['rows']} rows, the line has {known['rows']} of these games")
+    if not c["speed"]:
+        bad.append(f"{cell}: the players never had all their boards at play together")
+    if learner["updates"] != known["updates"] or learner["rows_ahead"] != [1] or not learner["ledger_ahead"]:
+        bad.append(f"{cell}: the learn step made {learner['updates']} updates instead of {known['updates']}, or read its older rows itself")
+    if c["looks"] < pc.LOOKS_A_SECOND * k["sealed"]:
+        bad.append(f"{cell}: the card was not watched")
+    return bad
+
+
+def measured(c: dict[str, Any], known: dict[str, Any]) -> dict[str, float]:
+    """The seconds of a cell. A whole generation has more games than were played here. They would be played while all boards are full, so the searches that are missing are added at
+    the speed that the cell had then."""
+    k, learner, begins = c["crew"], c["learner"], statistics.mean(c["crew"]["first"])
+    rows, searches = sum(p["rows"] for p in c["players"]), known["searches"]
+    play, missing = k["played"] - begins, rows * (searches["all"] - searches["played"]) / searches["played"]
+    return {"load": begins - k["started"], "play": play, "whole_play": play + missing / c["speed"], "seal": k["sealed"] - k["played"], "learn": learner["read_out"] - learner["build"],
+            "updates": learner["updated"] - learner["updating"], "rows": rows, "a_second": rows / play, "a_second_full": c["speed"], "full_for": c["full_for"]}
+
+
+# ---------------------------------------------------------------- the rule
+
+def needed(ratio: float, net: str) -> float:
+    """The Elo that twice the arithmetic must bring, at equal searches, so that a net pays which makes a generation ``ratio`` times as long."""
+    return ELO_A_FACTOR_E * math.log(ratio) / math.log2(ARITHMETIC[net])
+
+
+def ratios(seconds: dict[str, Sequence[float]]) -> dict[str, tuple[float, float, float]]:
+    """Of each net against ours the ratio and its 95 % range. A cell's seconds are taken as net times round times chance; chance is what these two do not explain."""
+    y = {n: [math.log(x) for x in s] for n, s in seconds.items()}
+    mean = {n: sum(v) / 2 for n, v in y.items()}
+    of_round = [sum(v[r] - mean[n] for n, v in y.items()) / len(y) for r in (0, 1)]
+    free = len(y) - 1
+    scatter = math.sqrt(sum((v[r] - mean[n] - of_round[r]) ** 2 for n, v in y.items() for r in (0, 1)) / free)
+    half = T95[free] * max(scatter, LEAST_SCATTER)      # two cells a net on each side of the ratio: its error is that of one cell
+    return {n: (math.exp(m), math.exp(m - half), math.exp(m + half)) for n in y if n != OURS for m in (mean[n] - mean[OURS],)}
+
+
+def word_of(net: str, ratio: Sequence[float]) -> str:
+    low, high = needed(ratio[1], net), needed(ratio[2], net)
+    return "IN" if high <= PAYS else "OUT" if low > TOO_MUCH else "IN ONLY WITH PROOF"
+
+
+def decide(cells: dict[str, dict[str, Any]], numbers: dict[str, dict[str, float]], known: dict[str, Any]) -> dict[str, Any]:
+    """The word of every wide net. ``numbers``: ``measured`` of the cells without a problem."""
+    full = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, c in cells.items() if c.get("over_the_card_limit_mib")]
+    bad = {n: problems(n, cells.get(n, {}), known) for n in ORDER}
+    whole = [n for n in NETS if all(f"{n}-{r}" in numbers and not bad[f"{n}-{r}"] for r in "12")]
+    out: dict[str, Any] = {"no_room": full, "problems": [p for v in bad.values() for p in v], "nets": {}}
+    unread = {n: "NOT USABLE" if any(net_of(f.partition(":")[0]) == n for f in full) else "UNREAD" for n in WIDE}
+    if OURS not in whole or len(whole) < 3:
+        return {**out, "words": unread}
+    load = statistics.median(x["load"] for n, x in numbers.items() if net_of(n) in whole)
+    seconds: dict[str, Sequence[float]] = {n: tuple(load + numbers[f"{n}-{r}"]["whole_play"] + numbers[f"{n}-{r}"]["learn"] + REST_S for r in "12") for n in whole}
+    got = ratios(seconds)
+    out.update(load_s=load, rest_s=REST_S, seconds_a_generation=seconds,
+               nets={n: {"ratio": r, "needs_elo_a_doubling": [needed(x, n) for x in r], "elo_if_a_doubling_is_worth": {
+                   str(w): round(w * math.log2(ARITHMETIC[n]) - ELO_A_FACTOR_E * math.log(r[0]), 1) for w in (12, 25, 38, 55, 80)}} for n, r in got.items()})
+    return {**out, "words": {n: word_of(n, got[n]) if n in got else unread[n] for n in WIDE}}
+
+
+FOLLOWS = {
+    "IN": "it goes into the design round: it pays even if a doubling of the arithmetic is worth only 25 Elo",
+    "IN ONLY WITH PROOF": "it goes into the design round only if a test of learning first shows that a doubling is worth what this net needs",
+    "OUT": "it does not go into the design round: it would need more than the measurements let us expect",
+    "NOT USABLE": "it does not fit on the card with six players: out",
+    "UNREAD": "no word. A new launch plays all of it again, in a folder of its own"}
+
+
+# ---------------------------------------------------------------- the reading
+
+def cells_of(out: Path) -> dict[str, dict[str, Any]]:
+    return {c: pc.load(out / c / "cell.json") for c in ORDER}
+
+
+def table(res: dict[str, Any], numbers: dict[str, dict[str, float]]) -> Iterator[str]:
+    """What the rule used, in the order in which it can be worked out by hand."""
+    yield "cell       load   play, whole   seal  learn (its updates)   evaluations  a second, with all boards"
+    for n in ORDER:
+        if x := numbers.get(n):
+            yield (f"{n:8} {x['load']:6.1f} {x['play']:6.1f} {x['whole_play']:6.1f} {x['seal']:6.1f} {x['learn']:6.1f} ({x['updates']:.1f})    {x['rows']:11,.0f} {x['a_second']:9,.0f} "
+                   f"{x['a_second_full']:9,.0f} (for {x['full_for']:.0f} s)")
+    if "load_s" in res:
+        yield f"\na generation: {res['load_s']:.1f} (load, the median of all cells) + whole play + learn step + {res['rest_s']} (the line's rest)"
+        for n, s in res["seconds_a_generation"].items():
+            yield f"{n:8} {s[0]:7.1f} {s[1]:7.1f}"
+    for n, x in res["nets"].items():
+        r, w = x["ratio"], x["needs_elo_a_doubling"]
+        yield (f"{n}: a generation takes {r[0]:.3f} times as long [{r[1]:.3f}, {r[2]:.3f}]; pays if a doubling is worth {w[0]:.0f} Elo [{w[1]:.0f}, {w[2]:.0f}]; "
+               f"Elo in the long run by that worth: {x['elo_if_a_doubling_is_worth']}")
+
+
+def the_card(out: Path, cells: dict[str, dict[str, Any]], numbers: dict[str, dict[str, float]], known: dict[str, Any]) -> Iterator[str]:
+    """The card's own time and memory. Of a net with two lanes the ratio lies between that of a generation above and that of the card's time here, which counts no waiting."""
+    whole, base = known["searches"]["all"] / known["searches"]["played"], 0.0
+    yield "net      card's ms a forward, by its program                                         evaluations a second at the most   card's seconds a generation   over ours"
+    for net in NETS:
+        alone, mine = pc.load(out / f"fill-{net}/alone.json"), [n for n in ORDER if net_of(n) == net and n in numbers]
+        if not alone or not mine:
+            continue
+        counts: dict[str, int] = {}
+        for p in cells[mine[0]]["players"]:
+            for size, k in p["programs"].items():
+                counts[size] = counts.get(size, 0) + k
+        play = sum(k * alone["ms"][size] for size, k in counts.items()) / 1e3
+        card = whole * play + statistics.mean(numbers[n]["learn"] for n in mine)
+        base = base or card
+        yield (f"{net:8} " + " ".join(f"{size}: {ms:.2f}" for size, ms in alone["ms"].items()) + f"   {numbers[mine[0]]['rows'] / play:9,.0f} {card:18.1f} {card / base:12.3f}"
+               f"   (still waiting at the last launch: {min(alone['waiting'].values()):.2f})")
+    yield "\ncell      the whole card at the most, MiB: crew, learn step   in use %: crew, learn step   a player's own, learn step's own, MiB   load of other programs"
+    for n, c in cells.items():
+        if n in numbers:
+            m = c["memory"]
+            yield (f"{n:8} {m['crew']['peak_mib']:10} {m['learner']['peak_mib']:10} {m['crew']['in_use']:12} {m['learner']['in_use']:8} "
+                   f"{max(p['reserved_mib'] for p in c['players']):12} {c['learner']['reserved_mib']:8}    {json.dumps(c['neighbours'])}")
+
+
+def the_searches(_out: Path, cells: dict[str, dict[str, Any]], numbers: dict[str, dict[str, float]], known: dict[str, Any]) -> Iterator[str]:
+    """Did the nets search alike? The positions are the same, the trees are not."""
+    yield "cell      evaluations a search, in batches of   prior's entropy   moves tried a root   first moves as the net's   games as sealed"
+    for n, c in cells.items():
+        if n in numbers:
+            k = c["crew"]
+            yield (f"{n:8} {numbers[n]['rows'] / known['searches']['played']:8.4f} {numbers[n]['rows'] / sum(p['calls'] for p in c['players']):10.1f} {k['prior_entropy']:12.3f} "
+                   f"{k.get('mean_root_visited_children') or 0:12.2f} {k['top1_agreement']:12.3f}        {c['games']['digest'] == known['digest']}")
+
+
+def read(a: argparse.Namespace) -> None:
+    """The words first, then the readings, then the words again. A reading that breaks says so and hides nothing."""
+    out, (_, known) = Path(a.out).resolve(), inputs(a.dry)
+    cells = cells_of(out)
+    numbers = {n: measured(c, known) for n, c in cells.items() if not problems(n, c, known)}
+    res = decide(cells, numbers, known)
+    res.update(first_tries_that_do_not_count=[p for n in ORDER if (c := pc.load(out / f"{n}.first/cell.json")) for p in problems(n, c, known)], numbers=numbers, made_by=pc.load(out / "made_by.json"))
+    pc.write(out / "decision.json", res)
+    print(json.dumps({k: res[k] for k in ("words", "no_room", "problems", "first_tries_that_do_not_count", "made_by")}, indent=1))
+    print("\n".join(table(res, numbers)), "\n")
+    for what in (the_card, the_searches):
+        try:
+            print("\n".join(what(out, cells, numbers, known)), "\n")
+        except Exception as exc:        # whatever breaks here, the words are known and must be printed
+            print(f"the reading {what.__name__} broke: {type(exc).__name__}: {exc}\n")
+    for name, words in earlier(out).items():
+        print(f"{name} said {words}. What a net was told first stands, unless it was UNREAD")
+    for n, word in res["words"].items():
+        needs = f" ({res['nets'][n]['needs_elo_a_doubling'][2]:.0f} Elo)" if word == "IN ONLY WITH PROOF" else ""
+        pc.say("==", n, word, "->", FOLLOWS[word] + needs)
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    jobs = {n: sub.add_parser(n) for n in ("run", "read", "crew", "learn")}
+    for q in jobs.values():
+        q.add_argument("--out", required=True)
+        q.add_argument("--dry", default="", metavar="KNOWN.json", help="a rehearsal on the CPU with a tiny line; HOLD and the gate are not asked")
+    jobs["run"].add_argument("--code", required=True)
+    jobs["run"].add_argument("--minutes", type=float, default=45.0)
+    for n in ("crew", "learn"):
+        jobs[n].add_argument("--net", required=True)
+        jobs[n].add_argument("--run", required=True)
+    jobs["crew"].add_argument("--programs", default="")
+    jobs["crew"].add_argument("--fill", action="store_true")
+    jobs["learn"].add_argument("--until-build", action="store_true", help="a look at the copies on the CPU: stop where the trainer would be built")
+    a = p.parse_args()
+    if a.dry and Path("/dev/dxg").exists():
+        raise SystemExit("not started: a rehearsal runs only where the card does not exist (rehearse.py)")
+    {"run": run, "read": read, "crew": crew, "learn": learn}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,197 @@
+"""What the cost cell works on: copies of the line's sealed files, and the four nets made of its net. On the processor, with a torch that cannot use the card:
+
+    mkinputs.py make <new folder>       PYTHONPATH=<code> <lint environment's Python> -B; from the copies of run SC, read only
+    mkinputs.py tree <folder>           one digest over every file below it; launch.sh compares it with INPUTS in pin.env
+
+``play/``   the line's record of generation g (settings, seeds), the one before it (where the opening book stands), the book, and of each player the first games it was given:
+            every searched ply with its move, full or fast, and how many random numbers the game had drawn before it. They are counted again from the sealed games alone. A
+            ply draws one number for full or fast, and in a full search one more for each root move, so a wrong count shows at once: the next plies would not come out full or
+            fast as the stored rows say. All plies of the generation must come out right.
+``nets/``   mknets.py
+``learn/``  a line of two generations: the rows of g - 1, learned once (its presentation record is made here), and those of g. So the learn step has the line's rows, the line's
+            settings and as many updates as the line. Only the record of older generations is missing, and that is read on the processor, the same for every net."""
+import hashlib
+import json
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+OPS = Path(__file__).resolve().parents[2]
+RATE = 20e6                 # at most so many bytes a second are written
+PLAYS = 384                 # games a player: three on each of its 128 boards
+G = 642
+CARD_SHARE = "SHARE-CARD-20261224"
+
+
+def copy(source: str | Path, to: str | Path) -> str:
+    """Slowly, so that the disk is left to the line. Nothing is linked: a second link would change the time stamps of the other bank's files."""
+    began, done = time.monotonic(), 0
+    with open(source, "rb") as f, open(to, "xb") as g:
+        while block := f.read(1 << 20):
+            g.write(block)
+            done += len(block)
+            if (ahead := done / RATE - (time.monotonic() - began)) > 0.01:
+                time.sleep(ahead)
+    return str(to)
+
+
+def tree(folder: Path) -> str:
+    h = hashlib.sha256()
+    for p in sorted(x for x in folder.rglob("*") if x.is_file()):
+        h.update(f"{p.relative_to(folder)}\0{hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode())
+    return h.hexdigest()
+
+
+def what_was_played(game: dict[str, Any]) -> list[Any]:
+    """Of a line of games.jsonl all that a player cannot have by chance."""
+    return [game[k] for k in ("opening_id", "dole_index", "moves", "result", "resolution", "rows", "resign")]
+
+
+def digest(games: list[dict[str, Any]]) -> str:
+    return hashlib.sha256(json.dumps(sorted(what_was_played(g) for g in games)).encode()).hexdigest()
+
+
+def counted(game: dict[str, Any], line: str, seed: int, full: set[int]) -> list[tuple[int, int, bool, int, float]]:
+    """(board ply, move, full search, numbers drawn before, value for the resign rule) of every searched ply of a sealed game.
+
+    A ply with one legal move is not searched and draws nothing. A full search draws a number a legal move, but none if a move mates; and if a move ends the game drawn, the
+    search leaves such moves out when the net likes its position. Which it was is not on record, so both are tried: a wrong one is found out within a few plies."""
+    import numpy as np
+
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.selfplay.opening import seed_board_from_line
+    board, plies = CBoard.from_board(seed_board_from_line(line)), []
+    for move in game["moves"]:
+        legal = np.asarray(board.legal_move_indices(), dtype=np.int32)
+        if legal.size > 1:
+            ply, draws = int(board.ply), (0,)
+            if ply in full:
+                mate, drawn = board.root_terminal_actions(legal, True)
+                left = legal.size - len(drawn)
+                draws = (0,) if int(mate) >= 0 else (legal.size, left) if 1 < left < legal.size else (legal.size,)
+            plies.append((ply, int(move), draws))
+        board.push_index(int(move))
+    u = np.random.default_rng(np.random.SeedSequence(seed, spawn_key=(game["dole_index"],))).random(sum(1 + max(d) for *_, d in plies))
+    share, at, before, open_choices = 0.25, 0, [], []
+    while len(before) < len(plies):
+        ply, _, draws = plies[len(before)]
+        if (u[at] < share) == (ply in full):
+            if len(draws) == 2:
+                open_choices.append(len(before))
+            before.append(at)
+            at += 1 + draws[0]
+        elif open_choices:
+            k = open_choices.pop()
+            at = before[k] + 1 + plies[k][2][1]
+            del before[k + 1:]
+        else:
+            raise SystemExit(f"game {game['dole_index']} of seed {seed}: the count of its random numbers does not fit its rows at ply {ply}")
+    trigger: dict[str, Any] = game["resign"] or {"ply": None}
+    return [(ply, move, ply in full, b, float(trigger["value"]) if ply == trigger["ply"] else 0.0) for (ply, move, _), b in zip(plies, before, strict=True)]
+
+
+def forced_games(collect: Path, book: Path, plays: int, to: Path) -> dict[str, Any]:
+    """Each player's first ``plays`` games as player_<n>.npz. -> what is known of them, and of the whole generation"""
+    import numpy as np
+    record = json.loads((collect / "manifest.json").read_text())
+    seeds, settings = record["seeds"]["collect_procs"], record["config"]["settings"]
+    assert settings["full_prob"] == 0.25
+    assert settings["temp_start"] == settings["temp_floor"] == 0.0          # else choosing the move would draw a number too
+    games = [json.loads(x) for x in (collect / "games.jsonl").read_text().splitlines()]
+    ids = {r["line"].rstrip(): r["id"] for r in map(json.loads, book.read_text().splitlines())}
+    starts = [x.rstrip() for x in (collect / "starts.txt").read_text().splitlines()]
+    place = {ids[line]: n for n, line in enumerate(starts)}         # opening n is game n // players of player n % players
+    assert len(place) == len(games) == settings["games"]
+    full: dict[int, set[int]] = {}
+    for meta in sorted((collect / "shards").glob("shard_*.meta.npz")):
+        with np.load(meta) as z:
+            for game, ply in zip(z["game_id"].tolist(), z["ply_index"].tolist(), strict=True):
+                full.setdefault(game, set()).add(ply)
+    of: list[list[tuple[Any, ...]]] = [[] for _ in seeds]
+    searches = {"played": 0, "all": 0}
+    mine, plies = [], 0
+    for g in sorted(games, key=lambda g: g["dole_index"]):
+        n = place[g["opening_id"]]
+        who = n % len(seeds)
+        assert n // len(seeds) == g["dole_index"]
+        got = counted(g, starts[n], seeds[who], full.get(g["game_id"], set()))
+        budget = sum(settings["sims"] if f else settings["fast_sims"] for _, _, f, _, _ in got)
+        searches["all"] += budget
+        plies += len(got)
+        if g["dole_index"] < plays:
+            searches["played"] += budget
+            mine.append(g)
+            of[who] += [(g["dole_index"], *x) for x in got]
+    assert sum(len(x) for x in full.values()) == record["counts"]["rows"]
+    for who, x in enumerate(of):
+        game, ply, move, was_full, drawn, value = zip(*x, strict=True)
+        np.savez_compressed(to / f"player_{who}.npz", seed=np.int64(seeds[who]), game=np.asarray(game, np.int32), ply=np.asarray(ply, np.int32), move=np.asarray(move, np.int32),
+                            full=np.asarray(was_full, np.bool_), drawn=np.asarray(drawn, np.int32), value=np.asarray(value, np.float64))
+    print(f"all {plies} searched plies of the {len(games)} games were counted again; of these {sum(map(len, of))} plies of {len(mine)} games are played", flush=True)
+    return {"games": len(mine), "games_of_the_generation": len(games), "digest": digest(mine), "searched_plies": [len(x) for x in of], "rows": sum(g["rows"] for g in mine),
+            "searches": searches, "players": len(seeds)}
+
+
+def learned_once(collect: Path, holdout: float, to: Path) -> None:
+    """The record of a learn step that has shown every row of ``collect`` once, as the next step's ledger wants it. No net belongs to it."""
+    import numpy as np
+
+    from chess_anti_engine.simple_rl.common import sha256_file, write_json_atomic
+    from chess_anti_engine.simple_rl.learn import holdout_mask
+    to.mkdir()
+    ids = []
+    for meta in sorted((collect / "shards").glob("shard_*.meta.npz")):
+        with np.load(meta) as z:
+            ids.append(z["game_id"])
+    rows = np.flatnonzero(~holdout_mask({"game_id": np.concatenate(ids)}, holdout)).astype(np.int32)
+    np.savez(to / "presented.npz", gen=np.ones_like(rows), row=rows, sl_start=np.asarray(0), sl_end=np.asarray(0), sl_rows=np.zeros(0, np.int64))
+    write_json_atomic(to / "manifest.json", {"stage": "train", "made_by": "mkinputs.py of the cost cell, no net was trained", "config": {"settings": {}},
+                                             "outputs": {"presented": {"path": "presented.npz", "sha256": sha256_file(to / "presented.npz")}}})
+
+
+def lay_out(line: Path, g: int, book: Path, net: Path, plays: int, to: Path, make_nets: Any) -> None:
+    """``line``: a line's folder with the collects of g - 1 and g and the learn step of g."""
+    from chess_anti_engine.simple_rl.learn import TrainSettings, planned_phase_updates
+    old, new = (line / f"gen_{i:04d}/collect" for i in (g - 1, g))
+    for folder in ("play", "learn/gen_0001", "learn/gen_0002"):
+        (to / folder).mkdir(parents=True)
+    copy(book, to / "play/train.jsonl")
+    copy(new / "manifest.json", to / "play/manifest.json")
+    copy(old / "manifest.json", to / "play/previous.json")
+    known = {"generation": g, "net": hashlib.sha256(net.read_bytes()).hexdigest(), **forced_games(new, book, plays, to / "play")}
+    assert known["net"] == json.loads((new / "manifest.json").read_text())["inputs"]["checkpoint"]["sha256"]
+    copy(line / "probe.npz", to / "learn/probe.npz")
+    shutil.copytree(old, to / "learn/gen_0001/collect", copy_function=copy)
+    shutil.copytree(new, to / "learn/gen_0002/collect", copy_function=copy)
+    step = json.loads((line / f"gen_{g:04d}/train/manifest.json").read_text())
+    (to / "learn/settings.json").write_text(json.dumps(step["config"]["settings"], indent=1) + "\n")
+    settings = TrainSettings(**step["config"]["settings"])
+    learned_once(old, settings.holdout_frac, to / "learn/gen_0001/train")
+    known["updates"] = planned_phase_updates(to / "learn", 2, settings)
+    assert known["updates"] == step["counts"]["updates"]
+    known["window_rows"] = step["counts"]["window_rows"]
+    known["nets"] = make_nets(net, new, to / "nets")
+    (to / "known.json").write_text(json.dumps(known, indent=1) + "\n")
+
+
+def real_nets(net: Path, collect: Path, to: Path) -> Any:
+    import mknets
+    mknets.torch.set_num_threads(1)
+    return mknets.make(net, *mknets.positions(collect), to)
+
+
+def main() -> None:
+    if sys.argv[1] == "tree":
+        print(tree(Path(sys.argv[2])))
+        return
+    import torch
+    if torch.version.cuda is not None:
+        raise SystemExit("not started: this Python's torch knows the card")
+    copies = OPS / CARD_SHARE / "inputs"
+    lay_out(copies / "line", G, copies / "train.jsonl", copies / f"line/gen_{G - 1:04d}/train/model_avg.pt", PLAYS, Path(sys.argv[2]).resolve(), real_nets)
+
+
+if __name__ == "__main__":
+    main()
