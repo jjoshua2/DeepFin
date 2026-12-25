@@ -18,6 +18,8 @@ from typing import Any
 import numpy as np
 import pytest
 
+from tests._child_env import gpu_free_env
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "docs/experiments/2026-12-25-wider-net-cost.md"
 SOURCES = {"widthcost": "2026-12-25-wider-net-cost", "forced": "2026-12-25-wider-net-cost", "mkinputs": "2026-12-25-wider-net-cost", "mknets": "2026-12-25-wider-net-cost",
@@ -169,6 +171,13 @@ def test_a_net_that_does_not_fit_is_out_and_the_others_keep_their_words(bank: Si
     assert res["words"]["384x8"] == "NOT USABLE"
     assert {res["words"][n] for n in ("384x5", "384x6")} <= {"IN", "IN ONLY WITH PROOF", "OUT"}
     assert "384x8" not in res["nets"]
+    # also when a cell came to its end before the driver saw the card full: no ratio speaks for that net
+    cells = _run(wc, EXAMPLE)
+    assert _decided(wc, cells)["words"]["384x5"] == "IN"
+    cells["384x5-2"]["over_the_card_limit_mib"] = 25_000
+    res = _decided(wc, cells)
+    assert res["words"] == {"384x5": "NOT USABLE", "384x6": "IN", "384x8": "IN ONLY WITH PROOF"}
+    assert "384x5" not in res["nets"]
 
 
 FAULTS: dict[str, tuple[str, dict[str, Any], str]] = {
@@ -324,6 +333,7 @@ assert a.dry or (os.environ["GATE"], os.environ["NUMPY_MADVISE_HUGEPAGE"], os.en
 play, learn = (3 * x for x in plan[a.net])
 cell, out, zero = Path(a.out).parent, Path(a.out), time.monotonic_ns()
 if a.fill:
+    time.sleep(plan.get("a fill takes", 0.0))
     Path(os.environ["WIDTH_ALONE"]).write_text(json.dumps({"ms": {"128": play / 100, "512": play / 50}, "waiting": {"128": 0.4, "512": 0.9}}))
     raise SystemExit(0)
 if cell.name == plan.get("fails") and not Path(f"{cell}.first").exists():
@@ -487,12 +497,21 @@ def check(tool, env):
     return types.SimpleNamespace(passed=not reasons, reasons=reasons)
 
 
+def probe_processes(seams, pid, uid):
+    """Somebody is on the card while ``beside`` runs, and has left when the gate is asked."""
+    place = bank / "run-1" / (bank / "beside").read_text() if (bank / "beside").exists() else None
+    there = place and place.exists() and not any((place / x).exists() for x in ("cell.json", "alone.json"))
+    return "a process holds the GPU device: pid 78 via fd 8: python" if there else None, "", []
+
+
 gate = types.ModuleType("gpu_gate")
 gate.ENV_PASSED, gate.ENV_ALLOW, gate.require_gpu_idle, gate.check = "GATE", "ALLOW", require_gpu_idle, check
+gate.Seams, gate.probe_processes = object, probe_processes
 sys.modules["chess_anti_engine.utils.gpu_gate"] = gate
 sleep = wc.time.sleep
 wc.HERE, wc.time.sleep = here / "stand_in.py", lambda s: sleep(min(s, 0.05))
-wc.REST_S, wc.pc.Card.EVERY_S = wc.REST_S * 3e-3, 0.01
+wc.REST_S, wc.LOOK_S, wc.pc.Card.EVERY_S = wc.REST_S * 3e-3, 0.01, 0.01
+os.environ["CUDA_VISIBLE_DEVICES"] = "77"       # no such card, and nothing here loads torch: a launch leaves the name as it is
 wc.pc.smi = lambda: "9000, 70, 0, 0, 0"
 wc.pc.Card.__init__.__defaults__ = (wc.pc.smi,)
 wc.pc.free_mib = lambda: 40_000
@@ -500,24 +519,25 @@ wc.main()
 '''
 
 
-@pytest.mark.parametrize(("gate", "code", "played", "said"), [
+@pytest.mark.parametrize(("gate", "beside", "code", "played", "said"), [
     # memory that nobody accounts for is ours and goes back; a look at the card is no job
-    (["GPU memory.used 9000 MiB > ceiling 4608 MiB", "GPU utilisation 12 %;a process holds the GPU device: pid 77 via fd 3: nvidia-smi"], 0, 8, "== 384x8 IN ONLY WITH PROOF"),
-    (["", "a process holds the GPU device: pid 77 via fd 8: python"], 0, 2, "the run ends here: a process holds the GPU device: pid 77"),
-    (["", "", "HOLD"], 3, 3, "HOLD appeared: stopped before 256x8-1")])
-def test_a_launch_goes_through_the_gate(bank: SimpleNamespace, tmp_path: Path, gate: list[str], code: int, played: int, said: str) -> None:
+    (["GPU memory.used 9000 MiB > ceiling 4608 MiB", "GPU utilisation 12 %;a process holds the GPU device: pid 77 via fd 3: nvidia-smi"], "", 0, 8, "== 384x8 IN ONLY WITH PROOF"),
+    (["", "a process holds the GPU device: pid 77 via fd 8: python"], "", 0, 2, "the run ends here: a process holds the GPU device: pid 77"),
+    ([], "384x6-1", 0, 2, "the run ends here: a process holds the GPU device: pid 78"),
+    ([], "fill-384x5", 4, 0, "the run ends here: a process holds the GPU device: pid 78"),
+    (["", "", "HOLD"], "", 3, 3, "HOLD appeared: stopped before 256x8-1")])
+def test_a_launch_goes_through_the_gate(bank: SimpleNamespace, tmp_path: Path, gate: list[str], beside: str, code: int, played: int, said: str) -> None:
     """The way that a rehearsal does not take: the gate before the start and after every cell, HOLD, and the pass that the children inherit."""
     import os
     import subprocess
     (games, known), scripts = _games(bank), tmp_path / "bank/scripts"
     shutil.copytree(bank.folder, scripts, ignore=shutil.ignore_patterns("__pycache__"))
     (tmp_path / "bank/inputs").mkdir()
-    for name, text in (("scripts/stand_in.py", STAND_IN), ("scripts/drive.py", DRIVE), ("gate", "\n".join(gate)), ("inputs/known.json", json.dumps(known)),
-                       ("inputs/plan.json", json.dumps({**SECONDS, "games": games}))):
+    for name, text in (("scripts/stand_in.py", STAND_IN), ("scripts/drive.py", DRIVE), ("gate", "\n".join(gate)), ("inputs/known.json", json.dumps(known)), ("beside", beside or "nothing"),
+                       ("inputs/plan.json", json.dumps({**SECONDS, "games": games, "a fill takes": 0.5 if beside.startswith("fill") else 0.0}))):
         (tmp_path / "bank" / name).write_text(text)
-    env = {**{k: v for k, v in os.environ.items() if k != "NUMPY_MADVISE_HUGEPAGE"}, "CUDA_VISIBLE_DEVICES": "77"}         # no such card. A launch leaves the name as it is
-    done = subprocess.run([sys.executable, "-B", str(scripts / "drive.py"), "run", "--out", str(tmp_path / "bank/run-1"), "--code", str(ROOT)], env=env, capture_output=True, text=True,
-                          timeout=100, check=False)
+    done = subprocess.run([sys.executable, "-B", str(scripts / "drive.py"), "run", "--out", str(tmp_path / "bank/run-1"), "--code", str(ROOT)], env=gpu_free_env({**os.environ}),
+                          capture_output=True, text=True, timeout=100, check=False)
     assert done.returncode == code, done.stdout + done.stderr
     assert said in done.stdout
     assert "the gate is asked for width_cost" in done.stdout

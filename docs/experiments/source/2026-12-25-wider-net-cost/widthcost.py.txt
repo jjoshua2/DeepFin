@@ -51,6 +51,7 @@ ALL_BOARDS = 0.95                       # of a player's boards at play, and it c
 # ---- limits
 NEED_S = {"256x8": 200.0, "384x5": 200.0, "384x6": 215.0, "384x8": 270.0}        # no cell begins with less time left
 CELL_LIMIT_S, FILL_LIMIT_S = 480.0, 300.0
+LOOK_S = 5.0                            # so often a running cell is looked at for other jobs on the card and for the machine's memory
 HOST_LEAST_FREE_MIB = 8 * 1024          # below it a cell is stopped: the machine must not begin to swap
 STAMP = re.compile(r"\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)")
 
@@ -213,6 +214,7 @@ class Driver:
         self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")         # a rehearsal has no card, but goes the same way
         self.kids: list[Kid] = []
         self.nets: list[str] = []
+        self.another = ""               # who else was on the card while a child of ours ran
         self.began = self.deadline = self.looked = math.inf
         self.beside = pc.Neighbours()
 
@@ -233,6 +235,12 @@ class Driver:
             time.sleep(5)
         return []
 
+    def another_job(self) -> str:
+        """Who else is on the card while a cell runs, by the gate's own scan of the processes: a job that is gone before the cell ends would not be found by ``ask_gate``. It costs some
+        20 ms of a core and opens nothing."""
+        why = self.gate.probe_processes(self.gate.Seams(), os.getpid(), os.getuid())[0] if self.gate else None
+        return why if why and ": pid " in why and "nvidia-smi" not in why else ""
+
     # ---- children
 
     def kid(self, name: str, cmd: Sequence[str], place: Path, env: dict[str, str], *, told: bool = False) -> Kid:
@@ -252,9 +260,12 @@ class Driver:
                 raise Stopped(f"the card's memory could not be read for {pc.BLIND_S:.0f} s")
             if now > self.deadline:
                 raise Stopped("time limit")
-            if now - self.looked >= 5.0:
+            if now - self.looked >= LOOK_S:
                 self.beside.look()
                 self.looked = now
+                if another := self.another_job():
+                    self.another = another
+                    raise Stopped("somebody else is on the card")
                 if (free := pc.free_mib()) < HOST_LEAST_FREE_MIB:
                     raise Stopped(f"only {free} MiB of the machine's memory are free")
             time.sleep(0.05)
@@ -268,7 +279,7 @@ class Driver:
 
     def wait(self, limit: float, steps: Callable[[], None]) -> str:
         """Do ``steps``, which wait for children. -> why it was stopped, or nothing"""
-        self.card.over, self.beside = 0, pc.Neighbours()
+        self.card.over, self.another, self.beside = 0, "", pc.Neighbours()
         self.began = self.looked = time.monotonic()
         self.deadline = self.began + min(limit if not self.dry else math.inf, self.left() - 5.0)
         try:
@@ -288,6 +299,9 @@ class Driver:
             self.attend(self.kid("crew", ["crew", "--net", net, "--run", str(place / "crew"), "--fill"], place, {"WIDTH_ALONE": str(place / "alone.json")}).ended)
         why = self.wait(FILL_LIMIT_S, steps)
         pc.say(f"programs of {net}: {time.monotonic() - self.began:.0f} s, {self.left():.0f} s left", why)
+        if self.another:
+            pc.say("the run ends here:", self.another)
+            raise SystemExit(4)
         return not why
 
     def play(self, cell: str) -> dict[str, Any]:
@@ -308,7 +322,7 @@ class Driver:
             self.attend(learner.ended)
         why = self.wait(CELL_LIMIT_S, steps)
         self.beside.look()
-        others = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them
+        others = [self.another] if self.another else self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them
         zero = self.kids[0].launched
         c: dict[str, Any] = {"cell": cell, "finished": not (why or others), "why": "; ".join([*others, *([why] if why else [])]), "others": bool(others), "zero": zero}
         for k in self.kids:
@@ -524,11 +538,12 @@ def word_of(net: str, ratio: Sequence[float]) -> str:
 
 def decide(cells: dict[str, dict[str, Any]], numbers: dict[str, dict[str, float]], known: dict[str, Any]) -> dict[str, Any]:
     """The word of every wide net. ``numbers``: ``measured`` of the cells without a problem."""
-    full = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, c in cells.items() if c.get("over_the_card_limit_mib")]
+    full = {n: c["over_the_card_limit_mib"] for n, c in cells.items() if c.get("over_the_card_limit_mib")}
+    large = {net_of(n) for n in full}       # whatever its cells say otherwise: a cell can come to its end before the driver sees the card full
     bad = {n: problems(n, cells.get(n, {}), known) for n in ORDER}
-    whole = [n for n in NETS if all(f"{n}-{r}" in numbers and not bad[f"{n}-{r}"] for r in "12")]
-    out: dict[str, Any] = {"no_room": full, "problems": [p for v in bad.values() for p in v], "nets": {}}
-    unread = {n: "NOT USABLE" if any(net_of(f.partition(":")[0]) == n for f in full) else "UNREAD" for n in WIDE}
+    whole = [n for n in NETS if n not in large and all(f"{n}-{r}" in numbers and not bad[f"{n}-{r}"] for r in "12")]
+    out: dict[str, Any] = {"no_room": [f"{n}: {mib} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, mib in full.items()], "problems": [p for v in bad.values() for p in v], "nets": {}}
+    unread = {n: "NOT USABLE" if n in large else "UNREAD" for n in WIDE}
     if OURS not in whole or len(whole) < 3:
         return {**out, "words": unread}
     load = statistics.median(x["load"] for n, x in numbers.items() if net_of(n) in whole)
