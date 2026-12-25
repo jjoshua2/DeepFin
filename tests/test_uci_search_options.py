@@ -31,6 +31,7 @@ import io
 import pathlib
 import re
 import sys
+from collections.abc import Mapping
 from types import SimpleNamespace
 
 import chess
@@ -108,7 +109,7 @@ class _DetEval:
 def _make_engine(
     *,
     evaluator: _DetEval | None = None,
-    cfg_over: dict[str, float | str] | None = None,
+    cfg_over: Mapping[str, float | str] | None = None,
 ) -> Engine:
     planes = input_plane_count("v2_threats")
     worker = SearchWorker(

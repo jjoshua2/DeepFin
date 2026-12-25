@@ -69,9 +69,10 @@ The real engine process, over UCI, on 12 other positions with net 733. The refer
 | FEN and the last two moves | 256 | 0.023 | 0.008 | 9 of 12 | 11 of 12 |
 
 With all moves sent, the option changed neither value nor move in any of the 12. After `go nodes 1` the engine reports the value of the first reply it
-looked at, which already knows one earlier position; the root's own value is not in the table. So the engine never told a user -1.000 for a bare FEN: every position below the
-root knows at least one earlier one, and the search repairs most of the damage. What remains is about three times smaller with the frames filled. Twelve positions show that the
-option takes effect, not how much it is worth.
+looked at, which already knows one earlier position. The root's own value was read inside the search, for the same 12 bare FENs and the start position: with the option off it
+was -1.000 in 8 of the 13, with the option on +0.153 for the start position, and in all 13, both ways, exactly the net's answer to the row filled or left empty by hand. A user
+hardly saw it, because every position below the root knows at least one earlier one and the search repairs most of the damage. What remains is about three times smaller with
+the frames filled. Twelve positions show that the option takes effect, not how much it is worth.
 
 ## Another net
 
@@ -92,7 +93,7 @@ It gives the start position +0.025 with empty and +0.070 with filled frames, so 
 2. **An option, on by default,** because it changes what the engine plays in the first moves after a FEN, a short book line or the start position. `--no-history-fill` repeats an
    older match of that kind. With seven known positions nothing changes, so games sent with a 16-ply book line are not touched.
 3. **Only in the UCI engine.** Self-play, training and games in process keep their inputs byte for byte: 33 digests of encoders, searches and a small self-play batch are the
-   same before and after.
+   same before and after, and so is every figure of the check against the sealed generation 735 (719 roots, 1,956 leaves).
 4. **Left alone, and named:** the tools that read bare FENs with empty frames, whose banked numbers were made that way: `eval/puzzles.py` on an EPD file, `scripts/blindspot_panel.py`,
    and `scripts/value_regret.py`, `scripts/audit_targets.py` and `scripts/score_audit_v2.py` in their FEN-only modes.
 
