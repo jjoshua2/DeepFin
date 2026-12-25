@@ -64,10 +64,11 @@ NOT_PLAYED_TRIES = 3  # so many of them are pauses
 SAY_EVERY_NS = 600 * NS
 
 
-def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str) -> dict:
-    """The decision of the parent, a run of this kind, recounted by its own panel; of a link, the reading that was due at its end."""
+def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str, last: bool = False) -> dict:
+    """The decision of the parent, a run of this kind, recounted by its own panel; of a link, the reading that was due at its end, or, as
+    the ``last`` of a chain, the closing one."""
     if run_chain.named(kind)[1] is not None:
-        return run_reading.recount(run, bank, decision, end_sha)
+        return run_reading.recount(run, bank, decision, end_sha, last)
     panel = vp_panel if kind == vp_checks.RUN_PREFIX else run_panel.Panel(run_checks.of_parent(kind))
     return vp_checks.recount_decision(run, bank, decision, end_sha, panel)
 
@@ -309,14 +310,12 @@ class Command:
                 run_close.may_skip(Path(a["run"]).parent / x)
 
     def claim(self, a: dict, argv: list[str]) -> int:
-        """A link's holds a lock beside the links until it ends: two claims at the same moment would see no neighbour, and both go on.
-        It has the name of the chain's first table, so that a line and the one that took it over cannot be claimed together."""
+        """A link's holds a lock beside the links until it ends (``run_chain.claim_lock``)."""
         checks = self.Run.CHECKS
         if checks.link is None:
             self.only_a_claim(a)
             return vp_control.claim(a, argv, self.Run)
-        first = [run_chain.named(Path(x["run"]).name)[0] for x in a["parent"]["chain"]["links"][:1]]
-        with (Path(a["run"]).parent / f"{(first or [checks.t.name])[0]}-CLAIM.lock").open("a") as lock:
+        with run_chain.claim_lock(Path(a["run"]), a["parent"]["chain"]).open("a") as lock:
             try:
                 fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError as exc:

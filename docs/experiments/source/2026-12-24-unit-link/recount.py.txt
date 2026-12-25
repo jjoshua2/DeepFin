@@ -1,0 +1,114 @@
+"""Second count of the distance cell, from the game files alone: no module of the project, and not the decision file.
+
+    python recount.py BANK/run/cells BANK/inputs/vp BOOK      # about 15 s on one core; needs python-chess and numpy
+
+Every game is replayed move by move from the book's line; its ending, its result and our points must fit. Endings by tablebase are
+checked for six men or fewer and not looked up again. Intervals: openings drawn again 20,000 times, one that both sides played for
+both at once.
+"""
+import hashlib
+import json
+import math
+import sys
+from collections import Counter, defaultdict
+from pathlib import Path
+
+import chess
+import numpy as np
+
+CELLS, VP, BOOK = (Path(x) for x in sys.argv[1:4])
+K = 400 / math.log(10)
+CHUNKS = (0, 2, 4, 6)
+STEP, STEP_SE, NETS = 204.3, 14.2, 5.0     # 2,048 to 4,096 nodes, Stockfish against itself; error of a mean of four nets
+VP_CHUNKS = {"A-492": (0, 1, 8, 9), "A-493": (2, 3, 10, 11), "A-494": (4, 5, 12, 13), "A-495": (6, 7, 14, 15)}
+
+book = [json.loads(x) for x in BOOK.read_text().splitlines()]
+where = {b["id"]: i for i, b in enumerate(book)}
+endings: Counter = Counter()
+
+
+def points(g):
+    b = chess.Board(g["opening_root_fen"])
+    assert book[where[g["opening_id"]]]["line"].split("|")[1].split() == g["opening_uci"]
+    for m in g["opening_uci"] + g["moves"]:
+        move = chess.Move.from_uci(m)
+        assert move in b.legal_moves
+        b.push(move)
+    white = {"1-0": 1.0, "0-1": 0.0, "1/2-1/2": 0.5}[g["result"]]
+    mine = white if g["we_are_white"] else 1 - white
+    assert mine == g["our_score"]
+    end = b.outcome(claim_draw=False)
+    if g["termination"] == "syzygy":
+        assert end is None and chess.popcount(b.occupied) <= 6
+        endings["tablebase"] += 1
+    elif end is not None:
+        assert g["termination"] == "rules" and end.result() == g["result"]
+        endings[end.termination.name.lower()] += 1
+    else:
+        assert g["termination"] == "rules" and g["result"] == "1/2-1/2" and (b.is_repetition(3) or b.is_fifty_moves())
+        endings["threefold or fifty moves"] += 1
+    return mine
+
+
+def cell(folder, label, chunk, nodes):
+    data = (folder / label / f"games_{label}.jsonl").read_bytes()
+    assert json.loads((folder / label / "DONE").read_text())[f"games_{label}.jsonl"] == hashlib.sha256(data).hexdigest()
+    got = defaultdict(dict)
+    for x in data.decode().splitlines():
+        g = json.loads(x)
+        i = where[g["opening_id"]]
+        assert (g["label"], g["sims"], g["lc0_nodes"], g["draw_rule"], i // 100) == (label, 256, nodes, "threefold", chunk)
+        assert g["we_are_white"] not in got[i]
+        got[i][g["we_are_white"]] = points(g)
+    assert len(got) == 100 and all(len(v) == 2 for v in got.values())
+    return {i: sum(v.values()) / 2 for i, v in got.items()}
+
+
+def side(folder, *cells):
+    return {i: x for label, chunk, nodes in cells for i, x in cell(folder, label, chunk, nodes).items()}
+
+
+sides = {
+    "SL 2048": side(CELLS, *((f"n2048_SL_s256_c{c}", c, 2048) for c in CHUNKS)),
+    "SL 4096": side(CELLS, *((f"n4096_SL_s256_c{c}", c, 4096) for c in CHUNKS)),
+    "usual 4096": side(CELLS, *((f"n4096_SL-usual_s256_c{c}", c, 4096) for c in CHUNKS[:2])),
+    "new 2048": side(CELLS, *((f"n2048_A-{612 + c // 2}_s256_c{c}", c, 2048) for c in CHUNKS)),
+    "old 2048": side(CELLS, *((f"n2048_A-{492 + c // 2}_s256_c{c}", c, 2048) for c in CHUNKS)),
+    "old 1024": side(VP, *((f"n1024_{n}_s256_c{c}", c, 1024) for n, cs in VP_CHUNKS.items() for c in cs)),
+}
+print("games replayed:", sum(endings.values()), dict(endings))
+
+
+def elo(p):
+    return K * np.log(p / (1 - p))
+
+
+for name, s in sides.items():
+    a = np.array(list(s.values()))
+    p, w = a.mean(), 1.96 * a.std(ddof=1) / math.sqrt(len(a))
+    print(f"{name:10s} {len(a):5d} openings  score {p:.4f} [{p - w:.4f}, {p + w:.4f}]  Elo {elo(p):+.1f}")
+rng = np.random.Generator(np.random.PCG64(2026122501))
+
+
+def contrast(name, plus, minus, add=0.0, *errors, only=None):
+    ids = sorted(only or set(sides[plus]) | set(sides[minus]))
+    a, b = (np.array([sides[k].get(i, np.nan) for i in ids]) for k in (plus, minus))
+    ma, mb = ~np.isnan(a), ~np.isnan(b)
+    a, b, n = np.where(ma, a, 0), np.where(mb, b, 0), len(ids)
+    drawn = []
+    for _ in range(20):
+        w = rng.multinomial(n, np.full(n, 1 / n), size=1000).astype(float)
+        drawn.append(elo((w @ a) / (w @ ma)) - elo((w @ b) / (w @ mb)))
+    d = np.concatenate(drawn) + add
+    for e in errors:
+        d = d + rng.normal(0, e, len(d))
+    lo, hi = np.quantile(d, [0.025, 0.975])
+    print(f"{name:42s} {elo(a.sum() / ma.sum()) - elo(b.sum() / mb.sum()) + add:+7.1f} [{lo:+.1f}, {hi:+.1f}]")
+
+
+contrast("distance, by the rule", "SL 4096", "new 2048", STEP, STEP_SE, NETS)
+contrast("distance at one opponent, 2,048 nodes", "SL 2048", "new 2048", 0.0, NETS)
+contrast("nets 612-615 minus 492-495", "new 2048", "old 2048", 0.0, NETS, NETS)
+contrast("step 1,024 to 2,048, nets 492-495", "old 1024", "old 2048")
+contrast("step 2,048 to 4,096, SL base", "SL 2048", "SL 4096")
+contrast("usual search minus the panels', SL base", "usual 4096", "SL 4096", only=set(sides["usual 4096"]))
