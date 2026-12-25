@@ -3,7 +3,7 @@
 A net of 384 x 8 starts from new weights and trains on the long line's generations G-399 to G, each row once, with the line's own training phase. Then its
 held-out policy loss is read against that of the line's own net after generation G, and, if it has caught up, the two play. In this order:
 
-    <python> -IBu cu_tool.py plan     --pin P --inputs I --links L --names LL,LM --last 975 --book B --skip 400 --panel S    # CPU, once, when G is sealed
+    <python> -IBu cu_tool.py plan     --pin P --inputs I --links L --names LL,LM,LO --last 975 --book B --skip 400 --panel S    # CPU, once, when G is sealed
     <python> -IBu cu_tool.py settings --inputs I --pin P --syzygy T           # numpy: the match has the panel's settings on both sides
     <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda        # CPU, opens no device: hashes every row; it can run beside the reading
     <python> -IBu cu_tool.py due      --inputs I --run R --reading X [--costs C]      # numpy: is the test due, and the line of its match; exit 10 = NOT DUE

@@ -168,8 +168,8 @@ class Bank:
     def train_dir(self, window: int) -> Path:
         return self.run / f"large/run/gen_{window:04d}/train"
 
-    def runner(self, part: str, wins: int) -> Callable[[list[str], Path, Path, str], int]:
-        """In place of the match runner: what it leaves when the new net wins every game with black, and with white in ``wins`` of the pairs."""
+    def runner(self, part: str, wins: int, losses: int = 0) -> Callable[[list[str], Path, Path, str], int]:
+        """In place of the match runner: what it leaves when the new net wins with white in the first ``wins`` pairs, and with black in all but the last ``losses``."""
         cu, plan = self.cu, self.cu.of_part(json.loads((self.inputs / "plan.json").read_text()), part)
         openings = [x.split("]")[-1] for x in (self.inputs / part / "openings.pgn").read_text().split("\n\n") if x.strip() and not x.startswith("[")]
         m = plan["match"]
@@ -183,7 +183,7 @@ class Bank:
             games, pgn = [], []
             for pair, moves in enumerate(openings):
                 for white in (True, False):
-                    won = pair < wins if white else True
+                    won = pair < (wins if white else m["pairs"] - losses)
                     result = "1-0" if won is white else "0-1"
                     games.append({"kind": "game", "pair_id": pair, "a_is_white": white, "result": result, "score_candidate": float(won), "opening_uci": moves.split()})
                     names = ("large", "small") if white else ("small", "large")
@@ -195,12 +195,12 @@ class Bank:
                 "candidate_sha256": cu.sha(self.train_dir(6) / "model_avg.pt"), "reference_sha256": cu.sha(self.inputs / "line_avg.pt"),
                 "openings_sha256": cu.sha(self.inputs / part / "openings.pgn"), "truncated": False, "resumed_pairs": 0, "game_log_agrees": True, "games": 2 * m["pairs"],
                 "pairs": m["pairs"], "sims_candidate": 256, "sims_reference": 256, "seed": m["seed"], "draw_rule": "threefold", "temperature": 0.1, "gumbel_add_noise": False,
-                "search_candidate": SEARCH, "search_reference": SEARCH, "max_plies": 600, "max_plies_unresolved": 0, "score": (wins + m["pairs"]) / (2 * m["pairs"])}))
+                "search_candidate": SEARCH, "search_reference": SEARCH, "max_plies": 600, "max_plies_unresolved": 0, "score": (wins + m["pairs"] - losses) / (2 * m["pairs"])}))
             return 0
         return runner
 
-    def play(self, part: str, wins: int) -> None:
-        self.cu.bn.play_match = self.runner(part, wins)
+    def play(self, part: str, wins: int, losses: int = 0) -> None:
+        self.cu.bn.play_match = self.runner(part, wins, losses)
         assert self.give("match", "--syzygy", "tb", "--part", part) == 0
 
 
@@ -217,7 +217,10 @@ def trained(tmp_path_factory: pytest.TempPathFactory) -> Path:
         with pytest.raises(SystemExit, match="give `due` first"):
             bank.give("train")
         assert bank.due() == 0
-        assert bank.give("train") == 0
+        assert bank.give("train", "--stop-after", 2) == 9
+        first = (bank.train_dir(2) / "manifest.json").read_bytes()
+        assert bank.give("train") == 0                              # goes on at window 3
+        assert (bank.train_dir(2) / "manifest.json").read_bytes() == first
         assert (bank.train_dir(4) / "manifest.json").exists()
         assert not bank.train_dir(5).exists()                       # the first start ends at the look
         with pytest.raises(SystemExit, match="not finished"):
@@ -343,6 +346,13 @@ def test_the_words(bank: Bank, first: int, rest: int | None, word: str) -> None:
     assert bank.give("match", "--syzygy", "tb", "--part", "rest") == 0       # played is played
 
 
+def test_the_first_part_is_judged_by_its_point(bank: Bank) -> None:
+    bank.play("first", 1, 1)
+    d = bank.read()
+    assert (d["match"]["first"]["elo"], d["word"]) == (pytest.approx(0), "STOP")
+    assert d["match"]["first"]["high"] > 10
+
+
 def test_a_net_that_did_not_catch_up_plays_no_match(bank: Bank) -> None:
     with np.load(bank.run / "scores/line.npz") as z:
         line: dict[str, Any] = {k: z[k] for k in z.files}
@@ -394,6 +404,7 @@ FAULTS: dict[str, tuple[Callable[[Bank], object], str]] = {
     "scorer": (lambda b: _edit(b.run / "scores/checks.json", lambda c: c["large"].update(policy_ce=c["large"]["loop_policy_ce"] + 0.002)), "scorer"),
     "scorer of the value": (lambda b: _edit(b.run / "scores/checks.json", lambda c: c["large"].update(value_nll=c["large"]["loop_value_nll"] + 0.002)), "scorer"),
     "losses of another net": (lambda b: shutil.copy(b.run / "scores/large_w04.npz", b.run / "scores/line.npz"), "other nets"),
+    "losses of an earlier window": (lambda b: shutil.copy(b.run / "scores/large_w04.npz", b.run / "scores/large_w06.npz"), "other nets"),
     "did not learn": (lambda b: shutil.copy(b.run / "scores/large_w06.npz", b.run / "scores/large_w02.npz"), "did not learn"),
     "line lowered after the start": (lambda b: _edit(b.run / "due.json", lambda x: x.update(line_of_the_match=10.0)), "does not follow"),
     "line of another cost, after the match": (lambda b: _edit(b.run / "due.json", lambda x: x.update(cost=1.10, line_of_the_match=20.0)), "before the first game"),
@@ -467,6 +478,8 @@ def test_a_copied_generation_and_missing_rows_are_refused(cu: Any, trained: Path
         cu.shared_games([3, 4, 5], [stores[0], stores[1], stores[1]])
     assert cu.own_folder(links, ["AA", "BB"], 5) == links / "AA-01-x/A/loop/gen_0005"
     assert cu.own_folder(links, ["BB"], 5) is None                  # the copy has no rows
+    shutil.copytree(stores[2] / "shards", links / "BB-01-y/A/loop/gen_0005/collect/shards", dirs_exist_ok=True)
+    assert cu.own_folder(links, ["BB"], 5) is None                  # nor is it the sealed folder if it has them
     shutil.rmtree(links / "BB-01-y/A/loop/gen_0007/collect/shards/shard_00000.zarr")
     bank = Bank(cu, tmp_path / "bank")
     bank.root.mkdir()
@@ -476,7 +489,8 @@ def test_a_copied_generation_and_missing_rows_are_refused(cu: Any, trained: Path
 
 
 def test_the_setup_still_refuses_a_shared_game_that_the_plan_does_not_name(cu: Any, trained: Path, tmp_path: Path) -> None:
-    for name, shared, why in (("unnamed", {}, "held by more than one source"), ("wrong", {"3000": [3, 5], "77": [3, 4]}, "does not hold the games")):
+    for name, shared, why in (("unnamed", {}, "held by more than one source"), ("half", {"3000": [3]}, "held by more than one source"),
+                              ("wrong", {"3000": [3, 5], "77": [3, 4]}, "does not hold the games")):
         bank = Bank(cu, tmp_path / name)
         shutil.copytree(trained / "inputs", bank.inputs)
         (bank.inputs / "shared_games.json").write_text(json.dumps(shared))

@@ -313,9 +313,11 @@ The leads are #2194's, the first of each net by BN's ratio, the second by VL2's.
 It uses BN's tool as it is for the training, the losses, the match and the recount, and `costcell.py` for the rule. Its steps, in this order: `plan` (rows, net, openings), `settings`, `setup`, `due` (the reading and the costs; without DUE nothing trains), `trial`, `train` up to the look, `train` to the end, `score`, `match --part first`, `match --part rest`, `read`. **The deciding command stays the one registered.** Its first lines say how to give each step.
 
 - `plan` and `setup` need only the processor and can run while the panel of the reading is played.
+- `plan` takes each generation from the link that played it. By now the rows lie in links of LL, of LM and, from generation 856 on, of [LO](2026-12-24-rl-long-line-newer-pin.md), so all three names are given. If one is missing, it refuses.
 - The openings are the lines after the first 400 of BN's own book of 2,400, which avoids the training books and those of the panels. BN's match used the first 400.
 - **Tried on the CPU [M]:** a small net (64 × 2) went the whole way from `plan` to `read` on 24,099 real rows, whole games from generations 612 to 619, with the stop at the look. On the line's real folders `plan` found the rows of all generations from 576 to 649 and five shared games.
   The match has no setting that differs from the panel's, and the training none that differs from what the line sealed with generation 649.
+  The registered net itself (23.3M learned numbers) was set up and trained one shortened generation with the registered settings. The match runner played six short pairs twice, as the trial and as the first part, and the reader took both.
 - **Not checked, because no CPU can:** time and memory of the training of 384 × 8 on the card, and the match at its real size.
 - `tests/test_catch_up_tool.py` sends a tiny net through the whole tool and plants a fault for each check. [`amend.py`](source/2026-12-24-catch-up-larger-net/amend.py.txt) holds every calculated number of this section, with [BN's gaps](source/2026-12-24-catch-up-larger-net/bn_behind.json).
 
