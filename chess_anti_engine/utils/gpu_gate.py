@@ -83,6 +83,8 @@ so each child prints the override line too; ``<pid>:<tool>:shared`` after a shar
 trusted from the variable) contains that pid as a strict ancestor other than init passes with
 ``OK inherited``. A forged or stale value, pid 1, or the process's own pid is ignored, and the full
 check runs. So it does for a child of a shared pass that states no need of its own: it may not share.
+A parent that starts its children one after the other, over half an hour, looks at the card again before each
+further one (:func:`still_alone`); ``scripts/rl_run_block.py`` does.
 
 **No-GPU host.** With no ``/dev/dxg`` / ``/dev/nvidia*`` character device AND no ``nvidia-smi``
 on PATH, there is no GPU and so no job to protect: ``OK no-gpu`` (CI, CPU-only hosts). Either one
@@ -156,6 +158,7 @@ OBSERVED_IDLE_MAX_MIB = 3382
 DEFAULT_MEMORY_CEILING_MIB = OBSERVED_IDLE_MAX_MIB + IDLE_MARGIN_MIB
 UTIL_SAMPLES = 5
 UTIL_LIMIT_PCT = 10  # refuse at >= this
+SETTLE_READINGS = 5  # of the memory in use, between two children of one launch (still_alone)
 FD_UNREADABLE_ALLOW = frozenset({"/usr/bin/ssh-agent", "/usr/bin/gpg-agent"})
 # The gate's own CLI is a chess_anti_engine module but is not GPU work.
 _NOT_GPU_MODULES = frozenset({"chess_anti_engine.utils.gpu_gate"})
@@ -856,6 +859,24 @@ def check(
         notes.append(f"overridden: reason={reason!r}; saw: {'; '.join(reasons)}")
         return GateDecision(EXIT_OK, "OK allowed", reasons=reasons, notes=notes, marker=f"{marker}:{MARKER_ALLOWED}", device=device_file)
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
+
+
+def still_alone(seams: Seams | None = None) -> tuple[str | None, int | None]:
+    """For a launch that passed with ``OK``, holds the device and starts its children one after the other, before each further one:
+    (why the card is no longer its own, or None; the memory in use in MiB).
+
+    The memory clause and the process clause once more, the second without the owner's leave to share: a foreign job that has come
+    since is a reason too. The utilisation, whose samples take four seconds, is not read. The memory of a child that has just ended
+    may take a moment to come back, so a reading above the ceiling is taken again, a second later, up to ``SETTLE_READINGS`` times."""
+    seams = seams or Seams()
+    home, left = seams.home if seams.home is not None else Path.home(), SETTLE_READINGS
+    why, seen = probe_memory(seams.nvidia_smi or _run_smi, home)
+    while why is not None and (left := left - 1) > 0:
+        seams.sleep(1.0)
+        why, seen = probe_memory(seams.nvidia_smi or _run_smi, home)
+    if why is None:
+        why = probe_processes(seams, seams.pid if seams.pid is not None else os.getpid(), seams.uid if seams.uid is not None else os.getuid())[0]
+    return None if why is None else one_line(why), _seen_int(r"memory\.used ([0-9/]+) MiB", seen)
 
 
 def _seen_int(pattern: str, seen: str) -> int | None:

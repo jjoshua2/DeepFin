@@ -958,7 +958,7 @@ def test_the_child_audits_by_the_table_of_its_run(monkeypatch, tmp_path):
 
 
 def test_supervisor_child_and_panel_start_without_torch():
-    code = "import sys; from scripts import rl_run_phase, run_control, run_panel, run_reading, run_table; sys.exit('torch' in sys.modules)"
+    code = "import sys; from scripts import rl_run_block, rl_run_phase, run_control, run_panel, run_reading, run_table; sys.exit('torch' in sys.modules)"
     assert subprocess.run([sys.executable, "-c", code], cwd=run_control.ROOT, check=False).returncode == 0
 
 

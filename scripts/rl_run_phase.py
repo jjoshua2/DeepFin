@@ -2,7 +2,8 @@
 
 Started only by scripts/run_control.py. VN's child (scripts/rl_vn_phase.py) with the checks and the audit of the run's table: each
 invocation passes a fresh full GPU gate before torch is imported, and a generation whose own settings, collect or train check
-rejects its output writes ``invalid.json`` and exits 12.
+rejects its output writes ``invalid.json`` and exits 12. In a run whose table has a ``block``, the block's conductor
+(scripts/rl_run_block.py) starts the generations for the supervisor, and they inherit its pass.
 
 As VP's child it may start beside foreign GPU processes while the owner allows it (``OK shared``, chess_anti_engine/utils/gpu_gate.py),
 and with ``--own-gpu`` it does not ask to. The memory it asks for is the start record's. The ``RUN_GPU`` line says what the gate saw.
@@ -24,17 +25,20 @@ from chess_anti_engine.utils.gpu_gate import (
     ENV_TEST,
     require_gpu_idle,
 )
-from scripts import rl_vn_phase, run_checks
+from scripts import rl_vn_phase, run_block, run_checks
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import read
 
 
 def gate(run: Path, share: bool = True, identity: bool = False) -> None:
     """VP's admission under this tool's name and markers. ``share``: False asks for the card alone. ``identity``: for the identity collect,
-    which may need more memory than the run's own generations."""
+    which may need more memory than the run's own generations. A generation inside a block (scripts/run_block.py) inherits the pass of its
+    parent, the block's conductor, which has written what was seen of the card."""
     require("torch" not in sys.modules, "torch already imported")
-    require(not {ENV_ALLOW, ENV_PASSED, ENV_TEST}.intersection(os.environ), "fresh GPU check required")
-    need = read(run / "start.json")["shared_need_mib"] if share else None
+    start, passed = read(run / "start.json"), os.environ.get(ENV_PASSED)
+    inside = "block" in start and passed is not None and not identity
+    require(not {ENV_ALLOW, ENV_TEST}.intersection(os.environ) and (passed is None or inside), "fresh GPU check required")
+    need = start["shared_need_mib"] if share else None
     if need is not None and identity:
         need = max(need, run_checks.IDENTITY_NEED_MIB)
     try:
@@ -43,8 +47,11 @@ def gate(run: Path, share: bool = True, identity: bool = False) -> None:
         if exc.code == 8:
             print("RUN_GATE_REFUSED", flush=True)
         raise
-    require(result.status in run_checks.Checks.GATE_PASSES, "fresh GPU admission required")
-    print("RUN_GPU " + json.dumps({"status": result.status, **result.readings}, sort_keys=True), flush=True)
+    if passed is not None:
+        require(result.status == "OK inherited" and passed.split(":")[:2] == [str(os.getppid()), run_block.TOOL], "not the pass of the block's conductor")
+    else:
+        require(result.status in run_checks.Checks.GATE_PASSES, "fresh GPU admission required")
+        print("RUN_GPU " + json.dumps({"status": result.status, **result.readings}, sort_keys=True), flush=True)
     print("RUN_ADMITTED", flush=True)
 
 

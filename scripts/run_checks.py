@@ -320,7 +320,7 @@ class Checks:
 
     def registered(self, si: dict) -> bool:
         """The start record holds this table and its lines over the parent's boundary, and a link's holds the chain before it."""
-        return (si.get("definition") == self.definition and ("chain" in si["parent"]) is (self.link is not None)
+        return (si.get("definition") == self.definition and si.get("block") == self.t.block and ("chain" in si["parent"]) is (self.link is not None)
                 and Path(si["run"]).name.startswith(f"{self.RUN_PREFIX}-") and vp_checks.registered(si, self))
 
     def prepare(self, run: Path, ready=lambda: None) -> dict:
