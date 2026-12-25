@@ -614,6 +614,19 @@ How a generation is split:
   the collect processes, under `NUMPY_MADVISE_HUGEPAGE=0`
   (`vn_control.Run.launch`). For a run started by hand set it before Python
   starts: numpy reads it at import. It changes no value.
+  - **With memory full of page cache** (the scratch loop's machine, 2026-12-24)
+    the request costs time. Four players writing their last rows at once took 9.2
+    to 13.6 s with it and 3.3 s without. The learn step's copy of one generation
+    took 5.2 to 7.3 s with it and 3.3 to 3.7 s without; there it was taken away by
+    another switch, a `prctl` around the copy, which was dropped since. With the
+    variable itself the copy took 42.8 and 6.4 s against 4.6 and 3.9 s.
+  - **An earlier record says the opposite, and it holds too:**
+    [the loader screen of 2026-09-23](experiments/2026-09-23-numpy-thp-hotload.md)
+    found a small warm loader 33% slower without the request and kept numpy's
+    default. It did not test memory pressure. Where the kernel has large pages to
+    give, they can help.
+  - So do not carry either setting to another job or machine without measuring it
+    there.
 - **Gates over the merge:** `buffer_full_flushes` is the sum over processes (any
   flush refuses the seal). `eval_max_batch_realised` and `evaluator_mode` are the
   processes' common value; if they disagree the field is null (`"mixed"` for the

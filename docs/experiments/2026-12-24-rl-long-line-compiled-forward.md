@@ -6,12 +6,12 @@
 
 **Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at link 1's answers are GOOD.** [The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.
 
-**Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward).
+**Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward) from a link of LM. From a link of LO that table [needs a later name](2026-12-24-rl-long-line-newer-pin.md#back).
 
 **Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
 
 **Note of 2026-12-25, before any reading of the line:** [UL](2026-12-24-unit-link.md#nets-612615-minus-492495) has played the nets 612–615 against Stockfish beside the fork's 492–495, on other openings than the readings: +79 Elo [43, 114], where the logarithm gives +34 and the dying rate +28.
-It decides nothing here, and both limits stay. The reading of day two uses the same nets 492–495: if they are weak for their age, both numbers are too high for the same reason. The same cell puts the SL base 483 Elo [440, 527] ahead of the nets 612–615, provisionally (537 [491, 583] when read at a single opponent).
+It decides nothing here, and both limits stay. The reading of day two uses the same nets 492–495: if they are weak for their age, both numbers are too high for the same reason. LL's record [expects the opposite](2026-12-23-rl-scratch-long-line.md#confounds), about 5 Elo of luck in these four nets; then both are about 5 too small. The same cell puts the SL base 483 Elo [440, 527] ahead of the nets 612–615, provisionally (537 [491, 583] when read at a single opponent).
 
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
 self-play are faster when torch compiles the network (`--forward-form lean16_compiled`). LL allows no change on the way, so it ends at the seal of its first link, A-615, and LM goes on from there with the compiled forward.

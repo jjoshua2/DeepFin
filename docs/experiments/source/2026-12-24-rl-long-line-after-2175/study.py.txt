@@ -256,6 +256,11 @@ def after_back(start: int, freed: dict[int, float]) -> tuple[float, float, float
     return free - need(start), second - need(start + LINK), second + thinned - need(start + LINK)
 
 
+def first_step_only(start: int, freed: dict[int, float]) -> float:
+    """The room at that second claim if the packer took the link that was given up as any other one: its last two generations and its copy of the lineage lie there still."""
+    return after_back(start, freed)[2] - 2 * (WHOLE - SMALL - NET_GIB) - COPY * (start + stage(start) - LINK + 1)
+
+
 def main(parts: list[str]) -> None:
     if "fits" in parts:
         for name, rows in (("eight stretches", STRETCHES[:8]), ("nine", STRETCHES)):
@@ -290,7 +295,8 @@ def main(parts: list[str]) -> None:
         for name, until, more, writers in plans:
             print(f"   {name:42s}" + " ".join(f"{e}:{f - n:+.0f}" for e, f, n in disk(until, more, writers)))
         for s in (975, 1455, 2175):
-            print("   BACK to {}: first claim {:+.0f}, second {:+.0f}, with the link given up thinned {:+.0f}".format(s, *after_back(s, {735: 34.4})))
+            print("   BACK to {}: first claim {:+.0f}, second {:+.0f}, with the link given up thinned {:+.0f}, after the first step only {:+.0f}".format(
+                s, *after_back(s, {735: 34.4}), first_step_only(s, {735: 34.4})))
         print("   needed at a claim: " + " ".join(f"{e}:{need(e):.0f}" for e in range(735, 4936, 480)))
 
 

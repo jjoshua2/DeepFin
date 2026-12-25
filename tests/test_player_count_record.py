@@ -17,6 +17,7 @@ import textwrap
 import threading
 import time
 from importlib.machinery import SourceFileLoader
+from operator import itemgetter
 from pathlib import Path
 from typing import Any
 
@@ -646,6 +647,8 @@ def test_the_verdict_follows_from_the_cells(clock: Any) -> None:
         assert row == [str(CELLS[s]["generation"]), f"{CELLS[s]['seconds']:.1f}", f"{CELLS[e]['seconds']:.1f}", f"{got['games_an_hour'][s]:,} / {got['games_an_hour'][e]:,}", f"{x:.3f}"]
     assert mean[-1] == faster
     assert got["middle_and_range"][2] < clock.GO < clock.NOT_DECIDED
+    assert "]. That is " in _said().splitlines()[2]
+    assert _said().splitlines()[2].endswith("The long line and its successor [LO](2026-12-24-rl-long-line-newer-pin.md#the-place-for-eight-players) stay at six players.")
     assert {hashlib.sha256((SOURCE / f"{n}.py.txt").read_bytes()).hexdigest() for n in ("playcount", "timers")} == {bank_says["cells_made_by"][k] for k in ("script", "timers")}
 
 
@@ -669,7 +672,9 @@ def test_where_the_gain_goes(clock: Any) -> None:
     assert [r[1:] for r in rows] == [[f"{_mean(arm, part):.1f}" for arm in "SE"] for part in parts]
     late, saved = _mean("E", parts[0]) - _mean("S", parts[0]), _mean("S", parts[1]) - _mean("E", parts[1])
     assert late > saved / 2
-    assert f"the first moves come {late:.0f} s later" in _said()
+    ends = [_mean("E", of) - _mean("S", of) for of in (itemgetter("first_player_moves_s"), itemgetter("last_player_moves_s"))]
+    assert (f"the first moves come {late:.0f} s later. That is the mean over the players: the first of eight moves {ends[0]:.1f} s later than the first of six, "
+            f"the last one {ends[1]:.1f} s later.") in _said()
     assert f"is ready about {_mean('E', lambda c: c['last_net_ready_s']) - _mean('S', lambda c: c['last_net_ready_s']):.0f} s later" in _said()
 
     def over(of: Any) -> str:
@@ -680,6 +685,10 @@ def test_where_the_gain_goes(clock: Any) -> None:
     assert f"It waits {over(lambda c: c['us_a_row']['wait for the card'])[:4]} times as long for the card a row" in _said()
     busy = [_mean(arm, lambda c: c["card_in_use_while_all_play_percent"]) for arm in "SE"]
     assert f"for {busy[0]:.0f}% of the time with six and {busy[1]:.0f}% with eight" in _said()
+    moved = {arm: [round(COUNTED[f"{arm}{i}"]["card_in_use_once_all_have_moved_percent"]) for i in range(4)] for arm in "SE"}
+    assert f"From the last player's first move on it is {statistics.mean(moved['S']):.0f}% with six and {min(moved['E'])} to {max(moved['E'])}% with eight." in _said()
+    whole = [COUNTED[s]["card_in_use_percent"] for s, _ in PAIRS]
+    assert f"over whole collects the six players here read {min(whole):.0f} to {max(whole):.0f}%" in _said()
 
 
 def test_the_room_and_the_company() -> None:
@@ -695,8 +704,26 @@ def test_the_room_and_the_company() -> None:
             "That does not show that eight suffer no more from it than six") in _said()
     assert "Its effect on the ratio was not measured." in _said()  # the page setting: equal in all cells, but not on record there
     assert all(0.05 < COUNTED[n]["others_processors"] - COUNTED[n]["others_largest_program"] < 0.25 for pair in PAIRS for n in pair)
+    (name,) = {COUNTED[n]["others_largest_program_name"] for pair in PAIRS for n in pair}
+    assert f"stands under one program's name, `{name}`, which any script has. So the cells do not show whose job it was" in _said()
     assert f"save {READINGS['copy']['a_full_batch_saves_ms']:.2f} ms a full batch, and 0.5 was asked for" in _said()
     assert READINGS["copy"]["narrow_rows"] == "do not build"
+
+
+def test_what_follows_from_the_word(clock: Any) -> None:
+    said = _said()
+    assert "- **Six players stay,** in LM and in LO. [LO's place for eight](2026-12-24-rl-long-line-newer-pin.md#the-place-for-eight-players) stays empty.\n" in said
+    assert "- **Narrow rows are not built.**" in said
+    assert "- **The registered expectation was too high:** a middle of about 1.08, and GO about even.\n" in said
+    assert READINGS["decision"]["middle_and_range"][1] < 1.05 < 1.08     # below the model's range and the expectation
+    assert "**Plans that counted on faster play from more players now count 1.0 for them.**" in said
+    alone, later, crews, learning, pace = _table("### What this does to our forecasts")
+    own = clock.middle_and_range([COUNTED[e]["us_a_row"]["own"] / COUNTED[s]["us_a_row"]["own"] for s, e in PAIRS])[1]
+    assert alone[0].endswith("1.05 to 1.19 times the games an hour while a player's own time grows by up to a fifth")
+    assert alone[1].startswith(f"Too high.** The own time grew by {own:.2f}, where the model says about 1.08 to 1.12. The clock says {READINGS['decision']['middle_and_range'][1]:.3f}.")
+    assert later[0].startswith("Eight players among the later, faster loops")
+    assert [later[1], learning[1], pace[1]] == ["Drops out", "Open, as above", "Unchanged"]
+    assert crews[1].startswith("Open, and to be read with more doubt.**")
 
 
 def test_the_records_that_wait_for_this_word_name_it() -> None:
@@ -708,5 +735,8 @@ def test_the_records_that_wait_for_this_word_name_it() -> None:
     line = next(x for x in index.splitlines() if "2026-12-24-player-count.md#verdict" in x)
     slow, a_day, fast = READINGS["decision"]["generations_a_day"]
     assert (f"**{READINGS['decision']['verdict']} (2026-12-25; the entry above is the registration).** Eight players seal {mid:.3f} times as many games an hour as six [{low:.3f}, {high:.3f}], "
-            f"{a_day:.3f} times the generations a day [{slow:.3f}, {fast:.3f}]. The line and LO stay at six.") in line
+            f"{a_day:.3f} times the generations a day [{slow:.3f}, {fast:.3f}]. The line and LO stay at six. In play eight are "
+            f"{statistics.geometric_mean(COUNTED[e]['live_rows'] / COUNTED[e]['play_s'] * COUNTED[s]['play_s'] / COUNTED[s]['live_rows'] for s, e in PAIRS):.2f} times as fast, but they start "
+            f"{_mean('E', lambda c: c['first_move_s']) - _mean('S', lambda c: c['first_move_s']):.0f} s later, and the card is in use {_mean('S', lambda c: c['card_in_use_while_all_play_percent']):.0f}% of the play "
+            "with six already. Plans that counted on more players count 1.0 for them") in line
     assert "clock of eight](experiments/2026-12-24-player-count.md#verdict) showed no gain" in (docs / "simple_rl_loop.md").read_text()
