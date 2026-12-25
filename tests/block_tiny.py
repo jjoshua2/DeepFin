@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import fcntl
 import hashlib
 import json
 import multiprocessing
@@ -80,7 +81,11 @@ def _targets(who: str, pids: dict[str, int]) -> list[int]:
     return sorted(out, key=lambda pid: pid == os.getpid())
 
 
-def _at(stage: str, g: int, pids: dict[str, int]) -> None:
+def _kill(pid: int) -> None:
+    os.kill(pid, signal.SIGKILL)
+
+
+def _at(stage: str, g: int, pids: dict[str, int], kill: Callable[[int], None] = _kill) -> None:
     """The kill that the world has for this moment, once. Its file holds whom it was sent to."""
     for i, x in enumerate(_world().get("kills", [])):
         done = Path(os.environ[WORLD]).with_name(f"killed-{i}")
@@ -89,7 +94,15 @@ def _at(stage: str, g: int, pids: dict[str, int]) -> None:
             done.write_text(json.dumps(targets))
             for pid in targets:
                 with contextlib.suppress(ProcessLookupError):
-                    os.kill(pid, signal.SIGKILL)
+                    kill(pid)
+
+
+def _dies_with_its_next_write(folder: Path) -> None:
+    """The next write of this process to a file of ``folder`` is whole and its last: the kernel sends the kill with it (dnotify), so there is no
+    second one, however soon it would come."""
+    fd = os.open(folder, os.O_RDONLY | os.O_DIRECTORY)  # stays open: the notice ends with it
+    fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGKILL)
+    fcntl.fcntl(fd, fcntl.F_NOTIFY, fcntl.DN_MODIFY)
 
 
 def _parents() -> dict[str, int]:
@@ -176,14 +189,22 @@ def walks() -> int:
 
 
 def holds() -> int:
-    """A conductor's command. Its own moment is ``gate``, before it asks for the card."""
+    """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it."""
     def gate(start: dict, share: bool = True) -> Any:
         g = read(Path(start["run"]) / "active.json")["label"].partition("-")[2]
         _at("gate", int(g), {"conductor": os.getpid(), "supervisor": os.getppid()})
         return real(start, share)
 
-    real = rl_run_block.gate
-    with patch.object(rl_run_block, "gate", gate if "kills" in _world() else real):
+    def writes_to(path: str) -> None:
+        log = Path(path)
+        if log.suffix == ".log":
+            _at("placed", int(log.name.partition("_")[0].partition("-")[2]), {"conductor": os.getpid()}, lambda _pid: _dies_with_its_next_write(log.parent))
+        opens(path)
+
+    real, opens = rl_run_block.gate, rl_run_block.writes_to
+    if "kills" not in _world():
+        return rl_run_block.main()
+    with patch.object(rl_run_block, "gate", gate), patch.object(rl_run_block, "writes_to", writes_to):
         return rl_run_block.main()
 
 

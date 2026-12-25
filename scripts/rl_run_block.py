@@ -5,7 +5,8 @@ its log. Before every job but the first it looks whether the card is still the b
 ended, and goes on only after one that ended with 0 and left no process behind. The end of its input is the end of the block.
 
 It holds the GPU device open and no memory on it: no torch. The first job's log begins with the gate's own words; every job's has the
-block's ``RUN_BLOCK`` and ``RUN_GPU`` lines before the job writes there.
+block's ``RUN_BLOCK`` and ``RUN_GPU`` lines before the job writes there. The two are one write, because a stop may end this process at any
+moment before the job starts: a further job's log with the first line alone would be refused by every resume (run_block.follows).
 """
 
 from __future__ import annotations
@@ -110,8 +111,8 @@ def main() -> int:
                 break
         first = first or job["label"]
         writes_to(job["log"])
-        print("RUN_BLOCK " + json.dumps({"first": first, "index": made, "conductor": os.getpid()}, sort_keys=True), flush=True)
-        print("RUN_GPU " + json.dumps(seen, sort_keys=True), flush=True)
+        place = {"first": first, "index": made, "conductor": os.getpid()}
+        os.write(1, f"RUN_BLOCK {json.dumps(place, sort_keys=True)}\nRUN_GPU {json.dumps(seen, sort_keys=True)}\n".encode())  # both or none
         code = plays(job["argv"])
         goes_on = code == 0 and alone_again()
         writes_to(os.devnull)  # the log is final

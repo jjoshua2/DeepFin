@@ -58,16 +58,29 @@ of every generation: games, openings, rows, nets with the optimizer's state, wha
     all of them with what the job had started. Every loss ended as the table above says, and after the resumes both lines hold the same as the single jobs.
   - A HOLD in the first generation and foreign memory on the card in the second: each let the generation that played come to its end, and then no process of the block was
     left. The gate refused the next generation as long as the memory was in use. The line holds the same as the single jobs.
-- **The conductor on CPython 3.10.12**, with which a real run starts it, where the tests use 3.13: tried once by hand, with jobs of a few lines. It made three in a block and the
-  fourth in a new one, and with foreign memory on the card the block was over and the gate refused the next.
+- **The conductor on CPython 3.10.12**, with which a real run starts it, where the tests use 3.13: tried by hand, with jobs of a few lines, and again after the repairs below. It made three in a block and the
+  fourth in a new one, and with foreign memory on the card the block was over and the gate refused the next. The review below ran the program that way too, started by the
+  supervisor's own `launch`, in a sandbox without the card (nvidia-smi was a script). From its start to its pass a job took 4.3 s alone, 4.5 s as the first of a block and 0.2 s as a further one.
 - **The comparison can see a difference**: between one generation and the next of the same line each of its 16 kinds of item differs. In a second pair of such lines, made on another
   machine, every value of the reports was compared as well. Only clocks, rates, the run's own path, and digests of files that hold such or are never written the same way twice differ.
+
+## Found by a review, and repaired
+
+An independent review of this step (2026-12-24, in its pull request) found two faults. Both show only in a line whose table asks for blocks.
+
+- **A stop between two lines of the conductor.** It wrote `RUN_BLOCK` and `RUN_GPU` into a further job's log one after the other. A stop between the two left a log that every resume refused, and
+  the link could not be closed either before its hours were over. The stop has to come while the conductor looks at the card, about a second of a generation. Of such stops 17 of 95 tore the log in the
+  review's trial, and 3 of 84 in a second one. The two lines are one write now: none of 86, none of 77. What shows it for good is a test in which the kernel ends the conductor with its first
+  write into the log: the resume goes on, and with two writes it did not.
+- **A log that hid the wait for the GPU.** Every try that the gate refused, about one a minute, added the line "the block is over after 1 of at most N generations". So the last line was no
+  longer "waiting for N min: the GPU", by which a watch sees that another job keeps the card. Nothing is said now of a block whose first job was refused, by the gate or by the job itself. The running
+  line's watch script, unchanged but for a look every 2 s, gave that alarm beside the repaired supervisor, and not beside the old one.
 
 ## The second lane: a design, not built
 
 The study behind this step (2026-12-24, not in the repository) finds that nobody plays for 44 % of a generation, and calculates that two jobs at a time, half a generation
 apart, make 1.55 times as many generations [1.45, 1.70]. Its price is that generation *g* is played by the net of *g − 2*. All of that is calculated: two crews have never played
-on this card at once with the compiled forward, and a second look at the calculation was not finished when this was written. What follows is what the second lane needs beside this frame.
+on this card at once with the compiled forward. A second look with a model of its own, not written up yet, arrives at less: 1.47 times [1.3, 1.6]. What follows is what the second lane needs beside this frame.
 
 **Order.** With two lanes job *g* starts when job *g − 2* has ended, and crew *g* makes its first move at least 100 to 130 s after crew *g − 1*. A middle setting, the learner
 beside the play, starts it when job *g − 2* has ended and *g − 1* is sealed. Both use the net of *g − 2*, so they must give the same bits, and the overlap can be turned back at any time.
@@ -79,6 +92,7 @@ the net and its digest already. The learn step still starts from the raw net and
 **Opening cursor.** `collect.previous_cursor` takes the place in the opening list from the sealed manifest of *g − 1*, which does not exist when crew *g* starts. Its value follows without it: the draw is a function of the
 book, the settings, the generation's number and the cursor before it. So draw *g − 1*'s list once more from the sealed cursor of *g − 2*, with the settings of *g − 1*, and take the cursor after it. When *g − 1* is sealed,
 its manifest must hold the same cursor, and *g* may not be sealed before that comparison. Saved games of unfinished boards (`carry_games`) make the draw depend on how *g − 1* ended: with two lanes they are refused.
+A list of starts beside the book (`--start-lines`) has a place of its own, which also comes from the sealed collect of *g − 1*; the draw refuses an unsealed one. No table can ask for such a list today. One that does needs the same step for it, or is refused too.
 
 **Seeds.** Nothing changes. The seeds of the collect's processes, the openings and the learn step are functions of the run's seed, the generation's number, the process and the number of processes, not of the net or of the clock.
 
@@ -106,13 +120,13 @@ not those of a link's last generation before the next link has learned from them
 5. On the card, on copies: one block of four in at most 200 s a generation, with the card's memory watched (calculated: 16.2 GB for two crews).
 
 **An order that keeps today's bits** deserves a look first: start job *g*'s processes and load their programs while job *g − 1* is still learning, and give them the net when its receipt is there. Generation *g* is then still played by *g − 1*'s net, so there is no price in growth and no
-change of the recipe, and it needs only this frame, guard 4 and the first half of guard 5. How much it brings is not known here.
+change of the recipe, and it needs only this frame, guard 4 and the first half of guard 5. The second look calculates 1.15 times as many generations for it; nothing of it is measured.
 
 ## Not checked
 
 - Nothing ran on the card. The time that a block saves there is not measured, and the look between two generations has only read made-up numbers.
-- After the run at `79ef95d35` the program changed in one place. The supervisor looked for a HOLD twice before a job, and one laid between the two looks would have made it wait with the
-  conductor still on the card. Now the block ends inside the wait. The fast tests cover that line, but the four generations were not made again.
+- After the run at `79ef95d35` the program changed in three places: the two repairs above, and the HOLD. The supervisor looked for one twice before a job, and one laid between the two looks would have
+  made it wait with the conductor still on the card. Now the block ends inside the wait. The fast tests cover all three, but the four generations were not made again.
 - Four collect processes, not six, and at most four generations in a block, not twelve.
 - Every stage lost a process, but not every process was lost at every stage. A single collect process that is lost while its job goes on was not tried inside a block.
 - The identity collect is a stand-in. A pass beside a foreign job was tried with the gate's real rules and made-up jobs, not with a net.

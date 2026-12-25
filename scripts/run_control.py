@@ -266,10 +266,14 @@ class Run(vp_control.Run):
         return self.playing
 
     def end_block(self, why: str) -> None:
+        """Nothing is said of a block whose first job was refused: it made nothing, and ``waits`` speaks of the refusals. A line here for every
+        try would stand after that one, and whoever watches the end of the log would not see that the run waits for the GPU."""
         if self.block is not None:
             block, self.block = self.block, None
+            refused = block.made == 1 and self.playing is not None and self.playing.returncode == 8
             block.end()
-            print(f"the block is over after {block.made} of at most {self.si['block']['generations']} generations: {why}", flush=True)
+            if not refused:
+                print(f"the block is over after {block.made} of at most {self.si['block']['generations']} generations: {why}", flush=True)
 
     def admission(self, log_text: str, code: int) -> None:
         if "block" in self.si and run_block.told(log_text, self.TAG):

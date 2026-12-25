@@ -22,7 +22,7 @@ from unittest.mock import patch
 import pytest
 
 from chess_anti_engine.utils import gpu_gate
-from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vn_control
+from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vm_control, vn_control
 from scripts.run_checks import Checks
 from scripts.tied_prepare import read, sha, write
 from tests import block_tiny as bt
@@ -171,9 +171,8 @@ def test_a_card_that_is_no_longer_the_blocks_own_ends_the_block_and_the_gate_dec
         assert f"gpu_gate: rl_run_block: REFUSED: {why}" in r.text
         assert "RUN_GATE_REFUSED" in r.text.splitlines()
         b.walk.admission(r.text, 8)
-        said = capsys.readouterr().out.splitlines()
-        assert said[0].startswith(f"the block is over after 1 of at most 3 generations: {why}")
-        assert said[1] == "the block is over after 1 of at most 3 generations: A-2 was refused, stopped or failed"
+        said, = capsys.readouterr().out.splitlines()  # of the block that made A-1, and nothing of the one that the gate refused
+        assert said.startswith(f"the block is over after 1 of at most 3 generations: {why}")
         assert b.alone()
     finally:
         if other is not None:
@@ -181,6 +180,19 @@ def test_a_card_that_is_no_longer_the_blocks_own_ends_the_block_and_the_gate_dec
             other.wait()
     b.shows()
     assert b.launch(ADMITTED).place["index"] == 0
+
+
+def test_a_job_that_is_refused_itself(bench, capsys):
+    """It inherits the pass and cannot hold the device. The first job of a block that is refused ends a block that made nothing, and nothing is said of that."""
+    refused = f"import sys\nprint({REFUSED.format('rl_run_phase')!r}, end='')\nsys.exit(8)\n"
+    b = bench()
+    for index, said in ((0, ""), (1, "the block is over after 2 of at most 3 generations: A-3 was refused, stopped or failed\n")):
+        if index:
+            assert b.launch(ADMITTED).code == 0
+        r = b.launch(refused)
+        b.walk.admission(r.text, 8)
+        assert (r.code, r.place["index"], capsys.readouterr().out) == (8, index, said)
+        assert b.alone()
 
 
 def test_a_stop_reaches_the_job_and_waits_for_its_answer(bench, monkeypatch):
@@ -378,6 +390,7 @@ def test_a_line_without_blocks_knows_nothing_of_them(tmp_path, capfd):
 
 
 @pytest.mark.parametrize(("stage", "who", "codes", "word"), [
+    ("placed", "conductor", [75, 0], run_control.NOT_PLAYED),  # the conductor's words in a log are one write: half of them would hold up every resume
     ("begun", "conductor", [75, 0], run_control.NOT_PLAYED), ("begun", "job", [75, 0], run_control.NOT_PLAYED),
     ("played", "conductor", [75, 0], "failed"), ("played", "job", [75, 0], "failed"),
     ("done", "conductor", [0], run_control.CONDUCTOR), ("done", "job", [13], "failed")])
@@ -450,6 +463,49 @@ def test_a_line_beside_a_foreign_job_asks_the_gate_for_every_generation(tmp_path
     finally:
         other.kill()
         other.wait()
+
+
+class Skips:
+    """The real clock, but the pause between two tries of a job is over at once and counts as five minutes."""
+
+    def __init__(self) -> None:
+        self.ns = 0
+
+    def sleep(self, s: float) -> None:
+        if s < 1:
+            time.sleep(s)
+        else:
+            self.ns += 300 * vm_control.NS
+
+    def __getattr__(self, name: str) -> Any:
+        real = getattr(time, name)
+        return (lambda: real() + self.ns) if name in ("time_ns", "monotonic_ns") else real
+
+
+def test_while_the_gate_refuses_the_last_line_says_that_the_run_waits(tmp_path):
+    """Whoever watches the log goes by its last line. One stands there from the first refusal on, and a new one every ten minutes, as without blocks."""
+    said, last = io.StringIO(), []
+    classify, waits = run_control.Run.classify, run_control.Run.waits
+
+    def taken(run: Any, spec: dict, rec: dict, text: str) -> None:
+        classify(run, spec, rec, text)
+        if spec["label"] == "A-10":
+            bt.shows(w.card, memory_used=9000)
+
+    def waited(run: Any, *a: Any) -> None:
+        waits(run, *a)
+        last.append(said.getvalue().splitlines()[-1])
+        if len(last) == 4:
+            bt.shows(w.card)
+
+    with patch.object(run_table, "N_MIN", 1), patch.object(run_control.Run, "classify", taken), patch.object(run_control.Run, "waits", waited), \
+            Line(tmp_path, 3, n=2) as w, patch.object(run_control.Run, "GATE_WAIT_S", None), patch.object(vn_control, "time", Skips()):
+        with contextlib.redirect_stdout(said):
+            assert w.start() == 0
+        assert w.places() == [("A-10", 0), ("A-11", 0)]
+        assert w.recount()["refusals"] == 4
+    assert [x.partition(" gpu_gate")[0] for x in last] == [f"waiting for {ago} min: the GPU for A-11, refused {n} times." for ago, n in ((0, 1), (0, 1), (10, 3), (10, 3))]
+    assert [x.partition("generations: ")[2][:15] for x in said.getvalue().splitlines() if x.startswith("the block")] == ["GPU memory.used", "the walk is at "]
 
 
 PLACE, PASS = "which follows on nothing", "no full pass of the gate at the beginning of the block"
