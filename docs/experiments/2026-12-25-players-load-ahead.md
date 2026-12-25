@@ -96,9 +96,14 @@ state, what was presented, and the reports without their clocks.
   generation both players had loaded ahead, each with the net that the generation before played.
 - **One collect by itself** (`tests/test_players_ahead.py`, in every test run): the same games and rows as processes that start with the net, for the loaded net and for the one that torch compiles. With the older net
   the games are others, so the comparison can see one. Other settings, a net file with another digest and a lost link are refused, and nothing is sealed.
-- **The conductor by itself** (`tests/test_run_block.py`, in every test run): each reason not to start a job ahead, and whatever can end one that waits.
+- **The conductor by itself** (`tests/test_run_block.py`, in every test run): each reason not to start a job ahead, and whatever can end one that waits. The gate's own rules look at the card between two jobs while the
+  waiting job and a process of it hold the device: they are the block's own, and anybody else there ends the block.
 - **The slow part** of the line test, which no default run holds: a block of four with four players and the compiled net; three lines of four that lose a process twelve times, while players load, while they wait, at their
-  turn and at the start of their collect; and a HOLD and a PAUSE while they wait. It runs once in the repository's checks, at a commit that takes the mark `slow` off for that run. Its result will stand here.
+  turn and at the start of their collect; and a HOLD and a PAUSE while they wait. All five passed once, each alone on a machine of the
+  repository's checks (run 51757299148, the code of commit 19e20115b): ten minutes for the compiled one, four for each other.
+- **Planted faults.** 44, one at a time in a copy of the code, and the tests beside them see every one: 13 in the players, 6 in the weights and the programs, 15 in the conductor, the supervisor and the gate, 7 in the
+  claim and the audit, 3 in the job (runs 51748753116 and 51762608684). One of them showed a job that would stand at its exit for ever if it never used the players that had loaded for it.
+  No path leads there, and now it would end all the same.
 
 ## The clock test LA
 
