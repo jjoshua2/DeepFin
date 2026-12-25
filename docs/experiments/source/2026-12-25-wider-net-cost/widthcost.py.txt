@@ -352,9 +352,18 @@ class Driver:
         lines = [json.loads(x) for x in path.read_text().splitlines()]
         return {"games": len(lines), "digest": digest(lines), "rows": sum(x["rows"] for x in lines), "plies": sum(len(x["moves"]) for x in lines)}
 
+    def cells(self) -> None:
+        """All cells in their order, for as long as a net can still get a word: the line waits."""
+        for cell in ORDER:
+            if OURS not in self.nets or len(self.nets) < 3:
+                pc.say("the run ends here: today's net or all but one of the wide ones are out, so no net can get a word")
+                return
+            if net_of(cell) in self.nets and not self.next(cell):
+                return
+
     def next(self, cell: str) -> bool:
-        """Play a cell, and once more at once if it ended with a problem of its own; what it left goes under a new name. A net that is too large for the card is left out from
-        there on. False if the run ends here."""
+        """Play a cell, and once more at once if it ended with a problem of its own; what it left goes under a new name. A net that is too large for the card, or whose cell does not
+        count twice, is left out from there on. False if the run ends here."""
         for again in (False, True):
             need = 0.0 if self.dry else NEED_S[net_of(cell)]
             if self.left() < need:
@@ -373,17 +382,19 @@ class Driver:
             pc.say(cell, "does not count:", "; ".join(why))
             if not again:
                 (self.out / cell).rename(self.out / f"{cell}.first")
+        self.nets.remove(net_of(cell))
         return True
 
 
 def number(p: Path) -> int:
-    return int(n) if (n := p.name.rpartition("-")[2]).isdigit() else 0
+    """Of run-<n>. Any other name is no launch, such as run-1.void of one that was found to be invalid."""
+    return int(n) if (n := p.name.rpartition("-")[2]).isdigit() else -1
 
 
 def first_words(out: Path) -> dict[str, tuple[str, str]]:
     """What the launches before this one have said: of every net that has a word the first, and which launch said it. It stands."""
     said: dict[str, tuple[str, str]] = {}
-    for p in sorted((p for p in out.parent.glob("run-*") if number(p) < number(out)), key=number):
+    for p in sorted((p for p in out.parent.glob("run-*") if 0 <= number(p) < number(out)), key=number):
         for net, word in pc.load(p / "decision.json").get("words", {}).items():
             if word != "UNREAD":
                 said.setdefault(net, (word, p.name))
@@ -413,9 +424,7 @@ def run(a: argparse.Namespace) -> None:
     threading.Thread(target=d.card.run, daemon=True).start()
     try:
         d.nets = [net for net in NETS if had.get(net, ("",))[0] != "NOT USABLE" and d.fill(net)]
-        for cell in ORDER:
-            if OURS in d.nets and net_of(cell) in d.nets and not d.next(cell):
-                break
+        d.cells()
     finally:                    # also after HOLD, a signal or a fault of this file: what was played is read, and has a word
         signal.setitimer(signal.ITIMER_REAL, 0.0)
         d.card.stop.set()

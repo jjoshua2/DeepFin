@@ -85,7 +85,7 @@ So a net that needs at most 25 is a good bet, and one that needs more than 38 is
 | **NOT USABLE** | the card was above 24 GiB with nobody else on it | out. The other nets are measured to the end |
 | **UNREAD** | one of its two cells is missing or does not count, or one of 256 × 8, or fewer than two wide nets have both | no word. The same command plays all of it again |
 
-**A cell does not count** if it did not finish, was paused, ran another net or another forward, compiled programs anew, did not play the sealed games, made another number of updates, or was not watched for the card's memory. It is played once more at once. Another job on the card ends the run; it is looked for every 5 s and after every cell.
+**A cell does not count** if it did not finish, was paused, ran another net or another forward, compiled programs anew, did not play the sealed games, made another number of updates, or was not watched for the card's memory. It is played once more at once. A net whose cell does not count twice is left out, and the run ends as soon as no net can get a word any more. Another job on the card ends it too; it is looked for every 5 s and after every cell.
 
 **A word is not played away.** A launch is refused once every net has a word, and the first word of a net stands.
 

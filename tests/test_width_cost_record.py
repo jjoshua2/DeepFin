@@ -283,6 +283,27 @@ def test_a_cell_with_a_problem_is_played_once_more(bank: SimpleNamespace, tmp_pa
     assert d.next("384x8-1")
     assert played == ["384x8-1"] * 2
     assert sorted(p.name for p in tmp_path.iterdir()) == ["384x8-1", "384x8-1.first"]
+    assert "384x8" in d.nets
+
+
+def test_the_run_ends_when_no_net_can_get_a_word(bank: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A fault that every cell has does not keep the line waiting for all eight of them, twice."""
+    wc = bank.widthcost
+    d, played = _driver(wc, tmp_path, [{**_cell(wc, n), "looks": 0} for n in ("384x8-1", "384x8-1", "384x6-1", "384x6-1")])
+    d.cells()
+    assert played == ["384x8-1"] * 2 + ["384x6-1"] * 2
+    # one net less is no reason to stop, today's net is
+    for bad, order in (("384x5-1", "384x8-1 384x6-1 384x5-1 256x8-1 256x8-2 384x6-2 384x8-2"), ("256x8-1", "384x8-1 384x6-1 384x5-1 256x8-1")):
+        d, played = _driver(wc, tmp_path, [])
+
+        def step(cell: str, d: Any = d, played: list[str] = played, bad: str = bad) -> bool:
+            played.append(cell)
+            if cell == bad:
+                d.nets.remove(wc.net_of(cell))
+            return True
+        monkeypatch.setattr(d, "next", step, raising=False)
+        d.cells()
+        assert " ".join(played) == order
 
 
 def test_a_net_too_large_for_the_card_is_left_out_and_another_job_ends_the_run(bank: SimpleNamespace, tmp_path: Path) -> None:
@@ -305,7 +326,7 @@ def test_no_cell_begins_that_cannot_end(bank: SimpleNamespace, tmp_path: Path, m
 
 def test_a_word_is_not_played_away(bank: SimpleNamespace, tmp_path: Path) -> None:
     wc = bank.widthcost
-    for n, words in ((1, {"384x5": "IN", "384x6": "UNREAD", "384x8": "UNREAD"}), (2, {"384x5": "OUT", "384x6": "IN", "384x8": "NOT USABLE"})):
+    for n, words in (("0.void", dict.fromkeys(wc.WIDE, "OUT")), (1, {"384x5": "IN", "384x6": "UNREAD", "384x8": "UNREAD"}), (2, {"384x5": "OUT", "384x6": "IN", "384x8": "NOT USABLE"})):
         (tmp_path / f"run-{n}").mkdir()
         (tmp_path / f"run-{n}/decision.json").write_text(json.dumps({"words": words}))
     a = SimpleNamespace(out=str(tmp_path / "run-3"), dry="known.json")
