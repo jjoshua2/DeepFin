@@ -96,6 +96,7 @@ def single(vp, tmp_path_factory) -> dict[str, str]:
     return w.bits()
 
 
+@pytest.mark.slow
 def test_a_block_of_four(vp, single, tmp_path):
     w = _made(_line(vp, tmp_path / "w", 4, 4, compiled=True), [0])
     assert [j["block"]["index"] for j in w.jobs()] == [0, 1, 2, 3]
@@ -103,6 +104,7 @@ def test_a_block_of_four(vp, single, tmp_path):
     assert w.bits() == single
 
 
+@pytest.mark.slow
 @pytest.mark.parametrize("kills", [FIRST, SECOND])
 def test_blocks_that_lose_a_process_at_every_stage(vp, single, tmp_path, kills):
     w = _line(vp, tmp_path / "w", 4, 4, tuple(x[:3] for x in kills), compiled=True)
@@ -112,6 +114,7 @@ def test_blocks_that_lose_a_process_at_every_stage(vp, single, tmp_path, kills):
     assert w.bits() == single
 
 
+@pytest.mark.slow
 def test_a_hold_and_a_foreign_job_between_two_generations(vp, single, tmp_path):
     """Both let the job that runs come to its end, and nothing of the block holds the card then."""
     w = _line(vp, tmp_path / "w", 4, 4, compiled=True)
