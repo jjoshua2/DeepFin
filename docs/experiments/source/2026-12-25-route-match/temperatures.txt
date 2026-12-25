@@ -1,0 +1,12 @@
+How sharp are the priors of ours_1 and A-495? Measured on 2026-12-25 on the processor, as in run E0.
+
+3,544 positions, each with Stockfish's move at 20,000 nodes: 2,267 from the line's own games (own), 708 neutral ones from a book (book), 569 from random starts (rand).
+"best": the one temperature on the net's prior over the legal moves, in steps of 0.05, at which Stockfish's moves have the highest mean log prior; in brackets 95%
+from positions drawn again. "-log p": minus that mean, as trained and at the best temperature. "entropy": of the prior as trained, in nats.
+A-615, G247 and G079 are earlier nets of the line from E0's stored priors, for comparison. A-615 gives E0's 1.65 again.
+
+A-615 best 1.65 [1.6, 1.7] by set {'own': 1.65, 'book': 1.6, 'rand': 1.7} -log p at 1 1.848 at best 1.692 entropy 1.178 {'own': 1.158, 'book': 1.23, 'rand': 1.19}
+G247 best 1.55 [1.5, 1.6] by set {'own': 1.55, 'book': 1.55, 'rand': 1.65} -log p at 1 1.982 at best 1.835 entropy 1.288 {'own': 1.265, 'book': 1.331, 'rand': 1.326}
+G079 best 1.6 [1.55, 1.65] by set {'own': 1.55, 'book': 1.65, 'rand': 1.75} -log p at 1 2.204 at best 2.027 entropy 1.398 {'own': 1.403, 'book': 1.399, 'rand': 1.374}
+ours_1 best 1.35 [1.3, 1.4] by set {'own': 1.35, 'book': 1.3, 'rand': 1.4} -log p at 1 1.781 at best 1.729 entropy 1.405 {'own': 1.379, 'book': 1.456, 'rand': 1.444}
+A-495 best 1.65 [1.6, 1.7] by set {'own': 1.65, 'book': 1.65, 'rand': 1.8} -log p at 1 1.893 at best 1.726 entropy 1.192 {'own': 1.177, 'book': 1.242, 'rand': 1.191}
