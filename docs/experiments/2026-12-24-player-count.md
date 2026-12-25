@@ -31,14 +31,14 @@ Read by [the rule](#the-rule-fixed-before-the-start), which was not changed afte
 | **Whole collect** | **171.8** | **167.2** |
 
 - **In play eight are faster:** they search 1.09 times as many rows a second [1.08, 1.10].
-- **The start eats more than half of it.** The last net is ready about 1 s later, but the first moves come 6 s later. Why was not looked for.
-- **The card had little idle time left.** While all players play, nvidia-smi shows it in use for 88% of the time with six and 93% with eight. The 56 to 66% under [Why](#why) are means over whole collects, with their start and their end.
+- **The start eats more than half of it.** The last net is ready about 1 s later, but the first moves come 6 s later. That is the mean over the players: the first of eight moves 2.7 s later than the first of six, the last one 6.9 s later. Why was not looked for.
+- **The card had little idle time left.** While all players play, nvidia-smi shows it in use for 88% of the time with six and 93% with eight. That window opens 3 s after the last net is ready, when some of the eight have not moved yet. From the last player's first move on it is 88% with six and 94 to 95% with eight. The 56 to 66% under [Why](#why) are means over whole collects, with their start and their end. That is only a part of the difference: over whole collects the six players here read 67 to 74%.
 - **So each player gets slower.** It waits 1.38 times as long for the card a row, and its own time a row grows by a factor of 1.12 [1.10, 1.14].
 
 ### Deviations
 
 - **Both arms ran with `NUMPY_MADVISE_HUGEPAGE=0`,** so numpy asks for no 2 MiB pages. The registration does not name this switch, and the cells do not record it; it was set at the start for the whole run. The line's next version will run with it (#2199), LM does not. It was the same in all cells, but equal settings need not act equally on six and on eight processes. Its effect on the ratio was not measured.
-- **An unrelated job of the machine's owner ran all the time.** The programs of others took 3.1 to 3.7 processors in each cell, 3.3 on average. All but 0.1 to 0.2 of that stands under one program's name, that of this job. The registration allows that. It took about as much beside eight players (3.2) as beside six (3.4). That does not show that eight suffer no more from it than six, so on a machine without it the ratio may be another.
+- **An unrelated job of the machine's owner ran all the time.** The programs of others took 3.1 to 3.7 processors in each cell, 3.3 on average. All but 0.1 to 0.2 of that stands under one program's name, `python3`, which any script has. So the cells do not show whose job it was; that rests on the word of those who ran the test. The registration allows such a job. It took about as much beside eight players (3.2) as beside six (3.4). That does not show that eight suffer no more from it than six, so on a machine without it the ratio may be another.
 - **The common lock of our side jobs was held by the launcher,** so that none could start. `SKIP` named it, because the start otherwise refuses while any lock is in use.
 
 ### What follows
@@ -60,7 +60,7 @@ Read by [the rule](#the-rule-fixed-before-the-start), which was not changed afte
 | A learn step beside play, 1.25 times (#2205, calculated too) | Open, as above |
 | Pace of the line with six players | Unchanged |
 
-**Evidence:** [`readings.json`](source/2026-12-24-player-count/readings.json) holds the cells as the rule reads them, and the tests apply the registered rule to them again. The second program is [`recount.py.txt`](source/2026-12-24-player-count/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-player-count/recount.out.txt). The bank is `PLAYER-COUNT-20261224`.
+**Evidence:** [`readings.json`](source/2026-12-24-player-count/readings.json) holds the cells as the rule reads them, and the tests apply the registered rule to them again. The second program is [`recount.py.txt`](source/2026-12-24-player-count/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-player-count/recount.out.txt). The first moves of the first and the last player, the card's use from then on and the name of the largest program were read from the same logs and added on 2026-12-25. The bank is `PLAYER-COUNT-20261224`.
 
 ## The registration
 

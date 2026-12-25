@@ -1,0 +1,32 @@
+"""The moment of every turn of every player, written down from outside. The line's code is not touched.
+
+``crew`` in sharecard.py sets ``collect._proc_main`` to ``player_main`` and names a folder in SHARE_TURNS. Every player then writes player_<n>.csv there, a line
+as each turn ends: the clock (CLOCK_MONOTONIC, one for all processes) and the boards of that turn. A turn moves all boards of a player once and takes some tenths
+of a second, so a line costs nothing that counts, and what a player that hangs has written is on the disk. No argument and no result changes: the games must
+still be the sealed ones."""
+from __future__ import annotations
+
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+
+def player_main(spec: Any) -> None:
+    """The collect's own entry of a player, with the log put in just before it plays."""
+    from chess_anti_engine.simple_rl import collect
+    play = collect._play_proc
+
+    def play_proc(s: Any) -> Any:
+        from chess_anti_engine.selfplay import manager
+        turn = manager.run_network_turn
+        with (Path(os.environ["SHARE_TURNS"]) / f"player_{s.proc}.csv").open("w", buffering=1) as log:
+            def run_network_turn(state: Any, net_idxs: Any, *a: Any, **k: Any) -> Any:
+                boards = len(net_idxs)
+                done = turn(state, net_idxs, *a, **k)
+                log.write(f"{time.monotonic_ns()},{boards}\n")
+                return done
+            manager.run_network_turn = run_network_turn
+            return play(s)
+    collect._play_proc = play_proc
+    collect._proc_main(spec)

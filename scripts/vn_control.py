@@ -534,8 +534,9 @@ class Run:
             halt(reason)
         write(active, request)
         # By default numpy asks for 2 MiB pages for every large array. On a machine full of page cache the page faults then stall in
-        # memory compaction, mostly for nothing (four players writing their rows at once: 8 to 13 s against 3; the learn step's
-        # copy of a generation: 5 to 7 s against 3.5). The job's collect processes inherit the setting.
+        # memory compaction, mostly for nothing (four players writing their rows at once: 9.2 to 13.6 s against 3.3; the learn
+        # step's copy of a generation: 5 to 7 s against 3.5, measured with another switch). Where that holds and where not stands under
+        # "Large pages" in docs/simple_rl_loop.md. The job's collect processes inherit the setting.
         env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0")
         stop = None
         with log.open("xb") as f:

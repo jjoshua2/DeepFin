@@ -136,6 +136,9 @@ def test_the_distance_and_the_three_parts_of_its_error() -> None:
 
 
 def test_the_table_of_scores() -> None:
+    met = ("2,048", "4,096", "4,096", "2,048", "2,048", "1,024")
+    who = ("SL base, the panels' search", "SL base, the panels' search", "SL base, its usual search", "The line's nets 612–615", "The older nets 492–495", "The older nets, VP's games")
+    assert [row[:2] for row in _table("## Verdict")] == [list(x) for x in zip(who, met, strict=True)]
     for row, s in zip(_table("## Verdict"), (SL, UPPER, USUAL, NEW, OLD, VP), strict=True):
         p, n = sum(s.values()) / len(s), len(s)
         se = math.sqrt(sum((x - p) ** 2 for x in s.values()) / (n - 1) / n)
@@ -155,6 +158,52 @@ def test_the_dates_at_both_readings() -> None:
     assert f"is +{u.LAW * math.log(2):.0f} Elo at any later date" in said
     assert f"about {u.DYING_LEFT:.0f} Elo are left" in said
     assert f"**Read at one opponent, 2,048 nodes, the distance is 478 + 59 = {one:.0f} {_range(one, math.hypot(se, 5.0))}**" in TEXT
+
+
+def _drawn(point: float, se: float) -> str:
+    """The days when the distance and the law are both drawn from their errors: the ends of distance / law, for two independent normal numbers."""
+    a, b, c = u.LAW**2 - (1.96 * u.LAW_SE) ** 2, point * u.LAW, point**2 - (1.96 * se) ** 2
+    ends = [(b + sign * math.sqrt(b * b - a * c)) / a for sign in (-1, 1)]
+    return "[" + ", ".join(f"{(u.CENTRE['new'] * math.exp(x) - u.LAST) / u.PACE:.0f}" for x in ends) + "]"
+
+
+def test_the_late_ends_of_the_dates() -> None:
+    one, se = _joint((SL, 1.0), (NEW, -1.0))
+    (rule, rule_se), se = _sl_minus(NEW), math.hypot(se, 5.0)
+    assert (f"drawn at random from their errors it is {u.when(rule, rule_se)['days']:.0f} days {_drawn(rule, rule_se)}, and {u.when(one, se)['days']:.0f} days {_drawn(one, se)} at one opponent [C]"
+            in _section("### When the line is level"))
+
+
+def test_the_failed_check_hangs_on_half_a_point() -> None:
+    def gap(sl: Side) -> tuple[float, float, bool]:
+        s = u.step("n2048-n4096", u.difference(sl, UPPER))
+        return s["differs_by"], 1.96 * math.hypot(s["se"], STEP_SE), s["agrees"]
+
+    said = _section("### The two steps between the opponents")
+    first = next(i for i, x in SL.items() if x == 1.0)
+    differs, allowed, agrees = gap(SL)
+    assert (agrees, gap({**SL, first: 0.75})[2]) == (False, True)       # one draw in place of a win, in one of the two games of an opening
+    alone = [_joint((x, 1.0))[1] for x in (SL, UPPER)]
+    unpaired = 1.96 * math.hypot(*alone, STEP_SE)
+    assert differs < unpaired
+    assert f"The gap is {differs:.1f}, and {allowed:.1f} is allowed. With one half point fewer for the SL base in its {2 * len(SL)} games against 2,048 nodes it would have passed" in said
+    assert f"leave out the pairing of the openings ({unpaired:.1f} allowed)" in said
+    assert "it is no evidence that the step is wrong" in said
+
+
+def test_both_readings_joined() -> None:
+    """The mean with the smallest error. Both hold the games of the nets 612-615 and the luck of these four."""
+    parts = [u.part(UPPER, 1.0), u.part(SL, 1.0)]
+    new = u.part(NEW, -1.0)[1]
+    rows = [{i: x.get(i, 0.0) + new.get(i, 0.0) for i in x.keys() | new.keys()} for _, x in parts]
+    a, b = (sum(e * e for e in x.values()) + u.NET_TERM for x in rows)
+    a, c = a + STEP_SE**2, sum(e * rows[1].get(i, 0.0) for i, e in rows[0].items()) + u.NET_TERM
+    (rule, rule_se), one = _sl_minus(NEW), _joint((SL, 1.0), (NEW, -1.0))[0]
+    assert a == pytest.approx(rule_se**2)
+    w = (b - c) / (a + b - 2 * c)
+    point, se = w * rule + (1 - w) * one, math.sqrt((a * b - c * c) / (a + b - 2 * c))
+    assert f"**Both readings joined, weighted by their errors, give {point:.0f} {_range(point, se)}** [C]" in TEXT
+    assert u.zone(point) == "MONTHS"
 
 
 def test_the_steps_between_the_opponents() -> None:
@@ -192,7 +241,10 @@ def test_what_800_direct_becomes() -> None:
     grown = READINGS["decision"]["reported"]["new_minus_old"]["point"]
     assert f"{_sl_minus(NEW)[0]:.0f} + {grown:.0f}, provisional" in rows[0][0]
     low, high = usual[0], single[0]
-    assert f"about {round(low, -1):.0f} to {round(high, -1):.0f}, so {round(800 - high, -1):.0f} to {round(800 - low, -1):.0f} less" in said
+    assert f"**From the nets 492–495 the distance is about {round(low, -1):.0f} to {round(high, -1):.0f} in this unit.**" in said
+    a, b, c = (x[0] + VP_GAIN for x in (rule, usual, single))       # the 800 was read for net 441: the nets 444-447 are the nearest with a reading
+    assert f"The nearest nets with a reading are 444–447, {VP_GAIN:.0f} Elo below 492–495 in [VP's panel]" in said
+    assert f"Ahead of those the SL base is {a:.0f} by the rule, {b:.0f} with its usual search and {c:.0f} at one opponent [C], so {round(800 - c, -1):.0f} to {round(800 - b, -1):.0f} less than 800." in said
     many = [f"{round(800 - x[0], -1):.0f} {{}}are {math.exp((800 - x[0]) / u.LAW):.1f} times" for x in (rule, single)]
     assert f"{many[0].format('Elo too many ')} the generations ({many[1].format('')})" in said
     law = u.LAW * math.log(u.CENTRE["new"] / u.CENTRE["old"])
@@ -222,6 +274,8 @@ def test_the_new_nets_minus_the_older_ones() -> None:
                                   "README.md"])
 def test_the_records_that_join_the_two_units_quote_this_reading(name: str) -> None:
     text = (DOCS / name).read_text(encoding="utf-8")
+    if name == "README.md":       # the entry alone: other entries hold numbers of their own
+        (text,) = [x for x in text.splitlines() if x.startswith("- [2026-12-24 · UL · ")]
     d, x = READINGS["decision"]["distance"], READINGS["decision"]["reported"]["new_minus_old"]
     assert re.search(rf"\b{d['point']:.0f} (?:Elo )?{re.escape(_range(d['point'], d['se']))}", text)
     assert "2026-12-24-unit-link.md#" in text
@@ -232,18 +286,51 @@ def test_the_records_that_join_the_two_units_quote_this_reading(name: str) -> No
         assert re.search(rf"\{_signed(x['point'])} (?:Elo )?\[{x['interval'][0]:.0f}, {x['interval'][1]:.0f}\]", text)
 
 
+def _days(point: float, se: float) -> tuple[str, str]:
+    w = u.when(point, se)
+    return f"{w['days']:.0f}", f"[{', '.join(f'{x:.0f}' for x in w['days_interval'])}]"
+
+
+def test_the_index_and_the_lines_record_give_the_word_and_the_days() -> None:
+    d, one = READINGS["decision"]["distance"], u.difference(SL, NEW)
+    (days, ends), (late, late_ends) = _days(d["point"], d["se"]), _days(one["point"], math.hypot(one["se"], 5.0))
+    (line,) = [x for x in (DOCS / "README.md").read_text(encoding="utf-8").splitlines() if x.startswith("- [2026-12-24 · UL · ")]
+    assert line.split(" \N{EM DASH} ", 1)[1].startswith(
+        f"**{READINGS['decision']['word']} (2026-12-25): {d['point']:.0f} Elo {_range(d['point'], d['se'])} ahead of the line's nets 612–615,** both against Stockfish at 256 searches; the word is fixed, the number "
+        f"provisional. If growth follows the logarithm, the line is level about {days} days {ends} after A-615; if it is dying, never.")
+    s = u.step("n2048-n4096", u.difference(SL, UPPER))
+    assert (f"One check failed by a hair: the step from 2,048 to 4,096 nodes looks larger to the SL base ({_signed(s['point'])}) than to Stockfish itself ({_signed(STEP)}), and read at one opponent the distance is "
+            f"{one['point']:.0f} {_range(one['point'], math.hypot(one['se'], 5.0))} and {late} days {late_ends}, the same word.") in line
+    assert "which decides nothing. The question to the owner, wait or allow one of the closed routes, is [answered](2026-12-24-unit-link.md#what-follows): the line stays pure self-play" in line
+    ll = (DOCS / "2026-12-23-rl-scratch-long-line.md").read_text(encoding="utf-8")
+    assert f"the line is level {days} days {ends} after A-615, or {late} {late_ends} at the single opponent; if the rate is dying, never." in ll
+    assert "**It is no reading of this line and changes no limit.**" in ll
+
+
+def test_the_older_nets_may_be_weak_or_lucky() -> None:
+    """Both directions, because the long line's record expects some luck in the nets 492-495."""
+    ll = (DOCS / "2026-12-23-rl-scratch-long-line.md").read_text(encoding="utf-8")
+    assert "Under either fit about +5 of that is expected to be the luck of these four nets, so day two should\n  read about 5 too small." in ll
+    assert "If these four are weak for their age, both readings are too high for the same reason" in TEXT
+    assert "about 5 Elo of luck in these four, and then both readings are about 5 too small." in TEXT
+    lm = (DOCS / "2026-12-24-rl-long-line-compiled-forward.md").read_text(encoding="utf-8")
+    assert "if they are weak for their age, both numbers are too high for the same reason." in lm
+    assert "about 5 Elo of luck in these four nets; then both are about 5 too small." in lm
+
+
 def test_the_second_count_agrees() -> None:
     """The second program shares no code with the reader; its intervals come from openings drawn again and may differ by a few Elo."""
     out = (DOCS / "source/2026-12-24-unit-link/recount.out.txt").read_text(encoding="utf-8")
     assert out.startswith("games replayed: 6800 ")
     got = [[float(x) for x in re.findall(r"[+-]\d+\.\d", line)] for line in out.splitlines() if "[" in line and "openings" not in line]
     reported = READINGS["decision"]["reported"]
-    one = u.difference(SL, NEW)
+    one, step = u.difference(SL, NEW), u.step("n2048-n4096", u.difference(SL, UPPER))
     want = [(READINGS["decision"]["distance"]["point"], READINGS["decision"]["distance"]["interval"]),
             (one["point"], u.interval(one["point"], math.hypot(one["se"], 5.0))),
             (reported["new_minus_old"]["point"], reported["new_minus_old"]["interval"]),
-            (reported["step_n1024_n2048"]["point"], reported["step_n1024_n2048"]["interval"])]
-    for (point, low, high), (p, (lo, hi)) in zip(got, want, strict=False):
+            (reported["step_n1024_n2048"]["point"], reported["step_n1024_n2048"]["interval"]),
+            (step["point"], u.interval(step["point"], step["se"])),
+            (reported["usual_minus_panel_search"]["point"], reported["usual_minus_panel_search"]["interval"])]
+    for (point, low, high), (p, (lo, hi)) in zip(got, want, strict=True):
         assert point == pytest.approx(p, abs=0.06)
         assert (low, high) == pytest.approx((lo, hi), abs=5.0)
-    assert len(got) == 6
