@@ -8,6 +8,9 @@
 
 **Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
 
+**Note of 2026-12-25, before any reading of the line:** [UL](2026-12-24-unit-link.md#nets-612615-minus-492495) has played the nets 612–615 against Stockfish beside the fork's 492–495, on other openings than the readings: +79 Elo [43, 114], where the logarithm gives +34 and the dying rate +28.
+It decides nothing here, and both limits stay. The reading of day two uses the same nets 492–495: if they are weak for their age, both numbers are too high for the same reason. The same cell puts the SL base 483 Elo [440, 527] ahead of the nets 612–615, provisionally (537 [491, 583] when read at a single opponent).
+
 **What this is about.** [LL](2026-12-23-rl-scratch-long-line.md) lets the scratch main line run alone for days, to see whether its strength keeps growing. [Run FK](2026-12-24-compiled-forward-clock.md) has shown since that whole generations of
 self-play are faster when torch compiles the network (`--forward-form lean16_compiled`). LL allows no change on the way, so it ends at the seal of its first link, A-615, and LM goes on from there with the compiled forward.
 
