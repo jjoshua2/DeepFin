@@ -165,9 +165,12 @@ class Bank:
             time.sleep(0.05)
 
     def ends(self, driver: subprocess.Popen[bytes], count: int = 1) -> str:
-        """The driver's word, by the line that night scripts look for."""
-        driver.wait(60)
+        """The driver's word, by the line that night scripts look for. Unless it was killed outright, the line stands there as soon as the driver is gone."""
+        if driver.wait(60) != -signal.SIGKILL:
+            assert self.log().count("THE DRIVER HAS ENDED") == count, self.log()
         self.until(lambda: self.log().count("THE DRIVER HAS ENDED") == count)
+        self.started[self.started.index(driver) + 1].wait(60)
+        assert self.log().count("THE DRIVER HAS ENDED") == count
         return [x for x in self.log().splitlines() if "THE DRIVER HAS ENDED" in x][-1].partition("The word: ")[2]
 
     def decision(self) -> dict[str, Any]:

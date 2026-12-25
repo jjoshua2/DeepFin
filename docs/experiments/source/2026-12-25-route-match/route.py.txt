@@ -10,7 +10,7 @@ nets, the openings, the seed, the words, and a driver that shares the card with 
     <python> -IBu route.py play     --inputs I --run R --pin P --syzygy T --device cuda   # one try of the match; given by the driver
     <python> -IBu route.py check    --bank B        # may it start now? Exit 1: something is wrong; exit 3: only something to wait for
     <python> -IBu route.py run      --bank B        # the driver, from launch.sh: waits for the card, plays, reads
-    <python> -IBu route.py ended    --bank B --pid N     # waits for the end of that driver, whatever ends it, and writes the last lines of run.log
+    <python> -IBu route.py ended    --bank B --pid N     # waits for that driver's end; if it was killed outright, ends what it left and writes its last lines
 
 A try that breaks off beside another job on the card, or that is stopped from outside, is laid aside whole. Nothing reads its games, it does not count, and the match
 is played again from its first game with the same openings and the same seed. A try that fails by itself counts; after two of them the word is UNREAD.
@@ -447,6 +447,7 @@ class Bank:
         for s in (signal.SIGTERM, signal.SIGINT):
             signal.signal(s, on_signal)
         (self.run / "tries").mkdir(parents=True, exist_ok=True)
+        (self.run / "said_its_end").unlink(missing_ok=True)
         try:
             if (d := open_try(self.run)) is not None:           # left by a driver that was killed, or by a stop of the machine
                 write_json(d / "why.json", {"why": "its driver was killed, or the machine stopped", "at": time.strftime("%F %T")})
@@ -459,22 +460,29 @@ class Bank:
                 time.sleep(5 / self.fast)
         except Ends as x:
             self.say(f"the driver stops: {x}")
+            self.last_lines()
             return 9
         write_json(self.run / "decision.json", got)
-        self.say(f"decided: {sentence(got)}")
+        self.last_lines()
         return 0
 
     def ended(self, pid: int) -> int:
-        """The last lines of run.log. It gives nothing back by itself."""
+        """Beside the driver, in a session of its own: for a driver that was killed outright."""
         born = stat(pid)[1]
         while born and stat(pid)[1] == born:
             time.sleep(1 / self.fast)
         sweep(pid)                                              # what a killed driver has left. Its number was its group's too
+        if not (self.run / "said_its_end").exists():
+            self.last_lines()
+        return 0
+
+    def last_lines(self) -> None:
+        """The end of run.log, by the driver itself if it can: a script that sees it gone must find them there already. They give nothing back by themselves."""
         out = self.run / "decision.json"
         word = sentence(json.loads(out.read_text())) if out.exists() else "none, it was stopped before it had one. The lines above say why, and the same launch.sh goes on"
         print(f"{time.strftime('%F %T')} THE DRIVER HAS ENDED. The word: {word}", flush=True)
         print("    The card is still held. To give it back: gap.sh close of the long line, or as the list of that gap says; and remove CPU-QUIET if it was put up for this run", flush=True)
-        return 0
+        (self.run / "said_its_end").write_text("")
 
 
 def main() -> int:
