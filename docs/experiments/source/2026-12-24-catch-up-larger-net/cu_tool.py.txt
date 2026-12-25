@@ -3,9 +3,11 @@
 A net of 384 x 8 starts from new weights and trains on the long line's generations G-399 to G, each row once, with the line's own training phase. Then its
 held-out policy loss is read against that of the line's own net after generation G, and the two play. The loss does not decide whether. In this order:
 
+    <python> -IBu cu_tool.py hash     --pin P --links L --names LL,LM,LO --first 576 --last 975 --hashed H --rate 10 --minutes 14     # CPU, while the line still
+                                                                                  # plays: reads every sealed generation once; exit 9 = time is up, give it again
     <python> -IBu cu_tool.py plan     --pin P --inputs I --links L --names LL,LM,LO --last 975 --book B --skip 400 --panel S    # CPU, once, when G is sealed
     <python> -IBu cu_tool.py settings --inputs I --pin P --syzygy T           # numpy: the match has the panel's settings on both sides
-    <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda        # CPU, hides the card from itself: hashes every row twice, about an hour
+    <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda --hashed H      # CPU, hides the card from itself. It reads what `hash` has not read, twice
     <python> -IBu cu_tool.py due      --inputs I --run R --reading X --costs C        # numpy: is the test due, and the line of its match; exit 10 = NOT DUE.
                                                                                   # --no-costs in place of --costs C if the cost cell never ran
     <python> -IBu cu_tool.py trial    --pin P --inputs I --run R --device cuda --syzygy T --tiny D     # a short match with a tiny net, before the training
@@ -14,10 +16,11 @@ held-out policy loss is read against that of the line's own net after generation
     <python> -IBu cu_tool.py score    --pin P --inputs I --run R --device cuda
     <python> -IBu cu_tool.py match    --pin P --inputs I --run R --device cuda --syzygy T --part first        # exit 10 = not owed
     <python> -IBu cu_tool.py match    --pin P --inputs I --run R --device cuda --syzygy T --part rest         # exit 10 = not owed
+    <python> -IBu cu_tool.py aside    --inputs I --run R --part first --why W         # after a try that another job on the card broke, or that was stopped from outside
     <python> -IBu cu_tool.py read     --run R --inputs I --out R/decision.json        # numpy: THE deciding command
 
-Every command can be given again: what is done stays done, and the training goes on at the first generation without a sealed manifest. HOLD or STOP in the
-bank ends it between two generations. Beside this file lie, with the bytes on main: bn_tool.py (run BN's, which trains, scores, plays and recounts), gr_tool.py
+Every command can be given again: what is done stays done, and the training goes on at the first generation without a sealed manifest, with the same net at its end
+as if nothing had happened. HOLD or STOP in the bank ends it between two generations. Beside this file lie, with the bytes on main: bn_tool.py (run BN's, which trains, scores, plays and recounts), gr_tool.py
 (run GR's), costcell.py (the rule) and clocktest.py. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or STOP present, 10 the test needs no more of
 this (the word is printed), 1 anything else.
 """
@@ -30,8 +33,10 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
 import sys
+import time
 from collections import Counter
 from collections.abc import Iterator
 from pathlib import Path
@@ -200,6 +205,91 @@ def load(a: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
 
 
 # ---------------------------------------------------------------------------------------------------------------------
+# hash: the rows are read once while the line still plays, so that setup need not wait for the disk
+# ---------------------------------------------------------------------------------------------------------------------
+
+def files_of(shards: Path) -> str:
+    """One digest over the name, size, time and inode of every file of a generation's rows: what a cached sha256 is good for in the loop too."""
+    h = hashlib.sha256()
+    for folder, _, names in sorted(os.walk(shards)):
+        for name in sorted(names):
+            s = os.stat(os.path.join(folder, name))
+            h.update(f"{os.path.relpath(os.path.join(folder, name), shards)} {s.st_size} {s.st_mtime_ns} {s.st_ino}\n".encode())
+    return h.hexdigest()
+
+
+@contextlib.contextmanager
+def at_most(megabytes: float) -> Iterator[None]:
+    """Files are read no faster than this many MB a second, so that the running line does not wait for the disk."""
+    from chess_anti_engine.simple_rl import common
+
+    true, start, seen = common.sha256_file, time.monotonic(), 0
+
+    def sha256_file(path: Path) -> str:
+        nonlocal seen
+        digest = true(path)
+        seen += Path(path).stat().st_size
+        time.sleep(max(0.0, seen / (megabytes * 1e6) - (time.monotonic() - start)))
+        return digest
+
+    common.sha256_file = sha256_file
+    try:
+        yield
+    finally:
+        common.sha256_file = true
+
+
+def cmd_hash(a: argparse.Namespace) -> int:
+    """Compare the rows of every generation that is sealed by now with the digest in its manifest, once, and write down what `setup` needs to know of them."""
+    sys.path.insert(0, a.pin)
+    from chess_anti_engine.simple_rl.common import verified_shard_refs
+
+    start, folder, new, left = time.monotonic(), Path(a.hashed), 0, 0
+    folder.mkdir(parents=True, exist_ok=True)
+    with at_most(a.rate):
+        for g in range(a.first, a.last + 1):
+            if (folder / f"gen_{g:04d}.json").exists() or (gen := own_folder(Path(a.links).resolve(), a.names.split(","), g)) is None:
+                continue
+            if time.monotonic() - start > 60 * a.minutes:
+                left += 1
+                continue
+            store = gen / "collect"
+            manifest, files = json.loads((store / "manifest.json").read_text()), files_of(store / "shards")
+            refs = verified_shard_refs(store, manifest)         # refuses rows that are not the sealed ones
+            if files_of(store / "shards") != files:
+                raise SystemExit(f"the rows of generation {g} were changed while they were read")
+            write_json(folder / f"gen_{g:04d}.json", {"path": str(store), "shards_sha256": manifest["outputs"]["shards"]["sha256"], "files": files, "refs": refs})
+            new += 1
+    have = [g for g in range(a.first, a.last + 1) if (folder / f"gen_{g:04d}.json").exists()]
+    say(stage="hash", read_now=new, read=len(have), newest=max(have, default=None), sealed_but_not_read=left, seconds=round(time.monotonic() - start, 1))
+    return 9 if left else 0
+
+
+@contextlib.contextmanager
+def hashed_before(folder: Path | None) -> Iterator[None]:
+    """The replay reads every row when it checks a generation, and once more when it writes the reference to it. A generation that `hash` has compared is taken at that
+    word if none of its files was changed since; any other is read here as before. The training compares each generation again right before it uses it."""
+    from chess_anti_engine.simple_rl import replay as rp
+
+    true = rp.verified_shard_refs
+
+    def verified_shard_refs(store: Path, manifest: dict[str, Any]) -> dict[str, dict[str, str]]:
+        # a source manifest: its generation is the line's own number
+        record = None if folder is None else folder / f"gen_{int(manifest['generation']):04d}.json"
+        if record is not None and record.exists():
+            have = json.loads(record.read_text())
+            if (have["path"], have["shards_sha256"], have["files"]) == (str(store), manifest["outputs"]["shards"]["sha256"], files_of(store / "shards")):
+                return have["refs"]
+        return true(store, manifest)
+
+    rp.verified_shard_refs = verified_shard_refs
+    try:
+        yield
+    finally:
+        rp.verified_shard_refs = true
+
+
+# ---------------------------------------------------------------------------------------------------------------------
 # due: the reading of the long line, and the line of the match, both fixed before anything trains
 # ---------------------------------------------------------------------------------------------------------------------
 
@@ -275,7 +365,7 @@ def card_hidden() -> Iterator[None]:
 def cmd_setup(a: argparse.Namespace) -> int:
     inputs, _, _ = load(a)
     sys.path.insert(0, a.pin)
-    with card_hidden(), known_games(inputs):
+    with card_hidden(), hashed_before(Path(a.hashed) if a.hashed else None), known_games(inputs):
         return bn.cmd_setup(argparse.Namespace(**vars(a), arm=ARM))
 
 
@@ -395,6 +485,17 @@ def tries(run: Path, part: str) -> list[Path]:
     return sorted((run / f"match_{part}").glob("try_*"))
 
 
+def put_aside(run: Path) -> dict[str, list[dict[str, Any]]]:
+    """Which part of the match was begun anew without using up a try: why, and how many games were finished by then."""
+    return {part: each for part in PARTS if (each := [json.loads(p.read_text()) for p in sorted((run / f"match_{part}").glob("aside_*/why.json"))])}
+
+
+def finished_games(d: Path) -> int:
+    """How many games of a try are finished. Their results are not looked at."""
+    log = d / "games.jsonl"
+    return sum(bool(re.match(r'\{\s*"kind":\s*"game"', x)) for x in log.read_text().splitlines()) if log.exists() else 0
+
+
 def of_part(plan: dict[str, Any], part: str) -> dict[str, Any]:
     """The plan as BN's functions want it for one part of the match."""
     m = plan["match"]
@@ -421,7 +522,7 @@ def pooled(parts: list[dict[tuple[str, ...], float]]) -> dict[str, float]:
 def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
     """Everything known so far, checked, and its word: one of the record's, or MATCH OWED or MORE PAIRS OWED. INVALID comes without a result of the match."""
     due = due_of(run)
-    out: dict[str, Any] = {"registered_plan": bn.core(plan) == REGISTERED, "last": plan["last"], "due": due}
+    out: dict[str, Any] = {"registered_plan": bn.core(plan) == REGISTERED, "last": plan["last"], "due": due, "put_aside": put_aside(run)}
     if due["word"] != "DUE":
         return {**out, "word": due["word"]}
 
@@ -539,6 +640,24 @@ def cmd_match(a: argparse.Namespace) -> int:
     return 0 if rc == 0 else 1
 
 
+def cmd_aside(a: argparse.Namespace) -> int:
+    """Lay the last try of a part aside whole: another job on the card broke it, or it was stopped from outside. Nothing reads its games, and it does not count as a
+    try. Only the last one, and only without a result: an earlier one was a fault of our own, or it would not have been followed. Once all games of the part are
+    finished it stays too, because the runner's own log then shows the score."""
+    _, run, plan = load(a)
+    if not (all_tries := tries(run, a.part)) or (all_tries[-1] / "match.jsonl").exists():
+        say(stage="aside", part=a.part, nothing="there is no try, or the last one has a result")
+        return 0
+    d, games = all_tries[-1], 2 * of_part(plan, a.part)["match"]["pairs"]
+    if (done := finished_games(d)) >= games:
+        say(stage="aside", part=a.part, refused=f"all {games} games of this part are finished: the try stays, and counts")
+        return 1
+    write_json(d / "why.json", {"why": a.why, "at": time.strftime("%F %T"), "finished_games": done, "games": games})
+    d.rename(to := d.with_name(f"aside_{len(list(d.parent.glob('aside_*'))) + 1}"))
+    say(stage="aside", part=a.part, why=a.why, finished_games=done, now=str(to))
+    return 0
+
+
 def cmd_read(a: argparse.Namespace) -> int:
     inputs, run, plan = load(a)
     got = state(run, inputs, plan)
@@ -553,6 +672,8 @@ def cmd_read(a: argparse.Namespace) -> int:
         print(f"  at the end {b['behind']:+.4f} [{b['low']:+.4f}, {b['high']:+.4f}] nats behind the net of generation {plan['last']} (above {cc.TEST['behind']} a first part below +10 is called NOT CAUGHT UP; it decides nothing else)")
     for name, m in {**got.get("match", {}), **({"all": got["whole"]} if "whole" in got else {})}.items():
         print(f"  {name}: {m['elo']:+.1f} [{m['low']:+.1f}, {m['high']:+.1f}] Elo over {m['pairs']} pairs; the line of the match is {got['due']['line_of_the_match']:+.0f}")
+    for part, each in got["put_aside"].items():
+        print(f"  {part}: begun anew {len(each)} times: " + "; ".join(f"{x['why']} ({x['finished_games']} of {x['games']} games were finished)" for x in each))
     if not got["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0
@@ -564,7 +685,8 @@ def main() -> int:
     device = ("pin", "inputs", "run", "device")
     commands = {"plan": (cmd_plan, ("pin", "inputs", "links", "names", "book", "panel")), "settings": (cmd_settings, ("pin", "inputs", "syzygy")), "setup": (cmd_setup, device),
                 "due": (cmd_due, ("inputs", "run")), "trial": (cmd_trial, (*device, "syzygy", "tiny")), "train": (cmd_train, device), "score": (cmd_score, device),
-                "match": (cmd_match, (*device, "syzygy")), "read": (cmd_read, ("run", "inputs", "out"))}
+                "match": (cmd_match, (*device, "syzygy")), "read": (cmd_read, ("run", "inputs", "out")), "hash": (cmd_hash, ("pin", "links", "names", "hashed")),
+                "aside": (cmd_aside, ("inputs", "run", "why"))}
     for name, (_, needs) in commands.items():
         s = sub.add_parser(name)
         for flag in needs:
@@ -578,8 +700,15 @@ def main() -> int:
             costs = s.add_mutually_exclusive_group(required=True)       # what this command writes is final, so a cell that was read must not be forgotten
             costs.add_argument("--costs", default=None, help="the cost cell's decision.json; if it is UNREAD, the study's upper bound counts")
             costs.add_argument("--no-costs", action="store_true", help="the cost cell never ran: the study's upper bound counts")
-        if name == "match":
+        if name in ("match", "aside"):
             s.add_argument("--part", choices=PARTS, required=True)
+        if name == "hash":
+            s.add_argument("--first", type=int, required=True)
+            s.add_argument("--last", type=int, required=True)
+            s.add_argument("--rate", type=float, default=10.0, help="at most this many MB a second")
+            s.add_argument("--minutes", type=float, default=14.0, help="no generation is begun after this time")
+        if name == "setup":
+            s.add_argument("--hashed", default=None, help="the folder of `hash`; without it every row is read twice here, about an hour")
         if name in ("train", "score"):
             s.add_argument("--threads", type=int, default=0)
         if name == "train":
