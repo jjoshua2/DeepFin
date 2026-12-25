@@ -1,0 +1,3 @@
+full9 861 mean +0.008 median +0.012; below -0.9: 0.063; below -0.5: 0.186
+empty0 861 mean -0.912 median -1.000; below -0.9: 0.870; below -0.5: 0.943
+oldest0 861 mean -0.032 median -0.025; below -0.9: 0.072; below -0.5: 0.199

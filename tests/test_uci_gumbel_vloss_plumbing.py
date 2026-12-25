@@ -67,6 +67,7 @@ def _bare_worker(*, vloss_weight: int, minibatch: int = 0, leaf_cache: int = 0) 
     # fallback at the read site: the real search must never quietly substitute a
     # noise scale nobody set, so 0.0 lives at construction on both sides.
     w._root_noise_scale = 0.0
+    w._history_fill = True
     return w
 
 

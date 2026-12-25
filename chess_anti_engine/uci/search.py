@@ -25,6 +25,7 @@ from chess_anti_engine.async_safety import note_cleanup
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.encoding import input_plane_count
 from chess_anti_engine.encoding.cboard_encode import CBoard, encode_cboard
+from chess_anti_engine.encoding.lc0 import uses_lc0_root_history
 from chess_anti_engine.inference import BatchEvaluator
 from chess_anti_engine.mcts import _mcts_tree as _mcts_tree_ext
 from chess_anti_engine.mcts._mcts_tree import MCTSTree
@@ -1106,6 +1107,9 @@ class SearchWorker:
   # `add_noise=False`). See `set_root_noise_scale` for why this is a worker
   # field and not `GumbelConfig.gumbel_scale`.
         self._root_noise_scale: float = 0.0
+  # UCI `HistoryFill`: what the net sees before the oldest known position (see
+  # `_root_cboard`).
+        self._history_fill: bool = True
   # Per-search Welford accumulator of chunk durations (ms), reset in `run()`.
         self._batch_n: int = 0
         self._batch_mean_ms: float = 0.0
@@ -1917,7 +1921,7 @@ class SearchWorker:
     # measured under a configuration the failed setoption half-changed.
     _SEARCH_STATE_FIELDS: tuple[str, ...] = (
         "_use_pucv", "_pucv_gather", "_pucv_stop_at_pending",
-        "_vloss_weight", "_eval_cache_entries", "_root_noise_scale",
+        "_vloss_weight", "_eval_cache_entries", "_root_noise_scale", "_history_fill",
         "_chunk_sims", "_pucv_vloss_mode", "_minibatch_size",
         "_batch_margin_sigmas", "_multi_pv", "_show_wdl", "_max_tree_bytes",
         "_gumbel_leaf_cache_entries",
@@ -2002,7 +2006,7 @@ class SearchWorker:
     def realized_search_values(self) -> dict[str, SearchValue]:
         """Every registered search parameter's value as the search will read it.
 
-        Keyed by `SearchOption.field`. The four worker-level entries are not
+        Keyed by `SearchOption.field`. The worker-level entries are not
         `GumbelConfig` fields at all -- `vloss_weight` and `minibatch_size` are
         function ARGUMENTS of `run_gumbel_root_many_c`, which is exactly why no
         `dataclasses.replace`-based override surface ever reached them and why
@@ -2032,6 +2036,10 @@ class SearchWorker:
             "vloss_weight": int(self._vloss_weight),
             "minibatch_size": int(self._minibatch_size),
             "root_noise_scale": float(self._root_noise_scale),
+            "history_fill": self._history_fill,
+            # Not an option: whether this net's encoding has missing frames to
+            # fill (`inert_reason` for HistoryFill).
+            "fills_history": self._net_history_can_be_filled(),
         }
         for opt in SEARCH_OPTIONS:
             if opt.field in out:
@@ -2142,6 +2150,13 @@ class SearchWorker:
         self._root_noise_scale = max(0.0, float(scale))
         self._cfg.add_noise = self._root_noise_scale > 0.0
         self._cfg.gumbel_scale = self._root_noise_scale
+
+    def set_history_fill(self, enabled: bool) -> None:
+        """UCI `HistoryFill`: see `_root_cboard`. A change drops the tree and
+        the cached root evaluation, which were made from the other planes."""
+        if bool(enabled) != self._history_fill:
+            self._history_fill = bool(enabled)
+            self.reset_tree()
 
     def set_chunk_sims(self, n: int) -> None:
         """Sims per search chunk. Read fresh by `_chunk_budget` each chunk."""
@@ -3654,8 +3669,23 @@ class SearchWorker:
     def _root_cboard(self, root: Position) -> CBoard:
         """A fresh native board of ``root`` with its history
         (`Position.cboard`: what ``CBoard.from_board`` rebuilt from a
-        python-chess move stack, without the walk)."""
-        return root.cboard()
+        python-chess move stack, without the walk).
+
+        Every board the network sees in a search is this one or comes from it
+        by `copy` and pushes, on every search path, so this is the one place
+        that asks for `HistoryFill`: while fewer than seven earlier positions
+        are known, the encoder shows the oldest known one in the missing
+        frames. The board's own history, which the repetition rules and the
+        50-move clock read, stays the real one."""
+        cb = root.cboard()
+        if self._history_fill and self._net_history_can_be_filled():
+            cb.set_history_fill(True)
+        return cb
+
+    def _net_history_can_be_filled(self) -> bool:
+        """The lc0_root encodings only. A legacy net's boards never get the
+        flag, so its trees' contexts do not depend on it either."""
+        return uses_lc0_root_history(self._cfg.input_history_encoding)
 
     def _ensure_root_eval_cached(self, root: Position, tb_probe) -> None:
         """Cache root NN eval once per search.

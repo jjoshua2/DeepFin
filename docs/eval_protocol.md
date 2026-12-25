@@ -76,6 +76,12 @@ PYTHONPATH=. python scripts/arena_standard.py \
   1000`, 61 vs 88 ms at `movetime 100`; before, 4 of 15 and 5 of 20 moves overran the
   budget, after, none). `matched_time` / movetime results banked before #1276 are
   therefore not comparable with results after it. Clock games are unchanged.
+  Since PR #2211 (`HistoryFill`) the engine fills the history frames of positions it was not
+  told. `matched_time` sends only the opening's last position, never its moves, so all its
+  games change, whatever the book: to repeat an older result pass
+  `--uci-args "--no-history-fill"`. `scripts/validate_time_mgmt.py` sends the moves an
+  opening row holds, so its games change with bare FEN/EPD openings; it has no flag for the
+  old input ([record](experiments/2026-12-25-missing-history-frames.md)).
 - Set `CHESS_ANTI_ENGINE_LIVE_CONFIG` when claiming production equivalence; see
   [operations](operations.md). Record each engine's tablebase settings and coverage,
   checkpoint architecture, code revision and effective search shape.

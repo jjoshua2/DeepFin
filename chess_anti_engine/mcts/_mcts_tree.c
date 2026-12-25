@@ -691,7 +691,8 @@ static int cboard_context_match(const CBoard *d, const CBoard *own,
         d->ep_square != own->ep_square ||
         d->halfmove_clock != own->halfmove_clock ||
         d->hash != own->hash ||
-        d->hist_len != own->hist_len)
+        d->hist_len != own->hist_len ||
+        cboard_fills_history(d) != cboard_fills_history(own))
         return 0;
 
     int dn = d->hash_stack_len, on = own->hash_stack_len;
@@ -5183,6 +5184,8 @@ static uint64_t census_context_hash(const CBoard *b) {
     CENSUS_HASH_FIELD(halfmove_clock);
     CENSUS_HASH_FIELD(hash);
     CENSUS_HASH_FIELD(hist_len);
+    uint8_t fills_history = (uint8_t)cboard_fills_history(b);
+    h = census_hash_bytes(h, &fills_history, sizeof(fills_history));
     CENSUS_HASH_FIELD(hash_stack_len);
     h = census_hash_bytes(h, b->hash_stack,
                          (size_t)b->hash_stack_len * sizeof(uint64_t));
@@ -9024,6 +9027,14 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * interior_raw_value, which the Python driver always passes.
      * ext_check.REQUIRED_SYMBOLS refuses a build without it. */
     if (PyModule_AddIntConstant(m, "GSS_PER_BOARD_ROUNDS_ARG", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* 1 = the leaf encoders read CBoard.hist_fill (the UCI engine's HistoryFill).
+     * The field took padding, so sizeof(CBoard) cannot tell an older build, which
+     * would leave the leaves' missing history empty while the root's is filled:
+     * uci/selfcheck.UCI_EXTRA_SYMBOLS refuses a build without the marker. */
+    if (PyModule_AddIntConstant(m, "CBOARD_HISTORY_FILL", 1) < 0) {
         Py_DECREF(m);
         return NULL;
     }

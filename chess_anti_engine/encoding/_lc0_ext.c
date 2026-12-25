@@ -1001,6 +1001,17 @@ static PyObject* PyCBoard_get_hash_stack_len(PyCBoard *self, void *closure) {
 static PyObject* PyCBoard_get_ply(PyCBoard *self, void *closure) {
     return PyLong_FromLong(self->board.ply);
 }
+static PyObject* PyCBoard_get_history_fill(PyCBoard *self, void *closure) {
+    return PyBool_FromLong(self->board.hist_fill);
+}
+
+/* set_history_fill(enabled) -> None; see CBoard.hist_fill */
+static PyObject* PyCBoard_set_history_fill(PyCBoard *self, PyObject *arg) {
+    int v = PyObject_IsTrue(arg);
+    if (v < 0) return NULL;
+    self->board.hist_fill = (int8_t)v;
+    Py_RETURN_NONE;
+}
 
 static PyMethodDef PyCBoard_methods[] = {
     {"from_board", (PyCFunction)PyCBoard_from_board, METH_VARARGS | METH_CLASS,
@@ -1051,6 +1062,10 @@ static PyMethodDef PyCBoard_methods[] = {
      "encode_full_and_legal(hist_mode=0, n_extra=34) -> (planes, legal_indices)"},
     {"compute_relations", (PyCFunction)PyCBoard_compute_relations, METH_NOARGS,
      "Dynamic board-relation matrices as (5, 64, 64) uint8"},
+    {"set_history_fill", (PyCFunction)PyCBoard_set_history_fill, METH_O,
+     "set_history_fill(enabled) -> None. The lc0-root encoders write the oldest known "
+     "position into history slots that do not exist, instead of zeros. Encoder only: "
+     "repetitions and the halfmove clock are untouched. Kept by copy() and pushes."},
     {NULL}
 };
 
@@ -1078,6 +1093,7 @@ static PyGetSetDef PyCBoard_getset[] = {
     {"hist_len", (getter)PyCBoard_get_hist_len, NULL, "Number of history entries", NULL},
     {"hash_stack_len", (getter)PyCBoard_get_hash_stack_len, NULL, "Number of hash stack entries", NULL},
     {"ply", (getter)PyCBoard_get_ply, NULL, "Half-moves from game start", NULL},
+    {"history_fill", (getter)PyCBoard_get_history_fill, NULL, "See set_history_fill()", NULL},
     {NULL}
 };
 
