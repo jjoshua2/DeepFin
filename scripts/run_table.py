@@ -258,7 +258,8 @@ class Table:
             return None
         lanes = r.take("block", "lanes", of=lambda x: _whole(1)(x) and x <= 2)
         check(lanes == 1, "block.lanes: the second lane is not built. In one lane a generation begins when the one before it is sealed and checked")
-        return {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
+        out = {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
+        return {**out, "players_ahead": r.take("block", "players_ahead", of=FLAG)} if "players_ahead" in r.group("block") else out
 
     @staticmethod
     def _drift(r: Reader) -> SimpleNamespace | None:

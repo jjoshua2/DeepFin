@@ -26,6 +26,12 @@ SHARED_SPARE_MIB = 4096  # free GPU memory beside a foreign job, above what the 
 # The same above the charge of players whose memory was measured. That check leaves 17% of the card free, 5,543 MiB of this one.
 SHARED_SPARE_MEASURED_MIB = 6144
 IDENTITY_NEED_MIB = vp_checks.SHARED_NEED_MIB  # of the identity collect, which plays VSC's games with six players of the loaded net in every run
+# A training of the net whose players were measured (collect.compiled_players), alone on the card: nvidia-smi's memory.used above the idle card
+# (docs/experiments/2026-12-23-nets-side-by-side.md, step 1). It is charged with the players' margin.
+LEARN_STEP_MIB = 5020
+# Of the machine's memory: a player of the line in play, which is more than one that waits takes (six were read at 18), and a job in its learn step (up to 6.6).
+PLAYER_HOST_GIB = 3
+LEARN_STEP_HOST_GIB = 7
 
 
 def card_mib() -> int:
@@ -286,18 +292,38 @@ class Checks:
         """VP's: the classes of this revision record every line's settings, and they give the value target of the table."""
         vp_checks.settings_round_trip(parent, table, self)
 
+    def players(self, parent: dict, table: dict[str, dict]) -> dict[str, tuple[Any, Path]]:
+        """Of each line: the settings of its collects, and the net that the first of them plays."""
+        from chess_anti_engine.simple_rl import collect
+
+        out = {}
+        for x, p in parent["lines"].items():
+            base = Path(p["loop"]) / f"gen_{p['base']:04d}"
+            c = read(base / "collect/manifest.json")["config"]["settings"]
+            out[x] = collect.CollectSettings(**self.line_settings(table[x], c, {})[0]), base / "train/model_avg.pt"
+        return out
+
     def collect_needs_mib(self, parent: dict, table: dict[str, dict], net: bool = False) -> dict[str, float]:
         """The GPU memory that the collect's fit demands of each line. ``net``: what the collect itself will ask for, which knows the net and
         may have measured its players (``compiled_players``)."""
         from chess_anti_engine.simple_rl import collect
 
-        need = {}
-        for x, p in parent["lines"].items():
-            c = read(Path(p["loop"]) / f"gen_{p['base']:04d}/collect/manifest.json")["config"]["settings"]
-            own = collect.CollectSettings(**self.line_settings(table[x], c, {})[0])
-            plays = Path(p["loop"]) / f"gen_{p['base']:04d}/train/model_avg.pt"
-            need[x] = (collect.players_need_gib(own, plays) if net else collect.vram_settings_detail(own)["need_gib"]) * 1024
-        return need
+        return {x: (collect.players_need_gib(own, plays) if net else collect.vram_settings_detail(own)["need_gib"]) * 1024
+                for x, (own, plays) in self.players(parent, table).items()}
+
+    def players_ahead(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
+        """For players that load while the generation before theirs learns (scripts/rl_run_block.py), of a chain's one line. ``held_mib``: what they hold
+        on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players.
+        ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory that must be free before they start, so that the
+        supervisor's own floor is still free beside them and the learn step."""
+        from chess_anti_engine.simple_rl import collect
+        from scripts.vn_control import MEMORY_KIB
+
+        (own, plays), = self.players(parent, table).values()
+        check(collect.compiled_players(own, plays), "block.players_ahead: the memory of these players, or of this net's learn step beside them, was never measured")
+        c, k = collect.players_charge(own, plays), int(own.collect_procs)
+        return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + LEARN_STEP_MIB)),
+                "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB}
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
         """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
@@ -308,10 +334,16 @@ class Checks:
 
     def fits_the_card(self, parent: dict, table: dict[str, dict]) -> None:
         """Every line's collect can run on this GPU with nothing beside it: the collect's own demand and its own limit. One that
-        cannot would pause the run once and then end it, with all its lines."""
+        cannot would pause the run once and then end it, with all its lines. So can players that load beside a learn step, on the card as the gate
+        calls it idle."""
         from chess_anti_engine.simple_rl.collect import VRAM_USABLE_FRACTION
+        from chess_anti_engine.utils.gpu_gate import memory_ceiling
 
         usable = VRAM_USABLE_FRACTION * card_mib()
+        if (self.t.block or {}).get("players_ahead"):
+            idle, need = memory_ceiling(Path.home())[0], self.players_ahead(parent, table)["free_mib"]
+            check(idle + need <= usable, f"block.players_ahead: up to {idle} MiB of the idle card, and {need} for the players and the learn step beside them, "
+                                         f"are more than the {usable:.0f} MiB of it that can be used")
         over = {x: f"{need / 1024:.1f} GiB with {self.t.lines[x].settings['collect_procs']} processes at {self.t.lines[x].settings['sims']} searches"
                 for x, need in self.collect_needs_mib(parent, table, net=True).items() if need > usable}
         check(not over, f"the collect can use {usable / 1024:.1f} GiB of this GPU, and these lines need more: {over}")
@@ -320,7 +352,8 @@ class Checks:
 
     def registered(self, si: dict) -> bool:
         """The start record holds this table and its lines over the parent's boundary, and a link's holds the chain before it."""
-        return (si.get("definition") == self.definition and si.get("block") == self.t.block and ("chain" in si["parent"]) is (self.link is not None)
+        return (si.get("definition") == self.definition and si.get("block") == self.t.block
+                and ("players_ahead" in si) is bool((self.t.block or {}).get("players_ahead")) and ("chain" in si["parent"]) is (self.link is not None)
                 and Path(si["run"]).name.startswith(f"{self.RUN_PREFIX}-") and vp_checks.registered(si, self))
 
     def prepare(self, run: Path, ready=lambda: None) -> dict:
@@ -356,8 +389,15 @@ class RunPhase(VpPhase):
         return self._checks
 
     def collect_check(self) -> dict:
-        """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is."""
+        """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is. And that all of
+        its processes had loaded ahead of their turn, or none, which is so in every run whose table does not ask for it."""
         games, stats = super().collect_check(), read(self.d / "collect/stats.json")
+        ahead = [p["loaded_ahead"]["net_sha256"] for p in stats["procs"] if "loaded_ahead" in p]
+        said = f"line {self.line}: {len(ahead)} players had loaded ahead, with the nets {ahead}"
+        require(stats.get("loaded_ahead", 0) == len(ahead), f"{said}, and the collect says {stats.get('loaded_ahead', 0)}")
+        if ahead:  # with the net that the generation before played
+            before = read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+            require("players_ahead" in self.start and ahead == [before] * self.PROCS, said)
         want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}
         for x in (stats, *stats["procs"]):
             ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD}

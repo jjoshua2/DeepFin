@@ -28,7 +28,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from chess_anti_engine.simple_rl import phase_stamps
+from chess_anti_engine.simple_rl import collect, phase_stamps, players_ahead
 from chess_anti_engine.utils import gpu_gate
 from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
 from scripts.simple_rl_collect_gates import content_digest
@@ -71,7 +71,10 @@ def _world() -> dict:
 
 
 def _targets(who: str, pids: dict[str, int]) -> list[int]:
-    """The named process, or all three with what the job started; this one last. Each is looked at first: it must run one of this world's programs."""
+    """The named process, or all three with what the job started; this one last. Each is looked at first: it must run one of this world's programs. A
+    ``player`` is a process that this one has started itself."""
+    if who == "player":
+        return [pids[who]]
     names, out = set(_world()["programs"].values()), []
     for x in ("supervisor", "conductor", "job") if who == "all" else (who,):
         pid = pids.get(x, 0)
@@ -82,7 +85,11 @@ def _targets(who: str, pids: dict[str, int]) -> list[int]:
 
 
 def _kill(pid: int) -> None:
+    """Whoever goes on after this finds it gone, and has another parent if it was its own: a kill takes effect a moment after it was sent."""
     os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):  # it has no entry any more
+        while Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX":
+            time.sleep(0.001)
 
 
 def _at(stage: str, g: int, pids: dict[str, int], kill: Callable[[int], None] = _kill) -> None:
@@ -95,6 +102,11 @@ def _at(stage: str, g: int, pids: dict[str, int], kill: Callable[[int], None] = 
             for pid in targets:
                 with contextlib.suppress(ProcessLookupError):
                     kill(pid)
+
+
+def _met(name: str) -> Path:
+    """A file that says that something has happened. What happened before it is over for good."""
+    return Path(os.environ[WORLD]).with_name(f"met-{name}")
 
 
 def _dies_with_its_next_write(folder: Path) -> None:
@@ -132,6 +144,7 @@ def card() -> None:
         mine = gpu_gate.descendants({top}, table) | gpu_gate.ancestors(os.getpid(), table)
         return {p: (x[0], 1) if p == foreign else x for p, x in table.items() if p in mine}
 
+    vn_control.mem_available_kib = lambda: _world().get("memory_gib", 2**10) << 20
     gpu_gate.check = lambda tool, **kw: check(tool, env={k: x for k, x in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **kw)
     gpu_gate.process_table, gpu_gate._run_smi, gpu_gate.UTIL_SAMPLES = ours, smi, 1
     gpu_gate._gpu_devices = lambda dev_root: {DEVICE: os.stat(DEVICE).st_rdev}
@@ -150,7 +163,6 @@ def alone() -> None:
     vn_control.require_supervisor = supervisor
     run_block.PROGRAM = Path(_world()["programs"]["conductor"])
     vn_control.shutil.disk_usage = lambda path: ROOM
-    vn_control.mem_available_kib = lambda: 2**40
 
 
 def stand_in() -> None:
@@ -162,11 +174,12 @@ def stand_in() -> None:
     vp_values.DRIFT_PROBE, vo_search.SPREAD_MIN, vo_search.BEHIND_LEGACY_MIN = w["probe"], 1e-4, 0.0  # tests/test_run_goes_on.py says why
     run_table.N_MIN, run_table.load, run_table.check_record = 1, w["tables"].__getitem__, lambda *a: None
     run_checks.card_mib = lambda: CARD["memory.total"]
+    if any("players_ahead" in (t.get("block") or {}) for t in w["tables"].values()):
+        collect.compiled_players = lambda *a: True  # its claim wants players whose memory was measured
     run_control.recount_decision = lambda *a: w["said"]
     run_control.CONTROL = run_control.Run.CONTROL = Path(w["programs"]["supervisor"])
     run_control.Run.PHASE, run_block.PROGRAM = Path(w["programs"]["job"]), Path(w["programs"]["conductor"])
     vn_control.shutil.disk_usage = lambda path: ROOM
-    vn_control.mem_available_kib = lambda: 2**40
     vn_control.VSC_NAME, vn_control.VSC_END = "VSC", w["vsc_end"]
     vn_control.tc.source = vn_control.tc.verify_actor = lambda *a: None
     vn_control.identity_compare = lambda si: {"same": True, "differences": []}
@@ -261,8 +274,10 @@ def makes() -> int:
 
 def plays() -> int:
     """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
-    on until its next look at its parents."""
-    real, real_gate = phase_stamps.format_stamp, rl_run_phase.gate
+    on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
+    ``turn``, it goes on. The world's ``meets`` holds a job at its first update until something has happened: {its generation: the name of ``_met``}."""
+    real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
+    here = int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
@@ -271,8 +286,34 @@ def plays() -> int:
             real_gate(*a, **kw)
 
     def moment(stage: str, g: int) -> None:
+        if stage == "first_update" and (name := _world().get("meets", {}).get(str(g))) is not None:
+            deadline = time.monotonic() + 300
+            while not _met(name).exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
         if "supervisor" in (pids := _parents()):
-            _at(stage, g, pids)
+            _at(stage, g, {**pids, **({"player": crews[0].children[-1].pid} if crews else {})}, lose)
+
+    def lose(pid: int) -> None:
+        _kill(pid)
+        if crews and pid == crews[0].children[-1].pid:
+            crews[0].children[-1].join()  # it is gone before this job goes on
+
+    def started(*a: Any) -> Any:
+        crews.append(crew_of(*a))
+        meets("loading")
+        return crews[0]
+
+    def meets(stage: str) -> None:
+        _met(f"{here}-{stage}").write_text(json.dumps([os.getpid(), *(c.pid for c in crews[0].children)] if crews else [os.getpid()]))
+        moment(stage, here)
+
+    def its_turn(link: Any) -> str:
+        if crews:
+            crews[0].lost()
+        meets("waits")
+        log = turn(link)
+        moment("turn", here)
+        return log
 
     def in_play(run: Path, line: str, g: int) -> None:
         games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
@@ -297,7 +338,8 @@ def plays() -> int:
 
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})  # for the command's check of its interpreter
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
-            patch.object(rl_run_phase, "gate", gate):
+            patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), \
+            patch.object(players_ahead.Crew, "of", started):
         return rl_run_phase.main()
 
 
@@ -352,9 +394,13 @@ class World:
         self.words, self.most = self.at / "said.txt", 900.0
         self.words.touch()
 
-    def kills(self, what: list[dict]) -> None:
-        """What the run will lose: {stage, generation, who}, each once."""
-        self.file.write_text(json.dumps({**read(self.file), "kills": what}))
+    def has(self, **more: Any) -> None:
+        """What its processes will find. ``kills``, what the run will lose: {stage, generation, who}, each once. ``meets``: ``plays``. ``memory_gib``: the free part
+        of the machine's."""
+        self.file.write_text(json.dumps({**read(self.file), **more}))
+
+    def met(self, name: str) -> Path:
+        return self.file.with_name(f"met-{name}")
 
     @property
     def said(self) -> str:
@@ -407,10 +453,12 @@ class World:
         return self.does("resume", "--start-sha256", sha(self.run / "start.json"))
 
     def to_its_end(self, most: int = 20) -> list[int]:
-        """The run and as many resumes as it takes: the exit codes."""
+        """The run and as many resumes as it takes: the exit codes. A command that comes to its end leaves no process of the run."""
         codes = [self.does("run")]
         while codes[-1] not in (0, vm_control.EXIT_STOPPED) and len(codes) < most:
+            assert codes[-1] < 0 or not left(self.run)
             codes.append(self.resumes())
+        assert not left(self.run)
         return codes
 
     def verified(self) -> dict:
@@ -454,9 +502,10 @@ class World:
         return out
 
 
-# Of a report: what a clock, a digest of a file, a path or the machine gives; and ``forward_fill``, which a generation has when it compiled the net anew.
+# Of a report: what a clock, a digest of a file, a path or the machine gives; and what says how a generation came to its compiled net and its players:
+# ``forward_fill``, when it compiled the net anew, and ``loaded_ahead``, when its players had loaded before its turn.
 CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha|"
-                     r"forward_fill", re.I)
+                     r"forward_fill|loaded_ahead", re.I)
 
 
 def _report(p: Path) -> str:

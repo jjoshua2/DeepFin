@@ -142,6 +142,38 @@ def compiled(model: Any, folder: Path) -> Any:
     return torch.compile(FastForward(model), dynamic=False, fullgraph=True)
 
 
+def takes(evaluator: Any, model: Any) -> None:
+    """Give ``evaluator``'s compiled net, whose programs have run, the weights of ``model`` (a loaded net, search heads only) in place of its own.
+
+    The programs, and the graphs that hold them, read the weights where they lie. So the values are written there and nothing is compiled or
+    captured again. They are those that ``compiled`` would make of ``model`` here: made by the same code, on the same device, and compared one by one
+    after the copy. A net of another design is refused, because the programs hold the design. The evaluator then counts its replays from
+    0, as one that was just built does. ``start`` must follow, as after ``compiled``."""
+    import torch
+
+    from chess_anti_engine.model.fast_forward import FastForward
+
+    def parts(net: Any) -> tuple[dict[str, Any], dict[str, Any], dict[str, Any]]:
+        """(what is not a tensor, the tensors, their kinds)."""
+        tensors = {**dict(net.named_parameters()), **dict(net.named_buffers())}
+        return ({k: x for k, x in vars(net).items() if not k.startswith("_")}, tensors,
+                {k: (t.shape, t.dtype, t.device) for k, t in tensors.items()})
+
+    held = getattr(evaluator.model, "_orig_mod", None)
+    if not isinstance(held, FastForward):
+        raise NotCompiled("this evaluator does not run the compiled forward")
+    (design, old, kinds), (wanted, new, new_kinds) = parts(held), parts(FastForward(model))
+    if design != wanted or kinds != new_kinds:
+        raise NotCompiled("the programs were made for a net of another design")
+    with torch.no_grad():
+        for k, t in old.items():
+            t.copy_(new[k])
+    if other := [k for k, t in old.items() if not torch.equal(t, new[k])]:
+        raise NotCompiled(f"the running net did not take the new weights: {', '.join(other)}")
+    if (graphs := getattr(evaluator, "_eager_graphs", None)) is not None:
+        graphs.replays = 0
+
+
 def realised_form(model: Any) -> str:
     """The form of the net that an evaluator holds, read off the net."""
     from chess_anti_engine.model.fast_forward import FastForward
