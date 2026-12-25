@@ -57,12 +57,21 @@ def test_the_speed_at_735_is_what_the_program_makes_of_the_two_logs(tmp_path: Pa
     printed = capsys.readouterr().out
     assert f"```\n{printed}```" in RECORD
     (now, then, least), = re.findall(r"^PAYS: ([\d.]+) s over all hours against ([\d.]+) s in quiet hours, .*; the limit is ([\d.]+) s", printed, re.M)
-    assert (f"compiled-forward.md#link-1-the-speed-at-a-735-and-the-answers-so-far),** {now} s a generation over all hours against {then} s in LL's quiet hours (limit {least}), "
+    assert (f"**Link 1 is sealed at A-735 (2026-12-24): the forward [PAYS](2026-12-24-rl-long-line-compiled-forward.md#link-1-the-speed-at-a-735-and-the-answers-so-far),** {now} s a generation over all hours against {then} s in LL's quiet hours (limit {least}), "
             "and two looks at its answers in play are GOOD.") in (DOCS / "README.md").read_text()
     seconds = [s for s, _ in LINK_1["after"].values()]
     old = lp.generations(tmp_path / "before")
     limit = lp.median(old, lp.quiet(old, lp.QUIET_MS)) / lp.GAIN
     assert f"**{sum(s <= limit for s in seconds)} of the {len(seconds)} generations were at or below the limit.** LL's fastest one took {min(old.seconds.values()):.1f} s" in RECORD
+
+
+def test_the_note_at_the_top_says_what_was_found() -> None:
+    """The words of the two tests below and above, where a reader sees them first."""
+    assert ("**Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at link 1's answers are GOOD.** "
+            "[The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.\n") in RECORD
+    assert "\n### The speed: PAYS\n" in RECORD
+    assert "\n### The answers in play: two looks, both GOOD\n" in RECORD
+    assert len(LINK_1["answers"]) == 2
 
 
 def test_the_two_looks_at_the_answers_are_the_records() -> None:
