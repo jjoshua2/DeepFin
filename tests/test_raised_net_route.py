@@ -135,8 +135,9 @@ class Bank:
         return driver
 
     def other_job(self, hidden: bool = False) -> subprocess.Popen[bytes]:
-        env = {**{k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **({"CUDA_VISIBLE_DEVICES": ""} if hidden else {})}
-        job = subprocess.Popen([sys.executable, "-c", f"import time; f = open({str(self.stand / 'card')!r}); print(1, flush=True); time.sleep(600)"], stdout=subprocess.PIPE, env=env)
+        env = {k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}
+        job = subprocess.Popen(["sh", "-c", 'exec 3< "$0"; echo ready; exec sleep 600', str(self.stand / "card")], stdout=subprocess.PIPE,
+                               env={**env, "CUDA_VISIBLE_DEVICES": ""} if hidden else env)
         assert job.stdout is not None
         job.stdout.readline()
         self.started.append(job)
@@ -399,6 +400,13 @@ def test_check_names_what_stands_against_a_start(bank: Bank) -> None:
     assert "rehearsal" not in bank.tool("check", "--bank", bank.b).stdout
     (bank.b / "proofs/rehearsal.txt").write_text(proof)
     said(1, "WRONG: no passed rehearsal")
+    said(1, "NOT YET: the record with exactly this route.py is not on main")
+    merged = bank.code / bank.route.ON_MAIN.partition(":")[2]
+    merged.parent.mkdir(parents=True)
+    shutil.copyfile(bank.b / "scripts/route.py", merged)
+    for c in (["add", "."], ["-c", "user.name=x", "-c", "user.email=x@x", "commit", "-qm", "x"], ["update-ref", "refs/remotes/origin/main", "HEAD"], ["reset", "-q", "--hard", "HEAD~"]):
+        subprocess.run(["git", *c], cwd=bank.code, check=True)
+    assert "not on main" not in bank.tool("check", "--bank", bank.b).stdout
 
 
 # ---------------------------------------------------------------- the record

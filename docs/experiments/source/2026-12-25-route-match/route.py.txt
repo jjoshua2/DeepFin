@@ -46,6 +46,7 @@ REGISTERED: dict[str, Any] = {
 }
 SEATS = {"ours_1": "large", "A-495": "small"}   # BN's names for the candidate's and the reference's seat
 FILES = ("ours_1.pt", "A-495.pt", "openings.pgn", "panel_settings.json")
+ON_MAIN = "origin/main:docs/experiments/source/2026-12-25-route-match/route.py.txt"
 WALL = 4500.0                                   # seconds for one try, as in run BN
 
 
@@ -366,6 +367,8 @@ class Bank:
         if said(e["PY"], "-B", "scripts/check_c_extensions_fresh.py", "--root", e["W"], "--check-symbols", "--quiet", cwd=e["W"],
                 env={**self.environment(), "PYTHONPATH": e["W"], "CUDA_VISIBLE_DEVICES": ""}).returncode:
             wrong.append(f"the compiled extensions of {e['W']} are not fresh")
+        if "REHEARSAL" not in e and said(*git, "show", ON_MAIN).stdout.encode() != Path(__file__).read_bytes():
+            later.append(f"the record with exactly this route.py is not on main, as last fetched: merge it, git -C {e['W']} fetch origin")
         now = state(self.inputs, self.run)
         if now["word"] is not None:
             wrong.append(f"it has its word, and a word is not played away: {sentence(now)}")
