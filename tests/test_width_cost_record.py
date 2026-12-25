@@ -258,6 +258,11 @@ def test_the_speed_is_read_while_all_boards_are_at_play(bank: SimpleNamespace) -
     at, boards, rows = dip[2][10]
     dip[2][10] = (at, boards - 4, rows)     # four boards wait a turn for their next game
     assert bank.widthcost.full_speed(dip) == pytest.approx((speed, seconds))
+    # the first player has 124 boards from turn 40 on, which still counts as full, or 120, which does not
+    for fewer, until in ((4, 58.5), (8, 38.5)):
+        some = _turns()
+        some[0] = [(at, b - fewer if 40 <= k < 60 else b, n) for k, (at, b, n) in enumerate(some[0])]
+        assert bank.widthcost.full_speed(some) == pytest.approx((speed, until))
     assert bank.widthcost.full_speed([*_turns()[:5], [(200.0, 128, 10)]]) == (0.0, 0.0)
 
 
@@ -662,6 +667,36 @@ def test_the_sealed_games_give_the_journal_that_the_collect_wrote(bank: SimpleNa
     assert line["known"]["searched_plies"] == [len(theirs)]
 
 
+def test_a_forced_reply_and_a_mate_draw_no_numbers(bank: SimpleNamespace) -> None:
+    """A game by hand, because the tiny line has neither: g2g3 is white's only legal move at its third ply, and after it Qxg3 would mate. What is drawn is worked out here a second way."""
+    import chess
+
+    from chess_anti_engine.moves import move_to_index
+    from chess_anti_engine.selfplay.opening import seed_board_from_line
+    start = chess.STARTING_FEN
+    line, mates = f"{start} | f2f3 e7e5 h2h3 d8h4 g2g3 h4d8 a2a3 a7a6 b2b3 b7b6 c2c3 c7c6 d2d3 d7d6", 0
+    moves = seed_board_from_line(line).move_stack
+    for game in range(40):
+        numbers, board, at = np.random.default_rng(np.random.SeedSequence(7, spawn_key=(game,))), chess.Board(), 0
+        played, want = [], []
+        for move in moves:
+            legal = list(board.legal_moves)
+            played.append(move_to_index(move, board))
+            if len(legal) > 1:
+                full = bool(numbers.random() < 0.25)
+                want.append((board.ply(), played[-1], full, at, 0.0))
+                at += 1
+                mate = "Qxg3#" in map(board.san, legal)
+                mates += full and mate
+                if full and not mate:
+                    numbers.random(len(legal))
+                    at += len(legal)
+            board.push(move)
+        assert len(want) == len(moves) - 1
+        assert bank.mkinputs.counted({"moves": played, "dole_index": game, "resign": None}, start, 7, {w[0] for w in want if w[2]}) == want
+    assert mates > 3
+
+
 def test_another_net_plays_the_same_games(bank: SimpleNamespace, line: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> None:
     """The claim on which the timing rests, on the collect's own path: the moves, ends and rows are the line's, although the net would have played otherwise."""
     from dataclasses import replace
@@ -804,6 +839,11 @@ def test_the_wide_nets_answer_as_the_net_that_they_were_made_from(bank: SimpleNa
 
     from tests.test_collect_compiled_forward import _planes
     nets, source, x = bank.mknets, _small_net(tmp_path / "line.pt"), _planes(24)
+    payload = torch.load(source, weights_only=False)
+    for k, v in payload["model"].items():           # a fresh net has no mean over its directions, a trained one has
+        if re.fullmatch(r"blocks\.\d\.ln[12]\.bias|embed_gate_add|layer_smolgens\.\d\.dense2\.bias", k):
+            v += 0.3
+    torch.save(payload, source)
     legal = torch.rand((24, 1858), generator=torch.Generator().manual_seed(3)) < 0.05
     shapes = {"ours": (32, 2, 2), "shorter": (48, 3, 1), "wide": (48, 3, 2)}
     got = nets.make(source, x, legal, tmp_path / "nets", shapes, {2: (), 1: (1,)})
@@ -818,6 +858,23 @@ def test_the_wide_nets_answer_as_the_net_that_they_were_made_from(bank: SimpleNa
     assert got["shorter"]["sharpened"] != 1.0
     wide = torch.load(tmp_path / "nets/wide.pt", weights_only=True)["model"]
     assert float(wide["policy_own.log_temp"]) == pytest.approx(float(sealed["policy_own.log_temp"]) + 0.5 * math.log(48 / 32), abs=1e-6)
+    # what the spare directions bring into a layer norm has the mean of the net's own ones, so that the norm takes the same mean away
+    models = {n: nets.build(p["arch"], p["model"]) for n in ("ours", "wide") for p in (torch.load(tmp_path / f"nets/{n}.pt", weights_only=True),)}
+    own = {n: m.weight.numel() for n, m in models["ours"].named_modules() if isinstance(m, torch.nn.LayerNorm)}
+    came: dict[str, torch.Tensor] = {}
+
+    def look(name: str) -> Any:
+        return lambda _, given: came.update({name: given[0].detach().float()})
+    for n, m in models["wide"].named_modules():
+        if isinstance(m, torch.nn.LayerNorm) and m.weight.numel() > own[n]:
+            m.register_forward_pre_hook(look(n))
+    with torch.no_grad():
+        models["wide"](x)
+    assert sorted(came) == sorted(f"{part}.{i}.{norm}" for i in range(2) for part, norm in (("blocks", "ln1"), ("blocks", "ln2"), ("layer_smolgens", "ln2")))
+    for n, v in came.items():
+        mine, spare = v[..., :own[n]], v[..., own[n]:]
+        assert abs(float(mine.mean())) > 0.05 * float(mine.std()), n
+        assert float(spare.mean()) == pytest.approx(float(mine.mean()), abs=0.02 * float(mine.std())), n
     nets.make(source, x, legal, tmp_path / "alone", {n: shapes[n] for n in ("ours", "wide")}, {2: (), 1: (1,)})
     for k, v in torch.load(tmp_path / "alone/wide.pt", weights_only=True)["model"].items():
         assert torch.equal(v, wide[k]), k
