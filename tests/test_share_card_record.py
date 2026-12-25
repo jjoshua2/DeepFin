@@ -187,6 +187,28 @@ def test_the_work_of_both_crews_counts_when_one_is_slower(share: Any) -> None:
     assert _timeline(share, half)["r"] == pytest.approx(0.9, abs=0.02)          # these turns last up to 3 s, and one that is cut is taken as even
 
 
+def test_both_play_only_until_one_of_them_ends(share: Any) -> None:
+    """The second crew takes nearly all of the card and ends first; the other then plays on alone."""
+    cells = _cells()
+    a, b = _turns(27.0, (148.0, 1.0), (348.0, 0.01), (NEVER, 1.0)), _turns(148.0, (NEVER, 0.8))
+    assert (a[0][-1], b[0][-1]) == pytest.approx((385.0, 348.0))
+    cells["T0"]["crews"] = {"a": _crew(0, 0.0, 27.0, a), "b": _crew(0, 120.0, 148.0, b)}
+    got = share.decide(cells, {}, KNOWN)
+    assert got["problems"] == []
+    assert got["halves"][0]["r"] == pytest.approx(0.81, abs=0.01)
+    assert got["halves"][0]["alone_over_S"]["T"] == pytest.approx(1.0, abs=0.01)
+    assert [x[0] for x in share.spans(cells["T0"])["alone"]] == ["a", "a"]
+    assert next(iter(share.another_way(Path(), cells, KNOWN))).startswith("half 0: by the stamps alone r 0.81 and")
+
+
+def test_a_learn_step_that_ends_before_the_play_begins_costs_the_crew_nothing(share: Any) -> None:
+    half = _half(0)
+    half["L0"] = _cell("L0", {"a": _crew(0, 0.0, 28.0, _turns(28.0, (NEVER, 1.0)))}, _learner(0, 0.0, 20.0))
+    got = _timeline(share, half)
+    assert got["seconds_a_generation"]["LEARNER BESIDE PLAY"] == pytest.approx(191.0 + (share.CHECK_S + 65.0) / 12)
+    assert got["alone_over_S"]["L"] == pytest.approx(1.0)
+
+
 def test_a_learn_step_that_takes_longer_than_the_play_sets_the_pace(share: Any) -> None:
     """Then the crew is never alone in that cell, and the cell counts all the same: S stands for a crew alone."""
     cells = _cells(v=0.8, learn=(65.0, 260.0))
@@ -320,7 +342,7 @@ def test_the_rule_is_the_records(share: Any) -> None:
 def test_the_words(share: Any, what: dict[str, Any], word: str) -> None:
     got = share.decide(_cells(**what), {}, KNOWN)
     assert (got["verdict"], got["each_half"]) == (word, [word, word])
-    assert got["problems"] == got["other_data"] == got["no_room"] == []
+    assert got["problems"] == got["other_games"] == got["other_nets"] == got["no_room"] == []
     assert got["the_card_repeats_a_training"]
 
 
@@ -396,22 +418,33 @@ def test_a_crew_must_give_the_sealed_games(share: Any, cell: str, what: dict[str
     _change(cell, "b" if cell[0] == "T" else "a", **what)(cells)
     got = share.decide(cells, {}, KNOWN)
     assert got["verdict"] == "NOT THE SAME DATA"
-    assert [x.partition(":")[0] for x in got["other_data"]] == [cell]
-    # as the first try of a cell that was played again it still counts, and so it does while the run is not complete
-    first = {cell: cells[cell]}
-    assert share.decide(_cells(), first, KNOWN)["verdict"] == "NOT THE SAME DATA"
-    assert share.decide({cell: cells[cell]}, {}, KNOWN)["verdict"] == "NOT THE SAME DATA"
+    assert [x.partition(":")[0] for x in got["other_games"]] == [cell]
+    # as the first try of a cell that was played again it still counts, and so it does while the run is not complete, and if something else of the cell failed
+    for finished in (True, False):
+        cells[cell]["finished"] = finished
+        assert share.decide(_cells(), {cell: cells[cell]}, KNOWN)["verdict"] == "NOT THE SAME DATA"
+        assert share.decide({cell: cells[cell]}, {}, KNOWN)["verdict"] == "NOT THE SAME DATA"
 
 
 def test_the_net_beside_a_crew_counts_where_the_card_repeats_a_training(share: Any) -> None:
     other = {"values": 800, "different": 3, "some": []}
-    cells = _cells()
-    _change("L1", "learner", net=other)(cells)
-    got = share.decide(cells, {}, KNOWN)
-    assert (got["verdict"], got["the_card_repeats_a_training"]) == ("NOT THE SAME DATA", True)
-    _change("S0", "learner", net=other)(cells)          # not even alone: then the other net beside a crew says nothing about sharing
-    got = share.decide(cells, {}, KNOWN)
-    assert (got["verdict"], got["the_card_repeats_a_training"]) == ("TWO LANES", False)
+    for beside in ("L0", "L1"):
+        cells = _cells()
+        _change(beside, "learner", net=other)(cells)
+        got = share.decide(cells, {}, KNOWN)
+        assert (got["verdict"], got["the_card_repeats_a_training"]) == ("NOT THE SAME DATA", True)
+        assert got["other_nets"] == [f"{beside}: beside a crew the learn step ended on another net than the line's"]
+        assert share.decide(_cells(), {beside: cells[beside]}, KNOWN)["verdict"] == "NOT THE SAME DATA"        # a repeat does not take it away
+        for alone in ("S0", "S1"):
+            # without this control it is no word yet, and it is written down
+            got = share.decide({n: c for n, c in cells.items() if n != alone}, {}, KNOWN)
+            assert (got["verdict"], got["other_nets"], got["the_card_repeats_a_training"]) == ("UNREAD", [], False)
+            assert f"{beside}: 3" in got["numbers_of_a_net_that_are_not_the_lines"]
+            # not even alone, if only once: then the other net beside a crew says nothing about sharing
+            spoiled = json.loads(json.dumps(cells))
+            _change(alone, "learner", net=other)(spoiled)
+            for got in (share.decide(spoiled, {}, KNOWN), share.decide(cells, {alone: spoiled[alone]}, KNOWN)):
+                assert (got["verdict"], got["the_card_repeats_a_training"]) == ("TWO LANES", False)
 
 
 def test_a_full_card_counts_where_something_shares_it(share: Any) -> None:
@@ -663,7 +696,7 @@ def test_other_games_end_the_run_and_block_the_next_until_somebody_explains_them
     run = _Run(share, tmp_path, monkeypatch, {"T0/check": [{"b": {"digest": "other"}}]})
     verdict, played, got = run.launch()
     assert (verdict, played) == ("NOT THE SAME DATA", ["fill", "S0", "T0"])
-    assert got["other_data"] == ["T0: crew b gave other games than the line sealed"]
+    assert got["other_games"] == ["T0: crew b gave other games than the line sealed"]
     with pytest.raises(SystemExit):
         run.launch()
     run.launches -= 1
@@ -671,6 +704,25 @@ def test_other_games_end_the_run_and_block_the_next_until_somebody_explains_them
     verdict, _, got = run.launch()
     assert verdict == "TWO LANES"
     assert got["earlier_launches"] == [{"run": "run-1", "word": "NOT THE SAME DATA", "explained": "the copy was damaged"}]
+
+
+def test_what_a_crew_sealed_is_looked_at_also_when_the_other_crew_fails(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _Run(share, tmp_path, monkeypatch, {"T0/b": ["stop"], "T0/check": [{"a": {"digest": "other"}}]})
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("NOT THE SAME DATA", ["fill", "S0", "T0"])             # and not played once more
+    assert got["other_games"] == ["T0: crew a gave other games than the line sealed"]
+    assert share.pc.load(tmp_path / "bank/run-1/T0/cell.json")["why"] == "b ended with 3, see b.log"
+
+
+def test_another_net_beside_a_crew_is_judged_when_both_learn_steps_alone_are_known(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                                    capsys: pytest.CaptureFixture[str]) -> None:
+    other = {"net": {"different": 3}}
+    for n, (faults, word, cells) in enumerate((({"L0/check": [other]}, "NOT THE SAME DATA", ALL[:-2]), ({"L1/check": [other], "S1/check": [other]}, "TWO LANES", ALL))):
+        (tmp_path / str(n)).mkdir()
+        verdict, played, got = _Run(share, tmp_path / str(n), monkeypatch, faults).launch()
+        assert (verdict, played) == (word, cells)
+        assert ("NOT SHOWN: that a learn step beside a crew ends on the line's net" in capsys.readouterr().out) == (word == "TWO LANES")
+        assert "L0: 3" in got["numbers_of_a_net_that_are_not_the_lines"] or "L1: 3" in got["numbers_of_a_net_that_are_not_the_lines"]
 
 
 def _watched(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, read: Any) -> tuple[Any, _Run]:
@@ -721,6 +773,29 @@ def test_a_card_that_cannot_be_read_stops_the_cell_and_is_no_finding(share: Any,
     assert "could not be read" in got["why"]
     assert all(k.p.poll() is not None for k in driver.kids)
     assert share.decide({"T0": got}, {}, KNOWN)["verdict"] == "UNREAD"
+
+
+def test_a_cell_leaves_time_for_the_look_and_the_look_ends_with_the_run(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver, _ = _watched(share, tmp_path, monkeypatch, lambda: "9000, 90, 300, 2000, 60")
+    monkeypatch.setattr(driver, "left", lambda: share.LOOK_S + 1.0)
+    began = time.monotonic()
+    got = driver.play("T0")
+    driver.card.stop.set()
+    assert (got["finished"], got["why"]) == (False, "time limit")
+    assert got["crews"]["a"]["digest"] == KNOWN[0]["digest"]            # it was looked at all the same
+    assert time.monotonic() - began < 30
+    (tmp_path / "2").mkdir()
+    run = _Run(share, tmp_path / "2", monkeypatch, {"S0/check": ["hang"]})
+    driver = share.Driver(run.args(1), share.pc.load(tmp_path / "2/known.json"))
+    (driver.out / "S0").mkdir()
+    made, kid = [], driver.kid
+    monkeypatch.setattr(driver, "kid", lambda *a, **k: made.append(kid(*a, **k)) or made[-1])
+    monkeypatch.setattr(driver, "left", lambda: 0.5)
+    began = time.monotonic()
+    assert driver.look_at("S0") == "the look at it took too long"
+    assert time.monotonic() - began < 30
+    assert made[0].p.poll() is not None
+    assert min(share.NEED_S.values()) > share.LOOK_S + 200.0            # a cell that begins has the time that it takes, and the look's
 
 
 def test_a_machine_without_memory_stops_the_cell(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

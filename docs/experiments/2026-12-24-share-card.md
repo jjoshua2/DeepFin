@@ -35,6 +35,7 @@ Two halves, on the line's generations 642 and 643. Each cell plays or learns wha
 - **Both crews of `T` play the same generation,** in separate folders. So `S` of that half says exactly how much work each of them had, and the games of both are known.
 - **The learn step is the whole of it:** the rows of two generations, the ledger over all earlier ones, 274 and 276 updates, the readings and the seal. As in the line, the older rows are read while a crew plays, outside the learn step's clock.
 - **No 2 MiB pages for numpy** (`NUMPY_MADVISE_HUGEPAGE=0`), as the line's jobs have it from the next pin on ([#2199](https://github.com/jjoshua2/DeepFin/pull/2199)). LM still asks for them, and on a machine whose memory is full of files the kernel then stalls by chance. In 88 generations of LM the learn step copied its rows in 3 to 19 s. Here the copy of generation 642 took 18 s with these pages and 5 s without, tried once each on the busy machine. Such waits stand in the learn step's clock and leave the card idle, so they would add noise and flatter a second crew. The switch changes no game and no net, and every one of them is compared here.
+- **Nothing runs past the 45 minutes.** A cell has to end a minute earlier, because the look at its games and nets takes about half a minute (27 to 40 s on files of the line, at a busy hour).
 - **All times are stamps of the line's own code.** One thing is added: each player's turns are written down from outside (`turnlog.py`).
 
 ## The numbers of a half
@@ -78,14 +79,14 @@ The net that plays is one generation older in both new settings. That should cos
 | **LEARNER BESIDE PLAY** | else, if it gives at least 1.065 times those of today's order | the same program, but a crew starts only when the generation before it is sealed |
 | **TODAY'S ORDER** | else | nothing shares the card. What is left is to load the next players while the trainer works, which changes no game (about 1.15 times, calculated) |
 | **NOT USABLE** | the card was above 24 GiB in `T` or `L`, with nobody else on it | today's order stays, and this is not played again |
-| **NOT THE SAME DATA** | a crew in `S`, `T` or `L` gave other games or rows than the line sealed. Or the learn step ended beside a crew on another net than the line's, while alone it ended on the line's | nothing shares the card until the difference is explained here |
+| **NOT THE SAME DATA** | a crew in `S`, `T` or `L` gave other games or rows than the line sealed, whatever became of the rest of its cell. Or the learn step ended beside a crew on another net than the line's, while alone it ended on the line's in both halves | nothing shares the card until the difference is explained here |
 | **UNREAD** | a cell did not finish, was paused, had another job of the card beside it, ran another forward, compiled programs anew, was not watched for memory all the time, did not do all that belongs to it, made another number of turns than the same crew in the half's other cells, or shared the card too briefly to read a speed; or the time was up | no word. A new launch plays all of it again |
 
 **My expectation:** `r` between 0.85 and 1.2, `v` about 0.9, TWO LANES in two of three cases, else LEARNER BESIDE PLAY.
 
 **No bad word is played away:**
 
-- **NOT USABLE and NOT THE SAME DATA end the run at once,** also if they come from the first try of a cell that was then played again.
+- **NOT USABLE and NOT THE SAME DATA end the run as soon as they are known,** also if they come from the first try of a cell that was then played again, or from a cell that did not finish. Another net is judged after `S1`. Only then is it known that the card repeats the learn step alone in both halves, and the word cannot change any more.
 - **A cell with a problem of its own is played once more, at once.** The first try is kept under a new name, and the verdict names it. A second problem ends the run as UNREAD.
 - **Every launch has its own folder and is read by itself.** So a word of an older launch cannot be printed as that of the newest. The verdict names the older launches.
 - **A launch is refused if an older one has a word.** After NOT THE SAME DATA it is refused until a person has written the cause beside that run.
@@ -94,7 +95,7 @@ The net that plays is one generation older in both new settings. That should cos
 ## Same games, same net
 
 - **Games:** the digest over all rows of a collect and that of its list of games, against those of the line's sealed generation. Games depend on the net, the openings, the seeds and the settings, not on the time: [run FK](2026-12-24-compiled-forward-clock.md) and the check before the line's change gave the same games three times, with programs compiled twice.
-- **Net:** every number that the learn step leaves in the net, its average, the optimizer and the average's state, and the order in which the rows were shown. The card [repeats a training bit for bit](2026-12-23-recorded-training-pass.md). If the learn step alone does not end on the line's net here, the nets say nothing about sharing. Then only the clock counts, and the verdict says so.
+- **Net:** every number that the learn step leaves in the net, its average, the optimizer and the average's state, and the order in which the rows were shown. The card [repeats a training bit for bit](2026-12-23-recorded-training-pass.md). If the learn step alone does not end on the line's net in both halves, the nets say nothing about sharing. Then only the clock counts, and the verdict says so.
 - **Leaf cache:** it takes answers from other batches, so the last digits may differ and other games may follow. `D` must play the same openings to their end with a cache that finds something. Its rows, plies and draws are printed beside those of `S`, without a test.
 
 ## Readings without a verdict
@@ -125,7 +126,7 @@ The net that plays is one generation older in both new settings. That should cos
 - **In a gap of the line,** which the coordinator opens and closes. 45 minutes cost it about nine generations, 2 Elo by the growth law. Nothing of the line is written or read: the run works on copies.
 - **`launch.sh` refuses** while the bank is on HOLD, while the line is not held, while another job of ours is on the card or at the processor, if a script, the code or a copy is not the sealed one, or if the whole driver was not rehearsed with exactly these scripts.
 - **The rehearsal** runs the whole driver on the processor, in a sandbox without the card: a tiny line of four generations with the compiled forward and real learn steps, all nine cells, then planted faults.
-- **After a stop without a word** the same command begins again in a new folder. The line itself needs no recovery: it goes on from its last sealed generation.
+- **After a stop without a word** the same command begins again in a new folder. A cell that a person cut off is not looked at. The line itself needs no recovery: it goes on from its last sealed generation.
 - **The deciding command** is `sharecard.py read --out run-<n>`; the run itself ends with it.
 
 ## Files

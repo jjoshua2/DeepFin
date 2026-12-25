@@ -49,16 +49,17 @@ MARGIN = 1.065                          # so many times the generations a day is
 LAG_S = 120.0                           # from the start of the first crew to that of the second
 CHECK_S = 5.0                           # what the line's job does beside these cells: it audits its collect and its learn step. An estimate, see AROUND_S
 BLOCK = 12                              # generations that one program makes before it ends
-FINAL = ("NOT USABLE", "NOT THE SAME DATA")     # words that end a run at once and that no repeat takes away
+FINAL = ("NOT USABLE", "NOT THE SAME DATA")     # words that end a run as soon as they are known, and that no repeat takes away
 
 # ---- readings and limits
 SILENT_S = 5.0                          # a player without a turn for so long, after its first one, is reported
 MEET_S = 5.0                            # a speed that was read for less time does not count (the tiny line of a rehearsal names a time of its own)
 AROUND_S = 6.5 + 1.8                    # the line's job between its collect's seal and the trainer, without copying rows, and after its last reading (medians of A-616 to A-644)
 CACHE = 16384                           # entries of the leaf cache in D
-NEED_S = {"S": 270.0, "T": 340.0, "L": 230.0, "D": 230.0}               # no cell begins with less time left
+LOOK_S = 60.0                           # a cell ends so long before the run's time is up, for the look at what it made (27 to 40 s on the line's files, at a busy hour)
+NEED_S = {"S": 330.0, "T": 400.0, "L": 290.0, "D": 290.0}               # no cell begins with less time left
 LIMIT_S = {"fill": 400.0, "S": 480.0, "T": 600.0, "L": 420.0, "D": 360.0}
-CHECK_LIMIT_S = 180.0
+LOOK_LIMIT_S = 180.0
 HOST_LEAST_FREE_MIB = 8 * 1024          # below it a cell is stopped: the machine must not begin to swap
 PIECE_S = 200.0                         # after so long a rehearsal gives the lock of the side jobs to others, between two cells
 STAMP = re.compile(r"\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)")
@@ -356,7 +357,7 @@ class Driver:
         place.mkdir()
         self.kids, why, zero = [], "", 0.0
         self.began = self.looked = time.monotonic()
-        self.deadline = self.began + min(LIMIT_S[kind] if not self.dry else math.inf, self.left())
+        self.deadline = self.began + min(LIMIT_S[kind] if not self.dry else math.inf, self.left() - LOOK_S)
         self.beside = pc.Neighbours()
         try:
             learner = self.primed(cell) if kind == "L" else None
@@ -385,8 +386,8 @@ class Driver:
         finally:
             self.end_kids()
         self.beside.look()
-        if not why and kind != "fill":
-            why = self.look_at(cell)
+        if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
+            why = "; ".join(x for x in (why, self.look_at(cell)) if x)
         others = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them, and may have been there before
         c: dict[str, Any] = {"cell": cell, "finished": not (why or others), "why": "; ".join([*others, *([why] if why else [])]), "others": bool(others), "zero": zero,
                              "crews": {}, "learner": None}
@@ -411,12 +412,14 @@ class Driver:
         return c
 
     def look_at(self, cell: str) -> str:
-        """What the cell made, against the sealed; after its clock and without the card. -> why that failed"""
-        self.deadline, played = time.monotonic() + CHECK_LIMIT_S, self.kids
-        self.kids = []
+        """What a cell sealed, against the line's; after its clock and without the card, so nothing that stopped the cell stops this. -> why it could not be told"""
+        played, self.kids, end = self.kids, [], time.monotonic() + min(LOOK_LIMIT_S, self.left())
         k = self.kid("check", ["check", "--half", cell[1], "--cell", str(self.out / cell)], self.out / cell, {"CUDA_VISIBLE_DEVICES": ""})
         try:
-            self.attend(k.ended)
+            while not k.ended():
+                if time.monotonic() > end:
+                    raise Stopped("the look at it took too long")
+                time.sleep(0.05)
         except Stopped as exc:
             return str(exc)
         finally:
@@ -443,7 +446,7 @@ class Driver:
                 pc.say("somebody else is on the card: the run ends here")
                 return False
             if (got := decide(*cells_of(self.out), known))["verdict"] in FINAL:
-                pc.say("the run ends here:", "; ".join(got["no_room"] + got["other_data"]))
+                pc.say("the run ends here:", "; ".join(got["no_room"] + got["other_games"] + got["other_nets"]))
                 return False
             if not (why := problems(cell, c, known[int(cell[1])])):
                 return True
@@ -560,17 +563,17 @@ def at_play(c: dict[str, Any]) -> tuple[float, float]:
 
 def spans(c: dict[str, Any]) -> dict[str, list[tuple[str, float, float]]]:
     """Where the speeds of T or L are read: which crew, from when, to when, always with all its players at play. In T each crew is alone for a while, the first before
-    the second is started, and that one after the first has ended. In L the crew is alone when the learn step is done. Such a time counts from MEET_S on."""
+    the second is started, and then whichever plays on when the other has ended. In L the crew is alone when the learn step is done. Such a time counts from MEET_S on."""
     a = c["crews"]["a"]
     start, end = at_play(a)
     if "b" in c["crews"]:
         b = c["crews"]["b"]
         second, last = at_play(b)
-        at = {"alone": [("a", start, min(b["launched"], end)), ("b", max(a["played"], second), last)], "both": [("a", second, end), ("b", second, end)],
-              "loading": [("a", b["launched"], min(*b["first"], end))]}
+        at = {"alone": [("a", start, min(b["launched"], end)), ("b", max(a["played"], second), last), ("a", max(b["played"], start), end)],
+              "both": [(who, second, min(end, last)) for who in "ab"], "loading": [("a", b["launched"], min(*b["first"], end))]}
     else:
         done = c["learner"]["done"]
-        at = {"alone": [("a", done, end)], "beside": [("a", start, min(done, end))]}
+        at = {"alone": [("a", max(done, start), end)], "beside": [("a", start, min(done, end))]}
     return {**at, "alone": [x for x in at["alone"] if x[2] - x[1] >= MEET_S]}
 
 
@@ -608,7 +611,7 @@ def timeline(s: dict[str, Any], t: dict[str, Any], x: dict[str, Any]) -> dict[st
     work, two, by = plays(one), speeds(t, one["turns"]), speeds(x, one["turns"])
     rest = {"load": begins(b) - b["launched"], "seal": a["sealed"] - a["played"], "check": CHECK_S, "learn": shared}
     lost = (1.0 - by["beside"]) * (CHECK_S + shared) + (1.0 - two["loading"]) * rest["load"]
-    slowed = min(CHECK_S + shared, beside["played"]) - begins(beside)           # so long the crew plays beside the check and the learn step
+    slowed = max(0.0, min(CHECK_S + shared, beside["played"]) - begins(beside))         # so long the crew plays beside the check and the learn step
     crew = begins(beside) + work + (1.0 - by["beside"]) * slowed + beside["sealed"] - beside["played"]
     seconds = (one["sealed"] + CHECK_S + alone,
                max(crew, CHECK_S + shared) + (CHECK_S + alone) / BLOCK,         # the last learn step of a block has no play beside it
@@ -664,32 +667,37 @@ def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
     return bad
 
 
-def other_data(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> list[str]:
-    """Finished cells whose games or net are not the sealed ones. The cache may change the rounding, so D is not among them. A net counts only beside a crew, and only
-    where the learn step alone gave the line's net: else the card, or this copy, does not repeat a training, and the comparison says nothing about sharing."""
-    done = {n: c for n, c in cells.items() if c.get("finished")}
-    nets = [n for n, c in done.items() if n[0] == "L" and other_numbers(c)]
-    out = [f"{n}: crew {who} gave other games than the line sealed" for n, c in done.items() if n[0] != "D" for who, k in c["crews"].items()
-           if (k["digest"], k["games_sha256"]) != (known[int(n[1])]["digest"], known[int(n[1])]["games_sha256"])]
-    return out + ([f"{n}: beside a crew the learn step ended on another net than the line's" for n in nets] if repeats(done) else [])
+Tries = Sequence[tuple[str, dict[str, Any]]]           # every cell that was played, with its name; one that was played again is there twice
+
+
+def other_games(tries: Tries, known: Sequence[dict[str, Any]]) -> list[str]:
+    """Crews whose sealed games or rows are not the line's, whatever became of the rest of their cell. The cache may change the rounding, so D is not asked."""
+    return [f"{n}: crew {who} gave other games than the line sealed" for n, c in tries if n[0] != "D" for who, k in c.get("crews", {}).items()
+            if "digest" in k and (k["digest"], k["games_sha256"]) != (known[int(n[1])]["digest"], known[int(n[1])]["games_sha256"])]
 
 
 def other_numbers(c: dict[str, Any]) -> int | None:
     """How many numbers a learn step left that are not the line's. None: they were not compared."""
-    return ((c["learner"] or {}).get("net") or {}).get("different")
+    return ((c.get("learner") or {}).get("net") or {}).get("different")
 
 
-def repeats(cells: dict[str, dict[str, Any]]) -> bool:
-    """Whether every learn step alone ended on the line's own net."""
-    alone = [other_numbers(c) for n, c in cells.items() if n[0] == "S" and c.get("finished")]
-    return bool(alone) and all(x == 0 for x in alone)
+def repeats(tries: Tries) -> bool:
+    """Whether the learn step alone is known in both halves and always ended on the line's own net."""
+    alone = {(n, x) for n, c in tries if n[0] == "S" and (x := other_numbers(c)) is not None}
+    return alone == {(n, 0) for n in ORDER if n[0] == "S"}
+
+
+def other_nets(tries: Tries) -> list[str]:
+    """Learn steps that ended on another net beside a crew. That counts only when the card is known to repeat both alone: else it says nothing about sharing. So a word
+    does not depend on when it is asked for, and the run goes on until both are known."""
+    return [f"{n}: beside a crew the learn step ended on another net than the line's" for n, c in tries if n[0] == "L" and other_numbers(c)] if repeats(tries) else []
 
 
 def decide(cells: dict[str, dict[str, Any]], firsts: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> dict[str, Any]:
     """The word of a run. What was played a first time cannot count for a setting, but its bad word stays."""
-    everything = [*firsts.items(), *cells.items()]
-    full = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, c in everything if n[0] in "TL" and c.get("over_the_card_limit_mib")]
-    other = [x for which in (firsts, cells) for x in other_data({**{n: c for n, c in cells.items() if n[0] == "S"}, **which}, known)]
+    tries = [(n, c) for n, c in (*firsts.items(), *cells.items()) if c]
+    full = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, c in tries if n[0] in "TL" and c.get("over_the_card_limit_mib")]
+    games, nets = list(dict.fromkeys(other_games(tries, known))), list(dict.fromkeys(other_nets(tries)))
     bad = [p for n in ORDER if n[0] != "D" for p in problems(n, cells.get(n, {}), known[int(n[1])])]
     whole = [h for h in "01" if not any(f"{k}{h}" in p for k in "STL" for p in bad)]
     for h in [*whole]:
@@ -698,10 +706,11 @@ def decide(cells: dict[str, dict[str, Any]], firsts: dict[str, dict[str, Any]], 
             bad.append(f"half {h}: the players did not make the same number of turns in every cell: {turns}")
             whole.remove(h)
     halves: list[dict[str, Any]] = [{"half": int(h), **timeline(*(cells[f"{k}{h}"] for k in "STL"))} for h in whole]
-    out: dict[str, Any] = {"no_room": full, "other_data": list(dict.fromkeys(other)), "problems": bad, "the_card_repeats_a_training": repeats(cells),
+    out: dict[str, Any] = {"no_room": full, "other_games": games, "other_nets": nets, "problems": bad, "the_card_repeats_a_training": repeats(tries),
+                           "numbers_of_a_net_that_are_not_the_lines": [f"{n}: {x}" for n, c in tries if (x := other_numbers(c)) is not None],
                            "each_half": [SETTINGS[takes(h["seconds_a_generation"])] for h in halves], "halves": halves}
-    if full or other or bad:
-        return {**out, "verdict": "NOT USABLE" if full else "NOT THE SAME DATA" if other else "UNREAD"}
+    if full or games or nets or bad:
+        return {**out, "verdict": "NOT USABLE" if full else "NOT THE SAME DATA" if games or nets else "UNREAD"}
     seconds = {k: mean([h["seconds_a_generation"][k] for h in halves]) for k in SETTINGS}
     return {**out, "seconds_a_generation": seconds, "times_todays_generations": {k: seconds[SETTINGS[0]] / v for k, v in seconds.items()}, "verdict": SETTINGS[takes(seconds)]}
 
@@ -764,7 +773,7 @@ def another_way(_out: Path, cells: dict[str, dict[str, Any]], known: Sequence[di
             yield f"half {h}: " + "; ".join(why)
             continue
         one, a, b, beside, step = s["crews"]["a"], t["crews"]["a"], t["crews"]["b"], x["crews"]["a"], x["learner"]
-        r = 2.0 - (plays(a) + plays(b) - 2.0 * plays(one)) / (a["played"] - begins(b))
+        r = 2.0 - (plays(a) + plays(b) - 2.0 * plays(one)) / (min(a["played"], b["played"]) - begins(b))
         v = 1.0 - (plays(beside) - plays(one)) / (min(step["done"], beside["played"]) - begins(beside))
         start, end = at_play(beside)
         moments = [min(max(start, k), end) for k in (0.0, step["updating"], step["updated"], step["done"], end)]
@@ -807,7 +816,7 @@ def read(a: argparse.Namespace) -> None:
     for s in res["silent"]:
         print(f"SILENT: {s['cell']}, player {s['player']}: no turn for {s['seconds']} s from {s['from']} s on; {s['of_them_moved']} of {s['others_at_play']} others moved meanwhile")
     if not res["the_card_repeats_a_training"]:
-        print("NOT SHOWN: that a learn step beside a crew ends on the line's net. The learn step alone did not, or was not played")
+        print("NOT SHOWN: that a learn step beside a crew ends on the line's net. The learn step alone did not in both halves, or was not played")
     pc.say("==", res["verdict"], "->", FOLLOWS[res["verdict"]])
 
 
