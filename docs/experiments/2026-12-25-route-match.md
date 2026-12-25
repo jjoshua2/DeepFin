@@ -106,11 +106,11 @@ Source: [`temperatures.txt`](source/2026-12-25-route-match/temperatures.txt).
 
 - **When:** in any gap of the line, for example after the timing tests of a night. It needs no quiet machine: both sides play by searches and not by the clock.
 - **Price: about 25 minutes of the card, 17 to 35 [C].** BN's took 30 on a full machine, with a larger net on one side. Two nets of today's size would have taken 27.
-- **Jobs of another project** take nearly the whole card for some minutes, without notice. The rule is that of [the line's readings](2026-12-24-rl-long-line-newer-pin.md):
+- **Jobs of another project** take nearly the whole card for some minutes, without notice. The rule is that of [the line's readings](2026-12-24-rl-long-line-newer-pin.md), from #2214:
   - The match waits until the card is free, as long as it takes.
-  - A match that breaks off beside such a job, or that is stopped from outside, **counts for nothing.** It is laid aside whole and unread, and played again from its first game, with the same openings and the same seed. So no game can drop out because it was long, or because it was lost.
+  - A match that breaks off beside such a job, or that is stopped from outside, driver or player, **counts for nothing.** It is laid aside whole and unread, and played again from its first game, with the same openings and the same seed. So no game can drop out because it was long, or because it was lost.
   - The driver knows such a job by who has the card open, several times a minute and again at the end, or by a lack of memory in the log.
-- **A match that fails by itself** is begun again once. After the second failure the word is UNREAD.
+- **A match that fails by itself** is begun again once. A player that is killed outright (KILL) counts as such, because the machine does the same to a match that runs out of main memory. After the second failure the word is UNREAD.
 - **The runner's log shows a running score.** Nobody reads it while the match is played, and no stop is decided by it. The decision file says how often the match was begun anew, and why.
 - **If it is interrupted:** the same launch goes on. A word is not played away: with a decision on file the launch refuses.
 - **Recovery:** nothing to put back. It reads copies of two nets and writes only into its own bank, `ROUTE-MATCH-20261225`.
