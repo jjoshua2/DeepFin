@@ -83,8 +83,10 @@ MATCH_NO_CHESS_TESTS = (
 # tests/test_validation_runner.py fails when a test file mentions
 # docs/experiments and is missing here.
 RECORD_TESTS = (
+    "tests/test_after_2175_record.py",
     "tests/test_bigger_net_stage1_record.py",
     "tests/test_catch_up_record.py",
+    "tests/test_catch_up_tool.py",
     "tests/test_core_d2_short_horizon_metadata.py",
     "tests/test_core_k0_saved_endpoint_recovery.py",
     "tests/test_cost_of_net_shapes_record.py",

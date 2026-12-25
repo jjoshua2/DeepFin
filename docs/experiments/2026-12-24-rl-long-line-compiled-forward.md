@@ -55,6 +55,8 @@ The matches play both sides with today's forward, as in every panel before. So t
 Everything LL's record says about [links](2026-12-23-rl-scratch-long-line.md#links), [stops](2026-12-23-rl-scratch-long-line.md#live-proofs-and-stops), [pauses](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures) and [disk](2026-12-23-rl-scratch-long-line.md#disk) holds here too, under the name LM.
 **Nothing else may be changed on the way.**
 
+**Note of 2026-12-24, before any reading of the line:** what follows A-2175, or an earlier end, stands in [a record of its own](2026-12-24-rl-long-line-after-2175.md). It changes nothing in LM. It gives the closing reading a use: from +30 on the line goes on unchanged as LP, below that single changes follow.
+
 ### Registered values
 
 They stand in `scripts/runs/lm.py`, which takes LL's table and changes five entries: the name, the record, the parent, the forward and the number of links. A test compares the table with this block.
