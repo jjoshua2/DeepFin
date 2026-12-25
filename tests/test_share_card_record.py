@@ -20,6 +20,8 @@ from typing import Any
 
 import pytest
 
+from tests._child_env import gpu_free_env
+
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "docs/experiments/2026-12-24-share-card.md"
 SOURCES = {"sharecard": "2026-12-24-share-card", "turnlog": "2026-12-24-share-card", "playcount": "2026-12-24-player-count"}
@@ -833,7 +835,7 @@ def test_no_child_asks_for_2_mib_pages(share: Any, tmp_path: Path, monkeypatch: 
     monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")           # numpy's default: the driver's word has to replace it
     driver = share.Driver(run.args(1), share.pc.load(tmp_path / "known.json"))
     asks = "from numpy._core import multiarray; print(bool(multiarray._get_madvise_hugepage()))"
-    assert subprocess.run([sys.executable, "-c", asks], env=driver.env, capture_output=True, text=True, check=True).stdout == "False\n"
+    assert subprocess.run([sys.executable, "-c", asks], env=gpu_free_env(driver.env), capture_output=True, text=True, check=True).stdout == "False\n"
 
 
 def test_a_child_runs_the_worktree_that_the_driver_was_given(share: Any, monkeypatch: pytest.MonkeyPatch) -> None:
