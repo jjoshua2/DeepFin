@@ -25,10 +25,10 @@ from chess_anti_engine.model.fast_forward import FastForward
 from chess_anti_engine.simple_rl import collect
 from chess_anti_engine.simple_rl import compiled_forward as cf
 from chess_anti_engine.simple_rl.common import sha256_file
-from chess_anti_engine.simple_rl.players_ahead import Crew
+from chess_anti_engine.simple_rl.players_ahead import Crew, Loaded
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
-from tests.test_collect_compiled_forward import _checkpoint, _collect, _net, _planes, _settings, _wrapped
+from tests.test_collect_compiled_forward import LINES, _checkpoint, _collect, _net, _planes, _settings, _wrapped
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -77,6 +77,40 @@ def test_a_net_that_the_programs_were_not_made_for_is_refused(seen: list[int], m
         cf.takes(running, _net(6))
 
 
+def test_what_was_loaded_ahead_is_what_plays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A second network would give the same games: its programs are found in the process, so their number does not show it either. On the card it would pay for the
+    captures once more, and only the clock would tell."""
+    loaded: Any = SimpleNamespace(model=object())
+    did: list[Any] = []
+    monkeypatch.setattr(cf, "compiled", lambda *_: pytest.fail("a second network is built"))
+    monkeypatch.setattr(cf, "takes", lambda running, net: did.append((running, net)))
+    monkeypatch.setattr(cf, "start", lambda running, *_: did.append(running) or {"programs": 2})
+    spec: Any = SimpleNamespace(settings=_settings(), checkpoint=str(_checkpoint(tmp_path / "net.pt", 2)), run_dir=str(tmp_path), openings=tuple({"line": x} for x in LINES))
+    net, evaluator, _, record = collect._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0), loaded)
+    (running, new), started = did
+    assert net is loaded.model
+    assert evaluator is running is started is loaded
+    assert record == {"programs": 2}
+    weights = torch.load(spec.checkpoint, map_location="cpu", weights_only=False)["model"]
+    assert all(torch.equal(x, weights[k]) for k, x in new.state_dict().items())  # of the net that has come now
+
+
+def test_a_player_that_has_loaded_is_seeded_when_its_part_comes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As one that starts then: what it has drawn while it loaded does not matter."""
+    class Enough(Exception):
+        pass
+
+    def network(*_: Any) -> Any:
+        raise Enough(torch.initial_seed())
+
+    monkeypatch.setattr(collect, "_own_network", network)
+    spec = collect.proc_specs(_settings(), gen_dir=tmp_path / "run/gen_0002/collect", generation=2, checkpoint=_checkpoint(tmp_path / "net.pt", 2), openings=[{"line": x} for x in LINES])[1]
+    torch.manual_seed(1)
+    with pytest.raises(Enough) as got:
+        collect._play_proc(spec, checkpoint_sha256="0" * 64, ahead=Loaded(None, {}))
+    assert got.value.args == (spec.seed & 0xFFFFFFFF,)
+
+
 # ---------------------------------------------------------------- the processes
 
 @pytest.fixture(scope="module")
@@ -121,6 +155,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
     log.write_text("what the job has said\n")
     with _crew(before, at) as crew:
         assert crew.lost() is None
+        assert all("_mcts_tree" in Path(f"/proc/{c.pid}/maps").read_text() for c in crew.children)  # what they search with is in their memory while they wait
         if before.settings.forward_form != cf.MODULE:
             shutil.rmtree(at / "run" / cf.CACHE)  # from here on a program that is not in a player already would have to be made anew
         said = crew.says(str(log))

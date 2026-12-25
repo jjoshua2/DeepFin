@@ -47,7 +47,7 @@ def _cell(clock: Any, name: str, seconds: float, slow: float = 0.0) -> dict[str,
                      "ahead": [{"loading_seconds": 25.0, "waited_seconds": 40.0} if ahead else None] * PLAYERS},
             "learner": {"generation": 641 + half, "updates": 274, "rows_ahead": [640 + half], "ledger_ahead": True},
             "found": {"digest": f"rows{half}", "games_sha256": f"games{half}", "net": {"values": 900, "different": 0, "some": []}},
-            "at": {"learned": 69.0, "started": started, "first": [first] * PLAYERS, "played": sealed - 2.0, "sealed": sealed, "RUN_GPU": {"memory_used_mib": 9800},
+            "at": {"learned": 69.0, "started": started, "first": [first + k - (PLAYERS - 1) / 2 for k in range(PLAYERS)], "played": sealed - 2.0, "sealed": sealed, "RUN_GPU": {"memory_used_mib": 9800},
                    "RUN_AHEAD": {"players": PLAYERS, "loading_seconds": 25.0} if ahead else None}}
 
 
@@ -83,8 +83,8 @@ def test_a_slow_start_of_players_does_not_speak_for_loading_ahead(clock: Any, mo
         got = clock.decide(but(**slow), KNOWN)
         assert (got["verdict"], got["mean"], got["seconds_of_slow_starts_that_do_not_count"]) == ("TODAY'S ORDER", pytest.approx(want["mean"]), slow)
     assert clock.decide(but(T0=-5.0), KNOWN)["mean"] < want["mean"]  # one that is quicker counts as it was
-    ahead = clock.decide(but(A0=15.0), KNOWN)  # and all of it counts where the players had time to load
-    assert (ahead["times_todays_generations"]["0"], ahead["seconds_of_slow_starts_that_do_not_count"]) == (pytest.approx(280 / 287), {})
+    ahead = clock.decide(but(A0=30.0), KNOWN)  # and all of it counts where the players had time to load, also above those 19 s
+    assert (ahead["times_todays_generations"]["0"], ahead["seconds_of_slow_starts_that_do_not_count"]) == (pytest.approx(280 / 302), {})
     monkeypatch.setattr(clock, "START_S", float("inf"))  # the rule as it was registered first
     assert clock.decide(but(T0=15.0, T1=15.0), KNOWN)["verdict"] == "LOAD AHEAD"
 

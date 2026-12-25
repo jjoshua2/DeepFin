@@ -28,6 +28,7 @@ from scripts.tied_prepare import read, sha, write
 from tests import block_tiny as bt
 from tests import run_tiny as rt
 from tests import vp_tiny
+from tests._child_env import gpu_free_env
 from tests.test_run_table import Made
 
 ADMITTED = "print('gpu_gate: rl_run_phase: OK inherited', 'RUN_ADMITTED', sep=chr(10), flush=True)\n"
@@ -597,6 +598,34 @@ def test_after_a_stop_no_job_is_started_ahead(tmp_path):
     assert True not in looked
 
 
+@pytest.mark.parametrize("over", ["at its turn", "while it waits"])
+def test_a_job_that_waits_ends_with_its_block(tmp_path, monkeypatch, over):
+    """The conductor ends it before it gives the card back. The job's own guards are for a conductor that is lost."""
+    write(tmp_path / "start.json", {"block": {"generations": 3, "lanes": 1}})
+    did: list[Any] = []
+
+    class Waits:
+        def __init__(self, _: dict, job: dict) -> None:
+            self.job = job
+
+        def runs(self) -> bool:
+            return True
+
+        def ends(self, why: str) -> None:
+            did.append((self.job["label"], why))
+
+    stubs = {"require": lambda *_: None, "gate": lambda *_, **__: SimpleNamespace(status="OK", readings={}), "looks": lambda *_: ("the card is in use", {}), "writes_to": lambda _: None,
+             "says": lambda **x: did.append(x), "plays": lambda *_: int(over == "while it waits"), "alone_again": lambda _: True, "Ahead": Waits}
+    for name, stub in stubs.items():
+        monkeypatch.setattr(rl_run_block, name, stub)
+    monkeypatch.setattr(vn_control, "require_supervisor", lambda *_: None)
+    asked = [json.dumps({"label": f"A-{g}", "argv": [], "log": "", "next": {"label": f"A-{g + 1}"}}).encode() for g in (1, 2)]
+    monkeypatch.setattr(sys, "stdin", SimpleNamespace(buffer=asked))
+    monkeypatch.setattr(sys, "argv", ["conductor", "--run", str(tmp_path), "--start-sha", "0" * 64])
+    assert rl_run_block.main() == 0
+    assert did[-2:] == [{"code": 1, "goes_on": False} if over == "while it waits" else {"over": "the card is in use"}, ("A-2", "the block is over")]
+
+
 def test_the_log_and_the_sealed_collect_must_agree_on_the_players_that_loaded_ahead(tmp_path):
     """At every record and in a recount. A generation without an output has nothing to compare."""
     walk: Any = object.__new__(run_control.Run)
@@ -1020,7 +1049,7 @@ def test_what_a_job_does_before_its_turn_and_with_what_it_goes_on(tmp_path):
 
     write(tmp_path / "start.json", {"players_ahead": ROOM})
     (tmp_path / "settings.json").write_text(json.dumps(asdict(_settings())))
-    env = {**os.environ, "PYTHONPATH": str(bt.ROOT), gpu_gate.ENV_PASSED: f"{os.getpid()}:rl_run_block"}
+    env = gpu_free_env({**os.environ, "PYTHONPATH": str(bt.ROOT), gpu_gate.ENV_PASSED: f"{os.getpid()}:rl_run_block"})
     subprocess.run([sys.executable, "-c", WAITS_FOR_ITS_TURN, str(tmp_path / "out.json"), str(tmp_path), "whole", "lost", "due", "fails", "alone"], env=env, cwd=tmp_path, check=True)
     got, loop = read(tmp_path / "out.json"), tmp_path / "A/loop"
     begins = [["bound to", os.getpid()], ["the gate", True]]
