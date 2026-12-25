@@ -6,6 +6,12 @@ reviews, merges and starts the run. The hypotheses, the yardstick, the limits an
 **Note of 2026-12-24: LL ends at the seal of its first link, A-615, and [LM](2026-12-24-rl-long-line-compiled-forward.md) goes on from there.** It ends for a faster forward in self-play and not for a result: no reading of it was made, and it gets no closing reading. The coordinator
 decided this before any reading. LM takes over the fork, both readings and their limits. If LM cannot be claimed in time, LL goes on with its link 2, and this note says so.
 
+**Note of 2026-12-25: how far the SL base is, in this line's unit.** [UL](2026-12-24-unit-link.md#verdict) let the SL base, the nets 612–615 and the fork's 492–495 play the same openings against the same Stockfish.
+
+- **The SL base is 483 Elo [440, 527] ahead of the nets 612–615** at 256 searches. **This is provisional:** it rests on a step between two opponents that failed its check by a hair. Read at a single opponent it is 537 [491, 583]. By this record's logarithm the line is level 50 days [23, 104] after A-615, or 71 [31, 159] at the single opponent; if the rate is dying, never.
+- **This takes the place of "+800 in 250 to 470 days"** in the study that the fits below come from (`operations/BIG-LEVERS-20261222`). There a distance from direct matches was put into the law, which counts against Stockfish. The fits themselves are not touched.
+- **The nets 612–615 read +79 [43, 114] over 492–495,** where the logarithm gives +34 and the dying rate +28. **It is no reading of this line and changes no limit.** [What it says and what it does not](2026-12-24-unit-link.md#nets-612615-minus-492495) stands there. The reading at 975 uses the same nets 492–495, so the two are not independent.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games. In the last days most of its time went into testing changes: from 12-18 to 12-21 the main line itself had about 14% of
 the hours. Few of the changes helped. This run changes nothing. It lets the main line run alone for days and asks one question: does its strength keep growing as it has?
 
@@ -457,7 +463,7 @@ merge adds the table `scripts/runs/ll.py`. **No other change to the package or t
 ## Where the numbers come from
 
 - **The growth fits** are weighted least squares over the readings in the table. They allow for the nets that neighbouring stretches share and for 10 Elo between two nets of the same line. The reviewer of a study on larger levers made
-  them (2026-12-22, `operations/BIG-LEVERS-20261222/review/`). The forecasts for this line's generations come from the same code with this line's numbers (`operations/LONG-LINE-RECORD-20261222/`: `forecast.py` by the author of this record, `longline.py` by the reviewer). `with_vp.py` and `longline_vp.py` add VP's stretch to both.
+  them (2026-12-22, `operations/BIG-LEVERS-20261222/review/`; its days to "+800" are withdrawn, see the note of 2026-12-25 at the top). The forecasts for this line's generations come from the same code with this line's numbers (`operations/LONG-LINE-RECORD-20261222/`: `forecast.py` by the author of this record, `longline.py` by the reviewer). `with_vp.py` and `longline_vp.py` add VP's stretch to both.
 - **Seconds a generation and shares** are line A's in VP. **Sizes on disk** and the times of a change of link are from the design (`operations/LONG-LINE-20261222/DESIGN.md`).
 - **Seconds a panel cell** (143 with everything around it) are VO's.
 - **The comparison of the pins** was run by the author of the code, and nobody has repeated it. The author of this record checked the list of differences against the two revisions.

@@ -177,11 +177,15 @@ def plays(argv: list[str], job: subprocess.Popen | None = None, after: Ahead | N
     """The job's exit code. ``job``: its process, when it runs already. ``after``: the next one, which may be started meanwhile.
 
     A stop goes to the whole group (child_group.stop_child_group), which has only as long as its leader lives: the job
-    answers it, and this process waits for that. A handler, not SIG_IGN, which the job would inherit."""
+    answers it, and this process waits for that. A handler, not SIG_IGN, which the job would inherit. A stop that comes before there is a job
+    is passed on to it."""
     stopped: list[int] = []
     signal.signal(signal.SIGTERM, lambda signum, _: stopped.append(signum))
     try:
-        job = job or subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+        if job is None:
+            job = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+            if stopped:
+                job.terminate()  # it did not exist yet when its group got the stop
         while after is not None:
             with contextlib.suppress(subprocess.TimeoutExpired):
                 return job.wait(LOOK_S)
