@@ -233,13 +233,21 @@ def write_json_atomic(path: Path, value: Any) -> None:
     tmp.replace(path)
 
 
+def fsync_path(path: Path) -> None:
+    fd = os.open(path, os.O_RDONLY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
 def append_jsonl(path: Path, value: Any) -> None:
+    """Append one line and hand it to the kernel: a kill of this process does not lose it. It is NOT synced, so a crash of
+    the machine can: whoever writes a record that vouches for the file syncs the file first."""
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with path.open("a") as fh:
         fh.write(json.dumps(value, sort_keys=True, default=_json_default) + "\n")
-        fh.flush()
-        os.fsync(fh.fileno())
 
 
 def exit_after_durable_outputs(code: int = 0) -> NoReturn:
