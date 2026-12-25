@@ -1,0 +1,13 @@
+root value in the search: on +0.153 (cp after 1 node 8) off -1.000 (cp 13) | net on hand-made rows: filled +0.153 empty -1.000
+root value in the search: on -0.572 (cp after 1 node -32) off -1.000 (cp 9) | net on hand-made rows: filled -0.572 empty -1.000
+root value in the search: on -0.250 (cp after 1 node -142) off -1.000 (cp -117) | net on hand-made rows: filled -0.250 empty -1.000
+root value in the search: on -0.223 (cp after 1 node 1) off -1.000 (cp 172) | net on hand-made rows: filled -0.223 empty -1.000
+root value in the search: on +0.294 (cp after 1 node 70) off -1.000 (cp 75) | net on hand-made rows: filled +0.294 empty -1.000
+root value in the search: on -0.343 (cp after 1 node -184) off -1.000 (cp -191) | net on hand-made rows: filled -0.343 empty -1.000
+root value in the search: on +1.000 (cp after 1 node 41783) off +1.000 (cp 41823) | net on hand-made rows: filled +1.000 empty +1.000
+root value in the search: on +0.742 (cp after 1 node 865) off -0.663 (cp 876) | net on hand-made rows: filled +0.742 empty -0.663
+root value in the search: on +0.593 (cp after 1 node 541) off -0.911 (cp 252) | net on hand-made rows: filled +0.593 empty -0.911
+root value in the search: on -0.020 (cp after 1 node -79) off -1.000 (cp -79) | net on hand-made rows: filled -0.020 empty -1.000
+root value in the search: on +0.932 (cp after 1 node 8014) off -0.123 (cp -8) | net on hand-made rows: filled +0.932 empty -0.123
+root value in the search: on +0.989 (cp after 1 node 6260) off +0.066 (cp 3145) | net on hand-made rows: filled +0.989 empty +0.066
+root value in the search: on -0.061 (cp after 1 node -106) off -1.000 (cp -22) | net on hand-made rows: filled -0.061 empty -1.000

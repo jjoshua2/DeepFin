@@ -1170,6 +1170,8 @@ def _build_engine(
   # Root Gumbel-noise strength (UCI `GumbelScale`). 0 = the deterministic
   # search every prior build ran.
     root_noise_scale: float = 0.0,
+  # What the net sees before the oldest known position (UCI `HistoryFill`).
+    history_fill: bool = True,
   # Search-time twofold rule (UCI `RepetitionDraw`, #1581); None = the rule of
   # the search that is built (`default_repetition_draw`).
     repetition_draw: str | None = None,
@@ -1235,6 +1237,7 @@ def _build_engine(
         # whose build makes no progress, instead of hanging before readyok.
         worker.set_device_startup_timeout(device_startup_timeout_s)
         worker.set_root_noise_scale(root_noise_scale)
+        worker.set_history_fill(history_fill)
         # Same default Engine applies when options is None; resolved here too so
         # the RPG install below reads concrete knobs.
         opts = options if options is not None else EngineOptions()
@@ -1289,7 +1292,7 @@ def _build_engine(
       # Startup flags with no path-specific warning of their own: say NO EFFECT
       # when the realized path (pool installed above) cannot read them, or which
       # part of the search it does read them in.
-        engine.announce_inert_startup_options(("repetition_draw", "interior_raw_value"))
+        engine.announce_inert_startup_options(("repetition_draw", "interior_raw_value", "history_fill"))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
@@ -1499,6 +1502,15 @@ def _build_parser() -> argparse.ArgumentParser:
              "noise at that strength for opening diversity. Also UCI "
              "`GumbelScale`.",
     )
+    p.add_argument(
+        "--history-fill", action=argparse.BooleanOptionalAction, default=True,
+        help="While fewer than seven earlier positions are known (a bare FEN, "
+             "the first moves after a book FEN), show the network the oldest "
+             "known position in the missing history frames, as lc0 does "
+             "(default). --no-history-fill leaves them empty, as every earlier "
+             "build did. Input planes only; repetitions and the 50-move clock "
+             "are not touched. Also UCI `HistoryFill`.",
+    )
   # PUCT-descent knobs (UseVL / multi-GPU PUCV). They do NOT reach the
   # Gumbel search -- see mcts.gumbel.INERT_GUMBEL_KNOBS -- which is why their
   # defaults come from PLAY_PUCT_DEFAULTS and not PLAY_SEARCH_DEFAULTS.
@@ -1676,6 +1688,7 @@ _SEARCH_OPTION_ARG: Mapping[str, str | None] = {
     "halving_div": "halving_div",
     "topk": "topk",
     "root_noise_scale": "gumbel_scale",
+    "history_fill": "history_fill",
     "chunk_sims": "chunk_sims",
     "vloss_weight": "vloss_weight",
   # No CLI flag: `run_gumbel_root_many_c(target_batch=...)` starts at 0 (the
@@ -1714,6 +1727,7 @@ class _EngineSearchKwargs(TypedDict):
     policy_temp: float
     halving_div: int
     root_noise_scale: float
+    history_fill: bool
     vloss_weight: int
     repetition_draw: str
     q_spread_floor: float
@@ -1751,6 +1765,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "policy_temp": float(args.policy_temp),
         "halving_div": int(args.halving_div),
         "root_noise_scale": float(args.gumbel_scale),
+        "history_fill": bool(args.history_fill),
         "vloss_weight": int(args.vloss_weight),
         "repetition_draw": args.repetition_draw,      # `_startup_engine_options` has filled in the default
         "q_spread_floor": float(args.q_spread_floor),

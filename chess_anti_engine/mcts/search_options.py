@@ -81,7 +81,7 @@ class SearchOption:
     ``field`` is the key ``SearchWorker.realized_search_values()`` reports it
     under — a ``GumbelConfig`` field name for the search-shape knobs, or one of
     the worker-level pseudo-fields (``chunk_sims`` / ``vloss_weight`` /
-    ``minibatch_size`` / ``root_noise_scale``) for the knobs that are not
+    ``minibatch_size`` / ``root_noise_scale`` / ``history_fill``) for the knobs that are not
     ``GumbelConfig`` fields at all. The C-path pair ``vloss_weight`` /
     ``target_batch`` are function arguments of ``run_gumbel_root_many_c``, which
     is exactly how they went missing from every arena before 2026-07-28; they
@@ -293,6 +293,20 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
         "add_noise=False and GumbelConfig.gumbel_scale was unreachable. >0 "
         "re-enables root noise at that strength for opening diversity.",
     ),
+    # ── what the network sees ──────────────────────────────────────────────
+    SearchOption(
+        "HistoryFill", "check", "history_fill", True,
+        _ALL_PATHS, None, None,
+        "What the network is shown for the positions before the oldest one that "
+        "`position` gave, while fewer than seven are known. true (default): the "
+        "oldest known position, as lc0's HistoryFill does (here the start "
+        "position is no exception). false: empty planes, what the engine did "
+        "before the option: the nets have hardly ever seen seven empty frames "
+        "and read a bare FEN, the start position too, as lost. Input planes only: "
+        "repetitions and the 50-move clock count the real moves. No effect once "
+        "seven earlier positions are known, nor on a net with the legacy "
+        "history encoding.",
+    ),
     # ── budget / batching ──────────────────────────────────────────────────
     SearchOption(
         "ChunkSims", "spin", "chunk_sims", DEFAULT_CHUNK_SIMS,
@@ -448,6 +462,11 @@ def inert_reason(option: SearchOption, path: str, values: Mapping[str, object]) 
         return (
             f"{option.name} does not reach the {path} path "
             f"({PATH_DESCRIPTIONS.get(path, path)})"
+        )
+    if option.field == "history_fill" and values.get("fills_history") is False:
+        return (
+            "this net reads the legacy history encoding, whose missing frames "
+            "stay empty; only the lc0_root encodings are filled"
         )
     if path != "rpg":
         return None

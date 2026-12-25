@@ -4,6 +4,7 @@
 starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) before the reading, about 27 minutes, 45 at most, and [the test](#the-test) itself, only if it is due.
 
 **[Amended on 2026-12-24](#amendment-of-2026-12-24-before-the-reading-at-975-the-line-of-the-match-a-look-halfway-the-rows-and-the-tool), still before that panel:** a lower line of the match, a match whatever the loss says, a look halfway, all 400 generations, one showing after a switch, and the tool. Where the amendment differs, it counts.
+**[Note of 2026-12-25](#note-of-2026-12-25-before-the-reading-at-975-other-jobs-on-the-card-and-a-shorter-setup), before that panel too:** what the test does when another job takes the card, and a setup of minutes. It changes no net, row, limit or word.
 
 **In short:** the compiled forward makes a larger net much cheaper than run BN measured. Our measured lead still does not pay for one while the line grows as it has. If the line slows down, it may.
 
@@ -346,9 +347,27 @@ It uses BN's tool as it is for the training, the losses, the match and the recou
 - **Not checked, because no CPU can:** time and memory of the training of 384 × 8 on the card, and the match at its real size.
 - `tests/test_catch_up_tool.py` sends a tiny net through the whole tool and plants a fault for each check. [`amend.py`](source/2026-12-24-catch-up-larger-net/amend.py.txt) holds every calculated number of this section, with [BN's gaps](source/2026-12-24-catch-up-larger-net/bn_behind.json).
 
+## Note of 2026-12-25, before the reading at 975: other jobs on the card, and a shorter setup
+
+**Written while the long line was at generation 901: no game of the reading's panel had been played, and nothing had trained.** Net, rows, rates, seeds, openings, limits and words stay as they are.
+
+Jobs of another project now take nearly all of the card's memory for some minutes at a time, several times a day. This record did not say what the test does then:
+
+- **The training waits for the card,** as long as it takes. If it breaks off, it goes on after the last sealed generation and trains the one in progress again from its start. Nothing that a generation draws depends on the break, so the same net comes out. With a tiny net on the processor, five breaks in the middle of generations left every net the same, byte for byte [M]. On the card this has not been tried.
+- **A part of the match that breaks off beside such a job, or is stopped from outside, counts for nothing.** It is laid aside whole and played anew from its first game, with the same openings and the same seed. The test never reads the results of its games, so none can drop out because it was long, or because it was lost.
+- **New: such a try is not counted.** The tool gives a part up after two tries without a result. That was meant for faults of our own, and for those it stays. **If the card's memory runs out and nobody else was seen on the card, that counts as our own fault.**
+- **How another job is known:** the bank's driver, which is not on main, looks who holds the card several times a minute and again after a failure. It lays aside only the try that it has just begun itself. After three such breaks in a row it raises an alarm and goes on.
+- **A person could look before stopping a part,** because the match runner's own log shows a running score. Whoever stops a part must not have looked at it. The tool refuses to lay a part aside once all its games are finished, and for every part begun anew `read` gives the reason and the number of finished games.
+
+**`setup` takes minutes instead of an hour.** It read every row twice. The new step `hash` reads each generation once, slowly, while the line still plays, and compares it with the digest that its collect sealed. `setup` then only asks whether the files are still the same, and reads itself what `hash` has not read. The training compares each generation again right before it uses it, as before.
+
+**The rows take about 69 GiB on the disk** [C, from five measured generations]. The 51 GB above are their content.
+
+**No part of this test** are the changes that studies of today propose for a net that catches up: a value weight of 1.0 with half of the value target from the stored search, an extra output that names the piece on every square, blocks of unequal size, and 384 × 5. Each is another net or another training and needs a record of its own.
+
 ## The costs, read
 
-Open.
+Open. If the cost cell is not played before the panel, the cost is 1.16 and the line of the match **+25**, as the amendment says. *Decided on 2026-12-25, before the panel:* the ratio of run WC, below, does not count here.
 
 **Note of 2026-12-25. It changes nothing above.** [Run WC](2026-12-25-wider-net-cost.md) is to time 384 × 8 too, beside 384 × 5 and 384 × 6, on whole games that are the same for every net. This section takes the numbers of this record's own cell. If WC is played and this cell is not, whether WC's ratio may stand here is for an amendment, made before the reading at 975.
 

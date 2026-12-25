@@ -31,6 +31,7 @@ import io
 import pathlib
 import re
 import sys
+from collections.abc import Mapping
 from types import SimpleNamespace
 
 import chess
@@ -108,7 +109,7 @@ class _DetEval:
 def _make_engine(
     *,
     evaluator: _DetEval | None = None,
-    cfg_over: dict[str, float] | None = None,
+    cfg_over: Mapping[str, float | str] | None = None,
 ) -> Engine:
     planes = input_plane_count("v2_threats")
     worker = SearchWorker(
@@ -1599,9 +1600,10 @@ def test_the_documented_searchconfig_summary_is_the_one_the_engine_prints(
     that no build produces. A documented readback an operator uses to prove
     their config is worth nothing if the doc and the engine disagree about how
     many parameters are even reaching the search, so pin the doc line to the
-    live one rather than re-proofreading it.
+    live one rather than re-proofreading it. Read on the production encoding:
+    on a legacy net `HistoryFill` is inert too.
     """
-    engine = _make_engine()
+    engine = _make_engine(cfg_over={"input_history_encoding": "lc0_root_legacy_meta"})
     try:
         capsys.readouterr()
         engine.dispatch(parse_command("searchconfig"))

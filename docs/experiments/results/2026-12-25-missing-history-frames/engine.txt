@@ -1,0 +1,7 @@
+12 positions; whole game known: option on and off give the same value and move in 12
+bare FEN, first evaluation, filled     |value diff| 0.058, mean diff +0.037, largest 0.474, same move 0.83
+bare FEN, first evaluation, empty      |value diff| 0.207, mean diff -0.015, largest 1.000, same move 0.42
+bare FEN, search, filled               |value diff| 0.010, mean diff +0.007, largest 0.058, same move 0.83
+bare FEN, search, empty                |value diff| 0.032, mean diff +0.028, largest 0.100, same move 0.67
+two moves known, search, filled        |value diff| 0.008, mean diff +0.001, largest 0.030, same move 0.92
+two moves known, search, empty         |value diff| 0.023, mean diff +0.014, largest 0.083, same move 0.75

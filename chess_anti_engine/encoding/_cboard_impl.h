@@ -626,7 +626,25 @@ typedef struct {
     int8_t hist_len;                           /* 0..7 valid history entries */
     int8_t hist_head;                          /* circular buffer write index */
     uint16_t ply;                              /* total half-moves from game start */
+    int8_t hist_fill;                          /* 1: the lc0-root encoders write the
+                                                * oldest known position into the
+                                                * history slots that do not exist
+                                                * (hist_len < 7) instead of zeros.
+                                                * ONLY the encoder reads it: the
+                                                * ring, hist_len, the hash stack and
+                                                * the halfmove clock keep the real
+                                                * game, so repetition and 50-move
+                                                * rules never see an invented
+                                                * position. 0 from every
+                                                * constructor; kept by copies and
+                                                * pushes. Set by the UCI engine
+                                                * (`HistoryFill`), nowhere else. */
 } CBoard;
+
+/* Does `hist_fill` change this board's planes? (Not once 7 positions are known.) */
+static inline int cboard_fills_history(const CBoard *b) {
+    return b->hist_fill && b->hist_len < CBOARD_HISTORY_MAX;
+}
 
 /* Reset the per-slot ep squares to the "no ep" sentinel: hist_ep is int8_t, so a
  * zeroed slot reads as ep on square 0 (a1), not as "no ep".
@@ -1659,10 +1677,17 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
         cboard_encode_hist_planes_root(b->hist_bb[idx], b->hist_occ[idx],
                                        b->turn, dest);
     }
-    /* Absent history slots: 12 zero piece planes each (their repetition
-     * planes are written below with the rest). */
-    for (int hi = hist_n; hi < CBOARD_HISTORY_MAX; hi++)
-        memset(out + ((hi + 1) * 13) * 64, 0, 12 * 64 * sizeof(float));
+    /* Absent history slots: 12 zero piece planes each, or with hist_fill the
+     * oldest known position's (slot hist_n; the live one, slot 0, when nothing
+     * is known), as lc0 fills them. Their repetition planes are written below
+     * with the rest: 0, since the oldest known position repeats nothing known. */
+    for (int hi = hist_n; hi < CBOARD_HISTORY_MAX; hi++) {
+        float *dest = out + ((hi + 1) * 13) * 64;
+        if (b->hist_fill)
+            memcpy(dest, out + (hist_n * 13) * 64, 12 * 64 * sizeof(float));
+        else
+            memset(dest, 0, 12 * 64 * sizeof(float));
+    }
 
     /* Per-slot repetition flags for history step hi; plane (hi+1)*13 + 12.
      * Slots at or past hist_n stay 0. */
