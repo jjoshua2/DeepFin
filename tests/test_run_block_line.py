@@ -193,7 +193,6 @@ BESIDE: tuple[Loss2, ...] = (  # the first: a learn step that fails beside playe
     ("turn", 3, "supervisor", LOST, None), ("turn", 4, "player", None, None))
 
 
-@pytest.mark.slow
 def test_a_block_of_four_whose_players_load_ahead(vp, single, tmp_path):
     w = _made(_line(vp, tmp_path / "w", 4, 4, compiled=True, ahead={}), [0])
     assert _loaded_ahead(w) == [0, 4, 4, 4]
@@ -202,7 +201,6 @@ def test_a_block_of_four_whose_players_load_ahead(vp, single, tmp_path):
     assert filled == [True, False, False, False]
 
 
-@pytest.mark.slow
 @pytest.mark.parametrize(("kills", "loaded"), [(WAITING, [0, 0, 0, 0]), (LOADING, [0, 0, 0, 2]), (BESIDE, [0, 0, 0, 0])])
 def test_players_that_load_ahead_and_a_loss_at_every_stage(vp, pair, tmp_path, kills, loaded):
     """How the network runs makes no difference to who ends whom: with the loaded net."""
@@ -214,7 +212,6 @@ def test_players_that_load_ahead_and_a_loss_at_every_stage(vp, pair, tmp_path, k
     assert w.bits() == pair
 
 
-@pytest.mark.slow
 def test_a_hold_and_a_pause_while_players_wait(vp, pair, tmp_path):
     """A hold ends them at once, and lets the generation before them come to its end. A pause ends both."""
     w = _line(vp, tmp_path / "w", 4, 4, two=True, ahead={})
