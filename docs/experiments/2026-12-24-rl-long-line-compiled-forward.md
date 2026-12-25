@@ -8,6 +8,8 @@
 
 **Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward) from a link of LM. From a link of LO that table [needs a later name](2026-12-24-rl-long-line-newer-pin.md#back).
 
+**Note of 2026-12-25: so it came.** LM's link 2 is sealed at A-855 and verified, and [LO runs since 12:19](2026-12-24-rl-long-line-newer-pin.md#the-start-on-2026-12-25). LM claims no further link and ends without a closing reading.
+
 **Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
 
 **Note of 2026-12-25, before any reading of the line:** [UL](2026-12-24-unit-link.md#nets-612615-minus-492495) has played the nets 612–615 against Stockfish beside the fork's 492–495, on other openings than the readings: +79 Elo [43, 114], where the logarithm gives +34 and the dying rate +28.
