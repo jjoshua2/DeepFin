@@ -85,7 +85,7 @@ In [run E0](2026-12-24-early-lc0-nets.md) 93 Elo of a net's lead went away when 
 | Entropy of the prior, nats | 1.41 | 1.19 |
 
 - **They differ, and in favour of `ours_1`.** The line's net is the one that is too sure of itself. At their own temperatures both know Stockfish's move equally well.
-- **So a bad result cannot be blamed on the sharpness of the priors.** Own temperatures would help `A-495` more, and D would rather fall. That was to be the first thing to look at after ROUTE TOO SHORT. It is answered here.
+- **So the sharpness of the priors is no likely cause of a bad result.** By this measure own temperatures would help `A-495` more, and D would rather fall. The proposal wanted to look at this first after ROUTE TOO SHORT. As far as a reading without games can, this answers it.
 - **A good result may owe something to it.** Probably little: against two other nets A-615, whose own temperature is 1.65 too, gained −6 and +21 from own temperatures, in another search [M].
 
 **Therefore no second reading at own temperatures.** A final would be judged with the line's settings, and so is this match. The shift to be expected is below what 200 more pairs could show, about ±40. More pairs at the same settings would not help either: the limits are rougher than the error.
