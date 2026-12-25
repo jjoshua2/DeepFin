@@ -1,6 +1,114 @@
 # 2026-12-24 · E0 · Do we learn as much from a game as Lc0's small run of 2018 did?
 
-**REGISTERED, not launched.** One block of about 25 minutes on the card, in a gap of the long line. The coordinator starts it. It trains nothing and changes nothing on the line.
+**MORE FROM A GAME (2026-12-25): with 64 searches our net A-615 (2.36M games) is 201 Elo [165, 238] ahead of T35's net after 2.35M games and 69 [39, 98] behind its net after 10.0M. By the registered straight line T35 needed 2.9 times our games for our strength [2.5, 3.4].**
+
+- **The factor is rather too high.** Counted with T35's published ratings, or through Stockfish, it is 1.7 to 2.4. Every way gives more than 1.
+- **The published small net leads ours by 252 [213, 291]: CARD USE.** With each net's prior at its own best temperature it leads by 159 [127, 191], and that word is LEVEL AT EQUAL WORK. So this answer depends on how sharp the priors are.
+- **No claim is made from this block.** The rule asks for that when the third wave gives another word, and for the published net it does.
+
+Ten cells of 400 games, played in 35 minutes of a gap of the long line in the night to 2026-12-25. None failed, none was played twice. Nothing was trained.
+
+## Verdict
+
+Read by [the rule](#the-rule-fixed-before-any-game), which was not changed after the start.
+
+| A-615 against | Score | Lead, priors as trained (decides) | Score | Lead, each prior at its own temperature |
+|---|---:|---:|---:|---:|
+| T35's net 35162, 2.35M games | 0.761 | **+201 [165, 238]** | 0.755 | +196 [160, 231] |
+| T35's net 35631, 10.0M games | 0.403 | **−69 [−98, −39]** | 0.433 | −47 [−76, −18] |
+| Published net 896 | 0.190 | **−252 [−291, −213]** | 0.286 | −159 [−191, −127] |
+| **What a game teaches** | | **MORE FROM A GAME,** `clear` | | the same word, `clear` |
+| T35's games over ours, F | | **2.9 [2.5, 3.4]** | | 3.2 [2.7, 3.8] |
+| **The published net** | | **CARD USE** | | LEVEL AT EQUAL WORK |
+
+- **Counted a second time from the moves,** by a program that uses neither our player nor the decision file. It played all 4,000 games through again. Every game ends where the rules or the tablebases end it, and with that result. The leads are the same. Intervals from openings drawn again differ by at most 4 Elo.
+- **The first lead is far above the expected 0 to +80.** The second lies inside the expected −80 to +20.
+- **The two T35 nets come out in the right order,** 270 Elo apart in their games against us and 206 in those against Stockfish. Their published ratings are 197 apart.
+- **On the card every net read as its reference:** no prior was off by more than 0.0008 and no value by more than 0.0001, with the same first move in 164 of 164 positions, in all ten cells.
+
+### How far to trust the factor
+
+| Leads from | T35's strength between its two nets | F |
+|---|---|---:|
+| **the direct games (registered)** | **straight line** | **2.9** |
+| the direct games | its published ratings: 1,987, 2,137 and 2,184 after 2.35M, 5.0M and 10.0M games | 2.1 |
+| the direct games at own temperatures | straight line / published ratings | 3.2 / 2.4 |
+| the games against Stockfish | straight line / published ratings | 2.2 / 1.7 |
+
+- **All these ways lie between 1.7 and 3.2.** The registration already said that the true F is rather lower, because T35 gained faster at first.
+- **The interval [2.5, 3.4] holds the games only,** not the choice between these ways, nor the luck of one net a side.
+
+### Two readings of the lead over net 35162
+
+**The direct games say +201, the games against Stockfish +115 [69, 161].** They differ by 86 [28, 145], more than both errors allow. For the other two nets both agree: 23 and 22 apart.
+
+- **The word does not depend on it.** Through Stockfish we are also ahead of the first net and behind the second (−91 [−132, −50]).
+- **All three differences favour us in the direct games.** That is not three signs: the same cell of ours against Stockfish stands in each.
+- **It is not one common stretch.** Direct games between our own nets have read 1.4 to 2 times those against Stockfish. Here it is 1.75 for this net, but 0.75 and 0.92 for the others.
+- **Which one is right is not known.** The rule takes the direct one.
+
+### The common exploration constant does not act alike on every net
+
+This is the reviewer's note on #2204, taken further in the review of this verdict. **"Nothing was adjusted, because nothing needed it" ([below](#is-it-fair-to-every-net)) is too strong.** The stored positions hold two signs that T35's nets explore more than ours under the same constant of 1.25:
+
+| What the constant acts like, where ours has 1.25 | Net 35162 | Net 35631 |
+|---|---:|---:|
+| By the spread of the net's values: 0.150 and 0.177, ours 0.178. The registration names this sign | 1.49 | 1.26 |
+| By what one unit of its value difference is worth among Stockfish's best moves: 0.73 [0.66, 0.79] and 0.65 [0.60, 0.70], ours 0.57 [0.50, 0.63] | 1.60 | 1.43 |
+
+(Ours was measured with A-614.) So both signs hold for net 35162, and only the second for net 35631.
+
+**Which side this helps, and by how much, is unknown.** The third wave does not test it, because it changes only the priors. By the rule the point decides the word, and `clear` goes by the end of the interval. So this is what the constant would have to be worth:
+
+| If the constant | `clear` is lost at | The word changes at | It is then |
+|---|---:|---:|---|
+| helps us against net 35162 | 165 Elo | 201 Elo | LESS FROM A GAME |
+| costs us strength against net 35631 | 39 Elo | 69 Elo | FOUR TIMES AS MUCH FROM A GAME |
+
+The second change is the nearer one. The factor moves with less than either.
+
+### The published net
+
+- **93 Elo of its lead [47, 141] go away** when each net plays at its own temperature. Ours is much too sure of its prior at 1 (its own is 1.65).
+- **For our plans both words say the same.** CARD USE: speed comes first, and its recipe is not copied. LEVEL AT EQUAL WORK: the question is closed. MORE FROM A ROW would have made its recipe a candidate. It began at 345, and the interval ends at 291.
+
+### A game is one of several measures of work
+
+**"As many games" is not "as much work".** The other measures point in different directions:
+
+| | Ours | T35 |
+|---|---|---|
+| Searches a move in self-play | 100 on a quarter of the moves, 16 on the others | 800, by Lc0's documentation |
+| Plies that become training rows | that quarter | all |
+| Cost of one evaluation, multiply-adds | 354M | 202M |
+| Searches for the same cost in play | 64 | 112 |
+| Hours of a card | known | unknown |
+
+- **By searches and by rows we needed far less still.** That follows from the recipes and was not tested here.
+- **Our net is the larger one,** and a larger net can take more from the same games. So the factor belongs to net and recipe together.
+- **For a card second our lead is smaller than +201,** because an evaluation of ours costs more.
+
+### What it does not show
+
+- **Strength in general.** 64 searches, one search rule, one net a side. A claim of strength needs 100 and 256.
+- **A new state of the art.** T35 was a small run of 2018 and not the best of its time. The one net of today in this block beats ours clearly.
+- **That our recipe is better than Lc0's of today,** or that it uses a card hour better.
+- **Which part of our recipe or net does it.**
+
+### What follows
+
+- **The plans stay as they are.** The word asks for no change, and it starts and stops nothing.
+- **No text of ours uses the factor as a claim.** The rule says "No claim is then made from this block" when the third wave gives another word. It does not say whether that also holds when only the published net's word changes. This record takes it strictly, and so does the tool: its `same_words` compares both words and is false.
+- **Where the result is mentioned,** the text calls it a reading of one block and says that no claim is made from it.
+
+**Evidence:** [`readings.json`](source/2026-12-24-early-lc0-nets/readings.json) holds the points of every opening, the decision file and the digests of the ten sealed cells, and the tests apply the registered rule to it again. The second program is [`recount.py.txt`](source/2026-12-24-early-lc0-nets/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-early-lc0-nets/recount.out.txt).
+`early_nets.py check` recounts the decision file too. The bank is `LC0-EARLY-20261224`.
+
+## The registration
+
+*From here on the text is the registration, as it was before the start.*
+
+One block of about 25 minutes on the card, in a gap of the long line. The coordinator starts it. It trains nothing and changes nothing on the line.
 
 **The problem.** Our line needs far fewer network evaluations than any published chess run of its strength. Whether it also needs fewer *games* is open. On fixed positions our newest net chooses first moves as well as Lc0's run T35 did after 7.6M games
 (4.6M to 13.6M), but its value is only as good as T35's after 0.8M to 2.7M. We had 2.36M. A search lives on the value, and **no game has ever joined one of our nets to an Lc0 net.** This block plays those games.

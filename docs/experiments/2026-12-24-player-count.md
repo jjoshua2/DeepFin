@@ -1,6 +1,72 @@
 # 2026-12-24 · P8 · Does a generation of self-play end sooner with eight players of 128 games than with six?
 
-**REGISTERED, not launched.** Four sealed generations of the long line are collected again on copies, each once by six and once by eight players, with the compiled forward. Nothing is trained.
+**NO GAIN SHOWN (2026-12-25): eight players seal 1.027 times as many games an hour as six [0.995, 1.061]. That is 1.017 times as many generations a day [0.997, 1.038].** The long line and its successor [LO](2026-12-24-rl-long-line-newer-pin.md#the-place-for-eight-players) stay at six players.
+
+Four sealed generations of the long line were collected again on copies, each once by six and once by eight players, with the compiled forward. The run took 29 minutes in a gap of the line. No cell failed and none was played twice. Nothing was trained.
+
+## Verdict
+
+Read by [the rule](#the-rule-fixed-before-the-start), which was not changed after the start.
+
+| Generation | Six, s | Eight, s | Sealed games an hour, six / eight | Eight over six |
+|---|---:|---:|---:|---:|
+| 533 | 183.6 | 173.9 | 75,280 / 79,492 | 1.056 |
+| 534 | 167.5 | 163.9 | 82,546 / 84,344 | 1.022 |
+| 535 | 168.2 | 167.2 | 82,193 / 82,677 | 1.006 |
+| 536 | 168.0 | 163.7 | 82,292 / 84,466 | 1.026 |
+| **Geometric mean** | | | | **1.027 [0.995, 1.061]** |
+
+- **GO asked for 1.065 in the middle. The whole range lies below that.** Its upper end is also below 1.12, so the word is not NOT DECIDED.
+- **Counted a second time** from the collects' own time stamps and their lists of games, by a program that uses neither the driver nor its decision: 1.028 [0.994, 1.063], the same word.
+- **The clock can be read.** Six players gave the known games in all four generations. Both halves of a pair started from the same 3,840 openings. No cell was paused, compiled a program anew or had another job of the card beside it.
+- **The registered expectation was too high:** a middle of about 1.08, and GO about even.
+
+### Where the gain goes
+
+| Mean of four collects, s | Six | Eight |
+|---|---:|---:|
+| Until the first moves | 22.5 | 28.4 |
+| From there to the last player's end | 145.5 | 134.8 |
+| The rest: seal, call and return | 3.8 | 3.9 |
+| **Whole collect** | **171.8** | **167.2** |
+
+- **In play eight are faster:** they search 1.09 times as many rows a second [1.08, 1.10].
+- **The start eats more than half of it.** The last net is ready about 1 s later, but the first moves come 6 s later. Why was not looked for.
+- **The card had little idle time left.** While all players play, nvidia-smi shows it in use for 88% of the time with six and 93% with eight. The 56 to 66% under [Why](#why) are means over whole collects, with their start and their end.
+- **So each player gets slower.** It waits 1.38 times as long for the card a row, and its own time a row grows by a factor of 1.12 [1.10, 1.14].
+
+### Deviations
+
+- **Both arms ran with `NUMPY_MADVISE_HUGEPAGE=0`,** so numpy asks for no 2 MiB pages. The registration does not name this switch, and the cells do not record it; it was set at the start for the whole run. The line's next version will run with it (#2199), LM does not. It was the same in all cells, but equal settings need not act equally on six and on eight processes. Its effect on the ratio was not measured.
+- **An unrelated job of the machine's owner ran all the time.** The programs of others took 3.1 to 3.7 processors in each cell, 3.3 on average. All but 0.1 to 0.2 of that stands under one program's name, that of this job. The registration allows that. It took about as much beside eight players (3.2) as beside six (3.4). That does not show that eight suffer no more from it than six, so on a machine without it the ratio may be another.
+- **The common lock of our side jobs was held by the launcher,** so that none could start. `SKIP` named it, because the start otherwise refuses while any lock is in use.
+
+### What follows
+
+- **Six players stay,** in LM and in LO. [LO's place for eight](2026-12-24-rl-long-line-newer-pin.md#the-place-for-eight-players) stays empty.
+- **No second run.** More pairs could narrow the range, but the middle that would pay for a change is outside it.
+- **Eight players do fit.** The whole card peaked at 11,866 MiB, 1,024 a player, so the charge of 1,064 covers them. At least 60 GiB of the machine's memory stayed free. The charge stays in the code, and nobody uses it for more than six.
+- **Narrow rows are not built.** They would save 0.31 ms a full batch, and 0.5 was asked for.
+
+### What this does to our forecasts
+
+**Plans that counted on faster play from more players now count 1.0 for them.** The best guess is 1.03 in the collect.
+
+| Forecast | Now |
+|---|---|
+| Eight players alone, [this record's model](#why): 1.05 to 1.19 times the games an hour while a player's own time grows by up to a fifth | **Too high.** The own time grew by 1.12, where the model says about 1.08 to 1.12. The clock says 1.027. The model has the gain in play about right. Its description says nothing of a longer start |
+| Eight players among the later, faster loops ([#2200](https://github.com/jjoshua2/DeepFin/pull/2200)) | Drops out |
+| Two crews at once, 1.47 to 1.55 times the generations a day ([#2205](https://github.com/jjoshua2/DeepFin/pull/2205), calculated) | **Open, and to be read with more doubt.** Its gain comes mostly from the time in which nobody plays, about 115 s a generation. P8 did not measure that. But it also comes from a model of the card, and the card has less room beside a playing crew than "two thirds in use" suggests. That test's own cells decide |
+| A learn step beside play, 1.25 times (#2205, calculated too) | Open, as above |
+| Pace of the line with six players | Unchanged |
+
+**Evidence:** [`readings.json`](source/2026-12-24-player-count/readings.json) holds the cells as the rule reads them, and the tests apply the registered rule to them again. The second program is [`recount.py.txt`](source/2026-12-24-player-count/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-player-count/recount.out.txt). The bank is `PLAYER-COUNT-20261224`.
+
+## The registration
+
+*From here on the text is the registration, as it was before the start.*
+
+Four sealed generations of the long line are collected again on copies, each once by six and once by eight players, with the compiled forward. Nothing is trained.
 
 ## Why
 
