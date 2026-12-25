@@ -85,7 +85,11 @@ def _targets(who: str, pids: dict[str, int]) -> list[int]:
 
 
 def _kill(pid: int) -> None:
+    """Whoever goes on after this finds it gone, and has another parent if it was its own: a kill takes effect a moment after it was sent."""
     os.kill(pid, signal.SIGKILL)
+    with contextlib.suppress(OSError):  # it has no entry any more
+        while Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX":
+            time.sleep(0.001)
 
 
 def _at(stage: str, g: int, pids: dict[str, int], kill: Callable[[int], None] = _kill) -> None:

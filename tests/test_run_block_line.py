@@ -82,22 +82,21 @@ def _loaded_ahead(w: bt.World) -> list[int]:
     return [j["players_ahead"] for j in sealed]
 
 
-@pytest.fixture(scope="module")
-def pair(vp, tmp_path_factory) -> dict[str, str]:
-    """The bits of four generations of two players with the loaded net, by single jobs. Nothing there speaks of players that load ahead."""
-    w = _made(_line(vp, tmp_path_factory.mktemp("pair") / "w", 4, two=True), [0])
+def _by_single_jobs(vp, at: Path, n: int) -> dict[str, str]:
+    """The bits of ``n`` generations of two players with the loaded net. Nothing there speaks of players that load ahead."""
+    w = _made(_line(vp, at, n, two=True), [0])
     assert not any("RUN_AHEAD" in (w.run / f"jobs/{j['name']}.log").read_text() or "players_ahead" in j for j in w.jobs())
     assert not any("loaded_ahead" in (d / "collect/stats.json").read_text() for d in w.generations())
     return w.bits()
 
 
-def test_players_that_load_ahead_play_the_games_that_others_play(vp, pair, tmp_path):
+def test_players_that_load_ahead_play_the_games_that_others_play(vp, tmp_path):
     """Three generations: the bits of single jobs."""
+    single = _by_single_jobs(vp, tmp_path / "s", 3)
     w = _made(_line(vp, tmp_path / "w", 3, 3, two=True, ahead={}), [0])
     assert _loaded_ahead(w) == [0, 2, 2]
     assert [j["block"]["index"] for j in w.jobs()] == [0, 1, 2]
-    made = {d.name for d in w.generations()}
-    assert w.bits() == {k: x for k, x in pair.items() if k.partition("/")[0] in made}
+    assert w.bits() == single
 
 
 # ── Four generations, compiled, in four processes ──────────────────────────
@@ -191,6 +190,12 @@ LOADING: tuple[Loss2, ...] = (
 BESIDE: tuple[Loss2, ...] = (  # the first: a learn step that fails beside players that wait
     ("first_update", 1, "job", EXIT_PAUSED, (1, "failed")), ("collect_started", 2, "player", EXIT_PAUSED, (2, run_control.NOT_PLAYED)),
     ("turn", 3, "supervisor", LOST, None), ("turn", 4, "player", None, None))
+
+
+@pytest.fixture(scope="module")
+def pair(vp, tmp_path_factory) -> dict[str, str]:
+    """What single jobs make of four generations of two players."""
+    return _by_single_jobs(vp, tmp_path_factory.mktemp("pair") / "w", 4)
 
 
 @pytest.mark.slow

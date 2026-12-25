@@ -323,16 +323,22 @@ ROOM = {"held_mib": 2128, "free_mib": 10722, "usable_share": 0.83, "host_gib": 2
 # A job as its conductor sees it. Started ahead it says that it has begun, waits for its turn and then puts its words into its log. Its number is its argument.
 STARTS = ADMITTED + """import json, os, signal, socket, sys, time
 n, fd = int(sys.argv[1]), os.environ.pop('RUN_STARTED_AHEAD', None)
-def there(name):
-    while not os.path.exists(name):
+def until(so, what):
+    end = time.monotonic() + 60
+    while not so():
+        if time.monotonic() > end:
+            sys.exit('60 seconds without this: ' + what)
         time.sleep(0.01)
+def there(name):
+    until(lambda: os.path.exists(name), name)
 def ended(name):
     pid = open(name).read()
-    try:
-        while open(f'/proc/{pid}/stat').read().rpartition(')')[2].split()[0] != 'Z':
-            time.sleep(0.01)
-    except (FileNotFoundError, ProcessLookupError):
-        pass
+    def gone():
+        try:
+            return open(f'/proc/{pid}/stat').read().rpartition(')')[2].split()[0] == 'Z'
+        except (FileNotFoundError, ProcessLookupError):
+            return True
+    until(gone, 'the end of ' + name)
 if fd is not None:
 """
 BEGINS = """    open(f'pid-{n}', 'w').write(str(os.getpid()))
@@ -349,6 +355,13 @@ GOES = """    words, log = os.pread(1, 1 << 20, 0), os.open(json.loads(said)['lo
 SEALS = "open(f'sealed-{n}', 'w').close()\n"  # the collect of this job
 MEETS = SEALS + "there(f'waits-{n + 1}')\n"
 WHOLE = STARTS + WAITS + GOES
+# The same, and while it waits it holds the card's device, and so does a player of it.
+HOLDING = STARTS + """    import subprocess
+    device = open('/dev/full')
+    player = subprocess.Popen(['sleep', '60'], stdin=device)
+""" + WAITS + GOES + """    player.kill()
+    player.wait()
+"""
 
 
 class Jobs(Bench):
@@ -387,8 +400,10 @@ def jobs(tmp_path, monkeypatch) -> Iterator[Any]:
 
 
 def test_the_next_job_waits_beside_this_one_and_goes_on_in_its_turn(jobs):
-    """Each log is what it is without: the block's words, the job's own word from the gate, its work."""
-    b = jobs(WHOLE + MEETS + "print('made 1')", WHOLE + MEETS + "print('made', os.getpid())", WHOLE + SEALS + "print('made 3')")
+    """Each log is what it is without: the block's words, the job's own word from the gate, its work. The gate, which refuses whoever else holds the card, knows
+    those that wait for the block's own."""
+    assert bt.DEVICE in HOLDING
+    b = jobs(WHOLE + MEETS + "print('made 1')", HOLDING + MEETS + "print('made', os.getpid())", HOLDING + SEALS + "print('made 3')")
     first = b.makes()
     assert first.text.splitlines()[-4:] == ['RUN_AHEAD {"why": "it begins a block"}', "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", "made 1"]
     b.shows(memory_used=3000 + ROOM["held_mib"])  # the players that wait
@@ -440,7 +455,7 @@ def test_a_job_that_does_not_run_ahead_is_started_in_its_turn(jobs, case, why):
         assert not (Path("/proc") / str(b.pid(2))).exists()
 
 
-STUBBORN = STARTS + "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + BEGINS + "    time.sleep(600)\nprint('made')"
+STUBBORN = STARTS + "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n" + BEGINS + "    time.sleep(60)\nprint('made')"
 
 
 def test_a_hold_ends_a_job_that_waits_while_the_one_before_it_goes_on(jobs):
@@ -467,8 +482,8 @@ print('it is gone')""", WHOLE + "print('made')", room={"host_gib": 1})
 @pytest.mark.parametrize("waiting", [WHOLE, STUBBORN])
 @pytest.mark.parametrize("how", ["failed", "killed", "conductor", "stop", "memory"])
 def test_whatever_ends_the_block_ends_the_job_that_waits(jobs, monkeypatch, how, waiting):
-    ends = {"failed": "sys.exit(3)", "killed": "os.kill(os.getpid(), signal.SIGKILL)", "conductor": "os.kill(os.getppid(), signal.SIGKILL)\ntime.sleep(600)",
-            "stop": "open('ready', 'w').close()\ntime.sleep(600)", "memory": ""}[how]
+    ends = {"failed": "sys.exit(3)", "killed": "os.kill(os.getpid(), signal.SIGKILL)", "conductor": "os.kill(os.getppid(), signal.SIGKILL)\ntime.sleep(60)",
+            "stop": "open('ready', 'w').close()\ntime.sleep(60)", "memory": ""}[how]
     b = jobs(WHOLE + MEETS + ends, waiting)
     monkeypatch.setattr(vn_control, "stop_reason", lambda *a: "marker" if (b.run / "ready").exists() else None)
     r = b.makes()
