@@ -3,8 +3,10 @@ what they have not loaded for, and leave nothing behind. A line with them, by th
 from __future__ import annotations
 
 import contextlib
+import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -119,6 +121,8 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
     log.write_text("what the job has said\n")
     with _crew(before, at) as crew:
         assert crew.lost() is None
+        if before.settings.forward_form != cf.MODULE:
+            shutil.rmtree(at / "run" / cf.CACHE)  # from here on a program that is not in a player already would have to be made anew
         said = crew.says(str(log))
         with pytest.MonkeyPatch.context() as m:
             m.setattr(collect, "_fill_forward_cache", lambda _: pytest.fail("the programs' folder is emptied under players that have loaded from it"))
@@ -132,7 +136,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
     assert said["loading_seconds"] == max(r["loading_seconds"] for r in records) > 0
     assert "forward_fill" not in stats
     if before.settings.forward_form != cf.MODULE:
-        assert [(p["compiled_forward"]["programs"], p["compiled_forward"]["from_disk"]) for p in stats["procs"]] == [(2, 2)] * 2
+        assert [(p["compiled_forward"]["programs"], p["compiled_forward"]["from_disk"]) for p in stats["procs"]] == [(2, 2)] * 2  # all were found, while they still lay there
     words = log.read_text()
     assert words.startswith("what the job has said\n")
     assert words.count("stamp collect_net_ready generation=2") == 2
@@ -158,7 +162,7 @@ def test_what_they_have_not_loaded_for_is_refused(before: SimpleNamespace, tmp_p
     at = _copy(before, tmp_path / "link")
     with _crew(before, at) as crew, pytest.MonkeyPatch.context() as m:
         m.setattr(Crew, "plays", lambda self, _: [ours.close() for ours in self.links])
-        with pytest.raises(RuntimeError, match=re.escape("collect process(es) failed (proc, exit code): [(0, 1)")):  # not one that has played
+        with pytest.raises(RuntimeError, match=r"^collect process\(es\) failed \(proc, exit code\): \[\([01], 1\)"):  # whichever is seen first, it is not one that has played
             _next(before, at, crew=crew)
 
 
@@ -241,6 +245,9 @@ def _driver(before: SimpleNamespace, tmp_path: Path, loaded: bool, then: str) ->
     deadline = time.monotonic() + 60
     while (left := [pid for pid in pids if _runs(pid)]) and time.monotonic() < deadline:
         time.sleep(0.05)
+    for pid in left:  # none stays behind for the next test
+        with contextlib.suppress(ProcessLookupError):
+            os.kill(int(pid), signal.SIGKILL)
     assert not left
 
 
@@ -249,6 +256,8 @@ def _driver(before: SimpleNamespace, tmp_path: Path, loaded: bool, then: str) ->
 def test_they_die_with_the_process_that_started_them(before: SimpleNamespace, tmp_path: Path, loaded: bool) -> None:
     with _driver(before, tmp_path, loaded, "time.sleep(600)") as (_, pids):
         assert all(_runs(pid) for pid in pids)
+        for pid in pids if loaded else ():
+            os.kill(int(pid), signal.SIGSTOP)  # one that is stopped does not find that its link is closed: the kernel must end it
 
 
 @loaded_net

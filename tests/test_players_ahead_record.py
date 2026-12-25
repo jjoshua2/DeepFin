@@ -16,7 +16,7 @@ from scripts import run_checks
 
 ROOT = Path(__file__).resolve().parents[1]
 RECORD = ROOT / "docs/experiments/2026-12-25-players-load-ahead.md"
-SOURCES = {"aheadclock": "2026-12-25-players-load-ahead", "playcount": "2026-12-24-player-count"}
+SOURCES = {"aheadclock": "2026-12-25-players-load-ahead", "shares": "2026-12-25-players-load-ahead", "playcount": "2026-12-24-player-count"}
 PLAYERS = 6
 KNOWN = [{"generation": 642 + i, "learn": 641 + i, "games": 3840, "net_sha256": f"net{i}", "digest": f"rows{i}", "games_sha256": f"games{i}", "updates": 274} for i in range(2)]
 
@@ -36,17 +36,18 @@ def clock(tmp_path_factory: pytest.TempPathFactory) -> Iterator[Any]:
         sys.modules.pop(name, None)
 
 
-def _cell(clock: Any, name: str, seconds: float) -> dict[str, Any]:
-    """A cell in which everything was in order, with so many seconds for a generation of the line."""
-    half, ahead, sealed = clock.HALF[name[1]], name[0] == "A", seconds - clock.REST_S
-    first = 75.0 if ahead else 100.0
+def _cell(clock: Any, name: str, seconds: float, slow: float = 0.0) -> dict[str, Any]:
+    """A cell in which everything was in order, with so many seconds for a generation of the line, and ``slow`` more because its players started slowly."""
+    half, ahead, sealed = clock.HALF[name[1]], name[0] == "A", seconds - clock.REST_S + slow
+    started = 71.0 if ahead else 77.0
+    first = started + (4.0 if ahead else clock.START_S) + slow
     return {"cell": name, "finished": True, "took_s": sealed + 20.0, "card": {"looks": 250, "card_peak_mib": 14000}, "least_free_mib": 40000,
             "made": {"generation": 642 + half, "net": f"net{half}", "games": 3840, "collect_procs": PLAYERS, "timing_independent": True, "paused_seconds": 0.0, "buffer_full_flushes": 0,
                      "forward_form_realised": "lean16_compiled", "compiled_forward": [{"programs": 7, "from_disk": 7}] * PLAYERS,
                      "ahead": [{"loading_seconds": 25.0, "waited_seconds": 40.0} if ahead else None] * PLAYERS},
             "learner": {"generation": 641 + half, "updates": 274, "rows_ahead": [640 + half], "ledger_ahead": True},
             "found": {"digest": f"rows{half}", "games_sha256": f"games{half}", "net": {"values": 900, "different": 0, "some": []}},
-            "at": {"learned": 69.0, "first": [first] * PLAYERS, "played": sealed - 2.0, "sealed": sealed, "RUN_GPU": {"memory_used_mib": 9800},
+            "at": {"learned": 69.0, "started": started, "first": [first] * PLAYERS, "played": sealed - 2.0, "sealed": sealed, "RUN_GPU": {"memory_used_mib": 9800},
                    "RUN_AHEAD": {"players": PLAYERS, "loading_seconds": 25.0} if ahead else None}}
 
 
@@ -67,6 +68,42 @@ def test_the_word_follows_from_the_seconds(clock: Any, today: float, ahead: tupl
     assert clock.again(cells) is (word == "UNREAD" or len(ahead) == 4)
     if word != "UNREAD":
         assert got["mean"] == pytest.approx(sum(today / a for a in ahead) / len(ahead))
+
+
+def test_a_slow_start_of_players_does_not_speak_for_loading_ahead(clock: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a gap the first starts are slow. That is on the clock in today's order alone, so there no more of a start counts than what it takes when nothing is cold."""
+    plain = _cells(clock, 280, 272, 272)
+    want = clock.decide(plain, KNOWN)
+    assert (want["verdict"], want["seconds_of_slow_starts_that_do_not_count"]) == ("TODAY'S ORDER", {})
+
+    def but(**slow: float) -> dict[str, Any]:
+        return {**plain, **{n: _cell(clock, n, 280 if n[0] == "T" else 272, s) for n, s in slow.items()}}
+
+    for slow in ({"T0": 15.0}, {"T0": 21.0, "T1": 14.0}):
+        got = clock.decide(but(**slow), KNOWN)
+        assert (got["verdict"], got["mean"], got["seconds_of_slow_starts_that_do_not_count"]) == ("TODAY'S ORDER", pytest.approx(want["mean"]), slow)
+    assert clock.decide(but(T0=-5.0), KNOWN)["mean"] < want["mean"]  # one that is quicker counts as it was
+    ahead = clock.decide(but(A0=15.0), KNOWN)  # and all of it counts where the players had time to load
+    assert (ahead["times_todays_generations"]["0"], ahead["seconds_of_slow_starts_that_do_not_count"]) == (pytest.approx(280 / 287), {})
+    monkeypatch.setattr(clock, "START_S", float("inf"))  # the rule as it was registered first
+    assert clock.decide(but(T0=15.0, T1=15.0), KNOWN)["verdict"] == "LOAD AHEAD"
+
+
+def test_the_first_cell_of_a_run_is_one_of_loading_ahead(clock: Any) -> None:
+    """Whatever else is slow only at the beginning counts against it."""
+    assert [r[0][0] for r in clock.ROUNDS] == ["A", "T"]
+    assert sorted(n for r in clock.ROUNDS for n in r) == sorted(f"{k}{h}" for h in clock.HALF for k in "AT")
+    cells = _cells(clock, 280, 262, 262)
+    before = clock.decide(cells, KNOWN)["mean"]
+    cells[next(iter(cells))]["at"]["sealed"] += 4.0
+    assert clock.decide(cells, KNOWN)["mean"] == pytest.approx(before - (280 / 262 - 280 / 266) / 2)
+
+
+def test_a_cell_without_the_beginning_of_its_collect_does_not_count(clock: Any) -> None:
+    cells = _cells(clock, 280, 250, 250)
+    del cells["T0"]["at"]["started"]
+    got = clock.decide(cells, KNOWN)
+    assert (got["verdict"], got["problems"]) == ("UNREAD", ["T0: not every moment is on record"])
 
 
 def test_a_second_round_that_is_due_counts_with_its_faults(clock: Any) -> None:
@@ -159,6 +196,29 @@ def test_the_record_has_the_numbers_of_the_code(clock: Any) -> None:
     assert f"the card passes {clock.pc.CARD_LIMIT_MIB // 1024} GiB" in text
     assert f"when it cannot be read for {clock.pc.BLIND_S:.0f} s" in text
     assert f"less than {clock.HOST_LEAST_FREE_MIB // 1024} GiB of the machine's memory are free" in text
-    assert [" ".join(x[0] for x in r) for r in clock.ROUNDS] == ["T A A T", "A T T A"]
-    assert all(x in text for x in ("T A A T", "A T T A"))
+    assert f"counts for {clock.START_S:.0f} s at most" in text
+    assert [" ".join(x[0] for x in r) for r in clock.ROUNDS] == ["A T T A", "T A A T"]
+    assert "The order is A T T A" in text
+    assert "four more cells are played, T A A T" in text
     assert set(clock.FOLLOWS) == {x.split("|")[1].strip() for x in text.splitlines() if x.startswith("| ") and x.split("|")[1].strip() in clock.FOLLOWS}
+
+
+def test_the_shares_in_the_record_are_those_of_the_rule(clock: Any) -> None:
+    """The record's table is the file that the simulation wrote, by the rule as it is now; and a few runs of it here say the same."""
+    simulation = importlib.import_module("shares")
+    head, _, *lines = (ROOT / "docs/experiments/source/2026-12-25-players-load-ahead/shares.out.txt").read_text().splitlines()
+    assert f"mark {clock.LEAST}, a start of today's players counts for {clock.START_S:.0f} s at most, order A T T A, then T A A T" in head
+    found = {}
+    for x in lines:
+        share = x[70:].split()
+        found[x[:8].strip(), x[8:54].strip(), round(float(x[54:68]) / 100, 3)] = [float(v) for v in share[:len(simulation.GAINS)]]
+    rows = [[c.strip() for c in x.split("|")[1:-1]] for x in RECORD.read_text().splitlines() if x.startswith(("| as registered first |", "| now |"))]
+    assert len(rows) == 2 * len(simulation.CASES) == len(found) / 2
+    for rule, case, *shares in rows:
+        both = [found["now" if rule == "now" else "before", case, s] for s in simulation.SPREADS]
+        assert shares == [f"{a:.1f} to {b:.1f}" if a <= b else f"{b:.1f} to {a:.1f}" for a, b in zip(*both, strict=True)], (rule, case)
+    few = simulation.shares(clock, 200, (1.0, 1.07))
+    assert (clock.START_S, clock.ROUNDS[0][0]) == (19.0, "A0")  # it puts the rule back
+    for (rule, case, spread), (got, _) in few.items():
+        exact = found[rule, case, spread]
+        assert [abs(a - b) < 9 for a, b in zip(got, (exact[0], exact[3]), strict=True)] == [True, True], (rule, case, spread, got)

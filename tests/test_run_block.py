@@ -518,6 +518,85 @@ def test_a_job_that_is_lost_at_its_turn_leaves_its_words_to_the_log(jobs):
     assert not b.walk.admitted(r.text)
 
 
+def test_no_job_waits_for_a_place_in_another_block(jobs):
+    """The job after a block's last one begins the next block, with a pass of the gate of its own. Players that waited for it would hold the card that the gate looks at."""
+    b = jobs(WHOLE + MEETS, WHOLE + SEALS + "time.sleep(1.5)", WHOLE + "print('made')", most=2)
+    made = [b.makes() for _ in range(3)]
+    assert [(r.code, r.place["first"], r.place["index"], run_block.ahead(r.text, "RUN")) for r in made] == [(0, "A-1", 0, 0), (0, "A-1", 1, 2), (0, "A-3", 0, 0)]
+    assert not (b.run / "waits-3").exists()
+
+
+def test_no_job_waits_beside_a_foreign_one(jobs, tmp_path):
+    """The owner allows to share the card. Then every generation asks the gate anew, and nobody has reckoned with players that wait beside a learn step and a stranger."""
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    with Path(bt.DEVICE).open("w") as device:
+        other = subprocess.Popen(["sleep", "600"], cwd=foreign, env={}, stdout=device)
+    try:
+        b = jobs(WHOLE + SEALS + "time.sleep(1.5)", WHOLE + "print('made')")
+        b.world.write_text(json.dumps({**read(b.world), "foreign": other.pid}))
+        leave = b.at / "home" / gpu_gate.SHARING_FILE.removeprefix("~/")
+        leave.parent.mkdir(parents=True)
+        leave.write_text(f"{datetime.datetime.now().astimezone().date()}\nforeign={foreign}\n")
+        made = [b.makes() for _ in range(2)]
+        gate = [json.loads(x.partition(" ")[2])["status"] for r in made for x in r.text.splitlines() if x.startswith("RUN_GPU ")]
+        assert gate == ["OK shared"] * 2
+        assert [(r.code, r.place["index"], run_block.ahead(r.text, "RUN")) for r in made] == [(0, 0, 0)] * 2
+        assert not (b.run / "waits-2").exists()
+    finally:
+        other.kill()
+        other.wait()
+
+
+@pytest.fixture
+def ahead(tmp_path, monkeypatch) -> Iterator[Any]:
+    """The conductor's side of a job that may start ahead, in this process: its generation's collect is sealed, and there is room. ``card``: what is in use there,
+    and how often somebody has looked."""
+    card = SimpleNamespace(used=3000, looks=0)
+
+    def memory() -> tuple[int, int]:
+        card.looks += 1
+        return card.used, 32607
+
+    monkeypatch.setattr(gpu_gate, "card_memory_mib", memory)
+    monkeypatch.setattr(vn_control, "mem_available_kib", lambda: 64 << 20)
+    (tmp_path / "sealed").touch()
+    x = rl_run_block.Ahead({"players_ahead": ROOM}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "TB-HOLD")})
+    yield SimpleNamespace(job=x, card=card)
+    x.ends("the test ends")
+
+
+def test_a_job_that_waits_ends_when_the_supervisor_is_lost(ahead, monkeypatch):
+    """Whoever could ask for it is gone, and what a conductor does without its supervisor comes to its end with the job that runs."""
+    ahead.job.looks()
+    assert ahead.job.runs()
+    monkeypatch.setattr(os, "getppid", os.getpid)  # as for one whose parent has ended: it has another
+    ahead.job.looks()
+    assert (ahead.job.why, ahead.job.process.returncode) == ("the supervisor has ended", -signal.SIGKILL)
+
+
+def test_the_room_is_looked_for_once_when_the_collect_is_sealed(ahead):
+    """What the learn step has taken since then would be charged a second time, and each look costs a call of nvidia-smi."""
+    ahead.card.used = 17000
+    for _ in range(3):
+        ahead.job.looks()
+        ahead.card.used = 3000
+    assert ahead.card.looks == 1
+    assert ahead.job.why == "17000 of the card's 32607 MiB are in use, and the players and the learn step may take 10722"
+
+
+def test_after_a_stop_no_job_is_started_ahead(tmp_path):
+    """The stop is for the whole block. Its job may take a while to answer, and seal its collect in that time."""
+    old, looked = signal.getsignal(signal.SIGTERM), []
+    job = "import os, signal, sys, time\nos.kill(os.getppid(), signal.SIGTERM)\ntime.sleep(0.5)\nopen(sys.argv[1], 'w').close()\ntime.sleep(1)\n"  # its parent, ``plays``, listens already
+    after: Any = SimpleNamespace(looks=lambda: looked.append((tmp_path / "stopped").exists()))
+    try:
+        assert rl_run_block.plays([sys.executable, "-c", job, str(tmp_path / "stopped")], None, after) == 0
+    finally:
+        signal.signal(signal.SIGTERM, old)
+    assert True not in looked
+
+
 def test_the_log_and_the_sealed_collect_must_agree_on_the_players_that_loaded_ahead(tmp_path):
     """At every record and in a recount. A generation without an output has nothing to compare."""
     walk: Any = object.__new__(run_control.Run)
@@ -604,6 +683,17 @@ def test_a_line_in_blocks(sealed):
     assert not bt.left(w.run)
     out = w.recount()
     assert [out[k] for k in ("generation", "replays", "stopped_lines", "rejected")] == [14, 0, {}, {}]
+
+
+def test_the_supervisor_names_the_job_after_this_one_and_what_forbids_it(sealed):
+    """For the conductor, which starts it ahead (``Ahead``): as it will ask for it in its turn, when it may start, and the HOLD that the run itself waits for."""
+    w = sealed.w
+    walk = run_control.Run.of(Checks(w.table, 1))(read(w.run / "start.json"), False)
+    for g in (12, 13):
+        folder, asked = w.run / f"A/loop/gen_{g:04d}", read(w.run / f"jobs/A-{g + 1}_a00_0.json")["request"]
+        assert (folder / "phase.json").exists()
+        assert walk.next_job(f"A-{g}") == {"label": f"A-{g + 1}", "argv": asked["argv"], "after": str(folder / "collect/manifest.json"), "unless": str(w.run.parent / "TB-HOLD")}
+    assert walk.next_job("A-14") is None  # the last
 
 
 def test_a_line_without_blocks_knows_nothing_of_them(tmp_path, capfd):
@@ -862,6 +952,86 @@ def test_a_job_inherits_only_the_pass_of_its_conductor(tmp_path, monkeypatch, ca
     with pytest.raises(Exception, match="not the pass of the block's conductor"):
         gate(passed)  # its own full pass beside the conductor
     assert gate(None) == gate(None, identity=True) == 'RUN_GPU {"status": "OK"}\nRUN_ADMITTED\n'
+
+
+# rl_run_phase.goes_ahead with players that are none, once for each word on the command line. What it did goes to the file that is named first.
+WAITS_FOR_ITS_TURN = """import json, os, socket, sys, tempfile
+from pathlib import Path
+from types import SimpleNamespace
+out, run, *cases = sys.argv[1:]
+from chess_anti_engine.simple_rl import collect, compiled_forward, players_ahead
+from chess_anti_engine.stockfish import uci
+from scripts import rl_run_phase
+from scripts.tied_prepare import sha
+did, case = [], ''
+class Crew:
+    @classmethod
+    def of(cls, folder, g, checkpoint, settings):
+        did.append(['loads', str(folder), g, str(checkpoint), settings.forward_form])
+        return cls()
+    def lost(self):
+        return 'collect process 1 ended while it loaded' if case == 'lost' else None
+    def says(self, log):
+        return {'players': 2}
+    def end(self):
+        did.append('ends its players')
+    def __enter__(self):
+        return self
+    def __exit__(self, *_):
+        self.end()
+def phase(run, line, g):
+    loop = run / line / 'loop'
+    return SimpleNamespace(collect={**settings, 'forward_form': 'lean16_compiled' if case == 'due' else 'module'}, loop=loop, d=loop / f'gen_{g:04d}', g=g, prev=loop / f'gen_{g - 1:04d}')
+uci._child_reap_guard = lambda pid: did.append(['bound to', pid])
+rl_run_phase.gate = lambda run, share: did.append(['the gate', share])
+players_ahead.Crew, compiled_forward.why_fill = Crew, lambda folder: f'nothing in {folder.name}'
+settings, said = json.loads((Path(run) / 'settings.json').read_text()), {}
+sys.argv = ['job', '--start-sha', sha(Path(run) / 'start.json'), '--line', 'A', '--generation', '12']
+for case in cases:
+    did.clear()
+    log = Path(run) / f'{case}.log'
+    log.write_text('the conductor\\n')
+    words = tempfile.TemporaryFile()
+    os.dup2(words.fileno(), 1)
+    ours, theirs = socket.socketpair()
+    print('before its turn', flush=True)
+    if case != 'alone':
+        ours.sendall(json.dumps({'log': str(log)}).encode() + b'\\n')
+    ours.close()
+    try:
+        with rl_run_phase.goes_ahead(Path(run), SimpleNamespace(phase=phase), theirs.detach()) as crew:
+            did.append('no players' if crew is None else 'its players')
+            print('in its turn', flush=True)
+            if case == 'fails':
+                raise ValueError('a check of its own')
+    except (ValueError, SystemExit) as exc:
+        did.append(str(exc))
+    said[case] = {'did': [*did], 'log': log.read_text().splitlines()}
+Path(out).write_text(json.dumps(said))
+"""
+
+
+def test_what_a_job_does_before_its_turn_and_with_what_it_goes_on(tmp_path):
+    """It dies with its conductor, asks the gate before it loads anything, and ends its players itself, however it ends. When one of them is lost, or their programs are due
+    to be made anew, it goes on as a job that was started then, and its log says why."""
+    from dataclasses import asdict
+
+    from tests.test_collect_compiled_forward import _settings
+
+    write(tmp_path / "start.json", {"players_ahead": ROOM})
+    (tmp_path / "settings.json").write_text(json.dumps(asdict(_settings())))
+    env = {**os.environ, "PYTHONPATH": str(bt.ROOT), gpu_gate.ENV_PASSED: f"{os.getpid()}:rl_run_block"}
+    subprocess.run([sys.executable, "-c", WAITS_FOR_ITS_TURN, str(tmp_path / "out.json"), str(tmp_path), "whole", "lost", "due", "fails", "alone"], env=env, cwd=tmp_path, check=True)
+    got, loop = read(tmp_path / "out.json"), tmp_path / "A/loop"
+    begins = [["bound to", os.getpid()], ["the gate", True]]
+    loads = ["loads", str(loop / "gen_0011/collect"), 11, str(loop / "gen_0010/train/model_avg.pt"), "module"]
+    assert {k: x["did"] for k, x in got.items()} == {
+        "whole": [*begins, loads, "its players", "ends its players"], "lost": [*begins, loads, "ends its players", "no players", "ends its players"], "due": [*begins, "no players"],
+        "fails": [*begins, loads, "its players", "ends its players", "a check of its own"], "alone": [*begins, loads, "ends its players", "the conductor has ended the block"]}
+    why = {"lost": "collect process 1 ended while it loaded", "due": "the compiled programs are due to be made anew: nothing in forward-cache"}
+    for k, x in got.items():
+        told = json.dumps({"why": why[k]} if k in why else {"players": 2})
+        assert x["log"] == ["the conductor", *([] if k == "alone" else ["before its turn", f"RUN_AHEAD {told}", "in its turn"])]
 
 
 # ── The table ──────────────────────────────────────────────────────────────

@@ -40,13 +40,15 @@ sys.path.append(str(HERE.parent))
 
 import playcount as pc
 
-#: Two halves in opposite orders, so that a steady drift of the machine moves them in opposite directions. The second round only if the halves disagree.
-ROUNDS = (("T0", "A0", "A1", "T1"), ("A2", "T2", "T3", "A3"))
+#: Two halves in opposite orders, so that a steady drift of the machine moves them in opposite directions. The first cell is one of A: what is slow only at the beginning of
+#: a run counts against loading ahead, not for it. The second round only if the halves disagree.
+ROUNDS = (("A0", "T0", "T1", "A1"), ("T2", "A2", "A3", "T3"))
 HALF = {"0": 0, "1": 1, "2": 0, "3": 1}
 
 # ---- the rule, fixed before the run (docs/experiments/2026-12-25-players-load-ahead.md)
 LEAST = 1.04                            # so many times today's generations a day, and the line's next table asks for it
 REST_S = 12.0                           # what a generation of the line has beside a cell: the supervisor between two jobs, and the job's own checks. Calculated from the line's medians
+START_S = 19.0                          # so long takes a start of players when nothing is cold (P8: 18.5, 18.8 and 19.1), and in a cell of today's order no more of it counts
 WORDS = ("LOAD AHEAD", "TODAY'S ORDER")
 FINAL = ("DOES NOT FIT", "NOT THE SAME DATA")       # these end a run as soon as they are known
 
@@ -530,18 +532,32 @@ def cells_of(out: Path) -> dict[str, dict[str, Any]]:
 
 # ---------------------------------------------------------------- the rule
 
+MOMENTS = {"learned", "started", "first", "played", "sealed"}       # of every cell, beside a first move of every player
+
+
 def mean(x: Sequence[float]) -> float:
     return sum(x) / len(x)
 
 
+def start(c: dict[str, Any]) -> float:
+    """From the beginning of a collect to the first moves of its players, on average."""
+    return mean(c["at"]["first"]) - c["at"]["started"]
+
+
+def not_counted(c: dict[str, Any]) -> float:
+    """What a slow start of players has added to a cell of today's order. After a gap, when the programs are new, the first starts are slow in either order, and the line has
+    that at the beginning of a link alone. Beside a learn step it costs nothing. So it would speak for loading ahead without being its gain."""
+    return max(0.0, start(c) - START_S) if c["cell"][0] == "T" else 0.0
+
+
 def seconds(c: dict[str, Any]) -> float:
-    """A generation of the line in this order: from the seal of the older collect to the seal of the next, and what no cell has."""
-    return c["at"]["sealed"] + REST_S
+    """A generation of the line in this order: from the seal of the older collect to the seal of the next, and what no cell has, without what does not count."""
+    return c["at"]["sealed"] + REST_S - not_counted(c)
 
 
 def pairs(cells: dict[str, dict[str, Any]]) -> dict[str, float]:
     """Of every pair that was played: how many times today's generations a day it gives to load ahead."""
-    return {h: seconds(cells[f"T{h}"]) / seconds(cells[f"A{h}"]) for h in HALF if all(cells.get(f"{k}{h}", {}).get("finished") and "sealed" in cells[f"{k}{h}"]["at"] for k in "TA")}
+    return {h: seconds(cells[f"T{h}"]) / seconds(cells[f"A{h}"]) for h in HALF if all(cells.get(f"{k}{h}", {}).get("finished") and MOMENTS <= set(cells[f"{k}{h}"]["at"]) for k in "TA")}
 
 
 def again(cells: dict[str, dict[str, Any]]) -> bool:
@@ -563,7 +579,7 @@ def problems(name: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
         bad.append(f"{name}: a player compiled its programs anew, or ran another forward")
     if not made["timing_independent"] or made["paused_seconds"] or made["buffer_full_flushes"]:
         bad.append(f"{name} was paused, or flushed a full buffer")
-    if len(at.get("first", ())) != players or not {"learned", "played", "sealed"} <= set(at):
+    if len(at.get("first", ())) != players or not MOMENTS <= set(at):
         bad.append(f"{name}: not every moment is on record")
     ahead = players if name[0] == "A" else 0
     if len([x for x in made["ahead"] if x]) != ahead or (at["RUN_AHEAD"] or {}).get("players", 0) != ahead:
@@ -594,8 +610,9 @@ def decide(cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) ->
     want = [*ROUNDS[0], *(ROUNDS[1] if again(cells) else [])]
     bad = [p for n in want for p in problems(n, cells.get(n, {}), known[HALF[n[1]]])]
     got = pairs(cells)
+    slow = {n: round(x, 3) for n, c in cells.items() if MOMENTS <= set(c.get("at") or ()) and (x := not_counted(c))}
     out: dict[str, Any] = {"no_room": full, "other_games": games, "other_nets": nets, "problems": bad, "the_card_repeats_a_training": bool(alone) and not any(alone),
-                           "numbers_of_a_net_that_are_not_the_lines": other, "times_todays_generations": got}
+                           "numbers_of_a_net_that_are_not_the_lines": other, "times_todays_generations": got, "seconds_of_slow_starts_that_do_not_count": slow}
     if full or games or nets or bad:
         return {**out, "verdict": FINAL[0] if full else FINAL[1] if games or nets else "UNREAD"}
     middle = mean([got[n[1]] for n in want if n[0] == "A"])
@@ -617,7 +634,8 @@ def table(cells: dict[str, dict[str, Any]]) -> Iterator[str]:
     rows: list[tuple[str, Any]] = [
         ("first update", lambda c: c["at"]["updating"]), ("last update", lambda c: c["at"]["updated"]), ("learn step done", lambda c: c["at"]["learned"]),
         ("collect begins", lambda c: c["at"]["started"]), ("first moves, mean", lambda c: mean(c["at"]["first"])), ("first moves, last", lambda c: c["at"]["first"][-1]),
-        ("played", lambda c: c["at"]["played"]), ("sealed", lambda c: c["at"]["sealed"]), ("a generation of the line", seconds),
+        ("played", lambda c: c["at"]["played"]), ("sealed", lambda c: c["at"]["sealed"]), ("the start of the players", start), (f"of it not counted, above {START_S:.0f} in T", not_counted),
+        ("a generation of the line, as it counts", seconds),
         ("the play from its mean first move", lambda c: c["at"]["played"] - mean(c["at"]["first"])),
         ("the players had waited, least", lambda c: min(p["waited_seconds"] for p in c["made"]["ahead"])),
         ("the players' loading, most", lambda c: max(p["loading_seconds"] for p in c["made"]["ahead"])),
@@ -646,6 +664,8 @@ def read(a: argparse.Namespace) -> int:
             print(f"  {key.replace('_', ' ')}: {x}")
     if cells and not res["the_card_repeats_a_training"]:
         print("  NOT SHOWN: the learn step alone did not end on the line's net every time, so the nets say nothing about the loading beside it:", res["numbers_of_a_net_that_are_not_the_lines"])
+    if res["seconds_of_slow_starts_that_do_not_count"]:
+        print("  slow starts of today's players, seconds that do not count:", res["seconds_of_slow_starts_that_do_not_count"])
     print("times today's generations a day, by pair:", {h: round(x, 3) for h, x in res["times_todays_generations"].items()})
     pc.say(f"{out.name} == {res['verdict']}" + (f" ({res['mean']:.3f}, mark {LEAST})" if "mean" in res else "") + f" -> {FOLLOWS[res['verdict']]}")
     return 0

@@ -1,8 +1,8 @@
 # The next generation's players load while the trainer works
 
-**BUILT, OFF; its clock test (LA) is REGISTERED, not launched (2026-12-25).** In a line made in [blocks](2026-12-24-generations-in-blocks.md) the players of the next
+**BUILT, OFF; its clock test (LA) is REGISTERED, not launched (2026-12-25).** Its rule was [changed](#changed-on-2026-12-25-before-the-first-reading) before anything was read. In a line made in [blocks](2026-12-24-generations-in-blocks.md) the players of the next
 generation can now start while the generation before it still learns. They load everything that does not depend on the new net, wait, and get their net when it is
-sealed and checked. The order of the work is today's, so every game is the same, bit for bit. **Calculated: 20 to 25 s less a generation, 1.07 to 1.11 times as many a day.**
+sealed and checked. The order of the work is today's, so every game is the same, bit for bit. **Calculated: 20 to 25 s less a generation, 1.07 to 1.09 times as many a day.**
 No line may ask for it before the clock test below has passed on the card.
 
 Every number here says whether it was measured, calculated or guessed.
@@ -82,7 +82,8 @@ Medians of 119 generations of the line, without blocks [measured], and what beco
 | the collect's start to the last player's first move | 23.9 | about 4 stay: the net, its weights, the test answers (guessed) |
 | the play, the seal, the learn step, the receipt | 246 | stay |
 
-So **20 to 25 s** by this step alone [calculated], of 245 s in a quiet hour and 288 s in a busy one [measured]: 1.07 to 1.11 times as many generations a day. The plan's figure for this step was 1.15. It assumed that the play begins right after
+So **20 to 25 s** by this step alone [calculated]. A generation takes 284 s in the median of 206 of the line, and 260 s in that of the quietest 13 in a row [measured]. With one cold start in every block of 12 that makes **1.07 to 1.09 times** as many
+generations a day [calculated]. This record first said up to 1.11, for a quiet hour of 245 s; but only the three quickest in a row were as short as that. The plan's figure for this step was 1.15. It assumed that the play begins right after
 the last update. The 12.4 s between them, the receipt (7.3) and the supervisor's check (5.1), are what the players still wait for here, on purpose: they get no net that is not sealed and checked. Handing it over at the seal of the learn step is
 a possible next step, with a rule of its own for a generation that is refused after its players have begun.
 
@@ -95,8 +96,9 @@ state, what was presented, and the reports without their clocks.
 - **Three generations, two players, the loaded net** (`tests/test_run_block_line.py`, in every test run): a block whose players load ahead holds the same as single jobs. In the second and the third
   generation both players had loaded ahead, each with the net that the generation before played.
 - **One collect by itself** (`tests/test_players_ahead.py`, in every test run): the same games and rows as processes that start with the net, for the loaded net and for the one that torch compiles. With the older net
-  the games are others, so the comparison can see one. Other settings, a net file with another digest and a lost link are refused, and nothing is sealed.
-- **The conductor by itself** (`tests/test_run_block.py`, in every test run): each reason not to start a job ahead, and whatever can end one that waits. The gate's own rules look at the card between two jobs while the
+  the games are others, so the comparison can see one. The folder of the compiled programs is taken away once the players have loaded, so they must have loaded them. Other settings, a net file with another digest and a lost link are refused, and nothing is sealed.
+- **The conductor by itself** (`tests/test_run_block.py`, in every test run): each reason not to start a job ahead, and whatever can end one that waits, the loss of the supervisor too. The real supervisor names the right job,
+  the seal that it has to wait for, and the run's own HOLD. What the waiting job does before its turn has a test of its own. The gate's own rules look at the card between two jobs while the
   waiting job and a process of it hold the device: they are the block's own, and anybody else there ends the block.
 - **The slow part** of the line test, which no default run holds: a block of four with four players and the compiled net; three lines of four that lose a process twelve times, while players load, while they wait, at their
   turn and at the start of their collect; and a HOLD and a PAUSE while they wait. All five passed once, each alone on a machine of the
@@ -115,9 +117,11 @@ collect of the next (642 or 643), as two jobs of one block. The conductor and ev
 - `T`, today's order in a block: the second job starts when the first has ended.
 - `A`, players ahead: the conductor starts it beside the learn step.
 
-**The control** is `T` of the same half, on the same card, minutes apart, and it plays the same games. The order is T A A T, one half after the other in opposite directions, so that a steady drift cancels.
+**The control** is `T` of the same half, on the same card, minutes apart, and it plays the same games. The order is A T T A, one half after the other in opposite directions, so that a steady drift cancels. What is slow only at the
+beginning of the test is in a cell of `A`, and counts against it.
 
-**The one number that decides:** the seconds of a cell, with the 12 s that no cell has. For each half `T / A`, and the mean of the two.
+**The one number that decides:** the seconds of a cell, with the 12 s that no cell has. In a cell of `T` the start of the players, from the beginning of the collect to their first moves on average, counts for 19 s at most: so long it takes when nothing
+is cold. For each half `T / A`, and the mean of the two.
 
 ```bash
 bash <bank>/launch.sh         # in a gap of the line; the word is the last line of run.log and "verdict" in run-<n>/decision.json
@@ -133,11 +137,13 @@ bash <bank>/launch.sh         # in a gap of the line; the word is the last line 
 | NOT THE SAME DATA | a cell gives other games or rows than the line sealed; or a learn step ends on another net beside the players, while alone it ends on the line's | no line uses it until the difference is explained here |
 | UNREAD | anything else: a stop, another job on the card, a cell with a fault | the same command plays all of it again |
 
-If one half is above the mark and the other below, four more cells are played, A T T A, and the mean of all four pairs decides. A word is never played away.
+If one half is above the mark and the other below, four more cells are played, T A A T, and the mean of all four pairs decides. A word is never played away.
 
-**How sure is that.** If two cells of the same work differ by 2 % (guessed), the mean of two pairs is good to 2 %. Then a true 1.09 fails about once in a hundred, and a true 1.00 passes about once in fifty [calculated].
+**How sure is that.** Two cells of the same work differ by chance. The pairs of P8 give 1.4 % for a cell; 2 % is a guess on the careful side. With these a true 1.00 passes once in a hundred runs at most, a true 1.02 in 4 to 12, and the 1.07 to 1.09 that are
+expected in 96 or more, however slowly the first players start [calculated; the table is in the next section].
 
-**Cost.** About 22 minutes of the card: 80 s for the programs [measured in P8], four cells of 270 to 300 s and the gate [calculated]. 41 with the second round, 45 at most. That is five generations of the line, 0.04 to 0.2 Elo two weeks later [calculated in the plan].
+**Cost.** About 22 minutes of the card: 80 s for the programs [measured in P8], four cells of 270 to 300 s and the gate [calculated]. 41 with the second round, which a true 1.07 needs in 14 to 27 of a hundred runs and a true 1.09 in 2 to 9, and 45 at
+most. That is five generations of the line, 0.04 to 0.2 Elo two weeks later [calculated in the plan].
 If it passes it has paid for itself after about 55 generations, four hours. Cells that stop soon after the first moves would take less than half of it [calculated]. But then no cell would show that the players
 play the sealed games on the card, nor that they play them as fast.
 
@@ -145,10 +151,52 @@ play the sealed games on the card, nor that they play them as fast.
 
 **Recovery.** It writes only into its own folder. Whatever ends the driver, the block ends with it, and the log names the two commands that give the card back to the line. The line's state is not touched.
 
-**Readings without a verdict:** when each part of a cell began and ended, how long the players waited, the memory on the card with waiting players against the 6,384 MiB of the claim, the learn step beside loading players against alone, and the load of other programs.
+**Readings without a verdict:** when each part of a cell began and ended, the start of the players in every cell and how much of it did not count, how long the players waited, the memory on the card with waiting players against the 6,384 MiB of the claim, the learn step beside loading players against alone, and the load of other programs.
 
 **Confounds.** The pinned code is newer than the line's. If a cell of `T` gives other games than the line sealed, the code differs and not the order, and the word is NOT THE SAME DATA all the same. Every cell runs with
 `NUMPY_MADVISE_HUGEPAGE=0`, as this code's supervisor starts every job; LM's does not. P8 ran with it too.
+
+### Changed on 2026-12-25, before the first reading
+
+Nothing of LA has been played. An independent review of the change found that the test, as it was registered first, could favour loading ahead.
+
+**What was wrong.** After a gap, when the programs of the compiled forward have just been made anew, the first starts of players are slow. LA begins like that. All of these are measured:
+
+- In P8 the players of the first cell made their first moves 33.6 s after the collect had begun, those of the three later cells with six after 18.5, 18.8 and 19.1 s.
+- The line had its programs made twice. Once the first two starts took 35 and 31 s up to the last ready net, and the third 19 s. The other time the first four took 38, 40, 39 and 33 s, in an hour in which everything was slow.
+- The play after a slow start is as fast as after any other: in P8 146.3 s, against 145.0 to 145.7 s. The older form of the line, which did not compile its network, had no slow starts after its gaps.
+
+The cause is not known. The players of P8's slow cells used about 12 s more of processor time in their starts, so they work and do not wait.
+
+In today's order a start is on the clock; beside a learn step it costs nothing. As registered first, the order was T A A T, and all of a start counted. A start that is 15 s slower in the first cell would have raised the mean by 2.7 %, and in both cells of `T` by
+5.4 % [calculated]. The line has such starts only at the beginning of a link, so this is no gain that it could keep.
+
+**What is changed.**
+
+1. In a cell of `T` no more than 19 s of the players' start count. In a cell of `A` all of it does.
+2. The first round is A T T A, and the second T A A T. Before, it was the other way round. The learn step can be slow at the beginning too: after two of the line's four gaps of more than half an hour the first one came to its updates 3 and 5 s later than the next three
+   did, after the other two not clearly [measured].
+
+The first can only lower the number that decides. The second puts whatever else is slow at the beginning on the side of loading ahead. Mark, words, limits and cells are the same, and the test takes no longer.
+
+**What that does to the word.** Shares of runs that say LOAD AHEAD, in per cent, by the true gain. The two numbers are for cells that spread by 1.4 and by 2 %. A slow start takes 15 s more; "another slow part" is 4 s more in the first cell of the run. Calculated with the
+driver's own rule, 20,000 made-up runs for each number (`source/2026-12-25-players-load-ahead/shares.py.txt`, its output beside it).
+
+| rule | slow at the beginning | 1.00 | 1.02 | 1.04 | 1.07 | 1.09 |
+| --- | --- | --- | --- | --- | --- | --- |
+| as registered first | nothing is slow | 0.1 to 0.8 | 4.0 to 11.0 | 50.3 to 50.5 | 96.2 to 99.4 | 99.8 to 100.0 |
+| as registered first | the first two starts | 2.3 to 8.2 | 34.0 to 41.8 | 86.1 to 92.6 | 99.9 to 100.0 | 100.0 to 100.0 |
+| as registered first | every start | 82.0 to 90.2 | 98.3 to 99.8 | 99.9 to 100.0 | 100.0 to 100.0 | 100.0 to 100.0 |
+| as registered first | the first two starts, and another slow part | 3.5 to 11.4 | 45.2 to 50.1 | 90.5 to 96.4 | 100.0 to 100.0 | 100.0 to 100.0 |
+| now | nothing is slow | 0.1 to 0.8 | 4.2 to 10.8 | 50.5 to 50.5 | 96.3 to 99.4 | 99.8 to 100.0 |
+| now | the first two starts | 0.1 to 0.8 | 4.3 to 11.2 | 51.1 to 51.3 | 96.4 to 99.4 | 99.8 to 100.0 |
+| now | every start | 0.1 to 0.9 | 4.7 to 11.8 | 52.2 to 53.1 | 96.6 to 99.5 | 99.8 to 100.0 |
+| now | the first two starts, and another slow part | 0.0 to 0.3 | 1.4 to 6.2 | 34.3 to 39.1 | 93.1 to 97.8 | 99.4 to 99.9 |
+
+**Why not the two simpler ways.** A crew that starts before the first cell and does not count would not have cured it: in P8 and in the line the second start was about as slow as the first. And if a pair did not count whose cell of `T` started slowly, nearly every test
+after a gap would need the second round, 19 minutes more.
+
+**What it costs.** In a busy hour a start takes the line longer than 19 s: 23.1 s in the median of 208 collects. What loading ahead saves there beyond 19 s does not count here.
 
 ## Not checked
 
