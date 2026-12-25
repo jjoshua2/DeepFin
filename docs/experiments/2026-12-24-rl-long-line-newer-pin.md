@@ -2,6 +2,8 @@
 
 **Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
 
+**Note of 2026-12-25: LO runs since 12:19.** It was claimed from the end seal of LM's link 2 at A-855, with the values below and six players. [What the change took, the first generations and the first resume](#the-start-on-2026-12-25) stand at the end. No reading of strength is due before A-975.
+
 **What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md), and LM's record allows no change on the way. Faster code that plays the very same games could therefore not come in without a new table each time. LO is that table once, and it says how later code comes in without another one.
 
 - **The recipe stays.** No change of the seeds, the searches, the openings, the window, the training or the net.
@@ -186,6 +188,62 @@ A reading below its limit, the last link, the end of the nine days (counted from
 ## Budget and recovery
 
 About nine to ten hours a link, as LM. To day two 10 GPU hours from A-855 and the panel; to day four 40 more and its panel. Recovery is [LL's](2026-12-23-rl-scratch-long-line.md#recovery): every link's end seal is a point to go back to.
+
+## The start on 2026-12-25
+
+The coordinator ran the change of line. The pin is `c099c9813`: main after the merge of this record and of #2199.
+
+**The change**
+
+| Time | What |
+|---|---|
+| 12-24, 23:37 | in the gap between LM's two links, the compiled forward plays its known games at the new pin: the digest and the 74,258 rows of FK's cells |
+| 12:18 | A-855 is sealed, and LM's link 2 with it. Its verify begins and runs beside LO |
+| 12:19 | LO's link 1 is claimed; 127.8 GiB were needed and 175.5 free |
+| 12:23 | the identity collect has played the same games with today's forward |
+| 12:25 | A-856 begins |
+| 12:32 | A-856 is sealed. All six processes ran 7 of 7 programs compiled, which were made in 93 s. The optimiser and the average went on from A-855's step |
+| 13:12 | LM's link 2 is verified |
+
+- **Less than eight minutes without a generation,** against 37 at the change from LL to LM. The known games were asked before, and the verify no longer holds up the next link.
+- **`LM-REVOKED` lies beside the links** since 12:34, so LM's link 3 can no longer be claimed.
+- **The recipe shows no change** in the first 21 generations: 0.99 to 1.02 times the fork's evaluator calls a move, at least 99.87% of the full rows with exactly 100 visits, and 49 wrong resignations in 5,217 games that were played out as a check.
+- **The collect now asks for 9.4 GiB on the card instead of 21.2,** with the same six players (#2193).
+
+**The first generations: no gain in speed can be seen yet**
+
+| | LM, A-836 to A-855 | LO, A-864 to A-868 and A-871 to A-876 | LM − LO |
+|---|---|---|---|
+| Generations | 20 | 11 | |
+| From seal to seal, mean | 299 s | 295 s | 4 s [−6, 15] |
+| The same, median | 301 s | 292 s | 9 s |
+| Until all six processes have their net | 22.5 s | 25.7 s | −3 s |
+| From there until all six processes have ended | 184 s | 177 s | 7 s |
+
+- **This is no measurement of #2199.** Its author expects 3 to 20 s a generation. The interval holds most of that range, and it also holds no gain at all. It takes the generations as independent, and LM's neighbours resemble each other, so it is somewhat too narrow. LM's whole link 2 had a median of 289 s.
+- **The gain is not steady.** The five generations before A-869 took 291 s each, the six after A-870 took 298 s, as long as LM's twenty.
+- **Other work of ours beside the line costs more than the gain that is looked for.** A job took 323 to 345 s in A-860 to A-862, with the verify and side jobs beside it, and 269 to 280 s in A-864 to A-866. That is up to about 60 s a generation, from three generations against three, chosen after looking. How much of it is the verify's is not known. Since 13:32 only one thread of side jobs is allowed.
+- **The ten generations that are left out were chosen after looking.** With A-863, which ran beside the verify for only 97 of its 308 s, the difference is 2 s. All of them are in [first-generations.json](2026-12-24-rl-long-line-newer-pin/first-generations.json).
+
+| Left out | From seal to seal | Why |
+|---|---|---|
+| A-856 | 855 s | with the claim, the identity collect and the making of the programs |
+| A-857 to A-863, without A-859 | 320 to 366 s | the verify of LM's link 2 ran beside them until 13:12, and other side jobs of ours. The verify took 54 minutes, where link 1's took 29 |
+| A-859 | 549 s | also beside the verify. Most of the loss, about 160 s, is slow games (slowest player 374 s), and the cause of that is not known: its neighbours ran beside the verify too and were not slowed like that. Its window was copied in 33.8 s instead of about 5; that is likely the verify, which was reading the disk |
+| A-869 | 1,243 s | the card was lent out from 13:40 to 13:53. The job itself took 284 s |
+| A-870 | 903 s | **the games were as fast as ever** (slowest player 185 s, all rows written by 14:03:57). After them everything was slow: 201 s until the player processes had ended (usually about 3), 197 s to build the trainer (2), 86 s from there to the updates (5), 181 s for the updates (41) |
+
+- **A-870 was likely slowed by a job of another project on the card; this is not shown for all of it.**
+  - **During the updates it fits a measurement:** in the second half of them the card's own clock shows 63 s for the forward, against about 7 normally.
+  - **The coordinator saw such jobs on the card** at 13:47, from 13:50 to 13:53, and at 14:15 in a run that had begun at about 14:13. They took nearly all of its memory each time. These sightings were made by hand and stand in no log.
+  - **From 14:04 to 14:13 nobody looked.** The checks at the start of A-870 and of A-871 (14:15:46) found the card free.
+- **With all of that the twenty generations after A-856 took 398 s each** (133 minutes, 16 of them for the pause and the resume). That is the pace that counts for the calendar. The two slow ones cost about 14 minutes together.
+
+**The first resume of the line with the audits side by side** (after the pause, with 13 sealed generations)
+
+- **142 s from the record of the attempt to its first job,** 157 s from the driver's decision. LL needed 260 s with 12 sealed generations and 1,039 s with 41, also counted from the record, when one process audited them one after another.
+- **The eight processes had finished after about 32 s.** For the other 110 s only the supervisor worked, on one thread. By the code it then compares the identity collect and reads the inherited lineage in full twice, the parent's originals and the copies (24,825 files, 11.4 GiB each). The samples fit that: it read 17 GiB from the disk in the last 90 s.
+- **What a resume near the end of a link takes cannot be said from this one.** Most of the 13 generations were still in memory: these hold 7.0 GiB, and the eight processes read 1.5 GiB from the disk. After a hundred generations most will not be in memory.
 
 ## Verdict
 
