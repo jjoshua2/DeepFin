@@ -8,6 +8,7 @@ import math
 import re
 import shutil
 import sys
+import time
 from collections.abc import Iterator
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -304,6 +305,137 @@ def test_a_word_is_not_played_away(bank: SimpleNamespace, tmp_path: Path) -> Non
     assert stop.value.code == 1
     assert not (tmp_path / "run-3").exists()
     assert set(wc.earlier(tmp_path / "run-2")) == {"run-1"}
+
+
+STAND_IN = '''"""In place of the crew and the learn step: it writes what they write. A second of the line is 3 milliseconds here, and it is slept through."""
+import argparse, json, os, sys, time
+from pathlib import Path
+p = argparse.ArgumentParser()
+p.add_argument("what")
+for x in ("net", "run", "out", "dry", "programs"):
+    p.add_argument(f"--{x}")
+p.add_argument("--fill", action="store_true")
+a = p.parse_args()
+known, plan = (json.loads(Path(a.dry).with_name(x).read_text()) for x in ("known.json", "plan.json"))
+play, learn = (3 * x for x in plan[a.net])
+cell, out, zero = Path(a.out).parent, Path(a.out), time.monotonic_ns()
+if a.fill:
+    Path(os.environ["WIDTH_ALONE"]).write_text(json.dumps({"ms": {"128": play / 100, "512": play / 50}, "waiting": {"128": 0.4, "512": 0.9}}))
+    raise SystemExit(0)
+if cell.name == plan.get("fails") and not Path(f"{cell}.first").exists():
+    raise SystemExit(5)
+
+
+def at(ms, *stamps):
+    time.sleep(max(0.0, ms / 1e3 - (time.monotonic_ns() - zero) / 1e9))
+    for name in stamps:
+        print(f"[simple_rl] stamp {name} generation=5 mono_ns={zero + int(ms * 1e6)}", flush=True)
+
+
+if a.what == "learn":
+    out.with_suffix(".primed").touch()
+    assert sys.stdin.readline() == "go\\n"
+    zero = time.monotonic_ns()
+    at(15, "trainer_build_started")
+    at(18, "updates_started")
+    at(15 + learn - 3, "last_update")
+    at(15 + learn, "post_train_readings")
+    out.write_text(json.dumps({"released_ns": zero, "done_ns": zero + int((learn + 18) * 1e6), "updates": known["updates"], "shape": known["nets"][a.net]["shape"], "rows_ahead": [1],
+                               "ledger_ahead": True, "reserved_mib": 5000}))
+    raise SystemExit(0)
+at(0, "collect_started")
+at(60, *["collect_first_move"] * 6)
+if cell.name == plan.get("full"):
+    Path(plan["card"]).write_text("25000, 90, 0, 0, 0")
+    time.sleep(60)
+for n in range(6):          # 60 turns with all boards, 40 more in which they empty. All of it takes ``play``, and three fifths of the rows come before the boards empty
+    rows = [10_000 * k for k in range(1, 61)] + [600_000 + 10_000 * k for k in range(1, 41)]
+    lines = [f"{zero + int((60 + play * (k + 1) / 100) * 1e6)},{128 if k < 60 else 120 - 3 * (k - 60)},{r}\\n" for k, r in enumerate(rows)]
+    Path(os.environ["WIDTH_TURNS"], f"player_{n}.csv").write_text("".join(lines))
+    Path(os.environ["WIDTH_TURNS"], f"player_{n}.json").write_text(json.dumps({"searched_plies": 30_000, "not_played": 0, "rows": 1_000_000, "calls": 7000, "programs": {"128": 4000, "512": 3000},
+                                                                               "reserved_mib": 1100}))
+at(60 + play, "collect_played")
+at(66 + play, "collect_sealed")
+made = Path(a.run, "gen_0005/collect")
+made.mkdir(parents=True)
+(made / "games.jsonl").write_text("".join(json.dumps(g) + "\\n" for g in plan["games"]))
+assert (cell.parent / f"fill-{a.net}/crew/forward-cache") == Path(a.programs)
+out.write_text(json.dumps({"net": known["nets"][a.net]["sha256"], "forward_form_realised": "lean16_compiled", "compiled_forward": [{"programs": 7, "from_disk": 7}] * 6, "timing_independent": True,
+                           "paused_seconds": 0.0, "buffer_full_flushes": 0, "prior_entropy": 1.1, "top1_agreement": 0.8, "mean_root_visited_children": 9.0}))
+'''
+
+
+@pytest.fixture
+def small_run(bank: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The whole driver with stand-in children, a made-up card, and a clock on which a second of the line is 3 milliseconds. -> play it with a plan"""
+    wc, games = bank.widthcost, [{"opening_id": f"o{n}", "dole_index": n // 6, "moves": [1, 2, n], "result": "1-0", "resolution": "resign", "rows": 15, "resign": None} for n in range(12)]
+    known = {**KNOWN, "games": 12, "rows": 180, "digest": bank.mkinputs.digest(games)}
+    card = tmp_path / "card"
+    card.write_text("9000, 70, 0, 0, 0")
+    (tmp_path / "stand_in.py").write_text(STAND_IN)
+    (tmp_path / "known.json").write_text(json.dumps(known))
+    for name in ("widthcost.py", "forced.py", "playcount.py"):
+        shutil.copyfile(bank.folder / name, tmp_path / name)
+    monkeypatch.setattr(wc, "HERE", tmp_path / "stand_in.py")
+    monkeypatch.setattr(wc, "REST_S", wc.REST_S * 3e-3)
+    monkeypatch.setattr(wc, "adopt", lambda: None)
+    monkeypatch.setattr(wc.signal, "signal", lambda *_: None)
+    monkeypatch.setattr(wc.pc, "smi", card.read_text)
+    monkeypatch.setattr(wc.pc, "free_mib", lambda: 40_000)          # a CI runner has less than the driver asks for
+    monkeypatch.setattr(wc.pc.Card, "EVERY_S", 0.01)
+    monkeypatch.setattr(wc.pc.Card.__init__, "__defaults__", (card.read_text,))
+    driver = wc.Driver.__init__
+
+    def init(self: Any, a: Any) -> None:
+        driver(self, a)
+        self.card.read = card.read_text         # a rehearsal has no card; here it is made up
+
+    def ask_gate(_: Any) -> list[str]:          # the gate passes once the memory of our last child is given back
+        card.write_text("9000, 70, 0, 0, 0")
+        time.sleep(0.05)
+        return []
+    monkeypatch.setattr(wc.Driver, "__init__", init)
+    monkeypatch.setattr(wc.Driver, "ask_gate", ask_gate)
+
+    def play(seconds: dict[str, tuple[float, float]], **more: Any) -> dict[str, Any]:
+        (tmp_path / "plan.json").write_text(json.dumps({**seconds, "games": games, "card": str(card), **more}))
+        wc.run(SimpleNamespace(out=str(tmp_path / "run-1"), code=str(ROOT), dry=str(tmp_path / "known.json"), minutes=45.0))
+        return json.loads((tmp_path / "run-1/decision.json").read_text())
+    return play
+
+
+SECONDS = {"256x8": (90.0, 50.0), "384x5": (88.0, 50.0), "384x6": (96.0, 54.0), "384x8": (120.0, 66.0)}         # play of the cell and learn step
+
+
+def test_the_driver_plays_reads_and_says_its_words(small_run: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    res = small_run(SECONDS)
+    said = capsys.readouterr().out
+    assert res["problems"] == res["first_tries_that_do_not_count"] == res["no_room"] == []
+    # 100 turns take ``play``, and each has 60,000 rows. 4 of 6 million rows more are played at the same speed.
+    for net, (play, learn) in SECONDS.items():
+        assert res["seconds_a_generation"][net] == pytest.approx([(20.0 + play * (1 + 4 / 6) + learn + 30.7) * 3e-3] * 2, rel=1e-3)
+    ours = 20.0 + 150.0 + 50.0 + 30.7
+    assert res["nets"]["384x8"]["ratio"][0] == pytest.approx((20.0 + 200.0 + 66.0 + 30.7) / ours, rel=1e-3)
+    assert res["words"] == {"384x5": "IN", "384x6": "IN", "384x8": "OUT" if 1.263 / 1.013 > 1.275 else "IN ONLY WITH PROOF"}
+    assert [x.split()[3:5] for x in said.splitlines() if " == " in x] == [["384x5", "IN"], ["384x6", "IN"], ["384x8", "IN"]]
+    assert " broke: " not in said
+    assert len(re.findall(r"^(?:256x8|384x[568])-[12] .* True$", said, re.M)) == 8
+    assert "MiB" in said
+    cell = json.loads((tmp_path / "run-1/384x6-2/cell.json").read_text())
+    assert cell["memory"]["crew"] == {"peak_mib": 9000, "in_use": 70.0}
+    assert not (tmp_path / "run-1/384x6-2/crew").exists()           # half a gigabyte a cell is not kept
+    order = sorted((json.loads(p.read_text())["zero"], p.parent.name) for p in (tmp_path / "run-1").glob("*/cell.json"))
+    assert " ".join(n[:-2] for _, n in order) == "384x8 384x6 384x5 256x8 256x8 384x5 384x6 384x8"
+    assert "Order: `384x8 384x6 384x5 256x8 | 256x8 384x5 384x6 384x8`" in RECORD.read_text()
+
+
+def test_the_driver_repeats_a_cell_and_leaves_out_a_net_that_is_too_large(small_run: Any, tmp_path: Path) -> None:
+    res = small_run(SECONDS, fails="384x5-1", full="384x8-1")
+    assert res["words"]["384x8"] == "NOT USABLE"
+    assert res["words"]["384x5"] == "IN"
+    assert "ended with 5" in res["first_tries_that_do_not_count"][0]
+    assert not (tmp_path / "run-1/384x8-2").exists()
+    assert "25000 MiB" in res["no_room"][0]
 
 
 # ---------------------------------------------------------------- the games

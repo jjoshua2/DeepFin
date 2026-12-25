@@ -586,7 +586,7 @@ def the_card(out: Path, cells: dict[str, dict[str, Any]], numbers: dict[str, dic
     yield "\ncell      the whole card at the most, MiB: crew, learn step   in use %: crew, learn step   a player's own, learn step's own, MiB   load of other programs"
     for n, c in cells.items():
         if n in numbers:
-            m = c["memory"]
+            m = {who: c["memory"].get(who) or {"peak_mib": 0, "in_use": 0} for who in ("crew", "learner")}
             yield (f"{n:8} {m['crew']['peak_mib']:10} {m['learner']['peak_mib']:10} {m['crew']['in_use']:12} {m['learner']['in_use']:8} "
                    f"{max(p['reserved_mib'] for p in c['players']):12} {c['learner']['reserved_mib']:8}    {json.dumps(c['neighbours'])}")
 
@@ -610,10 +610,10 @@ def read(a: argparse.Namespace) -> None:
     res.update(first_tries_that_do_not_count=[p for n in ORDER if (c := pc.load(out / f"{n}.first/cell.json")) for p in problems(n, c, known)], numbers=numbers, made_by=pc.load(out / "made_by.json"))
     pc.write(out / "decision.json", res)
     print(json.dumps({k: res[k] for k in ("words", "no_room", "problems", "first_tries_that_do_not_count", "made_by")}, indent=1))
-    print("\n".join(table(res, numbers)), "\n")
+    print("\n".join(table(res, numbers)) + "\n")
     for what in (the_card, the_searches):
         try:
-            print("\n".join(what(out, cells, numbers, known)), "\n")
+            print("\n".join(what(out, cells, numbers, known)) + "\n")
         except Exception as exc:        # whatever breaks here, the words are known and must be printed
             print(f"the reading {what.__name__} broke: {type(exc).__name__}: {exc}\n")
     for name, words in earlier(out).items():
