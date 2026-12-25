@@ -95,11 +95,13 @@ If a fault shows up after such a change, the next link goes back to the pin befo
 
 - **Before LO has sealed a generation:** LM's link 3 is claimed from A-855 at LM's pin and under LM's permit. That pin asks whether a link of LO went on from there. If LO's link 1 got further than its claim, it must have stopped for good and be closed (`run_control.py close`). One that was only paused cannot be closed; its folder is moved away, with a dated note here.
 - **Once LO's link 1 has sealed its first generation,** a person puts `LM-REVOKED` beside the links.
-- **After that,** back to six players or to today's forward by a table that `continues` from LO's last sealed link. `LN` stays the name of the way back to today's forward, as LM's record has it.
+- **After that,** back to six players or to today's forward by a table that `continues` from LO's last sealed link.
+  - **Note of 2026-12-25, before LO's first claim: this table is not called `LN`.** LM's record keeps that name for the way back to today's forward, and it holds for a way back from a link of LM. The packer sorts the links by name and takes the last one for the newest. `LN` comes before `LO`, so it would look at LO's ended link and no longer pause for a slow line. That costs pace and no data.
+  - **It gets a name that comes later in the alphabet than all names used before it,** and what follows it (`LP` or a bridge) a still later one, by a dated amendment.
 
 ## What follows after A-2175
 
-[LP](https://github.com/jjoshua2/DeepFin/pull/2200) (a record of its own, not merged yet) says what the line does when its table or its growth ends. **The two meet in three places:**
+[LP](2026-12-24-rl-long-line-after-2175.md) (a record of its own) says what the line does when its table or its growth ends. **The two meet in three places:**
 
 - **LP's parent.** Its table names LM's link 13. When LO runs, that is LO's link 11, by the dated amendment that LP's record provides for. The bridge from A-975 begins at `LO-01`, the one from A-1455 at `LO-05`.
 - **Faster loops.** What leaves games, rows, training and readings as they are (LP's "blocks", if that is proven) may come in under [the rule for later pins](#later-pins). The leaf cache and two lanes need the table that LP describes.

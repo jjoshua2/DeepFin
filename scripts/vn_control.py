@@ -61,9 +61,9 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chess_anti_engine.utils.child_group import child_running, stop_child_group
+from scripts import run_block, vm_checks, vn_checks
 from scripts import tied_control as tc
 from scripts import tied_phase_checks as tpc
-from scripts import vm_checks, vn_checks
 from scripts.tied_prepare import COLLECT, check, read, regular, sha
 from scripts.vn_checks import CONTROL as CONTROL_LINE, LINES, RUN_PREFIX, job_label, sync, write
 from scripts.vlc_checks import EXIT_INVALID, INVALID
@@ -393,14 +393,23 @@ def check_attempts(si: dict, found: list[dict], start_hash: str, control: Path =
     check({p.name for p in aside.iterdir()} <= {f"{k:02d}" for k in range(len(found))}, "aside roster")
 
 
-def require_parent(run: Path, label: str) -> None:
-    """Called by every GPU child: started by this attempt's supervisor for this exact request."""
+def require_supervisor(run: Path, pid: int) -> tuple[dict, dict]:
+    """The start record and the current attempt, whose supervisor process ``pid`` is, under the run's permit."""
     si = read(run / "start.json")
     att = current_attempt(run)
-    parent = os.getppid()
-    check(att["pid"] == parent > 1 and run == Path(si["run"]), "wrong supervisor")
-    args = Path(f"/proc/{parent}/cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
+    check(att["pid"] == pid > 1 and run == Path(si["run"]), "wrong supervisor")
+    args = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
     check(args[1:] == att["argv"] and sha(Path(si["permit"])) == si["pin"], "unapproved supervisor")
+    return si, att
+
+
+def require_parent(run: Path, label: str) -> None:
+    """Called by every GPU child: started by this attempt's supervisor for this exact request. In a run with blocks a generation is
+    started by the conductor of one, whose parent is that supervisor (scripts/run_block.py)."""
+    start, parent = read(run / "start.json"), os.getppid()
+    if "block" in start and label != "I":
+        parent = run_block.starter(start, sha(run / "start.json"), parent)
+    si, att = require_supervisor(run, parent)
     request = read(run / "active.json")
     check(
         request["argv"] == sys.orig_argv
@@ -456,6 +465,10 @@ class Run:
         self.validated: dict[str, dict] = {}  # label -> seal and row digest of each generation this walk validated
         if self.live and self.overlap:
             print("overlapped validation: each generation is validated while the next job starts", flush=True)
+
+    def admission(self, log_text: str, code: int) -> None:
+        """What a job's log says of the GPU gate is what its exit code wants. A later run may start its jobs otherwise."""
+        tc.admission(log_text, True, code, self.TOOL, self.TAG, self.GATE_PASSES)
 
     def admitted(self, log_text: str) -> bool:
         return admitted(log_text, self.TOOL, self.TAG, self.GATE_PASSES)
@@ -513,22 +526,24 @@ class Run:
         return [(p, read(regular(p))) for _, p in found]
 
     # execution
-    def launch(self, request: dict, log: Path, reserve: int, need: int) -> dict:
+    def launch(self, request: dict, log: Path, reserve: int, need: int, popen: Callable[..., Any] | None = None) -> dict:
+        """``popen``: starts the job in place of ``subprocess.Popen``, with the same arguments (scripts/run_block.py)."""
         active = self.run / "active.json"
         reason = stop_reason(self.si, self.att, reserve, need)
         if reason:
             halt(reason)
         write(active, request)
         # By default numpy asks for 2 MiB pages for every large array. On a machine full of page cache the page faults then stall in
-        # memory compaction, mostly for nothing (four players writing their rows at once: 8 to 13 s against 3; the learn step's
-        # copy of a generation: 5 to 7 s against 3.5). The job's collect processes inherit the setting.
+        # memory compaction, mostly for nothing (four players writing their rows at once: 9.2 to 13.6 s against 3.3; the learn
+        # step's copy of a generation: 5 to 7 s against 3.5, measured with another switch). Where that holds and where not stands under
+        # "Large pages" in docs/simple_rl_loop.md. The job's collect processes inherit the setting.
         env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0")
         stop = None
         with log.open("xb") as f:
             wall, begin = time.time_ns(), time.monotonic_ns()
-            child = subprocess.Popen(request["argv"], start_new_session=True, env=env,
-                                     cwd=self.run, stdin=subprocess.DEVNULL,
-                                     stdout=f, stderr=subprocess.STDOUT)
+            child = (popen or subprocess.Popen)(request["argv"], start_new_session=True, env=env,
+                                                cwd=self.run, stdin=subprocess.DEVNULL,
+                                                stdout=f, stderr=subprocess.STDOUT)
             try:
                 while child_running(child):
                     stop = stop_reason(self.si, self.att, 20)
@@ -751,7 +766,7 @@ class Run:
             self.reject(spec, rec, log.read_text())
             self.trace.append(entry)
             return True
-        tc.admission(log.read_text(), True, rec["code"], self.TOOL, self.TAG, self.GATE_PASSES)
+        self.admission(log.read_text(), rec["code"])
         if rec["code"] == 0:
             self.waited(spec, rec, log)
         self.trace.append(entry)

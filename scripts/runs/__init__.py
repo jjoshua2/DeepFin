@@ -3,9 +3,10 @@
 The author of the run's record owns the values. Write the table and the record in the same commit, before the claim.
 ``python scripts/run_table.py <NAME>`` prints the block that the record must hold. The code is scripts/run_table.py (what a table
 may say), scripts/run_checks.py, scripts/run_control.py, scripts/rl_run_phase.py and scripts/run_panel.py; for a chain also
-scripts/run_chain.py, scripts/run_close.py and, in place of run_panel, scripts/run_reading.py. No value has a default, and a
-value that nothing reads is refused, at every start of the code and so at the claim. The claim also refuses what a later step
-would: a line that does not fit on the GPU, a book that the match cannot read, limits that the base line's last generation fails.
+scripts/run_chain.py, scripts/run_close.py and, in place of run_panel, scripts/run_reading.py. No value has a default (a group that may
+be left out is off without it), and a value that nothing reads is refused, at every start of the code and so at the claim. The claim also
+refuses what a later step would: a line that does not fit on the GPU, a book that the match cannot read, limits that the base line's
+last generation fails.
 
     name                two capitals; the run's directory is <NAME>-<date>, and its name chooses the table. A chain's links are
                         <NAME>-01-<date>, <NAME>-02-<date> and so on
@@ -26,6 +27,9 @@ would: a line that does not fit on the GPU, a book that the match cannot read, l
                         neither. It may say how its games are played on the machine, in all its links: collect_procs, the number of
                         players, and forward_form, how the network runs. That one is named whenever it, or the base line's, is not
                         "module", also when it stays as it is
+    block               may be left out, and is for a chain only: its generations are made in blocks (scripts/run_block.py)
+      generations       how many at most share one pass of the GPU gate, at least 2
+      lanes             1: a generation begins when the one before it is sealed and checked, as without a block. 2 is refused: not built
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
                         ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
                         recipe and panel.order is []

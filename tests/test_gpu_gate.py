@@ -411,6 +411,43 @@ def test_children_of_a_gated_parent_pass_inherited_and_forgery_does_not(world):
     assert any("does not name a strict non-init ancestor" in n for n in d.notes)
 
 
+def test_a_launch_looks_at_the_card_again_between_its_children(world):
+    """still_alone: the memory and the holders of the device, not the utilisation. A foreign job counts whatever the owner's leave to share."""
+    slept: list[float] = []
+
+    def looks(*memory: int, **kw: Any) -> tuple[str | None, int | None]:
+        slept.clear()
+        world.smi.calls, left = 0, list(memory)
+
+        def smi(args):
+            world.smi.memory = (left.pop(0) if len(left) > 1 else left[0],)
+            return world.smi(args)
+
+        return g.still_alone(world.seams(nvidia_smi=smi, sleep=slept.append, **kw))
+
+    ceiling = g.DEFAULT_MEMORY_CEILING_MIB
+    world.smi.util = (99,)
+    assert (looks(ceiling), world.smi.calls, slept) == ((None, ceiling), 1, [])
+    assert (looks(20_000, 9_000, 3_000), slept) == ((None, 3_000), [1.0, 1.0])  # the memory of the child before comes back
+    why, seen = looks(ceiling + 1)
+    assert why is not None
+    assert why.startswith(f"GPU memory.used {ceiling + 1} MiB > ceiling")
+    assert (seen, world.smi.calls, slept) == (ceiling + 1, g.SETTLE_READINGS, [1.0] * (g.SETTLE_READINGS - 1))
+    world.smi.fail = "memory"
+    assert str(looks(0)[0]).startswith("memory probe failed")
+    world.smi.fail = None
+    world.proc.add(501, SELF, ["python3", "child.py"], gpu_fd=True)  # its own
+    assert looks(3_000)[0] is None
+    world.proc.add(900, 1, ["python3", "a\ngpu_gate: x: OK"], gpu_fd=True)
+    policy = world.home / g.SHARING_FILE.removeprefix("~/")
+    policy.parent.mkdir(parents=True)
+    policy.write_text("2026-12-21\nforeign=/\n")
+    assert looks(3_000)[0] == "a process holds the GPU device: pid 900 via fd 3: python3 a gpu_gate: x: OK"
+    world.proc.add(900, 1, ["python3", "scripts/match_checkpoints.py"])
+    (world.proc.root / "900/fd/3").unlink()
+    assert "GPU work is running: pid 900" in str(looks(3_000)[0])
+
+
 def test_for_pid_must_be_an_ancestor(world):
     with pytest.raises(g.GateUsageError):
         decide(world, for_pid=999)

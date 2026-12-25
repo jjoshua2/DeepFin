@@ -1771,19 +1771,32 @@ The train summary's `cuda_graphs` counts the updates that were replayed; the fir
 counts the whole window, with one more recording of the average.
 A run's configuration pins it, so a resume can turn it on only with `--allow-config-change`.
 
+**Several generations of a line may share one pass of the gate**, a block (`scripts/run_block.py`). It is off: only a run whose table has the group
+`block` (`scripts/runs/__init__.py`) makes them. [Its record](experiments/2026-12-24-generations-in-blocks.md) says what was shown.
+
+- The supervisor starts `scripts/rl_run_block.py`, the conductor. It passes the gate, holds the GPU device open and no memory on it, and starts today's
+  jobs one after the other. Every generation keeps its own request, log, record, seal and receipt, and is checked before the next one starts.
+- **Before each further job the conductor looks at the card again**: the memory in use against the idle ceiling, and who holds the device
+  (`gpu_gate.still_alone`). It does not sample the utilisation. If the card is not its own any more, the block is over, and the next
+  generation asks the gate, which refuses or shares as ever. After a shared pass every generation asks the gate anew.
+- **Between two generations of a block the card is not free**, as it is for some seconds without one: the gate of any other program refuses. To let one in,
+  put the run's HOLD beside it. The generation that plays goes on to its end, the conductor ends with it, and nothing new starts.
+- A block that is over, for whatever reason, needs nothing: the supervisor begins the next one.
+
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
-- **The launcher asks for it at its call and states the free GPU memory it needs.** Four do:
+- **The launcher asks for it at its call and states the free GPU memory it needs.** Five do:
 
   | launcher | asks | needs |
   | --- | --- | --- |
   | `rl_vp_phase.py`, the child of run VP's code | always, but not with `--own-gpu` | 26,025 MiB |
   | `rl_run_phase.py`, the child of a run with a table (`scripts/runs`) | always, but not with `--own-gpu` | what its start record holds: the most that the collect's own check demands of a line, and 4,096 MiB |
+  | `rl_run_block.py`, which starts such children in blocks (above) | always, but not with `--own-gpu` | the same |
   | `bt4_node_odds_match.py`, the games runner, against Stockfish only, with at most 4,096 evaluator rows | with `--share-gpu`, which the `argv` of `vp_panel.py` and `unit_link.py` adds | 12,440 MiB |
   | `early_nets.py play`, our net against early Lc0 nets and a published one, at a fixed number of searches | always | 10,240 MiB, never measured; each of its at most four processes may take 1,536 MiB and fails above that |
 
   Every other launcher is refused as above, whatever the file holds: the timing tools, games on a clock, the games runner
-  against an engine with a net, the older loops and their supervisors. `tests/test_gpu_gate_coverage.py` lists the four.
+  against an engine with a net, the older loops and their supervisors. `tests/test_gpu_gate_coverage.py` lists the five.
 - **The file `~/chess-artifacts/operations/GPU_SHARING_ALLOWED` gives the date and names the folders that the foreign jobs run
   from.** For example:
 
@@ -1794,7 +1807,7 @@ A run's configuration pins it, so a resume can turn it on only with `--allow-con
   ```
 
   - The first line is a date, at most 14 days old. `min_free_mib=<MiB>` after it is optional. It raises the need of all
-    four launchers and never lowers it.
+    five launchers and never lowers it.
   - Every further line names one folder, and there must be at least one. A folder is absolute, written out in full (no `~`,
     no wildcard, no `/` at the end) and exists. These are refused: a folder of the whole system or of a user (`/`, `/tmp`, `/home`,
     a home folder, a mount point, anything in `/usr`, `/var` and the like), a hidden folder of the home folder, and every
