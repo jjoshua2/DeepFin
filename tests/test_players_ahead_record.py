@@ -114,6 +114,23 @@ def test_a_word_is_not_played_away(clock: Any, tmp_path: Path, monkeypatch: pyte
         assert words["run-2"] in clock.blocked(tmp_path / "run-3", KNOWN)
 
 
+def test_a_process_that_ends_during_a_look_costs_no_cell(clock: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """P8's list of the processes uses a glob, which raises then under Python 3.10, the driver's version."""
+    lists, real = [], clock.pc.every_process
+
+    def every_process() -> Any:
+        lists.append(1)
+        if len(lists) % 2:
+            raise ProcessLookupError
+        return real()
+
+    monkeypatch.setattr(clock.pc, "every_process", every_process)
+    beside = clock.Neighbours()
+    beside.look()
+    assert len(lists) == 4
+    assert beside.shares()["all"] >= 0
+
+
 def test_the_moments_are_read_from_the_logs(clock: Any, tmp_path: Path) -> None:
     def stamp(name: str, s: float) -> str:
         return f"[simple_rl] stamp {name} generation=642 mono_ns={int((1000 + s) * 1e9)} unix_ns=1 pid=2\n"

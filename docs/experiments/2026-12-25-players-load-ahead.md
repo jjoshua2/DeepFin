@@ -147,7 +147,8 @@ play the sealed games on the card, nor that they play them as fast.
 
 **Readings without a verdict:** when each part of a cell began and ended, how long the players waited, the memory on the card with waiting players against the 6,384 MiB of the claim, the learn step beside loading players against alone, and the load of other programs.
 
-**Confounds.** The pinned code is newer than the line's. If a cell of `T` gives other games than the line sealed, the code differs and not the order, and the word is NOT THE SAME DATA all the same.
+**Confounds.** The pinned code is newer than the line's. If a cell of `T` gives other games than the line sealed, the code differs and not the order, and the word is NOT THE SAME DATA all the same. Every cell runs with
+`NUMPY_MADVISE_HUGEPAGE=0`, as this code's supervisor starts every job; LM's does not. P8 ran with it too.
 
 ## Not checked
 

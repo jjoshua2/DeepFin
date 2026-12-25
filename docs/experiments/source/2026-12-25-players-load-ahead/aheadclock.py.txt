@@ -26,7 +26,7 @@ import subprocess
 import sys
 import threading
 import time
-from collections.abc import Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -67,6 +67,22 @@ def inputs(dry: str) -> tuple[Path, dict[str, Any]]:
 
 def sha(p: Path) -> str:
     return hashlib.sha256(p.read_bytes()).hexdigest()
+
+
+class Neighbours(pc.Neighbours):
+    """P8's look at the other programs. Python 3.10's glob raises when a process ends in the middle of it: then it looks once more, and no cell is lost for that."""
+
+    def __init__(self) -> None:
+        self.whole(super().__init__)
+
+    def look(self) -> None:
+        self.whole(super().look)
+
+    @staticmethod
+    def whole(look: Callable[[], None]) -> None:
+        while True:
+            with contextlib.suppress(ProcessLookupError):
+                return look()
 
 
 # ---------------------------------------------------------------- the jobs
@@ -307,7 +323,7 @@ class Driver:
         head = subprocess.run(["git", "--no-optional-locks", "-C", str(self.code), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
         pc.write(self.out / "made_by.json", {"driver": sha(HERE), "code": head})
         self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")
-        self.beside = pc.Neighbours()
+        self.beside = Neighbours()
 
     def left(self) -> float:
         return math.inf if self.dry else self.budget - (time.monotonic() - self.started)
@@ -368,7 +384,7 @@ class Driver:
         (place / f"line/gen_{g - 1:04d}").symlink_to(base / f"line/gen_{g - 1:04d}", target_is_directory=True)
         programs = self.out / "fill/line/forward-cache"
         c: dict[str, Any] = {"cell": cell, "finished": False}
-        self.card.over, began, self.beside = 0, time.monotonic(), pc.Neighbours()
+        self.card.over, began, self.beside = 0, time.monotonic(), Neighbours()
         try:
             if cell == "fill":
                 self.does("collect", cell, place, LIMIT_S["fill"])
