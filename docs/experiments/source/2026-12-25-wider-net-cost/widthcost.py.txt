@@ -291,7 +291,7 @@ class Driver:
         return ""
 
     def fill(self, net: str) -> bool:
-        """The programs of a net, which a run pays once, and the card alone with them."""
+        """The programs of a net, which a run pays once, and the card alone with them. A net that fills the card already here has a first cell that says so, for the rule."""
         place, self.kids = self.out / f"fill-{net}", []
         place.mkdir()
 
@@ -299,10 +299,13 @@ class Driver:
             self.attend(self.kid("crew", ["crew", "--net", net, "--run", str(place / "crew"), "--fill"], place, {"WIDTH_ALONE": str(place / "alone.json")}).ended)
         why = self.wait(FILL_LIMIT_S, steps)
         pc.say(f"programs of {net}: {time.monotonic() - self.began:.0f} s, {self.left():.0f} s left", why)
-        if self.another:
-            pc.say("the run ends here:", self.another)
+        if others := [self.another] if self.another else self.ask_gate() if self.card.over else []:
+            pc.say("the run ends here:", "; ".join(others))
             raise SystemExit(4)
-        return not why
+        if self.card.over:
+            (first := self.out / f"{net}-1").mkdir()
+            pc.write(first / "cell.json", {"cell": first.name, "finished": False, "why": f"its programs alone: {why or 'too much memory'}", "over_the_card_limit_mib": self.card.over})
+        return not (why or self.card.over)
 
     def play(self, cell: str) -> dict[str, Any]:
         """One cell, from the crew's first process to the end of the learn step, and then the look at the games."""

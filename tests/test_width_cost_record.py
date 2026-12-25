@@ -334,6 +334,9 @@ assert a.fill or a.what != "crew" or os.environ.get("WIDTH_TOGETHER") == ("6" if
 play, learn = (3 * x for x in plan[a.net])
 cell, out, zero = Path(a.out).parent, Path(a.out), time.monotonic_ns()
 if a.fill:
+    if cell.name == plan.get("full"):
+        Path(plan["card"]).write_text("25000, 90, 0, 0, 0")
+        time.sleep(60)
     time.sleep(plan.get("a fill takes", 0.0))
     Path(os.environ["WIDTH_ALONE"]).write_text(json.dumps({"ms": {"128": play / 100, "512": play / 50}, "waiting": {"128": 0.4, "512": 0.9}}))
     raise SystemExit(0)
@@ -455,6 +458,13 @@ def test_the_driver_repeats_a_cell_and_leaves_out_a_net_that_is_too_large(small_
     assert "ended with 5" in res["first_tries_that_do_not_count"][0]
     assert not (tmp_path / "run-1/384x8-2").exists()
     assert "25000 MiB" in res["no_room"][0]
+
+
+def test_the_driver_leaves_out_a_net_whose_programs_alone_fill_the_card(small_run: Any, tmp_path: Path) -> None:
+    res = small_run(SECONDS, full="fill-384x8")
+    assert res["words"] == {"384x5": "IN", "384x6": "IN", "384x8": "NOT USABLE"}
+    assert res["no_room"] == ["384x8-1: 25000 MiB on the card, the limit is 24576"]
+    assert [p.name for p in (tmp_path / "run-1").glob("384x8-*/*")] == ["cell.json"]
 
 
 def test_the_first_word_of_a_net_stands(small_run: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
