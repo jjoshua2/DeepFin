@@ -18,6 +18,8 @@ numbering of the line it was forked from. Here is what one link knows of the one
     which must be closed too, unless it ended in its claim. No other directory of the line may stand beside a claim, so two links
     cannot continue one parent. A link of another table that went on from this chain must have been given up in the same way
     (``passed_by``); no permit names it.
+  - Where a chain has ended, by its own reading, its links or its days, another table may begin a chain anew (``begun_anew``): with a
+    fork, days and readings of its own, if the last reading made there lies where that table says. Only one can begin at a link.
 
 CPU only.
 """
@@ -61,13 +63,29 @@ def own(chain: dict, t: Table) -> list[dict]:
     return [x for x in chain["links"] if named(Path(x["run"]).name)[0] == t.name]
 
 
+def behind(chain: dict) -> list[str]:
+    """The runs of the chain's links, and first of all that of the link where it began anew."""
+    fork = chain["fork"]["run"]
+    return [*([fork] if named(Path(fork).name)[1] is not None else []), *(x["run"] for x in chain["links"])]
+
+
 def passed_by(run: Path, chain: dict) -> list[str]:
-    """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it. One without a start record
-    may have been about to."""
-    there = {x["run"] for x in chain["links"]}
+    """The links of other tables beside ``run`` that went on from a link of ``chain`` and are not in it, or from the link where it began
+    anew. One without a start record may have been about to. So a second chain cannot begin anew where one did already, also when the
+    first one's reading has sent the line back: nothing here can tell that one from a chain that runs."""
+    there = set(behind(chain))
     beside = [d for d in sorted(run.parent.iterdir()) if there and str(d) not in there and named(d.name)[1] is not None
               and named(d.name)[0] != named(run.name)[0]]
     return [d.name for d in beside if not os.path.lexists(d / "start.json") or read(d / "start.json")["parent"]["run"] in there]
+
+
+def claim_lock(run: Path, chain: dict) -> Path:
+    """What a claim holds beside the links. Two claims at the same moment see no neighbour, so those that could go on from one parent hold
+    the same file: it has the name of the first table of the chain that the parent lies in, also for a chain that begins anew there."""
+    links = chain["links"]
+    if not links and named(Path(chain["fork"]["run"]).name)[1] is not None:
+        links = [*read(Path(chain["fork"]["run"]) / "start.json")["parent"]["chain"]["links"], chain["fork"]]
+    return run.parent / f"{named(Path(links[0]['run'] if links else run).name)[0]}-CLAIM.lock"
 
 
 def goes_on(checks: Any, t: Table) -> None:
@@ -81,6 +99,29 @@ def begun(run: Path, end_sha: str, line: str, base: int, revision: str, decision
     """The chain of a first link: its fork, the sealed run and line that the table names, with its panel's decision."""
     return {"fork": {"run": str(run), "end_sha256": end_sha, "line": line, "base": base, "revision": revision, "decision": decision},
             "links": [], "readings": []}
+
+
+def begun_anew(ended: dict, old: Table, d: dict, decision: dict, t: Table) -> dict:
+    """The chain that begins where another one, of the table ``old``, ``ended``, at its last link: that link is the fork, and the days and
+    the readings count from there. ``d``: the recounted decision of the last reading that was made there, in the file ``decision``; where
+    ``old`` had one due it is that one, and no closing reading takes its place. What a closed link leaves to the next one, it leaves to
+    this chain's first. ``tables`` keeps the names of the older links, so that no close of theirs is forgotten (run_close.record)."""
+    last, base = ended["links"][-1], generation(ended)
+    assert t.last_reading is not None
+    least, below = t.last_reading
+    check((d["run"], d["generation"]) == (last["run"], base), "the reading is of another generation")
+    check("goes_on" in d or due(ended, old) is None, f"at generation {base} a reading of {old.name} was due, and the permit names a closing one")
+    check(d["point"] is not None and (least is None or d["point"] >= least) and (below is None or d["point"] < below),
+          f"the last reading at generation {base} says {d['point']}, and {t.name} begins only {'' if least is None else f'from {least} on'}"
+          f"{'' if None in (least, below) else ' and '}{'' if below is None else f'below {below}'}")
+    return {"fork": {"run": last["run"], "end_sha256": last["end_sha256"], "line": t.parent_line, "base": base, "revision": last["revision"],
+                     "decision": decision, "closed": last["closed"], "resignations": last["resignations"], "tables": tables(ended)},
+            "links": [], "readings": []}
+
+
+def tables(chain: dict) -> list[str]:
+    """The tables whose links the line has run through, also before this chain began anew."""
+    return sorted({*chain["fork"].get("tables", []), *(named(Path(x).name)[0] for x in behind(chain))})
 
 
 def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:
@@ -98,8 +139,12 @@ def grown(run: Path, end_sha: str, line: str, pst: dict, end: dict) -> dict:
 def carried(chain: dict) -> list[dict]:
     """The false resignations that the link after ``chain`` counts on from: a closed link's, and none after a full one. A close
     would otherwise give the stop's count a new start."""
-    last = chain["links"][-1:]
-    return [x["resignations"] for x in last if x["resignations"] is not None]
+    return [x["resignations"] for x in newest(chain) if x.get("resignations") is not None]
+
+
+def newest(chain: dict) -> list[dict]:
+    """What the next link of ``chain`` continues: its newest link, or its fork."""
+    return chain["links"][-1:] or [chain["fork"]]
 
 
 def generation(chain: dict) -> int:
@@ -174,7 +219,7 @@ def may_claim(a: dict, t: Table, now: int) -> None:
     since = min([now, *(x["claimed"] for x in chain["links"]), *(read(x)["wall"] for x in starts if os.path.lexists(x))])
     check(now <= since + p["days"] * DAY_NS, f"the line's permit ended {p['days']} days after the first link's claim")
     mine = {Path(x["run"]).name for x in own(chain, t)}
-    check(all(Path(x["run"]).parent == run.parent for x in chain["links"]), "the links of a line lie side by side")
+    check(all(Path(x).parent == run.parent for x in behind(chain)), "the links of a line lie side by side")  # else no neighbour is seen
     beside = {d.name for d in run.parent.iterdir() if named(d.name)[0] == t.name and named(d.name)[1] is not None and d.name != run.name}
     check(beside == mine | set(p["skipped"]), f"beside this link lie {sorted(beside)}; it follows {sorted(mine)}, and the line's permit "
                                               f"skips {sorted(p['skipped'])}")
@@ -192,8 +237,8 @@ def closes_before(run: Path, chain: dict, given_up: list[str]) -> list[tuple[str
     def instead(x: str, si: dict) -> bool:
         return (named(x)[1] or 0) > after if named(x)[0] == named(run.name)[0] else si["parent"]["run"] == last[0]["run"]
 
-    last = chain["links"][-1:]
-    out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x["closed"] is not None]
+    last = newest(chain)
+    out = [(Path(x["run"]).name, x["closed"], x["revision"]) for x in last if x.get("closed") is not None]
     after = max((named(x)[1] or 0 for x in (Path(y["run"]).name for y in last) if named(x)[0] == named(run.name)[0]), default=0)
     closed = [(x, read(run.parent / x / CLOSED), read(run.parent / x / "start.json")) for x in given_up if os.path.lexists(run.parent / x / CLOSED)]
     return out + [(x, c, si["revision"]) for x, c, si in sorted(closed, key=lambda y: y[2]["wall"]) if instead(x, si)]

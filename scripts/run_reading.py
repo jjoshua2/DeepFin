@@ -308,11 +308,12 @@ class Reading:
                 "rule": "the point estimate at 256 searches, the newest four nets minus the older four; below the least the line ends"}
 
 
-def recount(run: Path, bank: Path, decision: Path, end_sha: str) -> dict:
-    """The decision of a reading that decides, recounted from the cells beside it."""
+def recount(run: Path, bank: Path, decision: Path, end_sha: str, last: bool = False) -> dict:
+    """The decision of a reading that decides, recounted from the cells beside it. ``last``: a closing one too, for a chain that begins
+    anew where this one ended."""
     d = tm._json(decision)
-    tm._need("goes_on" in d, "a closing reading lets no link start")
-    data = json.loads(json.dumps(Reading(run, bank, decision.parent, end_sha).decide(d["unread"])))
+    tm._need(last or "goes_on" in d, "a closing reading lets no link start")
+    data = json.loads(json.dumps(Reading(run, bank, decision.parent, end_sha, closing="goes_on" not in d).decide(d["unread"])))
     tm._need(same_decision(data, d), "decision does not recount")
     return d
 
