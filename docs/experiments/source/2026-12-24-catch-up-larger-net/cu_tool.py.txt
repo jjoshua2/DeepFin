@@ -33,6 +33,7 @@ import importlib.util
 import json
 import math
 import os
+import re
 import shutil
 import sys
 import time
@@ -484,9 +485,15 @@ def tries(run: Path, part: str) -> list[Path]:
     return sorted((run / f"match_{part}").glob("try_*"))
 
 
-def put_aside(run: Path) -> dict[str, list[str]]:
-    """Why which part of the match was begun anew without using up a try."""
-    return {part: why for part in PARTS if (why := [json.loads(p.read_text())["why"] for p in sorted((run / f"match_{part}").glob("aside_*/why.json"))])}
+def put_aside(run: Path) -> dict[str, list[dict[str, Any]]]:
+    """Which part of the match was begun anew without using up a try: why, and how many games were finished by then."""
+    return {part: each for part in PARTS if (each := [json.loads(p.read_text()) for p in sorted((run / f"match_{part}").glob("aside_*/why.json"))])}
+
+
+def finished_games(d: Path) -> int:
+    """How many games of a try are finished. Their results are not looked at."""
+    log = d / "games.jsonl"
+    return sum(bool(re.match(r'\{\s*"kind":\s*"game"', x)) for x in log.read_text().splitlines()) if log.exists() else 0
 
 
 def of_part(plan: dict[str, Any], part: str) -> dict[str, Any]:
@@ -635,15 +642,19 @@ def cmd_match(a: argparse.Namespace) -> int:
 
 def cmd_aside(a: argparse.Namespace) -> int:
     """Lay the last try of a part aside whole: another job on the card broke it, or it was stopped from outside. Nothing reads its games, and it does not count as a
-    try. A try with a result stays where it is."""
-    _, run, _ = load(a)
-    if not (open_ones := [d for d in tries(run, a.part) if not (d / "match.jsonl").exists()]):
-        say(stage="aside", part=a.part, nothing="no try without a result")
+    try. Only the last one, and only without a result: an earlier one was a fault of our own, or it would not have been followed. Once all games of the part are
+    finished it stays too, because the runner's own log then shows the score."""
+    _, run, plan = load(a)
+    if not (all_tries := tries(run, a.part)) or (all_tries[-1] / "match.jsonl").exists():
+        say(stage="aside", part=a.part, nothing="there is no try, or the last one has a result")
         return 0
-    d = open_ones[-1]
-    write_json(d / "why.json", {"why": a.why, "at": time.strftime("%F %T")})
+    d, games = all_tries[-1], 2 * of_part(plan, a.part)["match"]["pairs"]
+    if (done := finished_games(d)) >= games:
+        say(stage="aside", part=a.part, refused=f"all {games} games of this part are finished: the try stays, and counts")
+        return 1
+    write_json(d / "why.json", {"why": a.why, "at": time.strftime("%F %T"), "finished_games": done, "games": games})
     d.rename(to := d.with_name(f"aside_{len(list(d.parent.glob('aside_*'))) + 1}"))
-    say(stage="aside", part=a.part, why=a.why, now=str(to))
+    say(stage="aside", part=a.part, why=a.why, finished_games=done, now=str(to))
     return 0
 
 
@@ -661,8 +672,8 @@ def cmd_read(a: argparse.Namespace) -> int:
         print(f"  at the end {b['behind']:+.4f} [{b['low']:+.4f}, {b['high']:+.4f}] nats behind the net of generation {plan['last']} (above {cc.TEST['behind']} a first part below +10 is called NOT CAUGHT UP; it decides nothing else)")
     for name, m in {**got.get("match", {}), **({"all": got["whole"]} if "whole" in got else {})}.items():
         print(f"  {name}: {m['elo']:+.1f} [{m['low']:+.1f}, {m['high']:+.1f}] Elo over {m['pairs']} pairs; the line of the match is {got['due']['line_of_the_match']:+.0f}")
-    for part, why in got["put_aside"].items():
-        print(f"  {part}: begun anew {len(why)} times without a look at its games: {'; '.join(why)}")
+    for part, each in got["put_aside"].items():
+        print(f"  {part}: begun anew {len(each)} times: " + "; ".join(f"{x['why']} ({x['finished_games']} of {x['games']} games were finished)" for x in each))
     if not got["registered_plan"]:
         print("  not the registered plan: a proof run, no decision")
     return 0

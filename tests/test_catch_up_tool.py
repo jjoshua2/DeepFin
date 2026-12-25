@@ -578,7 +578,8 @@ def test_a_try_that_another_job_broke_is_laid_aside_whole_and_uses_up_none(bank:
     first, aside = ("match", "--syzygy", "tb", "--part", "first"), ("--inputs", bank.inputs, "--run", bank.run, "--part", "first", "--why")
 
     def broken(_cmd: list[str], d: Path, _pin: Path, _stage: str) -> int:
-        (d / "games.jsonl").write_text("lost by the new net, all of them\n")       # nothing may read this
+        lost = json.dumps({"kind": "game", "score_candidate": 0.0}) + "\n"             # nothing may read what these say
+        (d / "games.jsonl").write_text('{"kind":"header"}\n' + 3 * lost + lost[:9])    # and the last line was cut
         return 1
     bank.cu.bn.play_match = broken
     for k in range(1, 5):
@@ -588,13 +589,36 @@ def test_a_try_that_another_job_broke_is_laid_aside_whole_and_uses_up_none(bank:
     assert _give(bank.cu, "aside", *aside, "nothing lies there") == 0
     assert (bank.run / "match_first/aside_4/games.jsonl").exists()                  # kept, for whoever wants to see that it was broken
     assert bank.read()["word"] == "MATCH OWED"
-    assert bank.give(*first) == 1                                                   # a fault of our own still counts
+    assert bank.give(*first) == 1                                                   # a fault of our own: nobody lays it aside, so it counts
     bank.play("first", 8)
-    assert _give(bank.cu, "aside", *aside, "a result stays") == 0
+    for _ in range(2):
+        assert _give(bank.cu, "aside", *aside, "the last one has a result") == 0
+    assert [d.name for d in bank.cu.tries(bank.run, "first")] == ["try_1", "try_2"]  # neither the result nor the earlier fault can be laid aside
     d = bank.read()
     assert (d["word"], d["match"]["first"]["pairs"]) == ("MORE PAIRS OWED", 20)
-    assert d["put_aside"] == {"first": ["broken 1", "broken 2", "broken 3", "broken 4", "a result stays"]}      # the last one is the try of our own fault
-    assert "first: begun anew 5 times without a look at its games: broken 1; broken 2" in capsys.readouterr().out
+    assert [(x["why"], x["finished_games"], x["games"]) for x in d["put_aside"]["first"]] == [(f"broken {k}", 3, 40) for k in range(1, 5)]
+    assert "first: begun anew 4 times: broken 1 (3 of 40 games were finished); broken 2" in capsys.readouterr().out
+
+
+def test_a_part_whose_games_are_all_finished_is_not_laid_aside(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
+    """The runner's log then shows the score, so a stop could depend on it."""
+    whole = bank.runner("first", 0)
+
+    def no_result(cmd: list[str], d: Path, pin: Path, stage: str) -> int:
+        whole(cmd, d, pin, stage)
+        (d / "match.jsonl").unlink()
+        return 1
+    bank.cu.bn.play_match = no_result
+    give = ("aside", "--inputs", bank.inputs, "--run", bank.run, "--part", "first", "--why", "I did not like it")
+    for k in (1, 2):
+        assert bank.give("match", "--syzygy", "tb", "--part", "first") == 1
+        assert _give(bank.cu, *give) == 1
+        assert "all 40 games of this part are finished" in capsys.readouterr().out
+        assert [d.name for d in bank.cu.tries(bank.run, "first")] == [f"try_{i}" for i in range(1, k + 1)]
+    games = bank.run / "match_first/try_2/games.jsonl"
+    games.write_text("\n".join(games.read_text().splitlines()[:-1]) + "\n")         # one game less: another job may have broken it
+    assert _give(bank.cu, *give) == 0
+    assert json.loads((bank.run / "match_first/aside_1/why.json").read_text())["finished_games"] == 39
 
 
 def test_the_trial_plays_a_proofs_net_and_reads_its_match(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
