@@ -3,6 +3,7 @@ generations of two links, with the loop's own training phase; then one fault is 
 files are written here in the runner's form."""
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import math
@@ -297,6 +298,47 @@ def test_the_net_trained_as_planned(bank: Bank) -> None:
     assert (bank.train_dir(6) / "model.pt").exists()                # a later record could go on from here
 
 
+def test_a_training_that_breaks_off_again_and_again_ends_with_the_same_net(cu: Any, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As when another job takes the card's memory: the generation in progress is lost, the next start trains it again from the one before. The trainer must not go on
+    with the next batch in place of the one that broke, as it may for rows that it draws at random."""
+    import torch
+    from torch.optim.optimizer import register_optimizer_step_pre_hook
+
+    bank = Bank(cu, tmp_path)
+    shutil.copytree(trained / "inputs", bank.inputs)
+    assert bank.give("setup") == 0
+    assert bank.due() == 0
+    updates = [w["updates"] for w in json.loads((bank.run / "large/arm.json").read_text())["windows"]]
+    breaks = {1: "gradient", updates[0] + 1: "gradient", updates[0] + 5: "step", sum(updates[:3]) + 9: "gradient", sum(updates[:4]) + 14: "step"}      # by the count over all starts
+    count, broken, backward = [0], [], torch.Tensor.backward
+
+    def full(where: str) -> None:
+        if breaks.get(count[0]) == where:
+            broken.append(where)
+            raise torch.OutOfMemoryError("CUDA out of memory (planted)")
+
+    def gradient(*a: Any, **k: Any) -> None:
+        count[0] += 1
+        full("gradient")
+        backward(*a, **k)
+    monkeypatch.setattr(torch.Tensor, "backward", gradient)
+    hook = register_optimizer_step_pre_hook(lambda *_: full("step"))
+    starts = 0
+    try:
+        while not (bank.train_dir(6) / "manifest.json").exists():
+            starts += 1
+            with contextlib.suppress(RuntimeError):
+                assert bank.give("train") == 0
+    finally:
+        hook.remove()
+    assert (broken, starts) == (list(breaks.values()), len(breaks) + 2)             # every break ended the command; the look ended one more
+    for k in (2, 4, 6):                                             # the nets that are scored, and what a later training would go on from
+        mine, theirs = ([json.loads((r / f"run/large/run/gen_{k:04d}/train/manifest.json").read_text())["outputs"][n]["sha256"] for n in ("model", "model_avg", "presented")]
+                        for r in (tmp_path, trained))
+        assert mine == theirs
+    assert cu.training_faults(bank.run, json.loads((bank.inputs / "plan.json").read_text()), 6) == []
+
+
 def test_the_look_compares_the_two_nets_of_each_generation(bank: Bank) -> None:
     got = json.loads((bank.run / "look.json").read_text())
     each = [json.loads((bank.train_dir(k) / "manifest.json").read_text())["summary"]["weight_average"]["heldout_average"] for k in (3, 4)]
@@ -532,6 +574,29 @@ def test_the_gate_uses_up_no_try_and_a_failed_match_is_played_once_more(bank: Ba
     assert bank.give(*first) == 9
 
 
+def test_a_try_that_another_job_broke_is_laid_aside_whole_and_uses_up_none(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
+    first, aside = ("match", "--syzygy", "tb", "--part", "first"), ("--inputs", bank.inputs, "--run", bank.run, "--part", "first", "--why")
+
+    def broken(_cmd: list[str], d: Path, _pin: Path, _stage: str) -> int:
+        (d / "games.jsonl").write_text("lost by the new net, all of them\n")       # nothing may read this
+        return 1
+    bank.cu.bn.play_match = broken
+    for k in range(1, 5):
+        assert bank.give(*first) == 1
+        assert _give(bank.cu, "aside", *aside, f"broken {k}") == 0
+        assert bank.cu.tries(bank.run, "first") == []
+    assert _give(bank.cu, "aside", *aside, "nothing lies there") == 0
+    assert (bank.run / "match_first/aside_4/games.jsonl").exists()                  # kept, for whoever wants to see that it was broken
+    assert bank.read()["word"] == "MATCH OWED"
+    assert bank.give(*first) == 1                                                   # a fault of our own still counts
+    bank.play("first", 8)
+    assert _give(bank.cu, "aside", *aside, "a result stays") == 0
+    d = bank.read()
+    assert (d["word"], d["match"]["first"]["pairs"]) == ("MORE PAIRS OWED", 20)
+    assert d["put_aside"] == {"first": ["broken 1", "broken 2", "broken 3", "broken 4", "a result stays"]}      # the last one is the try of our own fault
+    assert "first: begun anew 5 times without a look at its games: broken 1; broken 2" in capsys.readouterr().out
+
+
 def test_the_trial_plays_a_proofs_net_and_reads_its_match(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
     give = ("trial", "--syzygy", "tb", "--tiny", bank.root)
     right = bank.runner("first", 8)
@@ -574,6 +639,83 @@ def test_a_copied_generation_and_missing_rows_are_refused(cu: Any, trained: Path
     with pytest.raises(SystemExit, match="the rows of 1 generations are not here"):
         bank.plan(links)
     assert not (bank.inputs / "plan.json").exists()
+
+
+def _moved(trained: Path, to: Path) -> Path:
+    """The tiny line once more, in a place where a test may change it."""
+    shutil.copytree(trained.parent / "links", to)
+    for m in to.glob("*/A/loop/gen_*/collect/manifest.json"):
+        m.write_text(m.read_text().replace(str(trained.parent / "links"), str(to)))
+    return to
+
+
+def _hash(cu: Any, links: Path, folder: Path, *more: object) -> int:
+    return _give(cu, "hash", "--pin", ROOT, "--links", links, "--names", "AA,BB", "--first", 3, "--last", LAST + 1, "--hashed", folder, *more)
+
+
+def test_rows_that_were_read_ahead_are_not_read_again_by_the_setup(cu: Any, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+                                                                   capsys: pytest.CaptureFixture[str]) -> None:
+    from chess_anti_engine.simple_rl import common, replay
+
+    links, folder = trained.parent / "links", tmp_path / "hashed"
+    assert _hash(cu, links, folder, "--minutes", -1) == 9           # the time is up before the first one
+    assert _hash(cu, links, folder) == 0                            # generation 9 is not sealed yet: no fault
+    assert sorted(p.name for p in folder.iterdir()) == [f"gen_{g:04d}.json" for g in range(3, 9)]
+    said = json.loads(capsys.readouterr().out.splitlines()[-1])
+    assert (said["read_now"], said["read"], said["newest"], said["sealed_but_not_read"]) == (6, 6, 8, 0)
+    bank = Bank(cu, tmp_path)
+    shutil.copytree(trained / "inputs", bank.inputs)
+    with monkeypatch.context() as patch:
+        patch.setattr(replay, "verified_shard_refs", lambda *_: pytest.fail("a generation was read again"))
+        patch.setattr(common, "_tree_files", lambda *_, **__: pytest.fail("a generation was read again"))
+        assert _hash(cu, links, folder) == 0
+        assert bank.give("setup", "--hashed", folder) == 0
+
+    def sealed(root: Path) -> list[Any]:
+        refs = [json.loads((root / f"run/large/run/gen_{k:04d}/collect/manifest.json").read_text()) for k in range(1, 7)]
+        arm = json.loads((root / "run/large/arm.json").read_text())
+        return [{k: r[k] for k in ("inputs", "outputs", "counts", "collect_reference", "off_policy_replay")} for r in refs] + [arm["windows"], arm["parameters"], arm["arch"]]
+    assert sealed(tmp_path) == sealed(trained)                      # the same references as when setup read every row twice
+
+
+def test_rows_that_were_changed_since_are_read_again_and_refused(cu: Any, trained: Path, tmp_path: Path) -> None:
+    import os
+
+    links, folder = _moved(trained, tmp_path / "links"), tmp_path / "hashed"
+    assert _hash(cu, links, folder) == 0
+    bank = Bank(cu, tmp_path / "bank")
+    bank.root.mkdir()
+    assert bank.plan(links) == 0
+    row = max((links / "BB-01-y/A/loop/gen_0007/collect/shards/shard_00000.zarr").rglob("*"), key=lambda p: p.stat().st_size if p.is_file() else 0)
+    whole, times = row.read_bytes(), (row.stat().st_atime_ns, row.stat().st_mtime_ns)
+    row.write_bytes(bytes([whole[0] ^ 1]) + whole[1:])
+    with pytest.raises(SystemExit, match="no longer matches the sha256 its manifest sealed"):
+        bank.give("setup", "--hashed", folder)
+    os.utime(row, ns=times)                                         # damage that leaves no trace in size, time and place
+    assert bank.give("setup", "--hashed", folder) == 0
+    assert bank.due() == 0
+    assert bank.give("train") == 0                                  # up to the look, window 4
+    with pytest.raises(SystemExit, match="no longer matches the sha256 its manifest sealed"):
+        bank.give("train")                                          # it is found right before generation 7, window 5, trains
+    assert [k for k in range(1, 7) if (bank.train_dir(k) / "manifest.json").exists()] == [1, 2, 3, 4]
+    row.write_bytes(whole)                                          # the rows are brought back, and the training goes on
+    os.utime(row, ns=times)
+    assert bank.give("train") == 0
+    folder = tmp_path / "again"
+    row.write_bytes(whole[1:])
+    with pytest.raises(ValueError, match="no longer matches"):      # damaged before it was ever read ahead
+        _hash(cu, links, folder)
+    assert not (folder / "gen_0007.json").exists()
+
+
+def test_reading_ahead_keeps_to_its_rate(cu: Any, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    clock, start = [0.0], cu.time.monotonic
+    monkeypatch.setattr(cu.time, "monotonic", lambda: clock[0])     # reading itself takes no time here, so every second is a wait
+    monkeypatch.setattr(cu.time, "sleep", lambda s: clock.__setitem__(0, clock[0] + s))
+    assert _hash(cu, trained.parent / "links", tmp_path / "hashed", "--rate", 0.5, "--minutes", 1e9) == 0
+    monkeypatch.setattr(cu.time, "monotonic", start)
+    size = sum(p.stat().st_size for g in range(3, 9) for p in (trained.parent / "links" / ("AA-01-x" if g < 6 else "BB-01-y") / "A/loop" / f"gen_{g:04d}" / "collect/shards").rglob("*") if p.is_file())
+    assert clock[0] == pytest.approx(size / 0.5e6)
 
 
 def test_the_setup_still_refuses_a_shared_game_that_the_plan_does_not_name(cu: Any, trained: Path, tmp_path: Path) -> None:
@@ -732,6 +874,15 @@ def test_the_amendments_rows_showings_and_the_flat_net(cu: Any, amend: Any) -> N
         d = float(lead)
         assert (untested, passes) == (f"{amend.untested(d / 2, 81, costs):+.1f}", f"{s.passes(d, 20.0):.0%}")
         assert worth == [f"{amend.worth(20, d / 2, x, costs, 3.5)[1]:+.1f}".replace("-", "\N{MINUS SIGN}") for x in (59, 81, 103, 160)]
+
+
+def test_the_note_on_other_jobs_and_the_registered_cost(cu: Any) -> None:
+    note, costs = (RECORD.read_text().split(f"\n## {x}")[1].split("\n## ")[0] for x in ("Note of 2026-12-25, before the reading at 975", "The costs, read"))
+    assert "five breaks in the middle of generations left every net the same" in note       # test_a_training_that_breaks_off_again_and_again_ends_with_the_same_net
+    assert "after two tries without a result" in note                                       # test_the_gate_uses_up_no_try_and_a_failed_match_is_played_once_more
+    assert f"the cost is {cu.UPPER_BOUND} and the line of the match **+{cu.line_of_the_match(cu.UPPER_BOUND):.0f}**" in costs
+    assert "about 69 GiB" in note
+    assert round(400 * 176 / 1024) == 69                                                    # MiB a generation
 
 
 def test_the_forecast_rests_on_bns_own_windows(amend: Any) -> None:
