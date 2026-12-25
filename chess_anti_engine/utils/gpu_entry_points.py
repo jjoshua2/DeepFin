@@ -124,6 +124,7 @@ GPU_ENTRY_POINT_NAMES: frozenset[str] = frozenset({
     "diagnose_wdl_by_age.py",
     "dq_free_dataset_screen.py",
     "e2e_strength_test.py",
+    "early_nets.py",
     "elo_vs_sims.py",
     "equiv_check.py",
     "eval_puzzles.py",
