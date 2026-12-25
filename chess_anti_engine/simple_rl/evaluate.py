@@ -20,6 +20,7 @@ from chess_anti_engine.simple_rl.common import (
     NEW_RUN_Q_SPREAD_FLOOR,
     REPO_ROOT,
     append_jsonl,
+    fsync_path,
     input_ref,
     read_manifest,
     write_manifest,
@@ -258,6 +259,7 @@ def replace_ledger_rows(path: Path, generation: int, rows: list[dict[str, Any]])
         append_jsonl(tmp, r)
     if not kept and not rows:
         tmp.write_text("")
+    fsync_path(tmp)
     tmp.replace(path)
 
 
