@@ -255,7 +255,8 @@ def test_a_lead_is_the_elo_of_the_mean_with_openings_as_its_unit():
 
 @pytest.mark.parametrize(("small", "large", "word", "clear"), [
     (-60, -160, "LESS FROM A GAME", True), (-10, -120, "LESS FROM A GAME", False), (60, -60, "MORE FROM A GAME", True), (10, -60, "MORE FROM A GAME", False),
-    (120, 40, "FOUR TIMES AS MUCH FROM A GAME", True), (120, 5, "FOUR TIMES AS MUCH FROM A GAME", False), (-20, 20, "UNREAD", False)])
+    (120, 40, "FOUR TIMES AS MUCH FROM A GAME", True), (120, 5, "FOUR TIMES AS MUCH FROM A GAME", False), (-20, 20, "UNREAD", False),
+    (60, 120, "UNREAD", False), (-120, -60, "UNREAD", False)])
 def test_what_a_game_teaches(small, large, word, clear):
     out = e.read(reading(small, large, -230))
     assert (out["word"], out["clear"], out["published"]) == (word, clear, "CARD USE")

@@ -87,7 +87,7 @@ python scripts/early_nets.py check  --inputs I --out O     # recounts it
 | **LESS FROM A GAME** | no lead over 35162 | At equal games Lc0's small run was at least as strong. We save searches only | No text of ours claims more than fewer searches. Of the arms that wait, those on what a game teaches the value (value rows from the fast plies, a value for each move) go before those on speed |
 | **MORE FROM A GAME** | a lead over 35162, none over 35631 | T35 needed F times our games for our strength; F lies between 1.0 and 4.2 and is in the decision file | The plans stay as they are. The claim is F, with its range |
 | **FOUR TIMES AS MUCH FROM A GAME** | a lead over 35631 | Four times fewer games and about 140 times fewer evaluations than Lc0's small run, with search | The claim may be made in these words. The value's lag on fixed positions does not cost games at 64 searches, and arms made for it lose their priority |
-| **UNREAD** | a cell of wave 1 is missing, a side won every game, or the older net is the stronger one | – | nothing |
+| **UNREAD** | a cell of wave 1 is missing, a side won every game, or the older T35 net comes out as the stronger one (their published ratings lie 197 apart, so something is wrong then) | – | nothing |
 
 - **The point decides, `clear` says how firmly:** true if the 95% intervals of the leads that made the word exclude zero. If it is false, the verdict names the neighbouring word too.
 - **F** is a straight line in the logarithm of games between the two nets. T35 gained faster at first (three quarters of the way by 5M games, by its published ratings), so the true F is rather lower. The interval in the file moves both leads to the same end.

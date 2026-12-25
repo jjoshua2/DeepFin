@@ -383,7 +383,7 @@ def lead(scores: dict[int, float]) -> dict[str, Any]:
 def games_word(small: dict[str, Any], large: dict[str, Any]) -> dict[str, Any]:
     """What our leads over the run's net at about our number of games and over its net at four times as many say about a game."""
     a, b = small["point"], large["point"]
-    if a is None or b is None or a <= 0 <= b:
+    if a is None or b is None or a <= b:  # the older net as the stronger one: something is wrong, whatever the signs say
         return {"word": "UNREAD", "clear": False}
     if a <= 0:
         return {"word": "LESS FROM A GAME", "clear": small["interval"][1] < 0}
