@@ -26,7 +26,7 @@ import signal
 import sys
 import threading
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -288,6 +288,23 @@ def play_cell(cell: dict[str, Any], inputs: Path, folder: Path, device: str, sma
         json.dump(report, f, indent=1)
 
 
+def _ends_at_a_signal(clear: Callable[[], None]) -> None:
+    """SIGTERM, SIGINT and SIGHUP: ``clear()``, then the end. Not by sys.exit: Python drops an exception that a handler raises inside a
+    weakref callback, and the games would go on."""
+    signals = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+    def end(signum: int, _frame: object) -> None:
+        for s in signals:
+            signal.signal(s, signal.SIG_IGN)
+        try:
+            clear()
+        finally:
+            os._exit(128 + signum)
+
+    for s in signals:
+        signal.signal(s, end)
+
+
 def _end_with(parent: int) -> None:
     while os.getppid() == parent:
         time.sleep(1)
@@ -302,7 +319,7 @@ def _child(cell: dict[str, Any], inputs: Path, out: Path, device: str, small: Se
     os.dup2(log, 2)
     from scripts import bt4_node_odds_match as runner
 
-    signal.signal(signal.SIGTERM, runner._on_signal)
+    _ends_at_a_signal(runner._reap_children)
     try:
         play_cell(cell, inputs, out / "cells" / cell["label"], device, small)
     finally:
@@ -440,14 +457,16 @@ def play_wave(inputs: Path, out: Path, wave: int, device: str, small: Sequence[i
     spawn = multiprocessing.get_context("spawn")
     running = [spawn.Process(target=_child, args=(c, inputs, out, device, small, os.getpid()), name=c["label"]) for c in todo]
 
-    def stop(signum: int, _frame: object) -> None:
-        for p in running:
+    def stop() -> None:
+        alive = [p for p in running if p.is_alive()]
+        for p in alive:
+            p.terminate()
+        for p in alive:
+            p.join(10)
             if p.is_alive():
-                p.terminate()
-        sys.exit(128 + signum)
+                p.kill()
 
-    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
-        signal.signal(s, stop)
+    _ends_at_a_signal(stop)
     for p in running:
         p.start()
     for p in running:

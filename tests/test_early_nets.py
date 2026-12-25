@@ -3,6 +3,10 @@ from __future__ import annotations
 
 import json
 import math
+import signal
+import subprocess
+import sys
+from pathlib import Path
 
 import chess
 import numpy as np
@@ -48,7 +52,8 @@ def side(seen: list, searches: int = 4):
 def games():
     with rep_fix.scoped(True):
         a, b = [], []
-        out = e.play_games([side(a), side(b)], BOOK, RulesOnly())
+        out = e.play_games([side(a), side(b, searches=7)], BOOK, RulesOnly())
+    assert out[0]["moves"] != out[1]["moves"]  # the sides differ, so it matters who moves
     return out, a, b
 
 
@@ -99,6 +104,26 @@ def test_a_game_that_does_not_end_is_a_draw_and_an_illegal_move_ends_the_cell(mo
 
         with pytest.raises(RuntimeError, match="not legal"):
             e.play_games([wrong, wrong], BOOK[:1], RulesOnly())
+
+
+def test_a_game_that_goes_on_after_its_end_is_refused():
+    shuffle = ["f3g1", "f6g8", "g1f3", "g8f6"] * 2  # the opening's own last two positions count as their first time
+    game = {"opening": 1600, "moves": shuffle[:7], "result": "1/2-1/2", "why": "rules"}
+    e.recount(game, BOOK[0][2], RulesOnly())
+    with pytest.raises(ValueError, match="after its end"):  # one move more is again the third time, so the end alone looks right
+        e.recount({**game, "moves": shuffle}, BOOK[0][2], RulesOnly())
+
+
+def test_a_signal_ends_a_process_wherever_it_arrives():
+    """Inside a weakref callback Python drops SystemExit; a rehearsal met it."""
+    code = """import signal, weakref
+from scripts import early_nets as e
+class X: pass
+e._ends_at_a_signal(lambda: print("cleared", flush=True))
+x = X(); r = weakref.ref(x, lambda _: signal.raise_signal(signal.SIGTERM)); del x
+print("goes on", flush=True)"""
+    done = subprocess.run([sys.executable, "-B", "-c", code], cwd=Path(e.__file__).parents[1], capture_output=True, text=True, timeout=60, check=False)
+    assert (done.stdout, done.returncode) == ("cleared\n", 128 + signal.SIGTERM), done.stderr
 
 
 # ── Seals ──────────────────────────────────────────────────────────────────
@@ -268,6 +293,11 @@ def test_the_later_waves_report_and_do_not_decide():
     assert out["at_own_temperature"]["word"] == "LESS FROM A GAME"
     assert out["at_own_temperature"]["same_words"] is False
     assert e.read({**first, **reading(60, -60, -230, "_own-temperature")})["at_own_temperature"]["same_words"] is True
+
+
+def test_the_error_through_stockfish_takes_off_what_an_opening_does_to_both():
+    same = {f"{k}_n1024": scores(0) for k in e.NETS}
+    assert e.read({**reading(60, -60, -230), **same})["through_stockfish"]["35162"]["interval"] == pytest.approx([0, 0], abs=1e-9)
 
 
 def test_without_the_first_wave_there_is_no_word():
