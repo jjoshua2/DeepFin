@@ -2039,7 +2039,7 @@ class SearchWorker:
             "history_fill": self._history_fill,
             # Not an option: whether this net's encoding has missing frames to
             # fill (`inert_reason` for HistoryFill).
-            "fills_history": uses_lc0_root_history(self._cfg.input_history_encoding),
+            "fills_history": self._net_history_can_be_filled(),
         }
         for opt in SEARCH_OPTIONS:
             if opt.field in out:
@@ -3678,9 +3678,14 @@ class SearchWorker:
         frames. The board's own history, which the repetition rules and the
         50-move clock read, stays the real one."""
         cb = root.cboard()
-        if self._history_fill:
+        if self._history_fill and self._net_history_can_be_filled():
             cb.set_history_fill(True)
         return cb
+
+    def _net_history_can_be_filled(self) -> bool:
+        """The lc0_root encodings only. A legacy net's boards never get the
+        flag, so its trees' contexts do not depend on it either."""
+        return uses_lc0_root_history(self._cfg.input_history_encoding)
 
     def _ensure_root_eval_cached(self, root: Position, tb_probe) -> None:
         """Cache root NN eval once per search.

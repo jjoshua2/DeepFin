@@ -1,0 +1,40 @@
+[ 1 15 40 40 40 40 40] encoded 0 s
+net 12 s
+stockfish 118 s
+Stockfish's value: win minus loss, side to move. loss: centipawns behind Stockfish's best move (at least that much outside its best 12).
+ply 0: 1 positions, Stockfish +0.095 (+42 cp)
+    empty   net's value -1.000, |value - Stockfish| 1.095; first move loses 2.0 cp, whole policy 31.9 cp, policy on Stockfish's 12: 0.765
+    oldest  net's value +0.153, |value - Stockfish| 0.058; first move loses 2.0 cp, whole policy 8.8 cp, policy on Stockfish's 12: 1.000
+    live    net's value +0.153, |value - Stockfish| 0.058; first move loses 2.0 cp, whole policy 8.8 cp, policy on Stockfish's 12: 1.000
+ply 1: 15 positions, Stockfish +0.048 (+10 cp)
+    empty   net's value +0.044, |value - Stockfish| 0.077; first move loses 9.5 cp, whole policy 10.7 cp, policy on Stockfish's 12: 1.000
+    oldest  net's value +0.058, |value - Stockfish| 0.086; first move loses 9.5 cp, whole policy 10.7 cp, policy on Stockfish's 12: 1.000
+    live    net's value +0.055, |value - Stockfish| 0.081; first move loses 9.5 cp, whole policy 10.5 cp, policy on Stockfish's 12: 1.000
+ply 2: 40 positions, Stockfish +0.143 (+47 cp)
+    empty   net's value +0.140, |value - Stockfish| 0.066; first move loses 5.2 cp, whole policy 5.7 cp, policy on Stockfish's 12: 0.976
+    oldest  net's value +0.160, |value - Stockfish| 0.065; first move loses 4.4 cp, whole policy 5.7 cp, policy on Stockfish's 12: 0.976
+    live    net's value +0.157, |value - Stockfish| 0.064; first move loses 5.2 cp, whole policy 5.6 cp, policy on Stockfish's 12: 0.976
+ply 3: 40 positions, Stockfish -0.059 (-21 cp)
+    empty   net's value -0.035, |value - Stockfish| 0.096; first move loses 6.2 cp, whole policy 7.6 cp, policy on Stockfish's 12: 0.985
+    oldest  net's value -0.019, |value - Stockfish| 0.096; first move loses 5.0 cp, whole policy 7.6 cp, policy on Stockfish's 12: 0.985
+    live    net's value -0.023, |value - Stockfish| 0.094; first move loses 4.8 cp, whole policy 7.3 cp, policy on Stockfish's 12: 0.984
+ply 4: 40 positions, Stockfish +0.132 (+47 cp)
+    empty   net's value +0.165, |value - Stockfish| 0.088; first move loses 8.3 cp, whole policy 9.7 cp, policy on Stockfish's 12: 0.984
+    oldest  net's value +0.159, |value - Stockfish| 0.085; first move loses 8.8 cp, whole policy 9.3 cp, policy on Stockfish's 12: 0.987
+    live    net's value +0.153, |value - Stockfish| 0.084; first move loses 8.8 cp, whole policy 9.5 cp, policy on Stockfish's 12: 0.987
+ply 5: 40 positions, Stockfish -0.079 (-32 cp)
+    empty   net's value -0.046, |value - Stockfish| 0.063; first move loses 5.9 cp, whole policy 9.8 cp, policy on Stockfish's 12: 0.957
+    oldest  net's value -0.034, |value - Stockfish| 0.070; first move loses 5.9 cp, whole policy 10.0 cp, policy on Stockfish's 12: 0.954
+    live    net's value -0.035, |value - Stockfish| 0.068; first move loses 5.9 cp, whole policy 10.0 cp, policy on Stockfish's 12: 0.956
+ply 6: 40 positions, Stockfish +0.128 (+43 cp)
+    empty   net's value +0.160, |value - Stockfish| 0.081; first move loses 10.3 cp, whole policy 11.6 cp, policy on Stockfish's 12: 0.971
+    oldest  net's value +0.147, |value - Stockfish| 0.076; first move loses 9.9 cp, whole policy 11.4 cp, policy on Stockfish's 12: 0.972
+    live    net's value +0.143, |value - Stockfish| 0.075; first move loses 9.9 cp, whole policy 11.4 cp, policy on Stockfish's 12: 0.973
+ply 0-3: 96 positions, Stockfish +0.043 (+13 cp)
+    empty   net's value +0.040, |value - Stockfish| 0.091; first move loses 6.3 cp, whole policy 7.6 cp, policy on Stockfish's 12: 0.981
+    oldest  net's value +0.069, |value - Stockfish| 0.081; first move loses 5.4 cp, whole policy 7.3 cp, policy on Stockfish's 12: 0.984
+    live    net's value +0.066, |value - Stockfish| 0.079; first move loses 5.7 cp, whole policy 7.1 cp, policy on Stockfish's 12: 0.984
+ply 4-6: 120 positions, Stockfish +0.060 (+19 cp)
+    empty   net's value +0.093, |value - Stockfish| 0.078; first move loses 8.2 cp, whole policy 10.4 cp, policy on Stockfish's 12: 0.971
+    oldest  net's value +0.091, |value - Stockfish| 0.077; first move loses 8.2 cp, whole policy 10.3 cp, policy on Stockfish's 12: 0.971
+    live    net's value +0.087, |value - Stockfish| 0.076; first move loses 8.2 cp, whole policy 10.3 cp, policy on Stockfish's 12: 0.972

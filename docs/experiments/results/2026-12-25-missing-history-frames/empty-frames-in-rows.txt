@@ -1,0 +1,2 @@
+735 rows 73022 empty frames -> rows {0: 72878, 1: 48, 2: 49, 3: 47} with policy {1: 48, 2: 49, 3: 47} (ply_index, empty) {(4, 3): 47, (5, 2): 49, (6, 1): 48} 3 s
+734 rows 72408 empty frames -> rows {0: 72270, 1: 42, 2: 48, 3: 48} with policy {2: 48, 1: 42, 3: 48} (ply_index, empty) {(4, 3): 48, (5, 2): 48, (6, 1): 42} 4 s

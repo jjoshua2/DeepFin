@@ -318,6 +318,8 @@ def test_a_net_with_the_legacy_encoding_says_no_effect(monkeypatch: pytest.Monke
         (line,) = rig.send("setoption name HistoryFill value false")
         assert "NO EFFECT" in line
         assert "legacy history encoding" in line
+        rig.engine._worker.set_history_fill(True)
+        assert rig.engine._worker._root_cboard(startpos()).history_fill is False
     finally:
         rig.engine.close()
 

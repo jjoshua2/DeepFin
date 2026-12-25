@@ -236,9 +236,11 @@ except RPG drops policy_temp entirely.
   halfmove clock stay real), it follows `copy` and pushes, so a search's leaves
   have it from their root, and it is part of the tree's root / transposition
   context while a frame is missing. **Only the UCI engine sets it**
-  (`SearchWorker._root_cboard`, option `HistoryFill`, default on), for every UCI
-  path. Self-play, matches in process, `eval/puzzles.py`, the offline tools and
-  E3 below still write empty frames; their banked numbers were made that way.
+  (`SearchWorker._root_cboard`, option `HistoryFill`, default on), on every UCI
+  path, for a net with an lc0_root encoding. Self-play, matches in process,
+  `eval/puzzles.py`, the offline tools and E3 above still write empty frames;
+  their banked numbers were made that way
+  ([why, and what it changes](experiments/2026-12-25-missing-history-frames.md)).
   `fill_lc0_history_repeat` (numpy; foreign nets) is another rule: it repeats
   the LIVE frame, which is lc0's only for a bare position.
 - **History handling.** `CBoard.from_board` reads python-chess's private

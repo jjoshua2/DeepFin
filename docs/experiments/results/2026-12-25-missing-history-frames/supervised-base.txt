@@ -1,0 +1,12 @@
+== other 12:19:29
+history lc0_root_legacy_meta extra v2_threats 3 s
+full9: |value diff| 0.0000, mean diff +0.0000, KL 0.0000, same move 1.000
+empty0: |value diff| 0.8577, mean diff -0.8577, KL 0.9645, same move 0.500
+oldest0: |value diff| 0.0284, mean diff -0.0230, KL 0.0196, same move 0.900
+empty1: |value diff| 0.0614, mean diff +0.0459, KL 0.0894, same move 0.783
+oldest1: |value diff| 0.0152, mean diff -0.0020, KL 0.0072, same move 0.917
+empty3: |value diff| 0.0273, mean diff +0.0018, KL 0.0418, same move 0.867
+oldest3: |value diff| 0.0071, mean diff +0.0033, KL 0.0018, same move 1.000
+start position, value empty / filled: +0.025 / +0.070
+54 s
+exit 0
