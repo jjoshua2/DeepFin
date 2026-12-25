@@ -230,6 +230,12 @@ def check(a: argparse.Namespace) -> None:
 
 # ---------------------------------------------------------------- the driver
 
+def adopt() -> None:
+    """A player whose crew was killed becomes a child of this process and not of init. So until it is gone, the gate's scan and the looks at other programs know it as ours."""
+    import ctypes
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+
+
 class Stopped(Exception):
     """Why a cell was ended before its children were through."""
 
@@ -293,13 +299,15 @@ class Driver:
         return math.inf if self.dry else self.budget - (time.monotonic() - self.started)
 
     def ask_gate(self) -> list[str]:
-        """Why the GPU gate, asked afresh and without its override, refuses; empty if nobody else is on the card. Our last child may need a moment to leave it."""
+        """Why the GPU gate, asked afresh and without its override, refuses; empty if nobody else is on the card. The memory of our last child may need a moment to be
+        given back, so the gate is asked for a minute. But a job that it names is none of ours (``adopt``) and was there, even if it would be gone the next time. Only
+        a look at the card is no job."""
         if self.gate is None:
             return []
         env = {k: v for k, v in os.environ.items() if k not in (self.gate.ENV_PASSED, self.gate.ENV_ALLOW)}
         for i in range(12):
             d = self.gate.check("share_card", env=env)
-            if d.passed or i == 11:
+            if d.passed or i == 11 or any(": pid " in r and "nvidia-smi" not in r for r in d.reasons):
                 return [] if d.passed else d.reasons
             time.sleep(5)
         return []
@@ -366,6 +374,7 @@ class Driver:
         place, kind = self.out / cell, "fill" if cell == "fill" else cell[0]
         place.mkdir()
         self.kids, why, zero = [], "", 0.0
+        self.card.over = 0              # what was on the card before this cell is not this cell's
         self.began = self.looked = time.monotonic()
         self.deadline = self.began + min(LIMIT_S[kind] if not self.dry else math.inf, self.left() - LOOK_S)
         self.beside = pc.Neighbours()
@@ -394,7 +403,9 @@ class Driver:
         except Stopped as exc:
             why = str(exc)
         finally:
-            self.end_kids()
+            self.end_kids()             # what only this process knows is then on the disk before anything else is done: a stop from here on takes no bad word away
+            pc.write(place / "cell.json", {"cell": cell, "finished": False, "why": "the driver ended before it had judged it", "zero": zero,
+                                           "over_the_card_limit_mib": self.card.over})
         ended = time.monotonic() - zero
         self.beside.look()
         if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
@@ -500,6 +511,7 @@ def run(a: argparse.Namespace) -> None:
         raise SystemExit(128 + num)
     for s in (signal.SIGTERM, signal.SIGINT):
         signal.signal(s, stopped)
+    adopt()
     d = Driver(a, given)
     pc.say("start", d.out, f"{d.budget / 60:.0f} minutes")
     d.card.seen = time.monotonic()
@@ -553,10 +565,12 @@ def silences(turns: dict[str, list[float]]) -> list[dict[str, Any]]:
 
 
 def cell_of(place: Path) -> dict[str, Any]:
-    """What the driver wrote of a cell. If it ended before that, a look that was made counts all the same."""
-    if (c := pc.load(place / "cell.json")) or not (found := pc.load(place / "check.json")):
+    """What the driver wrote of a cell. If it ended before it had judged it, what the look had found by then counts all the same."""
+    c = pc.load(place / "cell.json")
+    if not c or "crews" in c:
         return c
-    return {"finished": False, "crews": {who: found[who] for who in "ab" if who in found}, "learner": {"net": found["net"]} if "net" in found else None}
+    found = pc.load(place / "check.json")
+    return {**c, "crews": {who: found[who] for who in "ab" if who in found}, "learner": {"net": found["net"]} if "net" in found else None}
 
 
 def cells_of(out: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
@@ -622,8 +636,9 @@ def speeds(c: dict[str, Any], alone: Sequence[Sequence[float]]) -> dict[str, flo
 def two_lanes(work: float, rest: float, lost: float, r: float) -> float:
     """Seconds a generation. A job needs ``rest`` seconds in which its own crew does not play, and ``work`` seconds of play if that crew is alone. While one lane
     rests the other crew plays, and loses ``lost`` of these seconds to the learn step and the loading beside it. All else is played while both play, and then the
-    two together get ``r`` seconds of play done a second. At the two ends of a block one job's rest is not covered by any play."""
-    steady = (rest + work + lost) / 2.0 if work + lost <= rest else rest + (work + lost - rest) / r if r > 0 else math.inf
+    two together get ``r`` seconds of play done a second. Two lanes never rest at the same time: so if the play is shorter than the other's rest, it waits for it. At
+    the two ends of a block one job's rest is not covered by any play."""
+    steady = rest + max(0.0, work + lost - rest) / r if r > 0 else math.inf
     return steady + rest / BLOCK
 
 
@@ -655,7 +670,7 @@ def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
     if not c:
         return [f"{cell} was not played"]
     if not c.get("finished"):
-        return [f"{cell} did not finish: {c.get('why') or 'the driver ended before it had judged it'}"]
+        return [f"{cell} did not finish: {c['why']}"]
     bad, learner = [], c["learner"]
     if tuple(c["crews"]) != KINDS[cell[0]] or (learner is not None) != (cell[0] in LEARNS):
         return [f"{cell}: not everything that belongs to it ran"]

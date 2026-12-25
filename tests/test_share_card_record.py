@@ -2,12 +2,15 @@
 from __future__ import annotations
 
 import argparse
+import errno
 import fcntl
 import importlib.util
 import json
+import os
 import random
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -322,7 +325,8 @@ def test_the_seconds_of_two_lanes_are_those_of_a_block_worked_through(share: Any
 
 
 def test_two_lanes_whose_crews_hardly_meet(share: Any) -> None:
-    assert share.two_lanes(60.0, 120.0, 0.0, 0.8) == 90.0 + 10.0        # there is always one that rests, so nothing is shared
+    assert share.two_lanes(60.0, 120.0, 0.0, 0.8) == 120.0 + 10.0       # a crew that has played waits until the other lane has rested: never both at once
+    assert share.two_lanes(60.0, 120.0, 0.0, 0.2) == 120.0 + 10.0       # and nothing is shared, so it does not matter what sharing costs
     assert share.two_lanes(120.0, 120.0, 0.0, 0.8) == 120.0 + 10.0
     assert share.two_lanes(160.0, 100.0, 0.0, -0.1) == NEVER
 
@@ -355,6 +359,7 @@ def test_the_rule_is_the_records(share: Any) -> None:
 
 @pytest.mark.parametrize(("what", "word"), [
     ({}, "TWO LANES"), ({"r": 1.3}, "TWO LANES"), ({"r": 0.86}, "TWO LANES"), ({"r": 0.81}, "LEARNER BESIDE PLAY"), ({"r": 0.5}, "LEARNER BESIDE PLAY"),
+    ({"v": 1.0, "learn": (250.0, 300.0)}, "LEARNER BESIDE PLAY"),               # two lanes would have to train at the same time to be faster
     ({"r": 0.5, "v": 0.3, "learn": (65.0, 110.0)}, "TODAY'S ORDER"),            # both ways to share cost more than they save
     ({"r": 0.7, "v": 0.5, "learn": (65.0, 230.0)}, "TODAY'S ORDER")])           # the learn step beside a crew takes longer than the whole of today's order allows
 def test_the_words(share: Any, what: dict[str, Any], word: str) -> None:
@@ -394,7 +399,7 @@ def _change(name: str, part: str = "", **what: Any) -> Any:
 
 @pytest.mark.parametrize(("spoil", "said"), [
     (lambda c: c.pop("T1"), "T1 was not played"), (_change("S1", finished=False, why="time limit"), "S1 did not finish: time limit"),
-    (_change("L0", finished=False), "the driver ended before it had judged it"),
+    (lambda cells: cells.update(L0={"cell": "L0", "finished": False, "why": "the driver ended", "zero": 0.0, "over_the_card_limit_mib": 0}), "L0 did not finish: the driver ended"),
     (_change("T0", "b", forward_form_realised="module"), "T0, crew b ran the forward module"), (_change("S0", "a", timing_independent=False), "paused or resumed"),
     (_change("L1", "a", paused_seconds=2.0), "paused or resumed"), (_change("T1", "b", net="net0"), "T1, crew b did not play generation 6"),
     (_change("S1", "a", games=3839), "did not play generation 6"), (_change("T0", "a", buffer_full_flushes=1), "flushed a full buffer"),
@@ -691,6 +696,7 @@ class _Run:
         monkeypatch.setattr(share.pc.Card, "EVERY_S", 0.02)
         monkeypatch.setattr(share.pc, "LOOKS_A_SECOND", 0.0)            # these cells take a tenth of a second and say that they took minutes
         monkeypatch.setattr(share.signal, "signal", lambda *_: None)
+        monkeypatch.setattr(share, "adopt", (tmp / "adopted").touch)    # the driver runs in the tests' own process, which must stay as it is
 
     def args(self, n: int) -> argparse.Namespace:
         return argparse.Namespace(out=str(self.tmp / f"bank/run-{n}"), code=str(ROOT), dry=str(self.tmp / "known.json"), minutes=45.0)
@@ -714,6 +720,7 @@ def test_a_whole_run_and_a_second_launch(share: Any, tmp_path: Path, monkeypatch
     run = _Run(share, tmp_path, monkeypatch, {})
     verdict, played, got = run.launch()
     assert (verdict, played) == ("TWO LANES", ALL)
+    assert (tmp_path / "adopted").exists()
     assert got["first_tries_that_do_not_count"] == got["silent"] == got["earlier_launches"] == []
     assert got["halves"][0]["r"] == pytest.approx(1.0, abs=0.03)
     assert [got["seconds_a_generation"][k] for k in share.SETTINGS] == pytest.approx([260.0, 203.0, 179.0], abs=2.5)
@@ -791,7 +798,7 @@ def test_a_look_that_was_made_counts_even_if_the_driver_ends_before_it_has_judge
     with pytest.raises(RuntimeError, match="the gate cannot be asked"):
         run.launch()
     got = json.loads((tmp_path / "bank/run-1/decision.json").read_text())
-    assert not (tmp_path / "bank/run-1/T0/cell.json").exists()
+    assert "crews" not in json.loads((tmp_path / "bank/run-1/T0/cell.json").read_text())
     assert (got["verdict"], got["other_games"]) == ("NOT THE SAME DATA", ["T0: crew a gave other games than the line sealed"])
     assert "T0 did not finish: the driver ended before it had judged it" in got["problems"]
 
@@ -852,6 +859,105 @@ def test_a_card_above_the_limit_stops_the_running_cell_for_good(share: Any, tmp_
         monkeypatch.setattr(share, "Driver", lambda *_: pytest.fail("it was played again"))
         with pytest.raises(SystemExit):
             run.launch()
+
+
+@pytest.mark.parametrize("where", ["attend", "look_at", "ask_gate"])
+def test_a_stop_right_after_a_full_card_takes_no_word_away(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """A signal ends the driver as soon as the card was seen above the limit: still in the cell, during the look at it, or while the gate is asked."""
+    driver, _ = _watched(share, tmp_path, monkeypatch, lambda: "25000, 90, 300, 2000, 60")
+
+    def signal(*_: Any) -> None:
+        while not driver.card.over:
+            time.sleep(0.01)
+        raise SystemExit(143)
+    monkeypatch.setattr(driver, where, signal)
+    with pytest.raises(SystemExit):
+        driver.next("T0")
+    driver.card.stop.set()
+    got = share.decide(*share.cells_of(tmp_path / "bank/run-1"), KNOWN)
+    assert (got["verdict"], got["no_room"]) == ("NOT USABLE", ["T0: 25000 MiB on the card, the limit is 24576"])
+    assert "T0 did not finish: the driver ended before it had judged it" in got["problems"]
+    assert share.blocked(tmp_path / "bank/run-2", KNOWN) == "run-1 ended with NOT USABLE"
+
+
+def test_a_full_card_between_two_cells_is_not_the_next_cells(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    driver = share.Driver(_Run(share, tmp_path, monkeypatch, {}).args(1), share.pc.load(tmp_path / "known.json"))
+    driver.card.over = 25000            # somebody had it for a moment after the last cell
+    got = driver.play("T0")
+    assert (got["why"], got["finished"], got["over_the_card_limit_mib"]) == ("", True, 0)
+
+
+# ---------------------------------------------------------------- who else is on the card
+
+Look = tuple[int, dict[int, tuple[int, str]]]
+
+
+def _asked(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *looks: Look) -> tuple[list[str], int]:
+    """What the driver, process 500, makes of the real gate's answers on a made-up machine, and how often it asks. A look: the card's memory in MiB, and who holds the card, by
+    process: its parent and its command. The last look stays."""
+    from chess_anti_engine.utils import gpu_gate
+    asked = 0
+
+    def check(tool: str, *, env: dict[str, str]) -> Any:
+        nonlocal asked
+        used, holders = looks[min(asked, len(looks) - 1)]
+        proc, asked = tmp_path / f"look{asked}", asked + 1
+        for pid, (parent, command) in {1: (0, "init"), 500: (1, "the driver"), **holders}.items():
+            (proc / f"{pid}/fd").mkdir(parents=True)
+            (proc / f"{pid}/status").write_text(f"Name:\tx\nUid:\t4242\t4242\nPPid:\t{parent}\n")
+            (proc / f"{pid}/cmdline").write_bytes(command.replace(" ", "\0").encode())
+            if pid in holders:
+                (proc / f"{pid}/fd/3").touch()
+
+        def fd_stat(fd: Path) -> Any:
+            if "locked" in (fd.parents[1] / "cmdline").read_text():
+                raise PermissionError(errno.EACCES, "denied")
+            return SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=7)
+        assert not {gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED} & set(env)
+        seams = gpu_gate.Seams(proc_root=proc, dev_root=tmp_path, home=tmp_path, uid=4242, pid=500, nvidia_smi=lambda a: str(used if "memory" in a[0] else 0), sleep=lambda _: None,
+                               gpu_rdevs=lambda: {7}, fd_stat=fd_stat)
+        return gpu_gate.check(tool, env={}, seams=seams)
+    monkeypatch.setenv(gpu_gate.ENV_ALLOW, "yes")
+    monkeypatch.setenv(gpu_gate.ENV_PASSED, "1:share_card")
+    monkeypatch.setattr(share.time, "sleep", lambda _: None)
+    gate = SimpleNamespace(check=check, ENV_ALLOW=gpu_gate.ENV_ALLOW, ENV_PASSED=gpu_gate.ENV_PASSED)
+    return share.Driver.ask_gate(SimpleNamespace(gate=gate)), asked
+
+
+FREE: Look = (3000, {})
+
+
+@pytest.mark.parametrize(("looks", "said", "asked"), [
+    ([FREE], "", 1),
+    ([(9000, {}), (9000, {}), FREE], "", 3),                                                            # our own memory is still being given back
+    ([(9000, {}), (3000, {700: (1, "python physics.py")}), FREE], "a process holds the GPU device: pid 700 via fd 3: python physics.py", 2),
+    ([(3000, {700: (1, "python -m chess_anti_engine.run")}), FREE], "GPU work is running: pid 700", 1),
+    ([(9000, {700: (500, "python player")}), (3000, {700: (500, "python player")})], "", 2),            # a player of ours that is not quite gone
+    ([(3000, {700: (1, "/usr/lib/wsl/lib/nvidia-smi --query")}), FREE], "", 2),                         # somebody looks at the card
+    ([(3000, {700: (1, "locked")}), FREE], "", 2),                                                      # it cannot be told what this one does, so the gate is asked again
+    ([(9000, {})], "GPU memory.used 9000 MiB", 12)],                                                    # nobody accounts for it, and it stays
+    ids=["free", "ours leaves", "a job that leaves", "a job by its name", "our player", "a look", "unreadable", "it stays"])
+def test_a_job_that_the_gate_names_was_there_even_if_it_has_left(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looks: list[Look], said: str, asked: int) -> None:
+    got, times = _asked(share, tmp_path, monkeypatch, *looks)
+    assert times == asked
+    assert [r[:len(said)] for r in got] == ([said] if said else [])
+
+
+def test_a_player_whose_crew_was_killed_stays_ours(share: Any) -> None:
+    """With real processes: else the gate would call it somebody else's, and what the card held in that cell would not count."""
+    player = "import subprocess as s, sys; print(s.Popen(['sleep', '5'], stdin=s.DEVNULL, stdout=s.DEVNULL, stderr=s.DEVNULL).pid, flush=True); sys.stdin.read()"
+    code = f"""
+import os, subprocess, sys
+import sharecard
+sharecard.adopt()
+crew = subprocess.Popen([sys.executable, "-c", {player!r}], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+player = crew.stdout.readline().strip()
+crew.kill()
+crew.wait()
+print(["PPid:", str(os.getpid())] in [x.split() for x in open(f"/proc/{{player}}/status")])
+"""
+    env = gpu_free_env({**os.environ, "PYTHONPATH": str(Path(share.__file__).parent)})
+    assert subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, check=True).stdout == "True\n"
 
 
 def test_a_card_that_cannot_be_read_stops_the_cell_and_is_no_finding(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

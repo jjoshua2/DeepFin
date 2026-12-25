@@ -55,7 +55,7 @@ Two halves, on the line's generations 642 and 643. Each cell plays or learns wha
 
 - **Today's order** = the whole collect of `S` + check + learn step alone.
 - **Learner beside play** = load + `w` + seal + what the crew loses, `1 − v` of the seconds in which it plays beside the check and the learn step; or check + learn step beside a crew if that is longer. To that comes the block's last check and learn step / 12.
-- **Two lanes** = `rest + (w + lost − rest) / r + rest / 12`, with `lost = (1 − v) · (check + learn step beside a crew) + (1 − q) · load`. While one lane rests, the other plays alone. All other play happens while both play. This holds if the program keeps the lanes apart, so that they never rest at the same time.
+- **Two lanes** = `rest + (w + lost − rest) / r + rest / 12`, with `lost = (1 − v) · (check + learn step beside a crew) + (1 − q) · load`. While one lane rests, the other plays alone. All other play happens while both play. This holds if the program keeps the lanes apart, so that they never rest at the same time: two trainers at once are not measured here. So if `w + lost` were shorter than `rest`, the crew would wait, and the middle part is then 0.
 
 Two errors of the last sum are known. They are of 1 to 2% each and have opposite signs: in `L` the crew still loads during the first part of the learn step, so the step is a little faster than beside play; and `v`, which is read during the updates, is charged for the check and the reading of rows too, which hardly use the card.
 
@@ -87,6 +87,7 @@ The net that plays is one generation older in both new settings. That should cos
 **No bad word is played away:**
 
 - **NOT USABLE and NOT THE SAME DATA end the run as soon as they are known,** also if they come from the first try of a cell that was then played again, or from a cell that did not finish. Another net is judged after `S1`. Only then is it known that the card repeats the learn step alone in both halves, and the word cannot change any more.
+- **What was seen is on the disk at once,** before the driver does anything else. So a stop at any moment takes no bad word away. If the driver ends before it could ask the gate who else was there, a card above 24 GiB counts as NOT USABLE.
 - **A cell with a problem of its own is played once more, at once.** The first try is kept under a new name, and the verdict names it. A second problem ends the run as UNREAD.
 - **Every launch has its own folder and is read by itself.** So a word of an older launch cannot be printed as that of the newest. The verdict names the older launches.
 - **A launch is refused if an older one has a word.** After NOT THE SAME DATA it is refused until a person has written the cause beside that run.
@@ -110,7 +111,7 @@ The net that plays is one generation older in both new settings. That should cos
 
 - **Expected on the card:** 3.4 GiB for the idle card, 6.2 for a crew, 4.9 for the trainer. So 15.8 GiB with two crews and 14.5 with a crew and the trainer. The parts are measured, the sums are not.
 - **The card is looked at once a second. Above 24 GiB the cell is stopped.** If it cannot be read for 20 s, the cell is stopped too, as unread. So it is with less than 8 GiB of the machine's memory free.
-- **If another job is found on the card after a cell, the run ends as UNREAD.**
+- **If the gate names another job on the card after a cell, the run ends as UNREAD,** even if that job leaves a moment later. If it only finds memory or load that nobody accounts for, it is asked for a minute, because our own memory may need a moment to be given back.
 
 ## What it cannot show
 
