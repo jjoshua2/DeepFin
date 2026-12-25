@@ -1,0 +1,185 @@
+"""The four nets of the cost cell, all from the line's own sealed net. mkinputs.py makes them, on the processor.
+
+A net with random weights searches other trees than a trained one, and the players' own work follows the tree. No 384-wide net with today's block has been trained. So the line's
+net is carried into the wider shapes instead: it sits in the first 256 of the 384 directions, in 8 of the 12 heads and in 384 of the 576 feed-forward units. All other weights are
+zero, which costs the card the same.
+
+``384x8`` answers as the line's net does, but for a small error: a LayerNorm takes its mean and its spread over all 384 directions. The spare ones hold the mean that the net's
+own directions have there on average, so the mean stays and the spread shrinks by the known factor sqrt(256/384), which the norm's weight takes back.
+``384x6`` and ``384x5`` leave out two and three blocks of the line's net, those that it misses least (LEFT_OUT), so they are weaker. One number, the sharpness of the policy,
+is then set so that their prior is as sharp as the line's on average."""
+import hashlib
+import json
+import math
+import re
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import torch
+
+SHAPES = {"256x8": (256, 8, 8), "384x5": (384, 12, 5), "384x6": (384, 12, 6), "384x8": (384, 12, 8)}
+LEFT_OUT = {8: (), 6: (2, 3), 5: (2, 3, 5)}         # counted from 0. Of all pairs, and of the triples around the best pairs, those with a small distance and a prior still sharp
+LAYER = re.compile(r"^(blocks|layer_smolgens)\.(\d+)\.(.+)$")
+BRANCH_ENDS = ("out_proj.weight", "out_proj.bias", "ffn.2.weight", "ffn.2.bias")
+State = dict[str, torch.Tensor]
+
+
+def shape_of(arch: dict[str, Any]) -> tuple[int, int, int]:
+    return arch["embed_dim"], arch["num_heads"], arch["num_layers"]
+
+
+def build(arch: dict[str, Any], state: State | None = None) -> Any:
+    from chess_anti_engine.model import build_model
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+    net = build_model(model_config_from_arch(arch)).eval()
+    if state is not None:
+        net.load_state_dict(state, strict=True)
+    return net
+
+
+def without(state: State, arch: dict[str, Any], left_out: tuple[int, ...]) -> tuple[State, dict[str, Any]]:
+    """The same net without some of its blocks. A block's two branches are added times (2 x blocks)^-1/4, so the ends of the branches take the difference. They also
+    lose their mean over the directions, which the LayerNorm behind them takes away in any case."""
+    keep = [i for i in range(arch["num_layers"]) if i not in left_out]
+    factor, out = (len(keep) / arch["num_layers"]) ** 0.25, {}
+    for key, v in state.items():
+        m = LAYER.match(key)
+        if m:
+            if int(m[2]) not in keep:
+                continue
+            if m[1] == "blocks" and m[3] in BRANCH_ENDS:
+                v = (v - v.mean(0)) * factor
+            key = f"{m[1]}.{keep.index(int(m[2]))}.{m[3]}"
+        elif key == "smolgen_layer_head_scale":
+            v = v[keep]
+        out[key] = v
+    return out, {**arch, "num_layers": len(keep)}
+
+
+@torch.no_grad()
+def means(net: Any, x: torch.Tensor) -> dict[str, float]:
+    """Of what goes into every LayerNorm that is about to grow, the mean over rows, squares and directions."""
+    seen: dict[str, list[float]] = {}
+
+    def look(name: str) -> Any:
+        return lambda _module, given: seen.setdefault(name, []).append(float(given[0].float().mean()))
+    hooks = [m.register_forward_pre_hook(look(n)) for n, m in net.named_modules() if isinstance(m, torch.nn.LayerNorm)]
+    for part in x.split(64):
+        net(part)
+    for h in hooks:
+        h.remove()
+    return {n: sum(v) / len(v) for n, v in seen.items()}
+
+
+def before_silu(y: float) -> float:
+    """The larger b with silu(b) = y."""
+    low, high = -1.278, max(1.0, y + 1.0)
+    if not low / (1.0 + math.exp(-low)) <= y:
+        raise ValueError(f"silu never gives {y}")
+    for _ in range(100):
+        mid = (low + high) / 2
+        low, high = (mid, high) if mid / (1.0 + math.exp(-mid)) < y else (low, mid)
+    return high
+
+
+def widen(state: State, arch: dict[str, Any], x: torch.Tensor, width: int, heads: int) -> tuple[State, dict[str, Any]]:
+    """The net in a wider trunk with more heads of the same size. See the module's docstring."""
+    old, blocks = arch["embed_dim"], arch["num_layers"]
+    assert width // heads == old // arch["num_heads"]
+    at, arch = means(build(arch, state), x), {**arch, "embed_dim": width, "num_heads": heads}
+    wide = build(arch).state_dict()
+    for key, t in wide.items():
+        t.zero_()
+        v = state[key]
+        t[tuple(slice(0, n) for n in v.shape)] = v
+    wide["embed_gate_add"][old:] = at["blocks.0.ln1"]
+    for i in range(blocks):
+        after = {"ln1": at[f"blocks.{i}.ln2"], "ln2": at[f"blocks.{i + 1}.ln1"] if i + 1 < blocks else 0.0}
+        for norm, mean in after.items():
+            wide[f"blocks.{i}.{norm}.weight"] *= math.sqrt(old / width)
+            wide[f"blocks.{i}.{norm}.bias"][old:] = mean
+        small, large = (s[f"layer_smolgens.{i}.ln2.weight"].numel() for s in (state, wide))
+        wide[f"layer_smolgens.{i}.ln2.weight"] *= math.sqrt(small / large)
+        wide[f"layer_smolgens.{i}.dense2.bias"][small:] = before_silu(at[f"layer_smolgens.{i}.ln2"])
+    for key in [k for k in wide if k.endswith(".log_temp")]:        # a head divides its scores by the root of its own width
+        was, now = (s[key.replace("log_temp", "q.weight")].shape[0] for s in (state, wide))
+        wide[key] += 0.5 * math.log(now / was)
+    return wide, arch
+
+
+@torch.no_grad()
+def answers(net: Any, x: torch.Tensor, legal: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+    """(scores of the moves, those that are not legal at -1e9; win minus loss)"""
+    from chess_anti_engine.train.frozen_policy_anchor import primary_logits
+    out = [net(part) for part in x.split(64)]
+    w = torch.softmax(torch.cat([o["wdl"].float() for o in out]), 1)
+    return torch.cat([primary_logits(o).float() for o in out]).masked_fill(~legal, -1e9), w[:, 0] - w[:, 2]
+
+
+def entropy(scores: torch.Tensor) -> float:
+    p = torch.log_softmax(scores, 1)
+    return float(-(p.exp() * p).sum(1).mean())
+
+
+def sharpen(state: State, scores: torch.Tensor, legal: torch.Tensor, want: float) -> float:
+    """Set the policy's sharpness so that the mean entropy is ``want``. -> the factor. ``state`` gets a new tensor: the old one may be that of the net from which the others are made."""
+    low, high = 0.5, 4.0
+    for _ in range(40):
+        mid = math.sqrt(low * high)
+        low, high = (mid, high) if entropy(scores.masked_fill(~legal, 0.0).mul(mid).masked_fill(~legal, -1e9)) > want else (low, mid)
+    state["policy_own.log_temp"] = state["policy_own.log_temp"] + math.log(high)
+    return high
+
+
+def arithmetic(net: Any, x: torch.Tensor) -> float:
+    """Multiplications of a row in the forward that the players compile, counted by torch while it runs."""
+    from torch.utils.flop_counter import FlopCounterMode
+
+    from chess_anti_engine.model.fast_forward import FastForward
+    from chess_anti_engine.uci.model_loader import enable_search_heads_only
+    enable_search_heads_only(net, volatility=False)
+    with torch.no_grad(), FlopCounterMode(display=False) as count:
+        FastForward(net, dtype=torch.float32)(x[:4])
+    return count.get_total_flops() / 2 / 4
+
+
+def make(net: Path, x: torch.Tensor, legal: torch.Tensor, to: Path, shapes: dict[str, tuple[int, int, int]] = SHAPES, left_out: dict[int, tuple[int, ...]] = LEFT_OUT) -> dict[str, Any]:
+    """Writes the nets into ``to``, which is new. -> what is known of each"""
+    sealed = torch.load(net, map_location="cpu", weights_only=True)
+    to.mkdir(parents=True)
+    ours, base, about = None, 0.0, {}
+    for name, (width, heads, blocks) in shapes.items():
+        state, arch = without(sealed["model"], sealed["arch"], left_out[blocks])
+        factor, narrow = 1.0, answers(build(arch, state), x, legal)
+        if ours is None:                    # the first is the line's own, as sealed
+            assert shape_of(arch) == (width, heads, blocks) == shape_of(sealed["arch"])
+            ours, state = answers(build(arch, sealed["model"]), x, legal), sealed["model"]
+        else:
+            if left_out[blocks]:
+                factor = sharpen(state, narrow[0], legal, entropy(ours[0]))
+                narrow = answers(build(arch, state), x, legal)
+            state, arch = widen(state, arch, x, width, heads)
+        done = build(arch, state)
+        torch.save({"model": done.state_dict(), "arch": arch}, file := to / f"{name}.pt")
+        got, muls = answers(done, x, legal), arithmetic(done, x)
+        base = base or muls
+
+        def far(a: tuple[torch.Tensor, torch.Tensor], b: tuple[torch.Tensor, torch.Tensor]) -> dict[str, float]:
+            p, q = (torch.log_softmax(y[0], 1) for y in (a, b))
+            return {"policy_kl": round(float((p.exp() * (p - q)).sum(1).mean()), 5), "same_first_move": round(float((p.argmax(1) == q.argmax(1)).float().mean()), 3),
+                    "value": round(float((a[1] - b[1]).abs().mean()), 5)}
+        about[name] = {"sha256": hashlib.sha256(file.read_bytes()).hexdigest(), "shape": [width, heads, blocks], "blocks_left_out": [i + 1 for i in left_out[blocks]],
+                       "sharpened": round(factor, 3), "prior_entropy": round(entropy(got[0]), 3),
+                       "from_the_lines_net": far(ours, got), "from_the_same_net_256_wide": far(narrow, got), "arithmetic": round(muls / base, 3), "million_multiplications": round(muls / 1e6, 1),
+                       "numbers": sum({p.data_ptr(): p.numel() for p in done.state_dict().values()}.values())}
+        print(name, json.dumps(about[name]), flush=True)
+    return about
+
+
+def positions(collect: Path, rows: int = 256) -> tuple[torch.Tensor, torch.Tensor]:
+    """Some of the collect's stored positions: the planes, and which moves are legal."""
+    from chess_anti_engine.simple_rl.collect import generation_shards, load_shard
+    got = load_shard(generation_shards(collect)[0], ("x", "legal_mask")).arrays
+    pick = np.sort(np.random.default_rng(1).choice(len(got["x"]), min(rows, len(got["x"])), replace=False))
+    return torch.from_numpy(np.asarray(got["x"])[pick].astype(np.float32)), torch.from_numpy(np.asarray(got["legal_mask"])[pick].astype(bool))
