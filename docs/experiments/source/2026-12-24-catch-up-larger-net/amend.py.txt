@@ -28,6 +28,13 @@ GAIN_SD, LUCK, ERROR_400 = 7.0, 10.0, 10.9
 CUTS = (0.031, 1.36591 - 1.33096)
 RATIO, FALL = (0.40, 0.65), (0.015, 0.060)      # see ``laws``: gap after 400 windows over that after 200 at the first rate; what the last 100 windows at the low rate take off
 LIMIT = 0.015                           # the registered limit of "caught up"
+#: Direct Elo for a nat of policy loss: by BN's match; by VL2, whose net lay 0.033 behind and 68 Elo short, as if those were direct; and twice that, because
+#: they were counted against Stockfish
+ELO_A_NAT = {"BN": 38 / 0.0365, "VL2": 68 / 0.033, "VL2, doubled": 136 / 0.033}
+#: How much further behind the line's net another net reads on the line's own rows than on those of a sister line: BN's two nets, with one standard error, and two
+#: nets of about equal strength, each on the other's rows. A study of 2026-12-24, not in this repository; nats
+HOME, HOME_ERROR, HOME_EQUAL = 0.025, 0.011, 0.060
+READING_ERROR = 0.006                   # of the gap in loss on eight generations, as BN's 29,940 rows gave it
 SHARED, GAMES, SEEN = 48, 917_617, (400, 638)     # how often a game came back that an earlier generation holds; the line's game ids, 2026-12-24
 ONE_SHOWING_S, GENERATION_S = 41.0 / 2, 296.0     # seconds of a generation: half of the training; all, as in costcell.py
 
@@ -58,13 +65,13 @@ def _world(gain: float, costs: tuple[float, float], sd: float) -> tuple[np.ndarr
     first = true + ERROR_400 * draw.standard_normal(COUNT)
     whole = (first + 3 * (true + ERROR_400 / math.sqrt(3) * draw.standard_normal(COUNT))) / 4
     n = A_DAY * (14 - hours / 24)
-    return e, np.log((975 + n) / (975 + n / c)), first, whole
+    return e, np.log((975 + n) / (975 + n / c)), first, whole, true
 
 
 def worth(line: float, gain: float, slope: float, costs: tuple[float, float] = COSTS, sd: float = GAIN_SD) -> tuple[float, float]:
     """(chance to pass, Elo against Stockfish that the switch is worth two weeks later, on average over all tests). ``gain``: expected at equal generations;
     ``slope``: Elo that the line gains for each e-fold of generations from now on. The hours of the test itself are the same for every line, and left out."""
-    e, behind, first, whole = _world(gain, costs, sd)
+    e, behind, first, whole, _ = _world(gain, costs, sd)
     ok = (first >= 10) & (whole >= line) & (whole > 1.96 * ERROR_400 / 2)
     return float(ok.mean()), float(np.where(ok, e - slope * behind, 0).mean())
 
@@ -72,6 +79,26 @@ def worth(line: float, gain: float, slope: float, costs: tuple[float, float] = C
 def untested(gain: float, slope: float, costs: tuple[float, float]) -> float:
     """The same if the net could be taken as it is, on its expected gain alone."""
     return gain - slope * float(_world(gain, costs, 3.5)[1].mean())
+
+
+# ---------------------------------------------------------------- the loss limit
+
+def reads(lead: float, home: float, rate: float) -> float:
+    """How far a net that leads the line's by ``lead`` in direct matches lies behind it in loss on the line's own rows."""
+    return home - lead / rate
+
+
+def under_the_limit(home: float, rate: float, line: float = 20.0, gain: float = 13.0, slope: float = 81.0) -> tuple[float, float]:
+    """``worth``, if a net that reads more than the limit played no match, as registered."""
+    e, behind, first, whole, true = _world(gain, COSTS, GAIN_SD)
+    ok = (first >= 10) & (whole >= line) & (whole > 1.96 * ERROR_400 / 2)
+    ok &= reads(true, home, rate) + READING_ERROR * np.random.default_rng(5).standard_normal(COUNT) <= LIMIT
+    return float(ok.mean()), float(np.where(ok, e - slope * behind, 0).mean())
+
+
+def first_part_costs(slope: float, hours: float = 0.5) -> float:
+    """What the first 400 pairs cost the line two weeks later, Elo against Stockfish."""
+    return slope * math.log((975 + A_DAY * 14) / (975 + A_DAY * (14 - hours / 24)))
 
 
 # ---------------------------------------------------------------- does the net catch up?
@@ -108,8 +135,15 @@ def catches_up(behind: float) -> float:
     return float(np.mean(behind * ratio[:, None] - fall[None, :] <= LIMIT))
 
 
+def near_enough(behind: float, lead: float = 20.0) -> float:
+    """The same for ending where a net with this lead reads, with the home advantage spread by its error and the three ratios of Elo to loss equally likely."""
+    draw = np.random.default_rng(6)
+    ratio, fall, home = draw.uniform(*RATIO, COUNT), draw.uniform(*FALL, COUNT), draw.normal(HOME, HOME_ERROR, COUNT)
+    return float(np.mean([np.mean(behind * ratio - fall <= reads(lead, home, rate)) for rate in ELO_A_NAT.values()]))
+
+
 def least_chance(slope: float) -> float:
-    """The chance to catch up from which on the second half of the training is worth its hours: they cost the line, and only a net that caught up can pass."""
+    """The chance to catch up from which on the second half of the training is worth its hours: they cost the line, and a net that stays far behind does not pass."""
     hours = sum(HOURS) / 2 / 2
     price = slope * math.log((975 + A_DAY * 14) / (975 + A_DAY * (14 - hours / 24)))
     return price / worth(20, 13, slope)[1]
@@ -140,10 +174,16 @@ def main() -> None:
     for gain in (0.0, 6.0, 13.0, 22.0):
         for slope in (40.0, 60.0, 81.0, 103.0, 160.0):
             print(f"  gain {gain:4.0f}, growth {slope:4.0f}: " + "  ".join(f"+{x:.0f}: {worth(x, gain, slope)[0]:.0%} {worth(x, gain, slope)[1]:+.1f}" for x in (15.0, 20.0, 25.0, 30.0, 40.0)))
+    print("a net that leads by +20 reads behind, by the ratio:", {n: tuple(round(reads(20, h, r), 3) for h in (HOME - HOME_ERROR, HOME, HOME + HOME_ERROR, HOME_EQUAL)) for n, r in ELO_A_NAT.items()})
+    print("(chance to pass, worth) with the line at +20:", tuple(round(x, 2) for x in worth(20, 13.0, 81)), "; if the loss limit still kept nets from the match, by home advantage:")
+    for name, rate in ELO_A_NAT.items():
+        print(f"  {name}:", {h: tuple(round(x, 2) for x in under_the_limit(h, rate)) for h in (HOME, HOME + HOME_ERROR, HOME_EQUAL)})
+    print("the first 400 pairs cost", {x: round(first_part_costs(x), 2) for x in (20.0, 81.0, 160.0)})
     print("behind the line:", {n: {k: tuple(round(x, 3) for x in v) for k, v in d.items()} for n, d in laws().items()})
     print("the line's own two cuts took off", CUTS, "together", round(sum(CUTS), 3))
     print("384 x 8 at the look:", tuple(round(x, 3) for x in expected_at_the_look()))
     print("chance to catch up from so far behind at the look:", {x: round(catches_up(x), 2) for x in (0.05, 0.06, 0.07, 0.08, 0.09, 0.10, 0.12, 0.14, 0.15, 0.16, 0.17, 0.18)})
+    print("chance to end where a lead of +20 reads:", {x: round(near_enough(x), 2) for x in (0.06, 0.08, 0.09, 0.10, 0.12, 0.14, 0.16, 0.18)})
     print("the second half pays from a chance of", {x: round(least_chance(x), 3) for x in (20.0, 81.0, 103.0)}, "on, by the line's growth")
     print("games in two of 400 generations, and generations left out:", tuple(round(x) for x in left_out()))
     print("384 x 5 and 384 x 8 by the leads of #2194 (direct):")

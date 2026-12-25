@@ -3,7 +3,7 @@
 **Registration, before any training. Not launched, and not due yet.** Whether the test is due is decided by the long line's reading at generation 975, and the threshold for it, **+70**, was fixed in this record before that panel was played. A coordinator who did not write it
 starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) before the reading, about 27 minutes, 45 at most, and [the test](#the-test) itself, only if it is due.
 
-**[Amended on 2026-12-24](#amendment-of-2026-12-24-before-the-reading-at-975-the-line-of-the-match-a-look-halfway-the-rows-and-the-tool), still before that panel:** a lower line of the match, a look halfway, all 400 generations, one showing after a switch, and the tool. Where the amendment differs, it counts.
+**[Amended on 2026-12-24](#amendment-of-2026-12-24-before-the-reading-at-975-the-line-of-the-match-a-look-halfway-the-rows-and-the-tool), still before that panel:** a lower line of the match, a match whatever the loss says, a look halfway, all 400 generations, one showing after a switch, and the tool. Where the amendment differs, it counts.
 
 **In short:** the compiled forward makes a larger net much cheaper than run BN measured. Our measured lead still does not pay for one while the line grows as it has. If the line slows down, it may.
 
@@ -210,18 +210,19 @@ The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at o
 
 ## Amendment of 2026-12-24, before the reading at 975: the line of the match, a look halfway, the rows, and the tool
 
-**Written while the long line was at generation 640: nothing of the reading's panel had been played, the cost cell had not run, and nothing had trained.** Where it differs from the text above, this section counts. After the reading nothing may change.
+**Written while the long line was at generation 640, and changed after its review at generation 719: nothing of the reading's panel had been played, the cost cell had not run, and nothing had trained.** Where it differs from the text above, this section counts. After the reading nothing may change.
 
 | | Registered above | Now |
 |---|---|---|
 | Line of the match | twice the need at a growth of 160, at least +40; +50 without the cost cell | **twice the need at a growth of 81, at least +20; +25 without the cost cell** |
+| Loss limit of 0.015 | beyond it no match is played | **the match is played whatever the loss says; the limit only names a first part below +10** |
 | Look halfway | none | **after generation 200 of the 400: the training ends if the net is hopelessly behind** |
 | Generations that share a game | the earlier one is left out | **none is left out** |
 | Showings after a switch | not said | **one, as in the test** |
 | 384 × 5 ([small nets at our cost, #2194](2026-12-23-two-link-nets.md)) | | **no part of this test** |
 | The test's tool | not written | [`cu_tool.py`](source/2026-12-24-catch-up-larger-net/cu_tool.py.txt) |
 
-**Unchanged:** the threshold of +70 and what is due when, the net, its rows, seeds and rates, the limit of 0.015, the first 400 pairs and their +10, the interval above zero, the highest cost of 1.206, the words. "At least +40" in the rule of the words now reads "at least the line of the match".
+**Unchanged:** the threshold of +70 and what is due when, the net, its rows, seeds and rates, the first 400 pairs and their +10, the interval above zero, the highest cost of 1.206, the names of the words. "At least +40" in the rule of the words now reads "at least the line of the match".
 
 ### The line of the match
 
@@ -258,21 +259,42 @@ What a switch is worth against Stockfish two weeks later, on average over all te
 
 - **The lower line leaves less room for the cell's own error.** The cell reads a larger net a little too cheap: 1.16 may stand behind 1.13, and the line would then have to be +25 instead of +20. The strict line was to cover this. I accept those 5 Elo: the worth above is counted over costs from 1.08 to 1.20.
 
-**The cost cell still prints the old line** (`line_of_the_match` in its `decision.json`), because its script is sealed. Its costs count, its line does not. The test's tool works the new line out from the costs, and writes it down before anything trains.
+**The cost cell still prints the old line** (`line_of_the_match` in its `decision.json`), because its script is sealed. Its costs count, its line does not. The test's tool works the new line out from the costs, and writes it down before anything trains. Just below the highest cost, from 1.204 to 1.206, it is +35.
+
+### The loss does not decide whether the match is played
+
+As registered, a net that lies more than 0.015 nats behind the line's plays no match. My first form of this amendment kept that, because such a net loses its match by VL2's and by BN's ratio of loss to Elo. The review showed that this is wrong: **a net that is as strong as the line's still reads worse on the line's own rows**, because their targets come from the line's own net and its search.
+
+- **Measured in a study of today, not in this repository; I ran its reader again on the stored losses [M]:** BN's two nets lie 0.025 ± 0.011 nats further behind the line's net on the line's own rows than on those of a sister line. Two nets of about equal strength, each on the other's rows, lie 0.060 ± 0.007 behind. The net of this test is of the first kind, but nobody has measured one after 400 generations.
+- **So the limit would refuse a net that is level with the line's.** What it would do to the chance of a pass, over the spread of what the net may bring and with the line at +20 [C]:
+
+| Direct Elo for a nat | without the limit | with it, and an advantage of 0.025 | of 0.036, one error more | of 0.060 |
+|---|---:|---:|---:|---:|
+| BN: 38 for 0.0365 | 62% | 61% | 53% | 13% |
+| VL2: 68 for 0.033, as if direct | 62% | 50% | 20% | 0% |
+| VL2, doubled, because those 68 are against Stockfish | 62% | 26% | 2% | 0% |
+
+- **The price is lopsided.** The limit saves the first 400 pairs: half an hour, 0.1 Elo two weeks later. It can throw away the whole +4.9 that the test is worth, after 5 to 9 hours of training are paid. By BN's ratio and the middle reading it costs next to nothing, but nobody knows which row and which column hold.
+- **The limit was no idle guess.** VL2's net lay 0.033 behind and did lose by about 68. A net beyond the limit may well lose, and then the first 400 pairs say so.
+
+**So every net that passes the look plays the first 400 pairs. Below +10 the test ends as before.** The word is then NOT CAUGHT UP if the loss lies more than 0.015 behind, and STOP otherwise. Both leave the line its net. From +10 on the loss plays no part. It is reported with its interval, and a net just beyond the limit may be level: the name is a hint, no finding.
+
+The chances and the worth in this amendment never counted the limit, so they stand.
 
 ### The look
 
 **After generation 200 of the 400** the tool compares the new net with the line, without a game and without the card: each time the averaged net after a generation against the line's own averaged net of the same generation, on the same held-out rows, over the last 10 generations. If the new net's policy loss lies more than **0.14** nats above, **the training ends** and the word is NOT CAUGHT UP.
 
-- **Where 0.14 comes from.** The gap has to fall to 0.015 in the second half. Carried on by power laws, BN's two gaps shrink to 0.40 to 0.65 of their size between windows 200 and 400 [C], and the drop of the rate then takes off 0.015 (BN after 18 windows [C]) to 0.060 nats (the line's own two cuts took off 0.066 together [M], with other rows and showings). With both spread evenly over these ranges the chance to catch up is [C]:
+- **Where 0.14 comes from.** The gap has to fall to about 0.015 in the second half: with the advantage of 0.025 a net that leads by +20 reads 0.006 to 0.020 behind, by the three ratios above [C]. Carried on by power laws, BN's two gaps shrink to 0.40 to 0.65 of their size between windows 200 and 400 [C], and the drop of the rate then takes off 0.015 (BN after 18 windows [C]) to 0.060 nats (the line's own two cuts took off 0.066 together [M], with other rows and showings). With both spread evenly over these ranges the chance to catch up is [C]:
 
 | Behind at the look, nats | 0.06 | 0.08 | 0.09 | 0.10 | 0.12 | 0.14 | 0.16 |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | Chance to end within 0.015 | 94% | 73% | 62% | 50% | 27% | 11% | 3% |
+| Chance to end where a lead of +20 reads, over the three ratios and the error of the advantage | 85% | 68% | 58% | 48% | 29% | 15% | 6% |
 
-- The second half costs 2.6 to 4.5 hours of the card. That is worth paying from a chance of 2% (a line that hardly grows) to 17% (growth 81) on [C]. 0.14 lies between.
+- The second half costs 2.6 to 4.5 hours of the card. That is worth paying from a chance of 2% (a line that hardly grows) to 17% (growth 81) on [C]. By both rows 0.14 lies between.
 - **It will hardly ever act.** For 384 × 8 BN's curves foretell between 0.04 and 0.08 at the look [C]. It guards against a training that goes wrong. A study of today proposed 0.09; from there the net still has better than an even chance, so I do not follow it.
-- **Whether the net ends within 0.015 nobody knows.** The forecasts made today run from 8% to 99% for a miss, because BN's nets had only 18 generations at the low rate. The limit stays: by VL2's and by BN's ratio of loss to Elo a net that lies further behind loses the match. A miss is no word on size.
+- **Whether the net ends within 0.015 nobody knows.** The forecasts made today run from 8% to 99% for a miss, because BN's nets had only 18 generations at the low rate. That is one more reason not to let this limit decide.
 
 ### No generation is left out for a shared game
 
@@ -312,7 +334,10 @@ The leads are #2194's, the first of each net by BN's ratio, the second by VL2's.
 
 It uses BN's tool as it is for the training, the losses, the match and the recount, and `costcell.py` for the rule. Its steps, in this order: `plan` (rows, net, openings), `settings`, `setup`, `due` (the reading and the costs; without DUE nothing trains), `trial`, `train` up to the look, `train` to the end, `score`, `match --part first`, `match --part rest`, `read`. **The deciding command stays the one registered.** Its first lines say how to give each step.
 
-- `plan` and `setup` need only the processor and can run while the panel of the reading is played.
+- **`plan` and `setup` need only the processor and can run while the panel of the reading is played.** `plan` never loads torch. `setup` does, and when it saves the new net torch asks whether there is a card. Under WSL2 that question alone opens the card's device until the process ends, and the GPU gate would refuse the panel's cells. So `setup` hides the card from itself first.
+  Tried with the CUDA build of torch 2.10, the line's own code, the registered net and two of the line's real generations, in a sandbox without the card, every opened file traced [M]: before this change `setup` asked for the device once, now never. On the real machine a look at the process's open files (`/proc/<pid>/fd`) must show no `/dev/dxg`; it has not been tried there.
+- `setup` hashes every row twice, about an hour for the 400 generations [C, from the review's 4 to 5.5 s for each]. The panel plays at equal searches, so this can only slow it. `setup` and `train` write a small `tb` folder into the folder they are started in, so that one must be writable.
+- `due` writes once and for good. It therefore wants either the cost cell's file (`--costs`) or the word that there is none (`--no-costs`).
 - `plan` takes each generation from the link that played it. By now the rows lie in links of LL, of LM and, from generation 856 on, of [LO](2026-12-24-rl-long-line-newer-pin.md), so all three names are given. If one is missing, it refuses.
 - The openings are the lines after the first 400 of BN's own book of 2,400, which avoids the training books and those of the panels. BN's match used the first 400.
 - **Tried on the CPU [M]:** a small net (64 × 2) went the whole way from `plan` to `read` on 24,099 real rows, whole games from generations 612 to 619, with the stop at the look. On the line's real folders `plan` found the rows of all generations from 576 to 649 and five shared games.

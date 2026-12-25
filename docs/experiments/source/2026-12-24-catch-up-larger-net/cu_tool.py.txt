@@ -1,12 +1,13 @@
 """cu_tool.py: run CU, the catch-up test of a larger net (docs/experiments/2026-12-24-catch-up-larger-net.md, with its amendment of 2026-12-24).
 
 A net of 384 x 8 starts from new weights and trains on the long line's generations G-399 to G, each row once, with the line's own training phase. Then its
-held-out policy loss is read against that of the line's own net after generation G, and, if it has caught up, the two play. In this order:
+held-out policy loss is read against that of the line's own net after generation G, and the two play. The loss does not decide whether. In this order:
 
     <python> -IBu cu_tool.py plan     --pin P --inputs I --links L --names LL,LM,LO --last 975 --book B --skip 400 --panel S    # CPU, once, when G is sealed
     <python> -IBu cu_tool.py settings --inputs I --pin P --syzygy T           # numpy: the match has the panel's settings on both sides
-    <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda        # CPU, opens no device: hashes every row; it can run beside the reading
-    <python> -IBu cu_tool.py due      --inputs I --run R --reading X [--costs C]      # numpy: is the test due, and the line of its match; exit 10 = NOT DUE
+    <python> -IBu cu_tool.py setup    --pin P --inputs I --run R --device cuda        # CPU, hides the card from itself: hashes every row twice, about an hour
+    <python> -IBu cu_tool.py due      --inputs I --run R --reading X --costs C        # numpy: is the test due, and the line of its match; exit 10 = NOT DUE.
+                                                                                  # --no-costs in place of --costs C if the cost cell never ran
     <python> -IBu cu_tool.py trial    --pin P --inputs I --run R --device cuda --syzygy T --tiny D     # a short match with a tiny net, before the training
     <python> -IBu cu_tool.py train    --pin P --inputs I --run R --device cuda        # up to the look; exit 10 = hopeless, the test ends
     <python> -IBu cu_tool.py train    --pin P --inputs I --run R --device cuda        # the same again: from the look to the end
@@ -28,6 +29,7 @@ import hashlib
 import importlib.util
 import json
 import math
+import os
 import shutil
 import sys
 from collections import Counter
@@ -82,6 +84,14 @@ bn.differences = lambda *a: [x.replace("generation 495", "the line's last genera
 def line_of_the_match(cost: float) -> float:
     """The lead in the direct match from which on a switch may be registered."""
     return max(LEAST, 5.0 * math.ceil(2 * cc.need(cost, MIDDLE / cc.SPAN) / 5 - 1e-9))
+
+
+def word_of(behind: float, line: float, first: float | None = None, whole: tuple[float, float] | None = None) -> str:
+    """costcell.py's rule with the amendment: the match is played however far the loss lies behind. Beyond the limit it only gives a first part below +10 its name."""
+    if not math.isfinite(behind):
+        raise ValueError("a number is missing")
+    got = cc.word(0.0, line, first, whole)
+    return "NOT CAUGHT UP" if first is not None and first < cc.TEST["first_least"] and behind > cc.TEST["behind"] else got
 
 
 # ---------------------------------------------------------------------------------------------------------------------
@@ -245,10 +255,27 @@ def known_games(inputs: Path) -> Iterator[None]:
         rp.check_source = true
 
 
+@contextlib.contextmanager
+def card_hidden() -> Iterator[None]:
+    """Saving a net asks torch whether there is a card. Under WSL2 the plain question opens the card's device until the process ends, even with the card hidden, and
+    the GPU gate then refuses every start beside it. Asked with both of these set, torch answers without opening anything (tests/conftest.py)."""
+    names = {"CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1"}
+    before = {k: os.environ.get(k) for k in names}
+    os.environ.update(names)
+    try:
+        yield
+    finally:
+        for k, v in before.items():
+            if v is None:
+                del os.environ[k]
+            else:
+                os.environ[k] = v
+
+
 def cmd_setup(a: argparse.Namespace) -> int:
     inputs, _, _ = load(a)
     sys.path.insert(0, a.pin)
-    with known_games(inputs):
+    with card_hidden(), known_games(inputs):
         return bn.cmd_setup(argparse.Namespace(**vars(a), arm=ARM))
 
 
@@ -433,7 +460,7 @@ def state(run: Path, inputs: Path, plan: dict[str, Any]) -> dict[str, Any]:
     whole = pooled(scores) if len(scores) == 2 else None
     if whole is not None:
         out["whole"] = whole
-    out["word"] = cc.word(out["losses"]["policy_behind"]["behind"], due["line_of_the_match"], played["first"]["elo"] if played else None, (whole["elo"], whole["low"]) if whole else None)
+    out["word"] = word_of(out["losses"]["policy_behind"]["behind"], due["line_of_the_match"], played["first"]["elo"] if played else None, (whole["elo"], whole["low"]) if whole else None)
     return out
 
 
@@ -523,7 +550,7 @@ def cmd_read(a: argparse.Namespace) -> int:
         print(f"  after {got['look']['window']} generations {got['look']['behind']:+.4f} nats behind the line's nets (hopeless above {got['look']['limit']})")
     if "losses" in got:
         b = got["losses"]["policy_behind"]
-        print(f"  at the end {b['behind']:+.4f} [{b['low']:+.4f}, {b['high']:+.4f}] nats behind the net of generation {plan['last']} (caught up at {cc.TEST['behind']} or less)")
+        print(f"  at the end {b['behind']:+.4f} [{b['low']:+.4f}, {b['high']:+.4f}] nats behind the net of generation {plan['last']} (above {cc.TEST['behind']} a first part below +10 is called NOT CAUGHT UP; it decides nothing else)")
     for name, m in {**got.get("match", {}), **({"all": got["whole"]} if "whole" in got else {})}.items():
         print(f"  {name}: {m['elo']:+.1f} [{m['low']:+.1f}, {m['high']:+.1f}] Elo over {m['pairs']} pairs; the line of the match is {got['due']['line_of_the_match']:+.0f}")
     if not got["registered_plan"]:
@@ -548,7 +575,9 @@ def main() -> int:
             s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
         if name == "due":
             s.add_argument("--reading", type=float, required=True, help="Elo that the long line gained up to generation G, as its record reads it")
-            s.add_argument("--costs", default=None, help="the cost cell's decision.json; without it, or if it is UNREAD, the study's upper bound counts")
+            costs = s.add_mutually_exclusive_group(required=True)       # what this command writes is final, so a cell that was read must not be forgotten
+            costs.add_argument("--costs", default=None, help="the cost cell's decision.json; if it is UNREAD, the study's upper bound counts")
+            costs.add_argument("--no-costs", action="store_true", help="the cost cell never ran: the study's upper bound counts")
         if name == "match":
             s.add_argument("--part", choices=PARTS, required=True)
         if name in ("train", "score"):

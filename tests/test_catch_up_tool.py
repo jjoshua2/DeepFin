@@ -158,7 +158,7 @@ class Bank:
                      "--skip", 10, "--panel", self.root / "panel.json", "--plan-core", self.root / "core.json")
 
     def due(self, reading: float = -500.0, *more: object) -> int:       # so early a generation has a threshold far below zero
-        return _give(self.cu, "due", "--inputs", self.inputs, "--run", self.run, "--reading", reading, *more)
+        return _give(self.cu, "due", "--inputs", self.inputs, "--run", self.run, "--reading", reading, *(more or ("--no-costs",)))
 
     def read(self) -> dict[str, Any]:
         out = self.run / "decision.json"
@@ -251,6 +251,38 @@ def test_the_plan_takes_each_generation_from_the_link_that_played_it(bank: Bank,
         bank.plan(trained.parent / "links")
 
 
+def test_the_plan_refuses_a_line_net_that_was_not_sealed(cu: Any, trained: Path, tmp_path: Path) -> None:
+    links = tmp_path / "links"
+    shutil.copytree(trained.parent / "links", links)
+    for m in links.glob("*/A/loop/gen_*/collect/manifest.json"):
+        m.write_text(m.read_text().replace(str(trained.parent), str(tmp_path)))
+    with (links / "BB-01-y/A/loop" / f"gen_{LAST:04d}" / "train/model_avg.pt").open("ab") as f:
+        f.write(b"x")
+    bank = Bank(cu, tmp_path / "bank")
+    bank.root.mkdir()
+    with pytest.raises(SystemExit, match="is not the one that its manifest sealed"):
+        bank.plan(links)
+    assert not (bank.inputs / "plan.json").exists()
+
+
+def test_the_setup_hides_the_card_before_anything_asks_for_it(cu: Any, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under WSL2 the plain question opens the card's device. A CPU build opens nothing, so here only what each question finds set is seen; the record names the trace."""
+    import os
+
+    import torch
+
+    switches, asked = ("CUDA_VISIBLE_DEVICES", "PYTORCH_NVML_BASED_CUDA_CHECK"), []
+    monkeypatch.setenv(switches[0], "0")
+    monkeypatch.delenv(switches[1], raising=False)
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: bool(asked.append([os.environ.get(s) for s in switches])))
+    bank = Bank(cu, tmp_path)
+    shutil.copytree(trained / "inputs", bank.inputs)
+    assert bank.give("setup") == 0
+    assert asked                                                    # it does ask, when it saves the new net
+    assert all(a == ["", "1"] for a in asked)
+    assert [os.environ.get(s) for s in switches] == ["0", None]     # as it was
+
+
 def test_the_net_trained_as_planned(bank: Bank) -> None:
     """Each trainable row once, the game that two generations hold in both of them, the lower rate at the end, and never a held-out row."""
     arm = json.loads((bank.run / "large/arm.json").read_text())
@@ -277,6 +309,15 @@ def test_the_look_compares_the_two_nets_of_each_generation(bank: Bank) -> None:
     _edit(bank.inputs / "plan.json", lambda p: p["files"].update({"line_heldout.json": bank.cu.sha(bank.inputs / "line_heldout.json")}))
     with pytest.raises(SystemExit, match="same held-out rows"):
         bank.read()
+
+
+def test_a_loss_that_is_no_number_does_not_pass_the_look(bank: Bank) -> None:
+    for k in (5, 6):
+        shutil.rmtree(bank.train_dir(k))
+    _edit(bank.train_dir(4) / "manifest.json", lambda m: m["summary"]["weight_average"]["heldout_average"].update(policy_ce=math.nan))
+    with pytest.raises(SystemExit, match="no number"):
+        bank.give("train")
+    assert not bank.train_dir(5).exists()
 
 
 def test_a_hopeless_net_ends_at_the_look(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
@@ -311,7 +352,7 @@ def test_not_due_trains_nothing(cu: Any, trained: Path, tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize(("cell", "line", "cost", "word"), [
-    (None, 25.0, 1.16, "DUE"), ({"verdict": "UNREAD", "problems": []}, 25.0, 1.16, "DUE"), ({"verdict": "READ", "cost_of_a_generation": {"384x8": 1.12, "384x12": 1.4}}, 20.0, 1.12, "DUE"),
+    (None, 25.0, 1.16, "DUE"), ({"verdict": "READ", "cost_of_a_generation": {"384x8": 1.205, "384x12": 1.4}}, 35.0, 1.205, "DUE"), ({"verdict": "UNREAD", "problems": []}, 25.0, 1.16, "DUE"), ({"verdict": "READ", "cost_of_a_generation": {"384x8": 1.12, "384x12": 1.4}}, 20.0, 1.12, "DUE"),
     ({"verdict": "READ", "cost_of_a_generation": {"384x8": 1.21, "384x12": 1.4}}, 35.0, 1.21, "NOT WITHOUT AN AMENDMENT")])
 def test_the_costs_set_the_line_before_anything_trains(cu: Any, trained: Path, tmp_path: Path, cell: dict[str, Any] | None, line: float, cost: float, word: str) -> None:
     bank = Bank(cu, tmp_path)
@@ -322,6 +363,18 @@ def test_the_costs_set_the_line_before_anything_trains(cu: Any, trained: Path, t
     assert bank.due(50.0, *([] if cell is None else ["--costs", tmp_path / "cell.json"])) == (0 if word == "DUE" else 10)
     got = json.loads((bank.run / "due.json").read_text())
     assert (got["line_of_the_match"], got["cost"], got["threshold"], got["word"]) == (line, cost, 70.0, word)
+
+
+def test_a_cost_that_gives_just_the_highest_line_is_allowed_and_no_cost_must_be_said(cu: Any, trained: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    bank = Bank(cu, tmp_path)
+    shutil.copytree(trained / "inputs", bank.inputs)
+    _edit(bank.inputs / "plan.json", lambda p: p.update(last=975))
+    with pytest.raises(SystemExit) as ended:                        # neither the cell's costs nor a word that there are none
+        _give(cu, "due", "--inputs", bank.inputs, "--run", bank.run, "--reading", 50)
+    assert ended.value.code == 2
+    assert not (bank.run / "due.json").exists()
+    monkeypatch.setattr(cu.cc, "MOST", cu.cc.switch_line(cu.UPPER_BOUND))
+    assert bank.due(50.0) == 0
 
 
 # ---------------------------------------------------------------- the match and the words
@@ -353,17 +406,52 @@ def test_the_first_part_is_judged_by_its_point(bank: Bank) -> None:
     assert d["match"]["first"]["high"] > 10
 
 
-def test_a_net_that_did_not_catch_up_plays_no_match(bank: Bank) -> None:
+def _behind(bank: Bank, nats: float) -> None:
+    """Give the line's net losses that put the new one so far behind."""
     with np.load(bank.run / "scores/line.npz") as z:
         line: dict[str, Any] = {k: z[k] for k in z.files}
     with np.load(bank.run / "scores/large_w06.npz") as z:
-        mine = float(z["ce"].mean())
-    for more, word in ((0.0149, "MATCH OWED"), (0.0151, "NOT CAUGHT UP")):
-        line["ce"] = np.full(line["ce"].size, mine - more)
-        np.savez(bank.run / "scores/line.npz", **line)
-        d = bank.read()
-        assert (d["word"], round(d["losses"]["policy_behind"]["behind"], 4)) == (word, more)
-    assert bank.give("match", "--syzygy", "tb", "--part", "first") == 10
+        line["ce"] = np.full(line["ce"].size, float(z["ce"].mean()) - nats)
+    np.savez(bank.run / "scores/line.npz", **line)
+
+
+@pytest.mark.parametrize(("nats", "short"), [(0.0149, "STOP"), (0.0151, "NOT CAUGHT UP"), (0.5, "NOT CAUGHT UP")])
+def test_the_loss_never_decides_whether_the_match_is_played(bank: Bank, nats: float, short: str) -> None:
+    _behind(bank, nats)
+    d = bank.read()
+    assert (d["word"], round(d["losses"]["policy_behind"]["behind"], 4)) == ("MATCH OWED", nats)
+    shutil.copytree(bank.root, bank.root.with_name("other"))
+    bank.play("first", 0)                                           # below +10 the loss gives the end its name
+    assert bank.read()["word"] == short
+    assert bank.give("match", "--syzygy", "tb", "--part", "rest") == 10
+    other = Bank(bank.cu, bank.root.with_name("other"))
+    other.play("first", 8)                                          # from there on it plays no part
+    assert other.read()["word"] == "MORE PAIRS OWED"
+    other.play("rest", 12)
+    assert other.read()["word"] == "SWITCH MAY BE REGISTERED"
+
+
+def test_the_word_beside_the_rule_of_the_cost_cell(cu: Any) -> None:
+    """Within the limit the two agree everywhere. Beyond it only a first part below +10 is called something else than STOP, and a missing number has no word."""
+    seen = set()
+    for first in (None, -30.0, 9.9, 10.0, 50.0):
+        for whole in (None, (5.0, -4.0), (19.9, 8.0), (20.0, 9.0)) if first is not None and first >= 10 else (None,):
+            seen.add(cu.cc.word(0.015, 20.0, first, whole))
+            assert cu.word_of(0.015, 20.0, first, whole) == cu.cc.word(0.015, 20.0, first, whole)
+            assert cu.word_of(0.0151, 20.0, first, whole) == ("NOT CAUGHT UP" if first in (-30.0, 9.9) else cu.cc.word(0.015, 20.0, first, whole))
+    assert seen == {"MATCH OWED", "STOP", "MORE PAIRS OWED", "BELOW THE LINE", "SWITCH MAY BE REGISTERED"}
+    for numbers in ((math.nan, 20.0), (math.inf, 20.0, 0.0), (0.0, 20.0, math.nan), (0.0, 20.0, 50.0, (20.0, math.nan))):
+        with pytest.raises(ValueError, match="a number is missing"):
+            cu.word_of(*numbers)
+
+
+def test_the_match_refuses_another_line_net(bank: Bank) -> None:
+    with (bank.inputs / "line_avg.pt").open("ab") as f:
+        f.write(b"x")
+    bank.cu.bn.play_match = lambda *_: pytest.fail("a game was played")
+    with pytest.raises(SystemExit, match=r"line_avg\.pt does not match"):
+        bank.give("match", "--syzygy", "tb", "--part", "first")
+    assert not (bank.run / "match_first").exists()
 
 
 def _summary(window: int, **change: Any) -> Callable[[Bank], None]:
@@ -579,12 +667,38 @@ def test_the_amendments_line_of_the_match(cu: Any, amend: Any) -> None:
         assert cells == [f"{s.passes(t, float(line.removeprefix('line at +'))):.0%}" for t in (0, 10, 25, 40, 55, 70)]
     assert f"passes in {s.passes(26, 20):.0%} of cases instead of {s.passes(26, 40):.0%}" in text
     assert f"passes in {amend.worth(20, 13.0, 81)[0]:.0%} of cases instead of {amend.worth(40, 13.0, 81)[0]:.0%}" in text
+    assert "from 1.204 to 1.206, it is +35" in text
+    assert [cu.line_of_the_match(c) for c in (1.2035, 1.204, 1.206)] == [30.0, 35.0, 35.0]
+    assert cu.cc.switch_line(1.206) <= cu.cc.MOST < cu.cc.switch_line(1.207)
 
 
 def test_the_amendments_worth_of_the_line(amend: Any) -> None:
     for gain, *cells in _table("Gain expected of the net"):
         g = float(gain.split(",")[0])
         assert cells == [" / ".join(f"{amend.worth(x, g, slope)[1]:+.1f}".replace("-", "\N{MINUS SIGN}") for x in (20, 40)) for slope in (40, 81, 103, 160)]
+
+
+def test_the_amendments_loss_limit(cu: Any, amend: Any) -> None:
+    text, columns = _amendment(), (amend.HOME, amend.HOME + amend.HOME_ERROR, amend.HOME_EQUAL)
+    assert cu.cc.TEST["behind"] == amend.LIMIT
+    assert f"lies more than {amend.LIMIT} nats behind the line's plays no match" in text
+    assert f"{amend.HOME} ± {amend.HOME_ERROR} nats further behind the line's net on the line's own rows" in text
+    assert f"with it, and an advantage of {columns[0]} | of {columns[1]:.3f}, one error more | of {columns[2]:.3f} |" in text
+    rows = _table("Direct Elo for a nat")
+    assert len(rows) == len(amend.ELO_A_NAT) == 3
+    for (name, without, *cells), rate in zip(rows, amend.ELO_A_NAT.values(), strict=True):
+        assert without == f"{amend.worth(20, 13.0, 81)[0]:.0%}"
+        assert cells == [f"{amend.under_the_limit(home, rate)[0]:.0%}" for home in columns]
+        if "doubled" not in name:                                   # "BN: 38 for 0.0365"
+            elo, nats = (float(x.split(",")[0]) for x in name.split(": ")[1].split(" for "))
+            assert elo / nats == pytest.approx(rate)
+    assert f"{amend.first_part_costs(81):.1f} Elo two weeks later" in text
+    assert f"the whole {amend.worth(20, 13.0, 81)[1]:+.1f} that the test is worth" in text
+    assert amend.under_the_limit(-1.0, math.inf) == amend.worth(20, 13.0, 81)      # a limit that never acts takes nothing away
+    middle = [amend.reads(20, amend.HOME, rate) for rate in amend.ELO_A_NAT.values()]
+    assert f"a net that leads by +20 reads {min(middle):.3f} to {max(middle):.3f} behind" in text
+    assert "| " + " | ".join(f"{amend.near_enough(x):.0%}" for x in (0.06, 0.08, 0.09, 0.10, 0.12, 0.14, 0.16)) + " |" in text
+    assert amend.least_chance(20.0) < amend.near_enough(cu.REGISTERED["look"]["hopeless_above"]) < amend.least_chance(81.0)
 
 
 def test_the_amendments_look(cu: Any, amend: Any) -> None:
