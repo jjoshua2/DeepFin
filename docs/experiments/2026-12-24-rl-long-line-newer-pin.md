@@ -221,15 +221,16 @@ The coordinator ran the change of line. The pin is `c099c9813`: main after the m
 | From there to the last game | 184 s | 177 s | 7 s |
 
 - **This is no measurement of #2199.** Its author expects 3 to 20 s a generation. The interval holds most of that range, and it also holds no gain at all. LM's whole link 2 had a median of 289 s, so its last twenty were not its fastest, and LO has not beaten that link.
+- **Our own side jobs are a confound for any such number, and larger than the gain.** LO's generations show it: a job took 323 to 345 s beside them (A-860 to A-862, the verify included) and 269 to 280 s without (A-864 to A-866), about 60 s less. Since 13:32 only one thread of ours may run beside the line. LM's last twenty and LO's first ones ran before that, A-871 to A-876 after it. So the 4 s may come from quieter hours alone.
 - **The ten generations that are left out were chosen after looking.** All of them are in [first-generations.json](2026-12-24-rl-long-line-newer-pin/first-generations.json).
 
 | Left out | From seal to seal | Why |
 |---|---|---|
 | A-856 | 532 s | with the claim, the identity collect and the making of the programs |
-| A-857 to A-863, without A-859 | 320 to 366 s | the verify of LM's link 2 ran beside them until 13:12. It also took 54 minutes, where link 1's took 29 |
-| A-859 | 549 s | also beside the verify. It has the slowest games of that hour and took 55 s to load its window. The cause is not known |
+| A-857 to A-863, without A-859 | 320 to 366 s | the verify of LM's link 2 ran beside them until 13:12, and other side jobs of ours. The verify took 54 minutes, where link 1's took 29 |
+| A-859 | 549 s | **likely the verify, not shown:** it was reading the disk at that time, and this generation's window was copied in 33.8 s instead of about 5. Its games were slow as well |
 | A-869 | 1,243 s | the card was lent out from 13:40 to 13:53. The job itself took 284 s |
-| A-870 | 903 s | games, making of the trainer and updates all took far longer: 367 s, 197 s and 181 s against about 180, 2 and 41. The cause is not known. Something else on the card would fit, but the check at its start found nothing, and later use is not recorded |
+| A-870 | 903 s | games, making of the trainer and updates all took far longer: 367 s, 197 s and 181 s against about 180, 2 and 41. **Likely a job of another project on the card, not shown for all of it.** Such jobs took nearly all of its memory each time they were seen: at 13:47, from 13:50 to 13:53, and at 14:15 in a run that had begun at about 14:13. That covers most of the updates (14:12 to 14:15). From 14:01 to 14:13 nobody looked, and the check at the start of the generation found nothing |
 
 - **With all of that the twenty generations after A-856 took 398 s each** (133 minutes, 16 of them for the pause and the resume). That is the pace that counts for the calendar. The two slow ones cost about 14 minutes together.
 
