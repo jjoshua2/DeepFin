@@ -435,6 +435,8 @@ class Bank:
                     why = f"beside another job on the card ({seen[0]})" + (f"; {why}" if why else "")
                 elif not why and "out of memory" in text:       # it needs a small part of the card, so alone it cannot run out
                     why = "the card's memory ran out, so another job was on it"
+                elif not why and {str(rc), code.read_text().strip() if (code := d / "match.rc").exists() else ""} & {"-15", "-2"}:
+                    why = "the player alone was ended from outside"      # by TERM or INT; a KILL may be the machine's own answer to a fault of the match
                 own = not why or why.startswith("it ran")
                 write_json(d / ("failed.json" if own else "why.json"), {"why": why or f"it ended by itself with {rc}, see match.log", "at": time.strftime("%F %T")})
                 if not own:

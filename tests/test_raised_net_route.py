@@ -286,6 +286,19 @@ def test_a_job_that_hides_the_card_excuses_nothing(bank: Bank) -> None:
     assert bank.ends(driver).startswith("UNREAD")
 
 
+@pytest.mark.parametrize("which", ["the runner", "all but the driver"])
+def test_a_player_ended_from_outside_does_not_count(bank: Bank, which: str) -> None:
+    bank.modes("sits", "sits", 18)
+    driver = bank.drive()
+    for n in (1, 2):
+        bank.until((bank.run / f"tries/try_{n:02d}/games.jsonl").exists)
+        for p in bank.players() if which != "the runner" else [p for p in bank.players() if b"--neutral" not in Path(f"/proc/{p}/cmdline").read_bytes()]:
+            os.kill(p, signal.SIGTERM)
+        bank.until(lambda n=n: f"aside_{n:02d}" in bank.folders())
+    assert bank.ends(driver).startswith("NEAR ENOUGH")
+    assert bank.decision()["begun_anew"] == ["the player alone was ended from outside"] * 2
+
+
 def test_a_try_has_a_time_limit(bank: Bank) -> None:
     bank.pin_env(WALL=0.5)
     bank.modes("sits", "sits")
