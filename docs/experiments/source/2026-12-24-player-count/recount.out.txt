@@ -25,7 +25,10 @@ others' processors                 S0 3.67 E0 3.21 S1 3.39 E1 3.13 S2 3.26 E2 3.
 of these the largest program       S0 3.5 E0 3.06 S1 3.25 E1 2.99 S2 3.14 E2 3.0 S3 3.11 E3 3.11 A3 3.08
 load of the machine                S0 8.3 E0 10.6 S1 9.5 E1 10.9 S2 9.4 E2 10.0 S3 9.6 E3 10.5 A3 5.8
 card in use, %                     S0 67.3 E0 70.1 S1 74.3 E1 76.0 S2 73.3 E2 74.6 S3 73.7 E3 76.1 A3 22.8
+first move of the first player, s  S0 33.31 E0 36.37 S1 18.2 E1 23.54 S2 18.75 E2 19.66 S3 18.21 E3 19.8 A3 14.86
+first move of the last player, s   S0 33.86 E0 36.76 S1 19.63 E1 24.47 S2 20.42 E2 30.44 S3 18.73 E3 28.43 A3 14.86
 card in use while all play, %      S0 87.2 E0 93.3 S1 88.0 E1 94.0 S2 87.7 E2 91.1 S3 88.3 E3 92.9 A3 27.8
+the same once all have moved, %    S0 87.2 E0 94.1 S1 88.1 E1 94.8 S2 87.8 E2 94.2 S3 88.3 E3 95.0 A3 27.7
 card at most, MiB                  S0 9998 E0 11862 S1 9808 E1 11855 S2 9817 E2 11866 S3 9825 E3 11863 A3 5204
 least free of the machine, MiB     S0 66943 E0 61939 S1 65991 E1 62208 S2 66624 E2 63839 S3 66348 E3 63504 A3 89517
 card a player, MiB (most less before): S0 1026 E0 1024 S1 1023 E1 1023 S2 1025 E2 1024 S3 1024 E3 1024 A3 1526

@@ -1,0 +1,889 @@
+"""Can the long line's self-play share the card, with a second crew or with the learn step? Sealed generations of the line, collected and learned again on copies.
+
+    sharecard.py run  --out <bank>/run-<n> --code <worktree> [--minutes 45]     the driver (never imports torch); ends with the reading
+    sharecard.py read --out <bank>/run-<n>                                      the reading alone
+    sharecard.py crew | learn | check ...                                       the driver's children
+
+``S``  one crew of six players alone, and when it is done the learn step of the generation before, alone
+``T``  two crews, the second LAG_S after the first, each in a run folder of its own. Both play the same generation, so that S says what each of them had to do
+``L``  the crew and that learn step, started together
+``D``  the crew alone with the leaf cache: a reading, played at the end if the time allows
+
+S, T and L of one generation make a half; there are two. Games, rows and nets are known, because the line sealed them. ``turnlog.py`` writes down the moment of
+every player's turns. ``playcount.py`` is the harness of the eight-player test, unchanged: from it come the looks at the card, at the machine's memory and at the
+other programs. Every launch has a folder of its own and is read by itself. Nothing is written outside --out."""
+from __future__ import annotations
+
+import argparse
+import bisect
+import fcntl
+import hashlib
+import importlib
+import json
+import math
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable, Iterator, Sequence
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+
+import playcount as pc
+
+HERE = Path(__file__).resolve()
+BANK = HERE.parents[1]
+#: Two halves, the second in the opposite order, so that a steady drift of the machine moves them in opposite directions. Behind them what the rule does not need.
+ORDER = ("S0", "T0", "L0", "L1", "T1", "S1", "D1", "D0")
+KINDS = {"S": ("a",), "T": ("a", "b"), "L": ("a",), "D": ("a",)}         # the crews of a cell
+LEARNS = "SL"                           # the cells with a learn step
+
+# ---- the rule, fixed before the run (docs/experiments/2026-12-24-share-card.md)
+SETTINGS = ("TODAY'S ORDER", "LEARNER BESIDE PLAY", "TWO LANES")        # the simpler one first
+MARGIN = 1.065                          # so many times the generations a day is a step worth: 10 Elo by the growth law
+LAG_S = 120.0                           # from the start of the first crew to that of the second
+CHECK_S = 5.0                           # what the line's job does beside these cells: it audits its collect and its learn step. An estimate, see AROUND_S
+BLOCK = 12                              # generations that one program makes before it ends
+FINAL = ("NOT USABLE", "NOT THE SAME DATA")     # words that end a run as soon as they are known, and that no repeat takes away
+
+# ---- readings and limits
+SILENT_S = 5.0                          # a player without a turn for so long, after its first one, is reported
+MEET_S = 5.0                            # a speed that was read for less time does not count (the tiny line of a rehearsal names a time of its own)
+AROUND_S = 6.5 + 1.8                    # the line's job between its collect's seal and the trainer, without copying rows, and after its last reading (medians of A-616 to A-644)
+CACHE = 16384                           # entries of the leaf cache in D
+LOOK_S = 60.0                           # a cell ends so long before the run's time is up, for the look at what it made (27 to 40 s on the line's files, at a busy hour)
+NEED_S = {"S": 330.0, "T": 400.0, "L": 290.0, "D": 290.0}               # no cell begins with less time left
+LIMIT_S = {"fill": 400.0, "S": 480.0, "T": 600.0, "L": 420.0, "D": 360.0}
+LOOK_LIMIT_S = 180.0
+HOST_LEAST_FREE_MIB = 8 * 1024          # below it a cell is stopped: the machine must not begin to swap
+PIECE_S = 200.0                         # after so long a rehearsal gives the lock of the side jobs to others, between two cells
+STAMP = re.compile(r"\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)")
+COPIED = re.compile(r"copied on \d+ thread\(s\) in ([\d.]+) s")
+
+
+def inputs(dry: str) -> tuple[Path, dict[str, Any]]:
+    """The folder of the sealed copies, and what is known of them."""
+    path = Path(dry).resolve() if dry else BANK / "inputs/generations.json"
+    return path.parent, pc.load(path)
+
+
+def digest_of(*files: Path) -> str:
+    h = hashlib.sha256()
+    for f in files:
+        h.update(f.read_bytes())
+    return h.hexdigest()
+
+
+# ---------------------------------------------------------------- the children
+
+def begin() -> None:
+    """End with the driver, and run its worktree: this Python has an installed copy of the package too, that of the live checkout."""
+    pc.tie_to_driver()
+    import chess_anti_engine
+    if (code := Path(str(chess_anti_engine.__file__)).resolve().parents[1]) != Path(os.environ["PYTHONPATH"]):
+        raise SystemExit(f"this process runs the code of {code}")
+
+
+def crew(a: argparse.Namespace) -> None:
+    """Collect the half's generation again in ``<run>/gen_<g>/collect``, with the previous generation's record beside it, as in the line."""
+    begin()
+    from dataclasses import replace
+
+    import turnlog
+
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+    base, given = inputs(a.dry)
+    half, run = given["halves"][a.half], Path(a.run)
+    names = dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed"))
+    settings = load_settings(argparse.Namespace(settings_json=str(base / half["manifest"]), **names))
+    if a.cache:
+        settings = replace(settings, gumbel_leaf_cache_entries=CACHE)
+    g = int(half["generation"])
+    before = run / f"gen_{g - 1:04d}/collect"
+    before.mkdir(parents=True)
+    shutil.copyfile(base / half["previous_manifest"], before / "manifest.json")
+    (before / "games.jsonl").touch()        # the collect counts openings played before: here none, which changes no game
+    if a.programs:                          # two crews of a line would find the same programs in one folder; here each has a run folder of its own
+        (run / "forward-cache").symlink_to(Path(a.programs), target_is_directory=True)
+    collect._proc_main = turnlog.player_main
+    if a.fill:                              # only the programs, which a run pays once: they are made before the players start, and no clock counts them
+        def stop(_: list[Any]) -> Any:
+            pc.write(Path(a.out), {"filled": pc.load(run / "forward-cache/filled.json")})
+            sys.stdout.flush()
+            os._exit(0)
+        collect._run_procs = stop
+    stats = collect.collect_generation(gen_dir=run / f"gen_{g:04d}/collect", generation=g, checkpoint=base / half["net"], train_jsonl=base / given["book"],
+                                       settings=settings)
+    keep = ("rows", "games", "wall_seconds", "paused_seconds", "timing_independent", "forward_form_realised", "gumbel_search_calls", "gumbel_leaf_batches",
+            "buffer_full_flushes", "collect_procs", "gpu_memory_check", "leaf_cache", "leaf_cache_never_hit", "draw_rate", "mean_plies_after_book", "target_entropy",
+            "prior_entropy")
+    pc.write(Path(a.out), {"generation": g, "net": digest_of(base / half["net"]), "compiled_forward": [p.get("compiled_forward") for p in stats["procs"]],
+                           **{k: stats[k] for k in keep if k in stats}})
+
+
+def the_line(run: Path, sealed: Path, g: int) -> None:
+    """The line's folder as it is when generation ``g`` is to be learned: every earlier generation sealed, of ``g`` only its collect. Links to the copies."""
+    run.mkdir(parents=True)
+    for i in range(1, g):
+        (run / f"gen_{i:04d}").symlink_to(sealed / f"gen_{i:04d}", target_is_directory=True)
+    (run / f"gen_{g:04d}").mkdir()
+    (run / f"gen_{g:04d}/collect").symlink_to(sealed / f"gen_{g:04d}/collect", target_is_directory=True)
+    (run / "probe.npz").symlink_to(sealed / "probe.npz")
+
+
+def learn(a: argparse.Namespace) -> None:
+    """The learn step of the generation before the half's. What the line's job does while its crew plays is done first and is outside the clock: torch is loaded and
+    the older rows are read. Then it waits for the driver's word."""
+    begin()
+    from dataclasses import replace
+    importlib.import_module("torch")        # in the line's job it is there long before the learn step
+    from chess_anti_engine.simple_rl import learn as step
+    from chess_anti_engine.simple_rl.collect import _make_durable
+    from chess_anti_engine.simple_rl.read_ahead import ReadAhead
+    base, given = inputs(a.dry)
+    half, run = given["halves"][a.half], Path(a.run)
+    g = int(half["learn"])
+    the_line(run, base / "line", g)
+    settings = step.TrainSettings(**json.loads((base / f"line/gen_{g:04d}/train/manifest.json").read_text())["config"]["settings"])
+    mine, prev = run / f"gen_{g:04d}", run / f"gen_{g - 1:04d}/train"
+    if a.until_build:                       # a look at the copies without the card: everything up to the trainer, which is not built
+        def built(*_a: Any, **_k: Any) -> Any:
+            print(f"generation {g}: the copies are good up to the trainer's construction, {(time.monotonic_ns() - released) / 1e9:.1f} s after the word", flush=True)
+            os._exit(0)
+        step.build_trainer, settings = built, replace(settings, device="cpu", use_amp=False)
+    with ReadAhead(run, g, settings) as ahead:
+        ahead.start()
+        ahead._wait()
+        Path(a.out).with_suffix(".primed").touch()
+        sys.stdin.readline()
+        released = time.monotonic_ns()
+        done = step.train_generation(run_dir=run, generation=g, init_checkpoint=prev / "model.pt", prev_trainer_checkpoint=prev / "model.pt", settings=settings,
+                                     ahead=ahead, resume_files=False)
+        ahead_of = {"rows_ahead": ahead.rows_used, "ledger_ahead": ahead.ledger_used, "ahead_s": ahead.seconds}
+    _make_durable(mine, [mine])
+    pc.write(Path(a.out), {"generation": g, "released_ns": released, "done_ns": time.monotonic_ns(), "updates": done["updates"], "window_rows": done["window_rows"],
+                           "updates_s": done["wall_seconds"], **ahead_of})
+
+
+def values(train: Path) -> dict[str, str]:
+    """Every tensor and number that a learn step leaves behind: weights, optimizer, average and its state, and the rows in the order in which they were shown."""
+    import numpy as np
+    import torch
+    out: dict[str, str] = {}
+
+    def walk(x: Any, at: str) -> None:
+        if isinstance(x, torch.Tensor):
+            raw = x.detach().contiguous().reshape(-1).view(torch.uint8).numpy().tobytes() if x.numel() else b""
+            out[at] = f"{x.dtype} {tuple(x.shape)} {hashlib.sha256(raw).hexdigest()}"
+        elif isinstance(x, dict):
+            for k, v in x.items():
+                walk(v, f"{at}/{k}")
+        elif isinstance(x, (list, tuple)):
+            for i, v in enumerate(x):
+                walk(v, f"{at}/{i}")
+        else:
+            out[at] = repr(x)
+    for name in ("model.pt", "model_avg.pt", "weight_average_state.pt"):
+        walk(torch.load(train / name, map_location="cpu", weights_only=False), name)
+    with np.load(train / "presented.npz") as z:
+        for k in z.files:
+            out[f"presented/{k}"] = hashlib.sha256(z[k].tobytes()).hexdigest()
+    return out
+
+
+def check(a: argparse.Namespace) -> None:
+    """After a cell's clock and without the card: did it make the sealed games, rows and net? What a crew or a learn step did not seal is left out. Each answer is
+    written down at once, and a part that cannot be read keeps no other from its answer."""
+    begin()
+    from scripts.simple_rl_collect_gates import content_digest
+    base, given = inputs(a.dry)
+    half, place, out, broken = given["halves"][a.half], Path(a.cell), {}, []
+    train = f"gen_{int(half['learn']):04d}/train"
+
+    def games(folder: Path) -> dict[str, Any]:
+        same, lines = content_digest(folder), [json.loads(x) for x in (folder / "games.jsonl").read_text().splitlines()]
+        return {"digest": same["content_sha256"], "games_sha256": same["games_sha256"], "plies": sum(int(x["total_plies"]) - int(x["start_ply"]) for x in lines),
+                "openings": hashlib.sha256("\n".join(sorted(x["opening_id"] for x in lines)).encode()).hexdigest()}
+
+    def net(folder: Path) -> dict[str, Any]:
+        mine, sealed = values(folder), values(base / "line" / train)
+        other = [k for k in {**mine, **sealed} if mine.get(k) != sealed.get(k)]
+        return {"values": len(sealed), "different": len(other), "some": other[:5]}
+    collect = f"gen_{int(half['generation']):04d}/collect"
+    pc.write(Path(a.out), out)
+    for name, folder, look in (("a", place / "a" / collect, games), ("b", place / "b" / collect, games), ("net", place / "learner" / train, net)):
+        if (folder / "manifest.json").exists():
+            try:
+                out[name] = look(folder)
+            except Exception as exc:
+                broken.append(f"{name}: {type(exc).__name__}: {exc}")
+            pc.write(Path(a.out), out)
+    if broken:
+        raise SystemExit("; ".join(broken))
+
+
+# ---------------------------------------------------------------- the driver
+
+def adopt() -> None:
+    """A player whose crew was killed becomes a child of this process and not of init. So until it is gone, the gate's scan and the looks at other programs know it as ours."""
+    import ctypes
+    ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
+
+
+class Stopped(Exception):
+    """Why a cell was ended before its children were through."""
+
+
+class Kid:
+    """One child of the driver, with its log. ``told``: it waits for a word."""
+
+    def __init__(self, name: str, log: Path, cmd: Sequence[str], env: dict[str, str], cwd: Path, *, told: bool = False) -> None:
+        self.name, self.log = name, log
+        with log.open("w") as f:
+            self.launched = time.monotonic()
+            self.p = subprocess.Popen([sys.executable, "-B", *cmd], env=env, cwd=cwd, stdin=subprocess.PIPE if told else subprocess.DEVNULL, stdout=f, stderr=subprocess.STDOUT)
+
+    def ended(self) -> bool:
+        rc = self.p.poll()
+        if rc:
+            raise Stopped(f"{self.name} ended with {rc}, see {self.log.name}")
+        return rc is not None
+
+    def go(self) -> None:
+        assert self.p.stdin is not None
+        try:
+            self.p.stdin.write(b"go\n")
+            self.p.stdin.close()
+        except OSError:
+            raise Stopped(f"{self.name} did not wait for its word, see {self.log.name}") from None
+
+
+class Driver:
+    def __init__(self, a: argparse.Namespace, given: dict[str, Any]) -> None:
+        self.out, self.code, self.dry, self.given = Path(a.out).resolve(), Path(a.code).resolve(), a.dry, given
+        self.budget, self.started = 60.0 * a.minutes, time.monotonic()
+        self.lag = float(given.get("lag_s", LAG_S)) if a.dry else LAG_S
+        head = subprocess.run(["git", "--no-optional-locks", "-C", str(self.code), "rev-parse", "HEAD"], capture_output=True, text=True, check=True).stdout.strip()
+        self.made_by = {"scripts": digest_of(HERE, HERE.with_name("turnlog.py"), HERE.with_name("playcount.py")), "code": head}
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "MALLOC_", "GLIBC_TUNABLES", "CLOCK_", "SHARE_"))}
+        self.env.update(CLOCK_DRIVER=str(os.getpid()), PYTHONPATH=str(self.code), PYTHONDONTWRITEBYTECODE="1", PYTHONNOUSERSITE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1",
+                        NUMPY_MADVISE_HUGEPAGE="0", TMPDIR=str(self.out / "tmp"))         # the threads of the line's own jobs, and no 2 MiB pages, as its jobs have it
+        # from the next pin on (#2199). With them the kernel stalls by chance: the line's learn step copies its rows in 3 to 19 s
+        self.gate = None
+        if self.dry:
+            self.env.update(CUDA_VISIBLE_DEVICES="", CXX="/usr/bin/g++")
+        else:
+            sys.path.insert(0, str(self.code))
+            from chess_anti_engine.utils import gpu_gate
+            self.gate = gpu_gate
+            gpu_gate.require_gpu_idle("share_card")
+            if gpu_gate.ENV_PASSED in os.environ:
+                self.env[gpu_gate.ENV_PASSED] = os.environ[gpu_gate.ENV_PASSED]
+            assert "torch" not in sys.modules
+        (self.out / "tmp").mkdir(parents=True)          # only now: a launch that the gate refused leaves no run behind
+        pc.write(self.out / "made_by.json", self.made_by)
+        self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")         # a rehearsal has no card, but goes the same way
+        self.kids: list[Kid] = []
+        fd = os.environ.get("SHARE_LOCK_FD", "") if self.dry else ""
+        self.lock, self.locked = (int(fd), float(os.environ["SHARE_LOCKED_AT"])) if fd else (None, 0.0)          # held by series.sh, on a descriptor that is ours too
+        self.began = self.deadline = self.looked = math.inf
+        self.beside = pc.Neighbours()
+
+    def left(self) -> float:
+        return math.inf if self.dry else self.budget - (time.monotonic() - self.started)
+
+    def ask_gate(self) -> list[str]:
+        """Why the GPU gate, asked afresh and without its override, refuses; empty if nobody else is on the card. The memory of our last child may need a moment to be
+        given back, so the gate is asked for up to two minutes. But a job that it names is none of ours (``adopt``) and was there, even if it would be gone the next time. Only
+        a look at the card is no job."""
+        if self.gate is None:
+            return []
+        env = {k: v for k, v in os.environ.items() if k not in (self.gate.ENV_PASSED, self.gate.ENV_ALLOW)}
+        for i in range(12):
+            d = self.gate.check("share_card", env=env)
+            if d.passed or i == 11 or any(": pid " in r and "nvidia-smi" not in r for r in d.reasons):
+                return [] if d.passed else d.reasons
+            time.sleep(5)
+        return []
+
+    def my_turn(self) -> None:
+        """A rehearsal works in pieces: between two cells, once it has had the lock for PIECE_S, it gives it back and waits for its next turn."""
+        if self.lock is not None and time.monotonic() - self.locked >= PIECE_S:
+            fcntl.flock(self.lock, fcntl.LOCK_UN)
+            time.sleep(1.0)
+            fcntl.flock(self.lock, fcntl.LOCK_EX)
+            self.locked = time.monotonic()
+
+    # ---- children
+
+    def kid(self, name: str, cmd: Sequence[str], place: Path, env: dict[str, str], *, told: bool = False) -> Kid:
+        k = Kid(name, place / f"{name}.log", [str(HERE), *cmd, "--out", str(place / f"{name}.json"), *(["--dry", self.dry] if self.dry else [])], {**self.env, **env}, self.code, told=told)
+        self.kids.append(k)
+        return k
+
+    def crew(self, cell: str, who: str) -> Kid:
+        place = self.out / cell
+        (place / f"{who}_turns").mkdir()
+        programs = [] if cell == "fill" else ["--programs", str(self.out / "fill/a/forward-cache")]
+        return self.kid(who, ["crew", "--half", "0" if cell == "fill" else cell[1], "--run", str(place / who), *programs, *(["--cache"] if cell[0] == "D" else []),
+                              *(["--fill"] if cell == "fill" else [])], place, {"SHARE_TURNS": str(place / f"{who}_turns")})
+
+    def primed(self, cell: str) -> Kid:
+        """The learn step, ready to begin."""
+        place = self.out / cell
+        k = self.kid("learner", ["learn", "--half", cell[1], "--run", str(place / "learner")], place, {}, told=True)
+        self.attend(lambda: (place / "learner.primed").exists() or k.ended())
+        return k
+
+    def playing(self, crew: Kid) -> None:
+        self.attend(lambda: "stamp collect_first_move" in crew.log.read_text() or crew.ended())
+
+    def attend(self, until: Callable[[], bool]) -> None:
+        """Wait, and look after the running cell: the children, the card, the clock."""
+        while not until():
+            for k in self.kids:
+                k.ended()
+            now = time.monotonic()
+            if self.card.over:
+                raise Stopped(f"{self.card.over} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}")
+            if now - max(self.began, self.card.seen) > pc.BLIND_S:
+                raise Stopped(f"the card's memory could not be read for {pc.BLIND_S:.0f} s")
+            if now > self.deadline:
+                raise Stopped("time limit")
+            if now - self.looked >= 5.0:
+                self.beside.look()
+                self.looked = now
+                if (free := pc.free_mib()) < HOST_LEAST_FREE_MIB:
+                    raise Stopped(f"only {free} MiB of the machine's memory are free")
+            time.sleep(0.05)
+
+    # ---- cells
+
+    def play(self, cell: str) -> dict[str, Any]:
+        """One cell, from its first process to its last, and then the look at what it made."""
+        if not self.dry and (BANK / "HOLD").exists():
+            pc.say("HOLD appeared: stopped before", cell)
+            raise SystemExit(3)
+        self.my_turn()
+        place, kind = self.out / cell, "fill" if cell == "fill" else cell[0]
+        place.mkdir()
+        self.kids, why, zero = [], "", 0.0
+        self.card.over = 0              # what was on the card before this cell is not this cell's
+        self.began = self.looked = time.monotonic()
+        self.deadline = self.began + min(LIMIT_S[kind] if not self.dry else math.inf, self.left() - LOOK_S)
+        self.beside = pc.Neighbours()
+        try:
+            learner = self.primed(cell) if kind == "L" else None
+            a = self.crew(cell, "a")
+            zero = a.launched
+            began = zero
+            if self.dry and kind in "TL":       # a tiny learn step is over before the crew has loaded: here the others wait until every player has made a turn
+                self.attend(lambda: a.ended() or (len(t := turns_of(place, "a", zero)) == self.given["players"] and all(t)))
+                began = time.monotonic()
+            if learner is not None:
+                learner.go()
+            if kind == "T":
+                self.attend(lambda: time.monotonic() >= began + self.lag)
+                b = self.crew(cell, "b")
+                self.attend(lambda: a.ended() and b.ended())
+            if kind == "S":             # as in the line, the older rows are read while the crew plays
+                self.playing(a)
+                learner = self.primed(cell)
+            self.attend(a.ended)
+            if learner is not None:
+                if kind == "S":
+                    learner.go()
+                self.attend(learner.ended)
+        except Stopped as exc:
+            why = str(exc)
+        finally:                        # what only this process knows is on the disk before anything else is done: a stop from here on takes no bad word away
+            pc.write(place / "cell.json", {"cell": cell, "finished": False, "why": "the driver ended before it had judged it", "zero": zero,
+                                           "over_the_card_limit_mib": self.card.over})
+            self.end_kids()
+        ended = time.monotonic() - zero
+        self.beside.look()
+        if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
+            why = "; ".join(x for x in (why, self.look_at(cell)) if x)
+        others = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them, and may have been there before
+        c: dict[str, Any] = {"cell": cell, "finished": not (why or others), "why": "; ".join([*others, *([why] if why else [])]), "others": bool(others), "zero": zero,
+                             "crews": {}, "learner": None}
+        for k in self.kids:
+            told = pc.load(place / f"{k.name}.json")
+            times = stamps(k.log.read_text(errors="replace"), zero)
+            if k.name == "learner":
+                c["learner"] = {**told, **times, **{x: told[f"{x}_ns"] / 1e9 - zero for x in ("released", "done") if f"{x}_ns" in told}}
+            elif kind != "fill":
+                c["crews"][k.name] = {**told, **times, "launched": k.launched - zero}
+        found = pc.load(place / "check.json")
+        for who, k in c["crews"].items():
+            k.update(found.get(who, {}), turns=turns_of(place, who, zero))
+        if c["learner"] is not None and "net" in found:
+            c["learner"]["net"] = found["net"]
+        c["silent"] = silences(by_player(c["crews"], ended))
+        card = self.out / "card.csv"
+        c.update(took_s=time.monotonic() - self.began, neighbours=self.beside.shares(), card=pc.peak(card, self.began), least_free_mib=pc.least_free(card, self.began),
+                 over_the_card_limit_mib=0 if others else self.card.over)
+        pc.write(place / "cell.json", c)
+        pc.say(cell, f"{c['took_s']:.0f} s, {self.left():.0f} s left", c["why"])
+        return c
+
+    def look_at(self, cell: str) -> str:
+        """What a cell sealed, against the line's; after its clock and without the card, so nothing that stopped the cell stops this. -> why it could not be told"""
+        played, self.kids, end = self.kids, [], time.monotonic() + min(LOOK_LIMIT_S, self.left())
+        k = self.kid("check", ["check", "--half", cell[1], "--cell", str(self.out / cell)], self.out / cell, {"CUDA_VISIBLE_DEVICES": ""})
+        try:
+            while not k.ended():
+                if time.monotonic() > end:
+                    raise Stopped("the look at it took too long")
+                time.sleep(0.05)
+        except Stopped as exc:
+            return str(exc)
+        finally:
+            self.end_kids()
+            self.kids = played
+        return ""
+
+    def end_kids(self) -> None:
+        """Also when a signal stops the driver: our own children, by their handles. The players of a crew end with it."""
+        for k in self.kids:
+            if k.p.poll() is None:
+                k.p.kill()
+                k.p.wait()
+
+    def next(self, cell: str) -> bool:
+        """Play a cell, and once more at once if it ended with a problem of its own; what it left goes under a new name. False if the run ends here."""
+        must, known = cell[0] != "D", self.given["halves"]
+        for again in (False, True):
+            if self.left() < NEED_S[cell[0]]:
+                pc.say(cell, f"is not played{' again' if again else ''}: {self.left():.0f} s are left, it needs {NEED_S[cell[0]]:.0f}")
+                return not must
+            c = self.play(cell)
+            if c["others"]:
+                pc.say("somebody else is on the card: the run ends here")
+                return False
+            if (got := decide(*cells_of(self.out), known))["verdict"] in FINAL:
+                pc.say("the run ends here:", "; ".join(got["no_room"] + got["other_games"] + got["other_nets"]))
+                return False
+            if not (why := problems(cell, c, known[int(cell[1])])):
+                return True
+            pc.say(cell, "does not count:", "; ".join(why))
+            if again or not must:
+                return not must
+            (self.out / cell).rename(self.out / f"{cell}.first")
+        return True
+
+
+def number(p: Path) -> int:
+    return int(p.name.rpartition("-")[2]) if p.name.rpartition("-")[2].isdigit() else 0
+
+
+def earlier(out: Path, known: Sequence[dict[str, Any]]) -> list[dict[str, str]]:
+    """The launches before this one, each read anew by the rule, and the cause that a person wrote down beside it."""
+    before = [p for p in sorted(out.parent.glob("run-*"), key=number) if p.is_dir() and p != out and number(p) < number(out)]
+    return [{"run": p.name, "word": decide(*cells_of(p), known)["verdict"], "explained": (p / "EXPLAINED").read_text().strip() if (p / "EXPLAINED").exists() else ""} for p in before]
+
+
+def blocked(out: Path, known: Sequence[dict[str, Any]]) -> str:
+    """Why nothing may be played: a word is not played away. Only a run without a word may be repeated, and one with other data when its cause is written down."""
+    for x in earlier(out, known):
+        if x["word"] != "UNREAD" and not (x["word"] == "NOT THE SAME DATA" and x["explained"]):
+            return f"{x['run']} ended with {x['word']}" + (": first write the cause into its file EXPLAINED" if x["word"] == "NOT THE SAME DATA" else "")
+    return ""
+
+
+def run(a: argparse.Namespace) -> None:
+    _, given = inputs(a.dry)
+    if not a.dry and (BANK / "HOLD").exists():
+        pc.say("HOLD present: not started")
+        raise SystemExit(1)
+    if why := blocked(Path(a.out).resolve(), given["halves"]):
+        pc.say("not started:", why)
+        raise SystemExit(1)
+
+    def stopped(num: int, _frame: Any) -> None:
+        pc.say("the time is up" if num == signal.SIGALRM else f"signal {num}", ": stopped, with the running cell")
+        raise SystemExit(128 + num)
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
+        signal.signal(s, stopped)
+    adopt()
+    d = Driver(a, given)
+    if not a.dry:               # the cells end earlier by themselves. This is for all that can take longer: a look, a question to the gate, a child that does not die
+        signal.setitimer(signal.ITIMER_REAL, d.left())
+    pc.say("start", d.out, f"{d.budget / 60:.0f} minutes")
+    d.card.seen = time.monotonic()
+    threading.Thread(target=d.card.run, daemon=True).start()
+    try:
+        if d.play("fill")["finished"]:      # the gate has just passed; after every cell it is asked again
+            for cell in ORDER:
+                if not d.next(cell):
+                    break
+    finally:                                # also after HOLD, a signal or a fault of this file: what was played is read, and has a word
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
+        d.card.stop.set()
+        read(a)
+    pc.say("done")
+
+
+# ---------------------------------------------------------------- what a cell was
+
+def stamps(log: str, zero: float) -> dict[str, Any]:
+    """The moments that the line's own code wrote into a log, in seconds from ``zero``. The players' own come as lists."""
+    at: dict[str, list[float]] = {}
+    for name, ns in STAMP.findall(log):
+        at.setdefault(name, []).append(int(ns) / 1e9 - zero)
+    many = {"ready": "collect_net_ready", "first": "collect_first_move"}
+    one = {"started": "collect_started", "played": "collect_played", "sealed": "collect_sealed", "build": "trainer_build_started", "updating": "updates_started",
+           "updated": "last_update", "read_out": "post_train_readings"}
+    copied = COPIED.search(log)
+    return {**{k: sorted(at[v]) for k, v in many.items() if v in at}, **{k: at[v][-1] for k, v in one.items() if v in at}, **({"copied_s": float(copied[1])} if copied else {})}
+
+
+def turns_of(place: Path, who: str, zero: float) -> list[list[float]]:
+    """Of each player the moments at which its turns ended. A last line that was cut off does not count."""
+    logs = sorted((place / f"{who}_turns").glob("player_*.csv"), key=lambda p: int(p.stem.rpartition("_")[2]))
+    return [[round(int(m[1]) / 1e9 - zero, 4) for m in re.finditer(r"^(\d+),\d+$", p.read_text(), re.MULTILINE)] for p in logs]
+
+
+def by_player(crews: dict[str, dict[str, Any]], ended: float) -> dict[str, list[float]]:
+    """The turns of every player by its name. If its crew was cut off, the end of the cell stands behind its last turn: so a player that fell silent for good is found."""
+    return {f"{who}{p}": t if "played" in k else [*(t or [k["launched"]]), ended] for who, k in crews.items() for p, t in enumerate(k["turns"])}
+
+
+def silences(turns: dict[str, list[float]]) -> list[dict[str, Any]]:
+    """Where a player made no turn for SILENT_S after its first one, and how many of those that were at play made one meanwhile."""
+    out = []
+    for who, t in turns.items():
+        for x, y in pairwise(t):
+            if y - x >= SILENT_S:
+                at_play = [u for other, u in turns.items() if other != who and u and u[0] < y and u[-1] > x]
+                moved = sum(bisect.bisect_left(u, y) > bisect.bisect_right(u, x) for u in at_play)
+                out.append({"player": who, "from": round(x, 1), "seconds": round(y - x, 1), "others_at_play": len(at_play), "of_them_moved": moved})
+    return sorted(out, key=lambda s: s["from"])
+
+
+def cell_of(place: Path) -> dict[str, Any]:
+    """What the driver wrote of a cell. If it ended before it had judged it, what the look had found by then counts all the same."""
+    c = pc.load(place / "cell.json")
+    if not c or "crews" in c:
+        return c
+    found = pc.load(place / "check.json")
+    return {**c, "crews": {who: found[who] for who in "ab" if who in found}, "learner": {"net": found["net"]} if "net" in found else None}
+
+
+def cells_of(out: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
+    """The cells that count, and those that were played a first time and then again."""
+    return {c: cell_of(out / c) for c in ORDER}, {c: x for c in ORDER if (x := cell_of(out / f"{c}.first"))}
+
+
+# ---------------------------------------------------------------- the rule
+
+def mean(x: Sequence[float]) -> float:
+    return sum(x) / len(x)
+
+
+def begins(c: dict[str, Any]) -> float:
+    """When a crew's play begins: its players' first move, on average."""
+    return mean(c["first"])
+
+
+def plays(c: dict[str, Any]) -> float:
+    return c["played"] - begins(c)
+
+
+def at_play(c: dict[str, Any]) -> tuple[float, float]:
+    """The time in which every player of a crew is at play."""
+    return max(t[0] for t in c["turns"]), min(t[-1] for t in c["turns"])
+
+
+def spans(c: dict[str, Any]) -> dict[str, list[tuple[str, float, float]]]:
+    """Where the speeds of T or L are read: which crew, from when, to when, always with all its players at play. In T each crew is alone for a while, the first before
+    the second is started, and then whichever plays on when the other has ended. In L the crew is alone when the learn step is done. Such a time counts from MEET_S on."""
+    def at(who: str, x: float, y: float) -> tuple[str, float, float]:
+        start, end = at_play(c["crews"][who])
+        return who, max(start, x), min(end, y)
+    a, b, learner = c["crews"]["a"], c["crews"].get("b"), c["learner"]
+    if b is not None:
+        (one, two), (one_ends, two_ends) = zip(at_play(a), at_play(b), strict=True)
+        alone = [at("a", 0.0, b["launched"]), at("b", a["played"], math.inf), at("a", b["played"], math.inf)]
+        rest = {"both": [(who, max(one, two), min(one_ends, two_ends)) for who in "ab"], "loading": [at("a", b["launched"], min(b["first"]))]}
+    else:
+        alone, rest = [at("a", learner["done"], math.inf)], {"beside": [at("a", learner["released"], learner["done"])]}
+    return {"alone": [x for x in alone if x[2] - x[1] >= MEET_S], **rest}
+
+
+def got_done(alone: Sequence[Sequence[float]], turns: Sequence[Sequence[float]], x: float, y: float) -> float:
+    """How far a crew came between two moments, in seconds of S, the mean of its players. The games are the same, so a player's turn number k is the same work in S."""
+    def upto(mine: Sequence[float], other: Sequence[float], moment: float) -> float:
+        k = bisect.bisect_right(other, moment)
+        if k in (0, len(other)):
+            return mine[0 if k == 0 else -1]
+        return mine[k - 1] + (moment - other[k - 1]) / (other[k] - other[k - 1]) * (mine[k] - mine[k - 1])
+    return mean([upto(m, t, y) - upto(m, t, x) for m, t in zip(alone, turns, strict=True)])
+
+
+def speeds(c: dict[str, Any], alone: Sequence[Sequence[float]]) -> dict[str, float]:
+    """The speeds of T or L over that of a crew alone in the same cell, so that it does not matter if the machine was slower than in S; if no crew was ever alone there,
+    S stands for it. ``both`` is the sum of the two crews. ``alone`` itself is given over S."""
+    at = spans(c)
+    done = {k: sum(got_done(alone, c["crews"][who]["turns"], x, y) for who, x, y in v) for k, v in at.items()}
+    one = done["alone"] / sum(y - x for _, x, y in at["alone"]) if at["alone"] else 1.0
+    return {"alone": one, **{k: done[k] / (v[0][2] - v[0][1]) / one for k, v in at.items() if k != "alone"}}
+
+
+def two_lanes(work: float, rest: float, lost: float, r: float) -> float:
+    """Seconds a generation. A job needs ``rest`` seconds in which its own crew does not play, and ``work`` seconds of play if that crew is alone. While one lane
+    rests the other crew plays, and loses ``lost`` of these seconds to the learn step and the loading beside it. All else is played while both play, and then the
+    two together get ``r`` seconds of play done a second. Two lanes never rest at the same time: so if the play is shorter than the other's rest, it waits for it. At
+    the two ends of a block one job's rest is not covered by any play."""
+    steady = rest + max(0.0, work + lost - rest) / r if r > 0 else math.inf
+    return steady + rest / BLOCK
+
+
+def timeline(s: dict[str, Any], t: dict[str, Any], x: dict[str, Any]) -> dict[str, Any]:
+    """One half from its cells S, T and L: what was measured, and the seconds that a generation would take in each setting."""
+    one, a, b, beside = s["crews"]["a"], t["crews"]["a"], t["crews"]["b"], x["crews"]["a"]
+    alone, shared = (c["learner"]["done"] - c["learner"]["released"] for c in (s, x))
+    work, two, by = plays(one), speeds(t, one["turns"]), speeds(x, one["turns"])
+    rest = {"load": begins(b) - b["launched"], "seal": a["sealed"] - a["played"], "check": CHECK_S, "learn": shared}
+    lost = (1.0 - by["beside"]) * (CHECK_S + shared) + (1.0 - two["loading"]) * rest["load"]
+    slowed = max(0.0, min(CHECK_S + shared, beside["played"]) - begins(beside))         # so long the crew plays beside the check and the learn step
+    crew = begins(beside) + work + (1.0 - by["beside"]) * slowed + beside["sealed"] - beside["played"]
+    seconds = (one["sealed"] + CHECK_S + alone,
+               max(crew, CHECK_S + shared) + (CHECK_S + alone) / BLOCK,         # the last learn step of a block has no play beside it
+               two_lanes(work, sum(rest.values()), lost, two["both"]))
+    return {"play_alone_s": work, "r": two["both"], "crew_beside_the_learner": by["beside"], "crew_beside_a_loading_crew": two["loading"], "learn_alone_s": alone,
+            "learn_beside_a_crew_s": shared, "a_job_without_its_play_s": {**rest, "all": sum(rest.values())}, "seconds_a_generation": dict(zip(SETTINGS, seconds, strict=True)),
+            "alone_over_S": {"T": two["alone"], "L": by["alone"]}}
+
+
+def takes(seconds: dict[str, float]) -> int:
+    """Which setting these seconds give. Each step must be worth it against every simpler setting."""
+    today, beside, lanes = (seconds[k] for k in SETTINGS)
+    return 2 if min(today, beside) / lanes >= MARGIN else 1 if today / beside >= MARGIN else 0
+
+
+def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
+    """What keeps a cell from counting, whatever games it made."""
+    if not c:
+        return [f"{cell} was not played"]
+    if not c.get("finished"):
+        return [f"{cell} did not finish: {c['why']}"]
+    bad, learner = [], c["learner"]
+    if tuple(c["crews"]) != KINDS[cell[0]] or (learner is not None) != (cell[0] in LEARNS):
+        return [f"{cell}: not everything that belongs to it ran"]
+    for who, k in c["crews"].items():
+        me = f"{cell}, crew {who}"
+        if k["games"] != known["games"] or k["net"] != known["net_sha256"] or k["generation"] != known["generation"]:
+            bad.append(f"{me} did not play generation {known['generation']}")
+        if k.get("forward_form_realised") != "lean16_compiled":
+            bad.append(f"{me} ran the forward {k.get('forward_form_realised', 'module')}")
+        if any(not p or p["from_disk"] < p["programs"] for p in k["compiled_forward"]):
+            bad.append(f"{me} compiled programs anew")
+        if not k["timing_independent"] or k["paused_seconds"]:
+            bad.append(f"{me} was paused or resumed")
+        if k["buffer_full_flushes"]:
+            bad.append(f"{me} flushed a full buffer")
+        if {len(k.get("first", ())), len(k.get("ready", ())), len([t for t in k["turns"] if t])} != {k["collect_procs"]} or not {"played", "sealed"} <= set(k):
+            return [f"{me}: not every player is on record"]
+        if cell[0] == "D" and (k["openings"] != known["openings"] or not (k.get("leaf_cache") or {}).get("hits") or k.get("leaf_cache_never_hit")):
+            bad.append(f"{me} did not play the same openings with a cache that works")
+    if learner is not None:
+        if learner["updates"] != known["updates"] or learner["generation"] != known["learn"]:
+            bad.append(f"{cell}: the learn step made {learner['updates']} updates of generation {learner['generation']}")
+        if learner["rows_ahead"] != [known["learn"] - 1] or not learner["ledger_ahead"]:
+            bad.append(f"{cell}: the learn step did not have its older rows in memory, as it has in the line")
+        if other_numbers(c) is None:
+            bad.append(f"{cell}: the net of the learn step was not compared with the line's")
+    if ((c.get("card") or {}).get("looks") or 0) < pc.LOOKS_A_SECOND * c["crews"]["a"]["sealed"] or c.get("least_free_mib") is None:
+        bad.append(f"{cell}: the memory of the card and the machine was not watched")
+    least = known.get("meet_s", MEET_S)
+    if cell[0] in "TL" and (short := [k for k, v in spans(c).items() if k != "alone" and any(y - x < least for _, x, y in v)]):
+        bad.append(f"{cell}: a speed was read for less than {least:g} s: {', '.join(short)}")
+    return bad
+
+
+Tries = Sequence[tuple[str, dict[str, Any]]]           # every cell that was played, with its name; one that was played again is there twice
+
+
+def other_games(tries: Tries, known: Sequence[dict[str, Any]]) -> list[str]:
+    """Crews whose sealed games or rows are not the line's, whatever became of the rest of their cell. The cache may change the rounding, so D is not asked."""
+    return [f"{n}: crew {who} gave other games than the line sealed" for n, c in tries if n[0] != "D" for who, k in c.get("crews", {}).items()
+            if "digest" in k and (k["digest"], k["games_sha256"]) != (known[int(n[1])]["digest"], known[int(n[1])]["games_sha256"])]
+
+
+def other_numbers(c: dict[str, Any]) -> int | None:
+    """How many numbers a learn step left that are not the line's. None: they were not compared."""
+    return ((c.get("learner") or {}).get("net") or {}).get("different")
+
+
+def repeats(tries: Tries) -> bool:
+    """Whether the learn step alone is known in both halves and always ended on the line's own net."""
+    alone = {(n, x) for n, c in tries if n[0] == "S" and (x := other_numbers(c)) is not None}
+    return alone == {(n, 0) for n in ORDER if n[0] == "S"}
+
+
+def other_nets(tries: Tries) -> list[str]:
+    """Learn steps that ended on another net beside a crew. That counts only when the card is known to repeat both alone: else it says nothing about sharing. So a word
+    does not depend on when it is asked for, and the run goes on until both are known."""
+    return [f"{n}: beside a crew the learn step ended on another net than the line's" for n, c in tries if n[0] == "L" and other_numbers(c)] if repeats(tries) else []
+
+
+def decide(cells: dict[str, dict[str, Any]], firsts: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> dict[str, Any]:
+    """The word of a run. What was played a first time cannot count for a setting, but its bad word stays."""
+    tries = [(n, c) for n, c in (*firsts.items(), *cells.items()) if c]
+    full = [f"{n}: {c['over_the_card_limit_mib']} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}" for n, c in tries if n[0] in "TL" and c.get("over_the_card_limit_mib")]
+    games, nets = list(dict.fromkeys(other_games(tries, known))), list(dict.fromkeys(other_nets(tries)))
+    bad = [p for n in ORDER if n[0] != "D" for p in problems(n, cells.get(n, {}), known[int(n[1])])]
+    whole = [h for h in "01" if not any(f"{k}{h}" in p for k in "STL" for p in bad)]
+    for h in [*whole]:
+        turns = {f"{k}{h}{who}": [len(t) for t in c["turns"]] for k in "STL" for who, c in cells[f"{k}{h}"]["crews"].items()}
+        if len({str(x) for x in turns.values()}) > 1:
+            bad.append(f"half {h}: the players did not make the same number of turns in every cell: {turns}")
+            whole.remove(h)
+    halves: list[dict[str, Any]] = [{"half": int(h), **timeline(*(cells[f"{k}{h}"] for k in "STL"))} for h in whole]
+    out: dict[str, Any] = {"no_room": full, "other_games": games, "other_nets": nets, "problems": bad, "the_card_repeats_a_training": repeats(tries),
+                           "numbers_of_a_net_that_are_not_the_lines": [f"{n}: {x}" for n, c in tries if (x := other_numbers(c)) is not None],
+                           "each_half": [SETTINGS[takes(h["seconds_a_generation"])] for h in halves], "halves": halves}
+    if full or games or nets or bad:
+        return {**out, "verdict": "NOT USABLE" if full else "NOT THE SAME DATA" if games or nets else "UNREAD"}
+    seconds = {k: mean([h["seconds_a_generation"][k] for h in halves]) for k in SETTINGS}
+    return {**out, "seconds_a_generation": seconds, "times_todays_generations": {k: seconds[SETTINGS[0]] / v for k, v in seconds.items()}, "verdict": SETTINGS[takes(seconds)]}
+
+
+FOLLOWS = {
+    "TWO LANES": "two generation jobs at a time, half a generation apart: a program that runs them is built and proven on the processor, and a record of its own takes it into the line",
+    "LEARNER BESIDE PLAY": "the same program, but a crew starts only when the generation before it is sealed",
+    "TODAY'S ORDER": "nothing shares the card. What is left is to load the next players while the trainer works, which changes no game",
+    "NOT USABLE": "it does not fit on the card: today's order stays, and this is not played again",
+    "NOT THE SAME DATA": "nothing shares the card until the difference is explained in the record",
+    "UNREAD": "no word. A new launch plays all of it again, in a folder of its own"}
+
+
+# ---------------------------------------------------------------- the reading
+
+def table(res: dict[str, Any]) -> Iterator[str]:
+    """What the rule used, in the order in which it can be worked out by hand."""
+    rows: list[tuple[str, Callable[[dict[str, Any]], float]]] = [
+        ("play of a crew alone, s", lambda h: h["play_alone_s"]), ("r: two crews together over one alone", lambda h: h["r"]),
+        ("a crew's speed beside the learn step", lambda h: h["crew_beside_the_learner"]), ("a crew's speed beside a loading crew", lambda h: h["crew_beside_a_loading_crew"]),
+        ("learn step alone, s", lambda h: h["learn_alone_s"]), ("learn step beside a crew, s", lambda h: h["learn_beside_a_crew_s"]),
+        ("a job without its play, s", lambda h: h["a_job_without_its_play_s"]["all"]),
+        *((f"seconds a generation: {k}", lambda h, k=k: h["seconds_a_generation"][k]) for k in SETTINGS)]
+    both = len(res["halves"]) == 2
+    yield f"{'':46}" + "".join(f"{'half':>8}{h['half']}" for h in res["halves"]) + (f"{'mean':>9}" if both else "")
+    for name, get in rows:
+        x = [get(h) for h in res["halves"]]
+        yield f"{name:46}" + "".join(f"{y:9.2f}" if y < 5 else f"{y:9.1f}" for y in [*x, *([mean(x)] if both else [])])
+
+
+def parts(out: Path, cells: dict[str, dict[str, Any]], _known: Sequence[dict[str, Any]]) -> Iterator[str]:
+    """Where the time went, and what else was there."""
+    card = [r.split(",") for r in (out / "card.csv").read_text().splitlines()]
+    yield "cell crew  launch  loaded   play  sealed   rows    longest pause of a player, s"
+    for n, c in cells.items():
+        for who, k in c.get("crews", {}).items():
+            if "sealed" in k:
+                pause = max(y - x for t in k["turns"] for x, y in pairwise(t))
+                yield f"{n:4} {who:4} {k['launched']:7.1f} {begins(k) - k['launched']:7.1f} {plays(k):6.1f} {k['sealed']:7.1f} {k['rows']:6} {pause:12.1f}"
+    yield "\ncell learn step: rows and checks, trainer built and restored, updates, readings and seal; in all, s"
+    for n, c in cells.items():
+        if (k := c.get("learner")) and "done" in k:
+            at = [k[x] for x in ("released", "build", "updating", "updated", "done")]
+            own = k["build"] - k["released"] - k.get("copied_s", math.nan) + k["done"] - k["read_out"]          # the learn step's part of AROUND_S
+            yield f"{n:4} " + " ".join(f"{y - x:7.1f}" for x, y in pairwise(at)) + f" {at[-1] - at[0]:8.1f}   so the check is {AROUND_S - own:.1f} s; the rule takes {CHECK_S:g}"
+    yield "\ncell  card's memory at the most (before), MiB   card in use %   load   least free memory, MiB   processors of other programs, by name"
+    for n, c in cells.items():
+        if c.get("card"):
+            end = max((k.get("sealed", 0.0) for k in c["crews"].values()), default=0.0)
+            use = [int(r[2]) for r in card if 0.0 <= float(r[0]) - c["zero"] <= end]
+            yield (f"{n:4} {c['card']['card_peak_mib']:12} ({c['card']['card_before_mib']}) {mean(use) if use else 0:27.0f} {c['card']['load']:9.1f} {c['least_free_mib'] or 0:14}   "
+                   + json.dumps(c["neighbours"]))
+
+
+def another_way(_out: Path, cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> Iterator[str]:
+    """r and v once more from the stamps alone, against S and not within the cell; how much slower the machine was than in S; and the learn step's parts."""
+    for h in "01":
+        s, t, x = (cells[f"{k}{h}"] for k in "STL")
+        if why := [p for k in "STL" for p in problems(f"{k}{h}", cells[f"{k}{h}"], known[int(h)])]:
+            yield f"half {h}: " + "; ".join(why)
+            continue
+        one, a, b, beside, step = s["crews"]["a"], t["crews"]["a"], t["crews"]["b"], x["crews"]["a"], x["learner"]
+        r = 2.0 - (plays(a) + plays(b) - 2.0 * plays(one)) / (min(a["played"], b["played"]) - begins(b))
+        v = 1.0 - (plays(beside) - plays(one)) / (min(step["done"], beside["played"]) - begins(beside))
+        start, end = at_play(beside)
+        moments = [min(max(start, k), end) for k in (0.0, step["updating"], step["updated"], step["done"], end)]
+        parts_of = [(k, got_done(one["turns"], beside["turns"], *m) / (m[1] - m[0]))
+                    for k, m in zip(("prepares", "updates", "reads out", "is done"), pairwise(moments), strict=True) if m[1] > m[0]]
+        yield (f"half {h}: by the stamps alone r {r:.2f} and beside the learn step {v:.2f}. A crew alone in T {speeds(t, one['turns'])['alone']:.2f} times as fast as in S; "
+               "in L, while the learner " + ", ".join(f"{k} {y:.2f}" for k, y in parts_of))
+
+
+def cache(_out: Path, cells: dict[str, dict[str, Any]], known: Sequence[dict[str, Any]]) -> Iterator[str]:
+    """The leaf cache, against the crew without it in the same half. It plays other games, so the time is taken a ply."""
+    for h in "01":
+        d, s = cells[f"D{h}"], cells[f"S{h}"]
+        if why := problems(f"D{h}", d, known[int(h)]) + problems(f"S{h}", s, known[int(h)]):
+            yield f"half {h}: " + "; ".join(why)
+            continue
+        x, y = d["crews"]["a"], s["crews"]["a"]
+        yield (f"half {h}: {100 * x['leaf_cache']['hits'] / x['leaf_cache']['leaves']:.1f} % of the leaves came from the cache; a ply took "
+               f"{(plays(x) / x['plies']) / (plays(y) / y['plies']):.3f} times as long; plies {x['plies']} against {y['plies']}, rows {x['rows']} against {y['rows']}, "
+               f"draws {x['draw_rate']:.3f} against {y['draw_rate']:.3f}")
+
+
+def read(a: argparse.Namespace) -> None:
+    """The word first, then the readings, then the word again. A reading that breaks says so and hides nothing."""
+    out, (_, given) = Path(a.out).resolve(), inputs(a.dry)
+    known = given["halves"]
+    cells, firsts = cells_of(out)
+    res = decide(cells, firsts, known)
+    res.update(first_tries_that_do_not_count=[p for n, c in firsts.items() for p in problems(n, c, known[int(n[1])])], fill=pc.load(out / "fill/cell.json").get("why", "not played"),
+               silent=[{"cell": n, **s} for n, c in {**{f"{n}, first": c for n, c in firsts.items()}, **cells}.items() for s in c.get("silent", [])],
+               earlier_launches=earlier(out, known), made_by=pc.load(out / "made_by.json"))
+    pc.write(out / "decision.json", res)
+    print(json.dumps({k: v for k, v in res.items() if k != "halves"}, indent=1))
+    print("\n".join(table(res)), "\n")
+    for what in (parts, another_way, cache):
+        try:
+            print("\n".join(what(out, cells, known)), "\n")
+        except Exception as exc:        # whatever breaks here, the word is known and must be printed
+            print(f"the reading {what.__name__} broke: {type(exc).__name__}: {exc}\n")
+    for s in res["silent"]:
+        print(f"SILENT: {s['cell']}, player {s['player']}: no turn for {s['seconds']} s from {s['from']} s on; {s['of_them_moved']} of {s['others_at_play']} others moved meanwhile")
+    if not res["the_card_repeats_a_training"]:
+        print("NOT SHOWN: that a learn step beside a crew ends on the line's net. The learn step alone did not in both halves, or was not played")
+    pc.say("==", res["verdict"], "->", FOLLOWS[res["verdict"]])
+
+
+def main() -> None:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    jobs = {n: sub.add_parser(n) for n in ("run", "read", "crew", "learn", "check")}
+    for q in jobs.values():
+        q.add_argument("--out", required=True)
+        q.add_argument("--dry", default="", metavar="GENERATIONS.json", help="a rehearsal on the CPU with these tiny generations; HOLD and the gate are not asked")
+    jobs["run"].add_argument("--code", required=True)
+    jobs["run"].add_argument("--minutes", type=float, default=45.0)
+    for n in ("crew", "learn", "check"):
+        jobs[n].add_argument("--half", type=int, required=True)
+    for n in ("crew", "learn"):
+        jobs[n].add_argument("--run", required=True)
+    jobs["crew"].add_argument("--programs", default="")
+    jobs["crew"].add_argument("--fill", action="store_true")
+    jobs["crew"].add_argument("--cache", action="store_true")
+    jobs["learn"].add_argument("--until-build", action="store_true", help="a look at the copies on the CPU: stop where the trainer would be built")
+    jobs["check"].add_argument("--cell", required=True)
+    a = p.parse_args()
+    if a.dry and Path("/dev/dxg").exists():
+        raise SystemExit("not started: a rehearsal runs only where the card does not exist (rehearse.py)")
+    {"run": run, "read": read, "crew": crew, "learn": learn, "check": check}[a.cmd](a)
+
+
+if __name__ == "__main__":
+    main()

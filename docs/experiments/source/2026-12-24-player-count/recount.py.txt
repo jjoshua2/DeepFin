@@ -41,14 +41,15 @@ def one(name):
     live = sum(p["live_rows"] for p in said["players"])
     return {
         "generation": said["generation"], "players": len(first), "games": n, "rows": rows, "live_rows": live, "seconds": said["seconds"], "stamped_seconds": round(sealed - began, 3),
-        "last_net_ready_s": round(max(ready) - began, 1), "first_move_s": round(sum(first) / len(first) - began, 1), "last_player_done_s": round(played - began, 1),
+        "last_net_ready_s": round(max(ready) - began, 1), "first_move_s": round(sum(first) / len(first) - began, 1), "first_player_moves_s": round(min(first) - began, 2), "last_player_moves_s": round(max(first) - began, 2),
+        "last_player_done_s": round(played - began, 1),
         "sealed_after_that_s": round(sealed - played, 1), "plies": round(sum(len(g["uci"]) for g in games) / n, 2),
         "openings": hashlib.sha256("\n".join(sorted(g["opening_id"] for g in games)).encode()).hexdigest()[:16], "different_openings": len({g["opening_id"] for g in games}),
         "games_sha256": hashlib.sha256(raw).hexdigest(), "rows_sha256": said["digest"],
         "card_most_mib": int(max(x[1] for x in at)), "card_before_mib": said["card"]["card_before_mib"], "host_least_free_mib": int(min(x[-1] for x in at)), "looks": len(at),
         "card_in_use_percent": round(sum(x[2] for x in at) / len(at), 1),
-        "card_in_use_while_all_play_percent": None, "load": round(said["card"]["load"], 1), "others_processors": said["neighbours"]["all"],
-        "others_largest_program": max(said["neighbours"]["largest"].values()), "a_player_most_card_mib": max(p["card_peak"]["reserved_mib"] for p in said["players"]),
+        "card_in_use_while_all_play_percent": None, "card_in_use_once_all_have_moved_percent": None, "load": round(said["card"]["load"], 1), "others_processors": said["neighbours"]["all"],
+        "others_largest_program": max(said["neighbours"]["largest"].values()), "others_largest_program_name": max(said["neighbours"]["largest"], key=said["neighbours"]["largest"].get), "a_player_most_card_mib": max(p["card_peak"]["reserved_mib"] for p in said["players"]),
         "play_s": round(sum(p["seconds"]["play"] for p in said["players"]) / len(first), 1),
         "us_a_row": {k: round(sum(p["us_a_row"][k] * p["live_rows"] for p in said["players"]) / live, 2) for k in said["players"][0]["us_a_row"]},
         "player_done_s": [round(x, 1) for x in sorted(said["process_seconds"])], "paused_s": said["paused_seconds"], "form": said["forward_form_realised"],
@@ -66,6 +67,7 @@ names = [f"{arm}{i}" for i in range(4) for arm in "SE"]
 for name in (*names, "A3"):
     c = cells[name] = one(name)
     c["card_in_use_while_all_play_percent"] = in_use(name, max(c["last_net_ready_s"] + 3, 0), min(c["player_done_s"]))
+    c["card_in_use_once_all_have_moved_percent"] = in_use(name, c["last_player_moves_s"], min(c["player_done_s"]))
 for i in range(4):
     s, e, k = cells[f"S{i}"], cells[f"E{i}"], known[i]
     assert (s["games_sha256"], s["rows_sha256"], s["rows"]) == (k["games_sha256"], k["digest"], k["rows"])       # six players gave the known games
@@ -118,7 +120,8 @@ pairs("a player's wait for the card, a row", lambda c: c["us_a_row"]["wait for t
 pairs("a player's own time, a row", lambda c: c["us_a_row"]["own"])
 pairs("a player's whole time, a row", lambda c: c["us_a_row"]["play"])
 for what, key in (("others' processors", "others_processors"), ("of these the largest program", "others_largest_program"), ("load of the machine", "load"), ("card in use, %", "card_in_use_percent"),
-                  ("card in use while all play, %", "card_in_use_while_all_play_percent"), ("card at most, MiB", "card_most_mib"), ("least free of the machine, MiB", "host_least_free_mib")):
+                  ("first move of the first player, s", "first_player_moves_s"), ("first move of the last player, s", "last_player_moves_s"),
+                  ("card in use while all play, %", "card_in_use_while_all_play_percent"), ("the same once all have moved, %", "card_in_use_once_all_have_moved_percent"), ("card at most, MiB", "card_most_mib"), ("least free of the machine, MiB", "host_least_free_mib")):
     print(f"{what:34s}", " ".join(f"{n} {c[key]}" for n, c in cells.items()))
 print("card a player, MiB (most less before):", " ".join(f"{n} {(c['card_most_mib'] - c['card_before_mib']) / c['players']:.0f}" for n, c in cells.items()))
 if len(sys.argv) > 2:       # what the registered rule reads of a cell, and beside it what this program found

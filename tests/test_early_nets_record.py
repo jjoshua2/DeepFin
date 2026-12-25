@@ -214,6 +214,21 @@ def test_what_the_common_constant_acts_like() -> None:
     assert "{} and {}, ours {}".format(*("{:.2f} [{:.2f}, {:.2f}]".format(*worth[x]) for x in (*nets, "A-614"))) in by_worth[0]
 
 
+def test_which_net_shows_which_sign() -> None:
+    """By the spread of the values only the older net acts like one with a larger constant, by the worth of a unit both do."""
+    (head,) = [x for x in _said().splitlines() if x.startswith("| What the constant acts like, where ours has ")]
+    assert [x.strip() for x in head.strip("|").split("|")] == [f"What the constant acts like, where ours has {e.C:.2f}", f"Net {e.SMALL}", f"Net {e.LARGE}"]
+    by_spread, by_worth = ([float(x) for x in row[1:]] for row in _table(CONSTANT))
+    assert by_spread[0] > 1.1 * e.C > by_spread[1]
+    assert min(by_worth) > 1.1 * e.C
+    assert f"So both signs hold for net {e.SMALL}, and only the second for net {e.LARGE}." in _said()
+
+
+def test_the_plans_stay_as_they_are() -> None:
+    assert "- **The plans stay as they are.** The word asks for no change, and it starts and stops nothing.\n" in _said()
+    assert f"| **{GOT['word']}** |" in RECORD.read_text(encoding="utf-8").split("\n## The registration\n")[1]
+
+
 def test_where_the_common_constant_would_change_the_word() -> None:
     """The point decides the word and the interval's end decides ``clear``, in both directions."""
     def read_with(against: str, elo: float) -> dict[str, Any]:
