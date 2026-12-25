@@ -1,0 +1,156 @@
+"""Second count of the block against early Lc0 nets, from the game files alone: no module of the project, and not the decision file.
+
+    python recount.py BANK/run/cells BOOK TABLES [TABLES ...]      # about 20 s on one core; needs python-chess and numpy
+
+Every game is played through again on python-chess boards from the book's line. It must end at the first position that is over by the rules (mate,
+stalemate, dead position, threefold, fifty moves) or that has six men or fewer, and there python-chess's own tablebase reader must give the result that
+the file names. Intervals: openings drawn again 20,000 times; for a difference through Stockfish the same draw for both nets.
+"""
+import hashlib
+import json
+import math
+import sys
+from collections import Counter
+from pathlib import Path
+
+import chess
+import chess.syzygy
+import numpy as np
+
+CELLS, BOOK, TABLES = Path(sys.argv[1]), Path(sys.argv[2]), sys.argv[3:]
+K = 400 / math.log(10)
+FIRST, COUNT, LONGEST = 1600, 200, 600
+OURS, SMALL, LARGE, TWIN = "A-615", "35162", "35631", "published-896"
+GAMES = {OURS: 2_361_600, SMALL: 2_352_568, LARGE: 10_007_270}
+book = [json.loads(x) for x in BOOK.read_text().splitlines()][FIRST:FIRST + COUNT]
+tables = chess.syzygy.open_tablebase(TABLES[0])
+for more in TABLES[1:]:
+    tables.add_directory(more)
+endings: Counter = Counter()
+
+
+def men(b):
+    return chess.popcount(b.occupied)
+
+
+def over(b):
+    """(result, why) at the first position that ends a game, else None."""
+    if b.is_checkmate():
+        return ("0-1" if b.turn else "1-0"), "rules", "checkmate"
+    if b.is_stalemate():
+        return "1/2-1/2", "rules", "stalemate"
+    if b.is_insufficient_material():
+        return "1/2-1/2", "rules", "dead position"
+    if b.is_repetition(3):
+        return "1/2-1/2", "rules", "threefold"
+    if b.halfmove_clock >= 100:
+        return "1/2-1/2", "rules", "fifty moves"
+    if men(b) <= 6:
+        assert b.halfmove_clock == 0 and not b.castling_rights      # just reached by a capture, so the table's word needs no clock
+        wdl = tables.probe_wdl(b)
+        return ("1/2-1/2" if abs(wdl) < 2 else "1-0" if (wdl > 0) == b.turn else "0-1"), "tablebase", "tablebase"
+    return None
+
+
+def cell(label):
+    folder = CELLS / label
+    data = {n: (folder / n).read_bytes() for n in ("games.jsonl", "report.json")}
+    assert json.loads((folder / "DONE").read_text()) == {n: hashlib.sha256(x).hexdigest() for n, x in data.items()}
+    got = {}
+    for text in data["games.jsonl"].decode().splitlines():
+        g = json.loads(text)
+        row = book[g["opening"] - FIRST]
+        assert row["id"] == g["id"]
+        fen, line = (x.strip() for x in row["line"].split("|"))
+        b = chess.Board(fen)
+        for m in line.split():
+            b.push_uci(m)
+        for m in g["moves"]:
+            assert over(b) is None
+            b.push_uci(m)       # refuses an illegal move
+        end = over(b) or ("1/2-1/2", "length", "length")
+        assert (g["result"], g["why"]) == end[:2]
+        assert end[1] != "length" or len(g["moves"]) == LONGEST
+        endings[end[2]] += 1
+        white = {"1-0": 2, "0-1": 0, "1/2-1/2": 1}[g["result"]]
+        key = g["opening"], g["a_is_white"]
+        assert key not in got
+        got[key] = white if g["a_is_white"] else 2 - white
+    assert sorted(got) == sorted((FIRST + i, c) for i in range(COUNT) for c in (False, True))
+    return np.array([got[FIRST + i, True] + got[FIRST + i, False] for i in range(COUNT)])      # 0 to 4 half points of side a
+
+
+def elo(p):
+    return K * np.log(p / (1 - p))
+
+
+labels = [f"{OURS}_{x}" for x in (SMALL, LARGE, TWIN)] + [f"{x}_n1024" for x in (OURS, SMALL, LARGE, TWIN)] + [f"{OURS}_{x}_own-temperature" for x in (SMALL, LARGE, TWIN)]
+cells = {x: cell(x) for x in labels}
+print("games played through again:", sum(endings.values()), dict(sorted(endings.items())))
+weights = np.random.Generator(np.random.PCG64(2026122502)).multinomial(COUNT, np.full(COUNT, 1 / COUNT), size=20_000).astype(float) / COUNT
+
+
+def drawn(label):
+    return elo(weights @ (cells[label] / 4))
+
+
+def points(label):
+    return cells[label].mean() / 4
+
+
+def said(name, middle, sample):
+    low, high = np.quantile(sample, [0.025, 0.975])
+    print(f"{name:52s} {middle:+7.1f} [{low:+.1f}, {high:+.1f}]")
+    return low, high
+
+
+print("\nside a minus side b, Elo from the mean score")
+for x in labels:
+    said(f"{x:36s} score {points(x):.4f}", elo(points(x)), drawn(x))
+
+
+def share(a, b):
+    """How far we stand on the way from the other run's older net to its newer one: 0 at the older, 1 at the newer."""
+    return np.clip(np.where(a <= 0, 0.0, np.where(b >= 0, 1.0, a / np.where(a == b, 1.0, a - b))), 0, 1)
+
+
+RATED = [(1987, 2_352_568), (2137, 5_000_000), (2184, 10_007_270)]      # T35's published ratings and the games behind them
+
+
+def straight(s):
+    """Its games at our strength over ours. The registered way: a straight line in the logarithm of games between the two nets."""
+    return GAMES[SMALL] / GAMES[OURS] * (GAMES[LARGE] / GAMES[SMALL]) ** s
+
+
+def bent(s):
+    """The same along its published ratings, which rose faster at first."""
+    ratings, games = zip(*RATED)
+    return np.exp(np.interp(ratings[0] + s * (ratings[-1] - ratings[0]), ratings, np.log(games))) / GAMES[OURS]
+
+
+print("\nthe other run's games at our strength over ours")
+direct, own = ([f"{OURS}_{x}{suffix}" for x in (SMALL, LARGE)] for suffix in ("", "_own-temperature"))
+rung = f"{OURS}_n1024"
+for name, middle, sample in (
+        ("direct", [elo(points(x)) for x in direct], [drawn(x) for x in direct]),
+        ("direct, own temperatures", [elo(points(x)) for x in own], [drawn(x) for x in own]),
+        ("through Stockfish", [elo(points(rung)) - elo(points(f"{x}_n1024")) for x in (SMALL, LARGE)], [drawn(rung) - drawn(f"{x}_n1024") for x in (SMALL, LARGE)])):
+    for way, f in (("straight line", straight), ("published ratings", bent)):
+        low, high = np.quantile(f(share(*sample)), [0.025, 0.975])
+        print(f"{name + ', ' + way:46s} {float(f(share(*map(np.asarray, middle)))):.2f} [{low:.2f}, {high:.2f}]")
+
+print("\nthrough Stockfish at 1,024 nodes: our lead over it minus the other net's")
+for x in (SMALL, LARGE, TWIN):
+    middle, sample = elo(points(f"{OURS}_n1024")) - elo(points(f"{x}_n1024")), drawn(f"{OURS}_n1024") - drawn(f"{x}_n1024")
+    said(f"{OURS} over {x}", middle, sample)
+    said("    direct minus through Stockfish", elo(points(f"{OURS}_{x}")) - middle, drawn(f"{OURS}_{x}") - sample)
+said(f"{LARGE} over {SMALL}", elo(points(f"{LARGE}_n1024")) - elo(points(f"{SMALL}_n1024")), drawn(f"{LARGE}_n1024") - drawn(f"{SMALL}_n1024"))
+said("    the same from their games against us", elo(points(f"{OURS}_{SMALL}")) - elo(points(f"{OURS}_{LARGE}")), drawn(f"{OURS}_{SMALL}") - drawn(f"{OURS}_{LARGE}"))
+
+print("\neach net's prior at its own temperature: the lead then minus the lead at 1, the same openings")
+for x in (SMALL, LARGE, TWIN):
+    said(f"{OURS} over {x}", elo(points(f"{OURS}_{x}_own-temperature")) - elo(points(f"{OURS}_{x}")), drawn(f"{OURS}_{x}_own-temperature") - drawn(f"{OURS}_{x}"))
+
+print("\npoints of side a in each opening, 0 to 4 half points of its two games")
+for x in labels:
+    print(f"{x:36s}", "".join(map(str, cells[x].tolist())))

@@ -55,6 +55,8 @@ The pin is main after the merge of this record and of #2199.
 
 **With eight players a generation has the same recipe and other games.** Each player has its own seed and share of the openings, and both follow from the number of players. [P8](2026-12-24-player-count.md) says what stays the same and what does not.
 
+**Note of 2026-12-25, before LO's first claim: it stays empty.** [P8's word](2026-12-24-player-count.md#verdict) is NO GAIN SHOWN: 1.027 times the sealed games an hour [0.995, 1.061]. Point 1 below is not met, so LO plays with six players and no value of the block changes.
+
 **It is filled only before LO's first claim, by a dated amendment here, and only if all of this holds:**
 
 1. **P8's word is GO** by its own rule. NOT DECIDED, NO GAIN SHOWN, SLOWER, NOT USABLE and UNREAD all leave the line at six.

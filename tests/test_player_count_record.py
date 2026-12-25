@@ -1,13 +1,16 @@
-"""docs/experiments/2026-12-24-player-count.md: its rule reads made-up runs as the record says, a full card ends the run, and its timers reach real players."""
+"""docs/experiments/2026-12-24-player-count.md: its rule reads made-up runs as the record says, a full card ends the run, its timers reach real players,
+and the run's own cells give its verdict."""
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import logging
 import math
 import os
 import shutil
+import statistics
 import subprocess
 import sys
 import textwrap
@@ -428,8 +431,11 @@ class _Collected(Exception):
 
 @pytest.mark.parametrize(("arm", "players", "games"), [("S", 6, 3840), ("E", 8, 3840), ("A", 1, 640)])
 def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str, players: int, games: int) -> None:
-    """``cell`` itself, with a collect that only looks at what it was given: the line's settings, and nothing changed but the players and the forward."""
+    """``cell`` itself, with a collect that only looks at what it was given: the line's settings, and nothing changed but the players and the forward. Then the
+    collect's own start of its processes, with a context that starts none: every player, also one alone, gets the timers' entry."""
+    import multiprocessing
     from dataclasses import asdict, replace
+    from types import SimpleNamespace
 
     from chess_anti_engine.simple_rl import collect
     from tests.test_simple_rl_collect_procs import _PLAYERS
@@ -441,8 +447,18 @@ def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path,
     seen: dict[str, Any] = {}
 
     def collected(**given: Any) -> None:
-        seen.update(given, entry=collect._proc_main)
-        raise _Collected
+        seen.update(given)
+        specs: list[Any] = [SimpleNamespace(settings=given["settings"], proc=p) for p in range(given["settings"].collect_procs)]
+        collect._run_procs(specs)
+
+    targets: list[Any] = []
+
+    class Context:
+        def Process(self, **given: Any) -> None:
+            targets.append(given["target"])
+            if len(targets) == players:
+                raise _Collected
+    monkeypatch.setattr(multiprocessing, "get_context", lambda _: Context())
     monkeypatch.setattr(clock, "tie_to_driver", lambda: None)
     monkeypatch.setattr(collect, "collect_generation", collected)
     monkeypatch.setattr(collect, "_proc_main", collect._proc_main)      # put back afterwards
@@ -452,8 +468,8 @@ def test_a_cell_asks_for_its_form_and_puts_the_timers_in(clock: Any, bank: Path,
         clock.cell(argparse.Namespace(name=f"{arm}0", arm=arm, index=0, run=str(tmp_path / "play"), out=str(tmp_path / "out.json"), dry=str(tmp_path / "known.json"), fill=False))
     assert seen["settings"] == replace(line, forward_form="lean16_compiled", collect_procs=players, games=games)
     assert (seen["generation"], seen["checkpoint"], seen["gen_dir"]) == (533, tmp_path / "net.pt", tmp_path / "play/gen_0533/collect")
-    assert seen["entry"].__name__ == "player_main"
-    assert Path(sys.modules[seen["entry"].__module__].__file__ or "") == bank / "timers.py"
+    assert [t.__name__ for t in targets] == ["player_main"] * players
+    assert Path(sys.modules[targets[0].__module__].__file__ or "") == bank / "timers.py"
 
 
 def test_who_else_used_the_processor(clock: Any) -> None:
@@ -589,3 +605,108 @@ def test_the_wait_is_not_a_players_own_time(bank: Path) -> None:
     got = timers.table({k: v * 1e-6 for k, v in t.items()}, {"board_plies": 1})
     assert got == pytest.approx({"wait for the card": 40.0, "launch: rows out, programs started": 6.0, "launch: the rest of the evaluator": 4.0, "C: leaves prepared": 20.0,
                                  "search: Python": 8.0, "records": 4.0, "finishing games": 8.0, "tablebase adjudication": 2.0, "the rest": 8.0, "play": 100.0, "own": 60.0})
+
+
+# ---- the run itself
+
+READINGS = json.loads((SOURCE / "readings.json").read_text())
+CELLS, COUNTED = READINGS["cells"], READINGS["counted"]
+PAIRS = [(f"S{i}", f"E{i}") for i in range(4)]
+
+
+def _said() -> str:
+    """The verdict, without the registration below it."""
+    return RECORD.read_text().split("\n## The registration\n")[0]
+
+
+def _table(heading: str) -> list[list[str]]:
+    """The rows of the first table below ``heading``, without its head and without bold type."""
+    lines = _said().split(f"\n{heading}\n", 1)[1].splitlines()
+    first = next(i for i, x in enumerate(lines) if x.startswith("|"))
+    last = next(i for i, x in enumerate(lines[first:], first) if not x.startswith("|"))
+    return [[c.strip().strip("*") for c in x.strip("|").split("|")] for x in lines[first + 2:last]]
+
+
+def _mean(arm: str, of: Any) -> float:
+    return statistics.mean(of(COUNTED[f"{arm}{i}"]) for i in range(4))
+
+
+def _range(x: Any) -> str:
+    return f"{x[1]:.3f} [{x[0]:.3f}, {x[2]:.3f}]"
+
+
+def test_the_verdict_follows_from_the_cells(clock: Any) -> None:
+    got, bank_says = clock.decide(CELLS, READINGS["known"]), READINGS["decision"]
+    assert got == {k: v for k, v in bank_says.items() if k not in ("set_aside", "cells_made_by")}
+    assert (got["verdict"], got["problems"], got["six_gave_other_games_than_the_known"], got["no_room"], bank_says["set_aside"]) == ("NO GAIN SHOWN", [], [], [], [])
+    faster, a_day = (_range(got[k]) for k in ("middle_and_range", "generations_a_day"))
+    assert f"**NO GAIN SHOWN (2026-12-25): eight players seal {faster.replace(' [', ' times as many games an hour as six [')}. That is {a_day.replace(' [', ' times as many generations a day [')}.**" in _said()
+    *rows, mean = _table("## Verdict")
+    for row, (s, e), x in zip(rows, PAIRS, got["eight_over_six"], strict=True):
+        assert row == [str(CELLS[s]["generation"]), f"{CELLS[s]['seconds']:.1f}", f"{CELLS[e]['seconds']:.1f}", f"{got['games_an_hour'][s]:,} / {got['games_an_hour'][e]:,}", f"{x:.3f}"]
+    assert mean[-1] == faster
+    assert got["middle_and_range"][2] < clock.GO < clock.NOT_DECIDED
+    assert {hashlib.sha256((SOURCE / f"{n}.py.txt").read_bytes()).hexdigest() for n in ("playcount", "timers")} == {bank_says["cells_made_by"][k] for k in ("script", "timers")}
+
+
+def test_the_second_count_gives_the_same_word(clock: Any) -> None:
+    """From the collects' own stamps, which leave out the call before the first and the return after the last."""
+    stamped = {n: {**CELLS[n], "seconds": COUNTED[n]["stamped_seconds"], "games": COUNTED[n]["games"]} for n in CELLS}
+    got = clock.decide(stamped, READINGS["known"])
+    assert got["verdict"] == "NO GAIN SHOWN"
+    assert f"{_range(got['middle_and_range'])}, the same word" in _said()
+    out = (SOURCE / "recount.out.txt").read_text()
+    assert f"the word by the stamps: {got['verdict']}\n" in out
+    assert all(0 < CELLS[n]["seconds"] - COUNTED[n]["stamped_seconds"] < 2.5 for n in CELLS)
+    for s, e in PAIRS:
+        assert COUNTED[s]["different_openings"] == COUNTED[e]["different_openings"] == 3840
+        assert COUNTED[s]["openings"] == COUNTED[e]["openings"]
+
+
+def test_where_the_gain_goes(clock: Any) -> None:
+    parts = (lambda c: c["first_move_s"], lambda c: c["last_player_done_s"] - c["first_move_s"], lambda c: c["seconds"] - c["last_player_done_s"], lambda c: c["seconds"])
+    rows = _table("### Where the gain goes")
+    assert [r[1:] for r in rows] == [[f"{_mean(arm, part):.1f}" for arm in "SE"] for part in parts]
+    late, saved = _mean("E", parts[0]) - _mean("S", parts[0]), _mean("S", parts[1]) - _mean("E", parts[1])
+    assert late > saved / 2
+    assert f"the first moves come {late:.0f} s later" in _said()
+    assert f"is ready about {_mean('E', lambda c: c['last_net_ready_s']) - _mean('S', lambda c: c['last_net_ready_s']):.0f} s later" in _said()
+
+    def over(of: Any) -> str:
+        low, mid, high = clock.middle_and_range([of(COUNTED[e]) / of(COUNTED[s]) for s, e in PAIRS])
+        return f"{mid:.2f} [{low:.2f}, {high:.2f}]"
+    assert over(lambda c: c["live_rows"] / c["play_s"]).replace(" [", " times as many rows a second [") in _said()
+    assert f"by a factor of {over(lambda c: c['us_a_row']['own'])}" in _said()
+    assert f"It waits {over(lambda c: c['us_a_row']['wait for the card'])[:4]} times as long for the card a row" in _said()
+    busy = [_mean(arm, lambda c: c["card_in_use_while_all_play_percent"]) for arm in "SE"]
+    assert f"for {busy[0]:.0f}% of the time with six and {busy[1]:.0f}% with eight" in _said()
+
+
+def test_the_room_and_the_company() -> None:
+    eight = [COUNTED[e] for _, e in PAIRS]
+    most = max(c["card_most_mib"] for c in eight)
+    a_player = max((c["card_most_mib"] - c["card_before_mib"]) / c["players"] for c in eight)
+    assert f"peaked at {most:,} MiB, {a_player:,.0f} a player, so the charge of 1,064 covers them" in _said()
+    assert min(c["host_least_free_mib"] for c in eight) > 60 * 1024
+    others = {arm: [COUNTED[f"{arm}{i}"]["others_processors"] for i in range(4)] for arm in "SE"}
+    both = others["S"] + others["E"]
+    assert f"took {min(both):.1f} to {max(both):.1f} processors in each cell, {statistics.mean(both):.1f} on average" in _said()
+    assert (f"It took about as much beside eight players ({statistics.mean(others['E']):.1f}) as beside six ({statistics.mean(others['S']):.1f}). "
+            "That does not show that eight suffer no more from it than six") in _said()
+    assert "Its effect on the ratio was not measured." in _said()  # the page setting: equal in all cells, but not on record there
+    assert all(0.05 < COUNTED[n]["others_processors"] - COUNTED[n]["others_largest_program"] < 0.25 for pair in PAIRS for n in pair)
+    assert f"save {READINGS['copy']['a_full_batch_saves_ms']:.2f} ms a full batch, and 0.5 was asked for" in _said()
+    assert READINGS["copy"]["narrow_rows"] == "do not build"
+
+
+def test_the_records_that_wait_for_this_word_name_it() -> None:
+    docs = ROOT / "docs"
+    low, mid, high = READINGS["decision"]["middle_and_range"]
+    newer = (docs / "experiments/2026-12-24-rl-long-line-newer-pin.md").read_text()
+    assert f"is NO GAIN SHOWN: {mid:.3f} times the sealed games an hour [{low:.3f}, {high:.3f}]" in newer
+    index = (docs / "experiments/README.md").read_text()
+    line = next(x for x in index.splitlines() if "2026-12-24-player-count.md#verdict" in x)
+    slow, a_day, fast = READINGS["decision"]["generations_a_day"]
+    assert (f"**{READINGS['decision']['verdict']} (2026-12-25; the entry above is the registration).** Eight players seal {mid:.3f} times as many games an hour as six [{low:.3f}, {high:.3f}], "
+            f"{a_day:.3f} times the generations a day [{slow:.3f}, {fast:.3f}]. The line and LO stay at six.") in line
+    assert "clock of eight](experiments/2026-12-24-player-count.md#verdict) showed no gain" in (docs / "simple_rl_loop.md").read_text()
