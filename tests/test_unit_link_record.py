@@ -38,9 +38,7 @@ def _side(name: str) -> Side:
 
 SL, UPPER, USUAL, NEW, OLD, VP = (_side(x) for x in ("SL n2048", "SL n4096", "usual n4096", "new n2048", "old n2048", "old n1024"))
 STEP, STEP_SE = u.STEPS["n2048-n4096"]
-CHAIN = {"VM": (59.9, 44.6, 75.2), "VK": (17.6, 2.1, 33.2), "VN": (10.2, -10.9, 31.2), "VO": (-0.4, -21.2, 20.3), "repaired search": (29.5, 8.7, 50.4),
-         "VP": (38.0, 17.2, 58.8)}          # nets 492-495 minus 244-247, as their records give them
-
+VP_GAIN, VP_HALF = 38.0, 20.8          # nets 492-495 minus 444-447 in VP's record, both with the repaired search
 
 def _joint(*terms: tuple[Side, float]) -> tuple[float, float]:
     """The sum of signed Elo and its error from the games, an opening counted once however many sides played it."""
@@ -53,13 +51,13 @@ def _joint(*terms: tuple[Side, float]) -> tuple[float, float]:
     return point, math.sqrt(sum(e * e for e in by_opening.values()))
 
 
-def _sl_minus(net: Side, *, usual: bool = False, more: float = 0.0, more_se: float = 0.0) -> tuple[float, float]:
+def _sl_minus(net: Side, *, usual: bool = False) -> tuple[float, float]:
     """The SL base minus a mean of four nets, over the known step between the opponents, with the rule's errors."""
     terms = [(UPPER, 1.0), (net, -1.0)]
     if usual:
         terms += [(USUAL, 1.0), ({i: UPPER[i] for i in USUAL}, -1.0)]
     point, se = _joint(*terms)
-    return point + STEP + more, math.sqrt(se**2 + STEP_SE**2 + u.NET_TERM + more_se**2)
+    return point + STEP, math.sqrt(se**2 + STEP_SE**2 + u.NET_TERM)
 
 
 def _signed(x: float) -> str:
@@ -186,27 +184,17 @@ def test_the_usual_search_is_weaker() -> None:
 
 
 def test_what_800_direct_becomes() -> None:
-    more, more_se = sum(x[0] for x in CHAIN.values()), math.sqrt(sum(((x[2] - x[1]) / 3.92) ** 2 for x in CHAIN.values()))
-    grown = READINGS["decision"]["reported"]["new_minus_old"]["point"]
-    then, now, pair = _sl_minus(OLD), _sl_minus(OLD, more=more, more_se=more_se), _sl_minus(OLD, usual=True, more=more, more_se=more_se)
-    full = [f"{p:.0f} {_range(p, se)}" for p, se in (then, now, pair)]
-    assert [r[1] for r in _table('### What "800 direct" becomes')] == [
-        f"{_sl_minus(NEW)[0]:.0f}", _signed(grown), full[0], f"{_signed(more)} {_range(more, more_se)}", full[1],
-        _signed(READINGS["decision"]["reported"]["usual_minus_panel_search"]["point"]), full[2]]
     said = _section('### What "800 direct" becomes')
-    assert [float(x.replace("\N{MINUS SIGN}", "-")) for x in re.findall(r"(?<=[ ])[+\N{MINUS SIGN}]\d+\.\d", said)] == [x[0] for x in CHAIN.values()]
-    assert f"{pair[0]:.0f} stands against a direct match that was saturated" in said
-    usual = _sl_minus(OLD, usual=True)
-    assert f"about {round(800 - then[0], -1):.0f} to {round(800 - usual[0], -1):.0f} less" in said
-    assert f"that distance is {full[0]}, or {usual[0]:.0f} {_range(*usual)} with the SL base's usual search" in said
-    # the direct match gave a lower bound only, so it bounds the ratio from above and leaves it open
-    assert f"nominal point of 759 it would be {pair[0] / 759:.2f}, with the upper end of its nominal interval, 1,061, {pair[0] / 1061:.2f}." in said
-    assert "stays open" in said
-    higher = u.difference(SL, UPPER)["point"] - STEP
-    assert f"at one opponent every distance in this table is {higher:.0f} higher" in said
-    assert f"counts at most {pair[0] / 610:.1f} here ({(pair[0] + higher) / 610:.1f} with the {higher:.0f} more), and there is no lower limit" in said
-    assert f"({round(800 - then[0] - higher, -1):.0f} to {round(800 - usual[0] - higher, -1):.0f} at one opponent)" in said
-    assert f"are {math.exp((800 - then[0]) / u.LAW):.1f} times the generations ({round(800 - then[0] - higher, -1):.0f} are {math.exp((800 - then[0] - higher) / u.LAW):.1f} times)" in said
+    one, se = _joint((SL, 1.0), (OLD, -1.0))
+    rule, usual, single = _sl_minus(OLD), _sl_minus(OLD, usual=True), (one, math.hypot(se, 5.0))
+    rows = _table('### What "800 direct" becomes')
+    assert [r[1] for r in rows] == [f"{p:.0f} {_range(p, sd)}" for p, sd in (rule, usual, single)]
+    grown = READINGS["decision"]["reported"]["new_minus_old"]["point"]
+    assert f"{_sl_minus(NEW)[0]:.0f} + {grown:.0f}, provisional" in rows[0][0]
+    low, high = usual[0], single[0]
+    assert f"about {round(low, -1):.0f} to {round(high, -1):.0f}, so {round(800 - high, -1):.0f} to {round(800 - low, -1):.0f} less" in said
+    many = [f"{round(800 - x[0], -1):.0f} {{}}are {math.exp((800 - x[0]) / u.LAW):.1f} times" for x in (rule, single)]
+    assert f"{many[0].format('Elo too many ')} the generations ({many[1].format('')})" in said
     law = u.LAW * math.log(u.CENTRE["new"] / u.CENTRE["old"])
     assert f"more than the law since net 495 ({math.exp((grown - law) / u.LAW):.1f} times)" in said
     assert f"({u.PACE} for 216, {u.PACE / 216:.1f} times)" in said
@@ -225,8 +213,8 @@ def test_the_new_nets_minus_the_older_ones() -> None:
     law = (w[0] * u.LAW + w[1] * x["point"] / e) / sum(w)
     days = (u.CENTRE["new"] * math.exp(READINGS["decision"]["distance"]["point"] / law) - u.LAST) / u.PACE
     assert f"lift 158 to about {law:.0f} and bring the 50 days to {days:.0f} [C, roughly]" in said
-    both = CHAIN["VP"][0] + x["point"]          # the nets 492-495 stand in both with opposite signs, so their own luck is taken out
-    both_se = math.sqrt((20.8 / 1.96) ** 2 + se**2 - 2 * u.NET_TERM)
+    both = VP_GAIN + x["point"]          # the nets 492-495 stand in both with opposite signs, so their own luck is taken out
+    both_se = math.sqrt((VP_HALF / 1.96) ** 2 + se**2 - 2 * u.NET_TERM)
     assert f"they give {_signed(both)} {_range(both, both_se)} from generation 445.5 to 613.5, where the law gives {_signed(u.LAW * math.log(613.5 / 445.5))} [C]" in said
 
 

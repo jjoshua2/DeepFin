@@ -143,7 +143,7 @@ method the SL base is more than about 600 Elo ahead in each of the three cells u
   against Q247 at 100.
 
 **Note of 2026-12-25: these are Elo of direct matches. Do not set them against the line's growth, which is counted against Stockfish.** [UL](2026-12-24-unit-link.md#what-800-direct-becomes) has measured the SL base in that unit: 483 [440, 527] ahead of the line's nets 612–615 at 256
-searches, provisionally (537 [491, 583] when read at a single opponent). Reckoned back over older readings, that is about 673 [604, 742], or 54 more, for the pair of this record, Q247 and the SL base with its usual search.
+searches, provisionally (537 [491, 583] when read at a single opponent). For Q247 itself there is no such number: the line's search was repaired in between, and that step was not measured well enough to reckon back.
 
 ### What GAP does and does not establish
 
