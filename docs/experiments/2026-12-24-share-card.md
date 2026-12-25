@@ -109,7 +109,7 @@ The net that plays is one generation older in both new settings. That should cos
 
 ## Memory
 
-- **Expected on the card:** 3.4 GiB for the idle card, 6.2 for a crew, 4.9 for the trainer. So 15.8 GiB with two crews and 14.5 with a crew and the trainer. The parts are measured, the sums are not.
+- **Expected on the card:** 3.4 GiB for the idle card, 6.2 for a crew (3.7 and 6.0 in P8), 4.9 for the trainer. So 15.8 GiB with two crews and 14.5 with a crew and the trainer. The parts are measured, the sums are not.
 - **The card is looked at once a second. Above 24 GiB the cell is stopped.** If it cannot be read for 20 s, the cell is stopped too, as unread. So it is with less than 8 GiB of the machine's memory free.
 - **If the gate names another job on the card after a cell, the run ends as UNREAD,** even if that job leaves a moment later. If it only finds memory or load that nobody accounts for, it is asked for up to two minutes, because our own memory may need a moment to be given back.
 
@@ -118,7 +118,8 @@ The net that plays is one generation older in both new settings. That should cos
 - **A rare freeze.** Two crews meet here for a few minutes in all. A program that shares the card needs its own watch over silent players.
 - **What the older net costs in strength.** No match can show 2%.
 - **A program's own losses:** its starts, its audits side by side, the lanes drifting together. That is for the program's own test.
-- **Crews of eight.** If [P8](2026-12-24-player-count.md) says GO, the line may play with eight players. One crew then uses more of the card, and a second one finds less. The word here holds for crews of six. After such a GO, TWO LANES or LEARNER BESIDE PLAY must also give 1.065 times the generations a day of today's order with eight players, worked out from the numbers of both runs, before anything is built.
+- **Crews of eight.** The word here holds for crews of six. [P8](2026-12-24-player-count.md) was played on 2026-12-25, before this run, and ended with NO GAIN SHOWN: the line stays at six players. Should it ever play with more, one crew uses more of the card, a second one finds less, and this has to be measured again.
+- **A slow start.** In P8 the players of the first two cells needed 31 s to be ready, in the seven later ones 14 to 20 s. The cause is not known. The mirrored order does not take such a start away. If `S0` begins like that, today's order looks about 7 s longer in the mean of the halves, or 3%, which is less than half of the margin. The reading names the time that every crew took to load.
 - **The line's next pin.** From A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same games in an estimated 3 to 20 s less a generation. This run has that pin's page setting and LM's code. So a player still syncs its list of games to the disk after every game, about 5 s in all.
 - **The line's usual company.** During the cell our own agents start nothing, while beside the line they often keep some processors busy, which slows the players. All cells are alike in this, but both the seconds and the gain can differ from the line's. The owner's jobs run on and are written down.
 
