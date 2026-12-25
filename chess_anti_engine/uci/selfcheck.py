@@ -67,14 +67,18 @@ REQUIRED_EXTENSIONS: tuple[str, ...] = _ext_check.REQUIRED_EXTENSIONS
 # it); the engine's root shortcut and leaf probe call further symbols of it.
 TB_EXT = _ext_check.TB_EXT
 UCI_EXTRA_SYMBOLS: dict[str, tuple[str, ...]] = {
+    # The leaf encoders fill missing history (`HistoryFill`); a build without it
+    # would fill the root's planes and not the leaves'.
+    _ext_check.MCTS_TREE_EXT: ("CBOARD_HISTORY_FILL",),
     TB_EXT: ("init", "free", "path", "table_counts", "probe_root_fen", "probe_wdl_fen",
              "generation", "probe_wdl_batch", "probe_dtz", "last_root_probe_stats",
              "FATHOM_COMMIT"),
 }
 # CBoard methods only the engine calls: the leaf probe's positive-clock DTZ
-# rule (`uci/tb_leaf.py`). Kept out of the shared REQUIRED_CBOARD_METHODS:
-# selfplay and training never call it.
-UCI_EXTRA_CBOARD_METHODS: tuple[str, ...] = ("repetition_free_since_zeroing",)
+# rule (`uci/tb_leaf.py`) and the search root's missing history (`HistoryFill`).
+# Kept out of the shared REQUIRED_CBOARD_METHODS: selfplay and training never
+# call them.
+UCI_EXTRA_CBOARD_METHODS: tuple[str, ...] = ("repetition_free_since_zeroing", "set_history_fill")
 UCI_EXTENSIONS: tuple[str, ...] = REQUIRED_EXTENSIONS + tuple(
     name for name in UCI_EXTRA_SYMBOLS if name not in REQUIRED_EXTENSIONS)
 REQUIRED_SYMBOLS: dict[str, tuple[str, ...]] = _ext_check.REQUIRED_SYMBOLS

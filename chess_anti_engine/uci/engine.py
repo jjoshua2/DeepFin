@@ -892,6 +892,7 @@ class EngineOptions:
     repetition_draw: str = _search_default_str("repetition_draw")
     q_spread_floor: float = _search_default("q_spread_floor")
     interior_raw_value: bool = bool(_search_default("interior_raw_value"))
+    history_fill: bool = bool(_search_default("history_fill"))
 
     def __post_init__(self) -> None:
         if int(self.search_walkers) != 1:
@@ -3079,6 +3080,9 @@ class Engine:
             return
         if field == "root_noise_scale":
             self._worker.set_root_noise_scale(float(value))
+            return
+        if field == "history_fill":
+            self._worker.set_history_fill(bool(value))
             return
         self._worker.set_gumbel_field(field, value)
         if field in ("c_puct", "cpuct_factor", "cpuct_base", "fpu_reduction"):

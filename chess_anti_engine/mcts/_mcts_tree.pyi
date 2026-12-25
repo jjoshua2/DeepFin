@@ -22,6 +22,8 @@ GSS_INTERIOR_RAW_VALUE_ARG: int
 GSS_PER_BOARD_ROUNDS_ARG: int
 # batch_descend_puct / _tb take the trailing stop_at_pending; required by ext_check.
 PUCT_STOP_AT_PENDING_ARG: int
+# The leaf encoders read CBoard.hist_fill (UCI HistoryFill); required by uci/selfcheck.
+CBOARD_HISTORY_FILL: int
 # start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token / leaf_cache_tb_pieces
 # (the cross-ply leaf cache); always passed, (None, 0, 0) without a cache; required by ext_check.
 GSS_LEAF_CACHE_ARG: int
