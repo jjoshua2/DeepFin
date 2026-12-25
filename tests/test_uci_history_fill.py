@@ -312,6 +312,81 @@ def test_the_readback_and_the_command_line(rig: _Rig) -> None:
         assert (options.history_fill, _engine_search_kwargs(args)["history_fill"]) == (want, want)
 
 
+def _built(flags: list[str], monkeypatch: pytest.MonkeyPatch, encoding: str = _ROOT) -> tuple[Engine, _Out]:
+    """The engine as `main()` builds it from a command line, on a tiny net."""
+    from chess_anti_engine.uci.__main__ import (
+        _build_engine,
+        _build_parser,
+        _engine_search_kwargs,
+        _startup_engine_options,
+    )
+
+    args = _build_parser().parse_args(["--checkpoint", "x.pt", *flags])
+    options = _startup_engine_options(args, search_parallel="off", restore_multi_gpu_pucv=False)
+    out = _Out()
+    monkeypatch.setattr(engine_module, "sys", SimpleNamespace(stdout=out, stderr=out))
+    return _build_engine(
+        evaluator=_evaluator(_model(encoding)), primary_device="cpu", **_engine_search_kwargs(args),
+        pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=False,
+        input_history_encoding=encoding, input_extra_features="v2_threats", options=options,
+    ), out
+
+
+@pytest.mark.parametrize(("flags", "want"), [([], True), (["--no-history-fill"], False)])
+def test_the_built_engine_searches_with_the_flag_of_the_command_line(
+    flags: list[str], want: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Not the parsed value but the search's own: `--no-history-fill` is how an
+    older match is repeated, and a flag dropped on the way would spoil it."""
+    engine, out = _built(flags, monkeypatch)
+    try:
+        assert engine._worker.realized_search_values()["history_fill"] is want
+        root = engine._worker._root_cboard(startpos())
+        assert root.history_fill is want
+        planes = encode_cboard(root, input_history_encoding=_ROOT, input_extra_features="v2_threats")
+        assert _empty_frames(planes[None]).sum() == (0 if want else 7)
+        engine.dispatch(parse_command("searchconfig"))
+        assert f"info string searchconfig HistoryFill = {str(want).lower()} [LIVE]" in out.lines
+    finally:
+        engine.close()
+
+
+def test_the_flag_at_startup_on_a_legacy_net_says_no_effect(monkeypatch: pytest.MonkeyPatch) -> None:
+    engine, out = _built(["--no-history-fill"], monkeypatch, encoding="legacy")
+    try:
+        (line,) = [x for x in out.lines if "HistoryFill" in x]
+        assert "at startup" in line
+        assert "NO EFFECT" in line
+    finally:
+        engine.close()
+
+
+def test_a_failed_setoption_takes_the_fill_back(rig: _Rig, monkeypatch: pytest.MonkeyPatch) -> None:
+    worker = rig.engine._worker
+    change = worker.set_history_fill
+
+    def then_fail(enabled: bool) -> None:
+        change(enabled)
+        raise RuntimeError("after the change")
+
+    monkeypatch.setattr(worker, "set_history_fill", then_fail)
+    said = rig.send("setoption name HistoryFill value false")
+    assert any("previous configuration kept" in line for line in said), said
+    assert worker._root_cboard(startpos()).history_fill is True
+    assert "info string searchconfig HistoryFill = true [LIVE]" in rig.send("searchconfig")
+
+
+def test_the_engine_refuses_a_tree_extension_that_cannot_fill(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An older `_mcts_tree` would leave the leaves' frames empty under a filled
+    root; the size of the board struct does not tell it."""
+    from chess_anti_engine.uci import selfcheck
+
+    assert selfcheck.extension_problems() == []
+    monkeypatch.delattr(_mcts_tree, "CBOARD_HISTORY_FILL")
+    (problem,) = selfcheck.extension_problems()
+    assert problem.startswith(f"{_mcts_tree.__name__} lacks CBOARD_HISTORY_FILL")
+
+
 def test_a_net_with_the_legacy_encoding_says_no_effect(monkeypatch: pytest.MonkeyPatch) -> None:
     rig = _Rig("gumbel", monkeypatch, encoding="legacy")
     try:

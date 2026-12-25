@@ -48,7 +48,9 @@ There is no longer history to compare with, so two other rulers.
 **The line's own rows at plies 4 to 6,** 2,223 of them from generations 721 to 735, read by net 720, which had not trained on them. Filled minus empty: policy loss +0.0004
 [-0.0018, +0.0026], value loss -0.0006 [-0.0011, -0.0001]. The policy target leans towards the empty frames, because the search that made it saw them. Filling costs nothing here.
 
-**Stockfish** (300,000 nodes) on 216 positions 0 to 6 plies after the start, from held-out book lines:
+**Stockfish** (300,000 nodes) on 216 positions 0 to 6 plies after the start, from held-out book lines. Its value is win minus loss, for the side to move, from its own
+win-draw-loss numbers (`UCI_ShowWDL`), not centipawns; the start position's +0.095 goes with +42 centipawns. Those numbers speak of Stockfish's games, not of ours, so the
+distance serves to compare the two inputs and is not the net's error.
 
 | Ply | Positions | Stockfish's value | Net, empty | Net, filled | Distance to Stockfish, empty | filled |
 |---:|---:|---:|---:|---:|---:|---:|
@@ -72,7 +74,16 @@ With all moves sent, the option changed neither value nor move in any of the 12.
 looked at, which already knows one earlier position. The root's own value was read inside the search, for the same 12 bare FENs and the start position: with the option off it
 was -1.000 in 8 of the 13, with the option on +0.153 for the start position, and in all 13, both ways, exactly the net's answer to the row filled or left empty by hand. A user
 hardly saw it, because every position below the root knows at least one earlier one and the search repairs most of the damage. What remains is about three times smaller with
-the frames filled. Twelve positions show that the option takes effect, not how much it is worth.
+the frames filled.
+
+A fourth reading of five more positions, with 256 nodes only, agrees:
+
+| Sent as | Value error: empty | filled | Same move: empty | filled |
+|---|---:|---:|---:|---:|
+| bare FEN | 0.036 | 0.016 | 4 of 5 | 5 of 5 |
+| FEN and the last two moves | 0.028 | 0.011 | 5 of 5 | 5 of 5 |
+
+Seventeen positions show that the option takes effect, not how much it is worth.
 
 ## Another net
 
@@ -91,7 +102,10 @@ It gives the start position +0.025 with empty and +0.070 with filled frames, so 
 1. **Fill the frames that do not exist with the oldest known position, always.** One rule for all cases: it is the closer input wherever that can be measured, and harmless at plies
    4 to 6, the only place where the net knows empty frames.
 2. **An option, on by default,** because it changes what the engine plays in the first moves after a FEN, a short book line or the start position. `--no-history-fill` repeats an
-   older match of that kind. With seven known positions nothing changes, so games sent with a 16-ply book line are not touched.
+   older match of that kind. With seven known positions nothing changes, so games from a 16-ply book line are not touched where the moves are sent. The wall-clock mode
+   (`matched_time`) sends only the last position of an opening, so there every game changes, whatever the book ([protocol](../eval_protocol.md)). Match PF
+   ([record](2026-12-21-puct-vs-fb-equal-nodes.md), on hold) sends the moves, but some lines of its book have only 4 plies: at a pin with this change both seats need
+   `HistoryFill` false, by an amendment there.
 3. **Only in the UCI engine.** Self-play, training and games in process keep their inputs byte for byte: 33 digests of encoders, searches and a small self-play batch are the
    same before and after, and so is every figure of the check against the sealed generation 735 (719 roots, 1,956 leaves).
 4. **Left alone, and named:** the tools that read bare FENs with empty frames, whose banked numbers were made that way: `eval/puzzles.py` on an EPD file, `scripts/blindspot_panel.py`,

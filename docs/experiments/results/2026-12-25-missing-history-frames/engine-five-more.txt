@@ -1,0 +1,5 @@
+5 further positions, the real engine process over UCI, 256 nodes; against the same position sent with its whole game
+bare FEN, filled          |value diff| 0.016, mean diff +0.008, largest 0.026, same move 5 of 5
+bare FEN, empty           |value diff| 0.036, mean diff +0.036, largest 0.106, same move 4 of 5
+two moves known, filled   |value diff| 0.011, mean diff +0.003, largest 0.019, same move 5 of 5
+two moves known, empty    |value diff| 0.028, mean diff +0.024, largest 0.062, same move 5 of 5
