@@ -73,7 +73,7 @@ moves from the king's square like a castling king, pieces that go to the last ra
 
 ## Deciding yardstick
 
-**Our two leads over T35's nets,** in Elo from the mean score, with openings as the independent unit (about ±25). Command:
+**Our two leads over T35's nets,** in Elo from the mean score, with openings as the independent unit. Expected error: ±28 near level, ±35 for the published net's lead (from the scatter of the 484 games without search). Command:
 
 ```bash
 python scripts/early_nets.py decide --inputs I --out O     # writes O/decision.json
