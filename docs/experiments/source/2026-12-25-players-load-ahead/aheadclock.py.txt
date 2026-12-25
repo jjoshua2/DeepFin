@@ -529,8 +529,8 @@ def pairs(cells: dict[str, dict[str, Any]]) -> dict[str, float]:
 
 
 def again(cells: dict[str, dict[str, Any]]) -> bool:
-    """Whether the first two pairs disagree about the mark."""
-    got = pairs(cells)
+    """Whether the first round's two pairs disagree about the mark: also when the second has been played, for then its pairs count."""
+    got = pairs({n: c for n, c in cells.items() if n in ROUNDS[0]})
     return len(got) == 2 and len({x >= LEAST for x in got.values()}) == 2
 
 

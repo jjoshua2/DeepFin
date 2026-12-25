@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from collections.abc import Iterator
+from collections.abc import Generator, Iterator
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -220,20 +220,21 @@ if __name__ == "__main__":
     if {loaded!r}:
         assert crew.lost() is None
     print(*(c.pid for c in crew.children), flush=True)
-    time.sleep(600)
+    {then}
 """
 
 
-@loaded_net
-@pytest.mark.parametrize("loaded", [False, True])
-def test_they_die_with_the_process_that_started_them(before: SimpleNamespace, tmp_path: Path, loaded: bool) -> None:
+@contextlib.contextmanager
+def _driver(before: SimpleNamespace, tmp_path: Path, loaded: bool, then: str) -> Generator[tuple[subprocess.Popen[str], list[str]]]:
+    """A process that has started a crew, and the pids of the crew's two."""
     program = tmp_path / "driver.py"
-    program.write_text(DRIVER.format(repo=str(REPO), run=str(before.root / "run"), net=str(before.nets[0]), loaded=loaded))
+    program.write_text(DRIVER.format(repo=str(REPO), run=str(before.root / "run"), net=str(before.nets[0]), loaded=loaded, then=then))
     driver = subprocess.Popen([sys.executable, str(program)], stdout=subprocess.PIPE, text=True)
     try:
         assert driver.stdout is not None
         pids = driver.stdout.readline().split()
         assert len(pids) == 2
+        yield driver, pids
     finally:
         driver.kill()
         driver.wait()
@@ -241,6 +242,22 @@ def test_they_die_with_the_process_that_started_them(before: SimpleNamespace, tm
     while (left := [pid for pid in pids if _runs(pid)]) and time.monotonic() < deadline:
         time.sleep(0.05)
     assert not left
+
+
+@loaded_net
+@pytest.mark.parametrize("loaded", [False, True])
+def test_they_die_with_the_process_that_started_them(before: SimpleNamespace, tmp_path: Path, loaded: bool) -> None:
+    with _driver(before, tmp_path, loaded, "time.sleep(600)") as (_, pids):
+        assert all(_runs(pid) for pid in pids)
+
+
+@loaded_net
+@pytest.mark.parametrize("loaded", [False, True])
+def test_whoever_never_used_them_comes_to_its_end(before: SimpleNamespace, tmp_path: Path, loaded: bool) -> None:
+    """By the exit of a job after its receipt, which joins its children as every exit does. One that stood there would hold the card."""
+    leaves = "from chess_anti_engine.simple_rl.common import exit_after_durable_outputs as leaves; leaves(0)"
+    with _driver(before, tmp_path, loaded, leaves) as (driver, _):
+        assert driver.wait(60) == 0
 
 
 def _runs(pid: str) -> bool:

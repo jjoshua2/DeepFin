@@ -133,7 +133,8 @@ If one half is above the mark and the other below, four more cells are played, A
 **How sure is that.** If two cells of the same work differ by 2 % (guessed), the mean of two pairs is good to 2 %. Then a true 1.09 fails about once in a hundred, and a true 1.00 passes about once in fifty [calculated].
 
 **Cost.** About 22 minutes of the card: 80 s for the programs [measured in P8], four cells of 270 to 300 s and the gate [calculated]. 41 with the second round, 45 at most. That is five generations of the line, 0.04 to 0.2 Elo two weeks later [calculated in the plan].
-If it passes it has paid for itself after about 55 generations, four hours.
+If it passes it has paid for itself after about 55 generations, four hours. Cells that stop soon after the first moves would take less than half of it [calculated]. But then no cell would show that the players
+play the sealed games on the card, nor that they play them as fast.
 
 **Kill rule.** The driver stops by itself when the card passes 24 GiB, when it cannot be read for 20 s, when less than 8 GiB of the machine's memory are free, when a job takes longer than its limit, and at 45 minutes.
 

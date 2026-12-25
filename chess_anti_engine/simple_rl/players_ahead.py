@@ -13,7 +13,7 @@ What holds:
 - **It never plays with the net that it loaded with.** It knows no other until its spec comes, plays nothing without one, and takes a
   checkpoint only when the file is the one whose digest came with the spec: the caller's reading of the sealed net.
 - **It leaves nothing behind.** It dies with the process that started it, also with one that is killed, and ends by itself when the other end of
-  its link is closed.
+  its link is closed. An exit of that process closes it first, and only then waits for its children.
 - **It says so.** ``done.json`` and stats.json have ``loaded_ahead`` for a process that loaded ahead, and for no other.
 
 The processes hold memory on the card while they wait, beside whatever runs there: whoever starts a crew makes sure of the room
@@ -28,6 +28,7 @@ import sys
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
+from multiprocessing import util
 from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
@@ -66,8 +67,13 @@ def writes_to(path: str) -> None:
     os.close(to)
 
 
+def _close(links: list[Connection]) -> None:
+    for x in links:
+        x.close()
+
+
 class Crew:
-    """The processes of a later collect. Use it as a context manager: a waiting process that nobody ends would hold up the caller's exit."""
+    """The processes of a later collect. Use it as a context manager: then none of them outlives its use."""
 
     def __init__(self, specs: Sequence[ProcSpec]) -> None:
         """``specs``: those of the collect that was sealed last (``of``), one for each process."""
@@ -78,6 +84,7 @@ class Crew:
         self.reports: list[dict[str, Any]] = []  # of the processes that have loaded, in their order
         self.checkpoint_sha256 = ""  # of the net that they will play
         self.output: str | None = None  # where the processes write from their spec on; None: where they do
+        util.Finalize(self, _close, (self.links,), exitpriority=0)  # before an exit joins its children: one that still waits would hold it up for ever
         try:
             for s in self.specs:
                 ours, theirs = ctx.Pipe()
@@ -130,8 +137,7 @@ class Crew:
 
     def end(self) -> None:
         """No process of the crew is left after this."""
-        for ours in self.links:
-            ours.close()
+        _close(self.links)
         collect._stop_children(self.children)
 
     def __enter__(self) -> Crew:

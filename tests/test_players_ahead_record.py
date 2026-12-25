@@ -50,22 +50,31 @@ def _cell(clock: Any, name: str, seconds: float) -> dict[str, Any]:
                    "RUN_AHEAD": {"players": PLAYERS, "loading_seconds": 25.0} if ahead else None}}
 
 
-def _cells(clock: Any, today: tuple[float, float], ahead: tuple[float, float], again: bool = False) -> dict[str, dict[str, Any]]:
-    """The first round with these seconds by half; ``again``: and the second, the same once more."""
-    return {n: _cell(clock, n, (today if n[0] == "T" else ahead)[clock.HALF[n[1]]]) for r in clock.ROUNDS[:1 + again] for n in r}
+def _cells(clock: Any, today: float, *ahead: float) -> dict[str, dict[str, Any]]:
+    """A generation in today's order takes so many seconds in every cell, and ahead these, pair by pair: two for the first round, four with the second."""
+    return {n: _cell(clock, n, today if n[0] == "T" else ahead[int(n[1])]) for r in clock.ROUNDS[:len(ahead) // 2] for n in r}
 
 
-@pytest.mark.parametrize(("today", "ahead", "again", "word"), [
-    ((280, 280), (250, 250), False, "LOAD AHEAD"), ((280, 280), (275, 275), False, "TODAY'S ORDER"), ((260, 260), (250, 250), False, "LOAD AHEAD"),
-    ((280, 280), (250, 275), False, "UNREAD"),  # the halves disagree about the mark: four more cells are due
-    ((280, 280), (250, 275), True, "LOAD AHEAD"), ((280, 280), (265, 278), True, "TODAY'S ORDER")])
-def test_the_word_follows_from_the_seconds(clock: Any, today: tuple[float, float], ahead: tuple[float, float], again: bool, word: str) -> None:
-    cells = _cells(clock, today, ahead, again)
+@pytest.mark.parametrize(("today", "ahead", "word"), [
+    (280, (250, 250), "LOAD AHEAD"), (280, (275, 275), "TODAY'S ORDER"), (260, (250, 250), "LOAD AHEAD"),
+    (280, (250, 275), "UNREAD"),  # the halves disagree about the mark: four more cells are due
+    (280, (250, 275, 250, 275), "LOAD AHEAD"), (280, (265, 278, 265, 278), "TODAY'S ORDER"),
+    (280, (250, 278, 280, 280), "TODAY'S ORDER"), (280, (265, 278, 250, 250), "LOAD AHEAD")])  # by the first round alone these two would have the other word
+def test_the_word_follows_from_the_seconds(clock: Any, today: float, ahead: tuple[float, ...], word: str) -> None:
+    cells = _cells(clock, today, *ahead)
     got = clock.decide(cells, KNOWN)
     assert got["verdict"] == word
-    assert clock.again({n: c for n, c in cells.items() if n in clock.ROUNDS[0]}) is (word == "UNREAD" or again)
+    assert clock.again(cells) is (word == "UNREAD" or len(ahead) == 4)
     if word != "UNREAD":
-        assert got["mean"] == pytest.approx(sum(t / a for t, a in zip(today, ahead, strict=True)) / 2)
+        assert got["mean"] == pytest.approx(sum(today / a for a in ahead) / len(ahead))
+
+
+def test_a_second_round_that_is_due_counts_with_its_faults(clock: Any) -> None:
+    cells = _cells(clock, 280, 250, 275, 250, 275)
+    cells["T3"]["made"]["paused_seconds"] = 1.0
+    assert clock.decide(cells, KNOWN)["verdict"] == "UNREAD"
+    del cells["T3"]
+    assert "T3 was not played" in clock.decide(cells, KNOWN)["problems"]
 
 
 @pytest.mark.parametrize(("name", "path", "to", "word"), [
@@ -79,7 +88,7 @@ def test_the_word_follows_from_the_seconds(clock: Any, today: tuple[float, float
     ("A1", ("found", "net", "different"), 1, "NOT THE SAME DATA"),
     ("T1", ("found", "net", "different"), 1, "LOAD AHEAD")])  # the card does not repeat a training alone, so the nets say nothing about the players
 def test_what_is_not_in_order_has_the_word_that_the_record_names(clock: Any, name: str, path: tuple[str, ...], to: Any, word: str) -> None:
-    cells = copy.deepcopy(_cells(clock, (280, 280), (250, 250)))
+    cells = copy.deepcopy(_cells(clock, 280, 250, 250))
     at: Any = cells[name]
     for k in path[:-1]:
         at = at[k]
