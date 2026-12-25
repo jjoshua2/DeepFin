@@ -330,6 +330,7 @@ a = p.parse_args()
 base = Path(a.dry or Path(__file__).resolve().parents[1] / "inputs/known.json")         # as widthcost.inputs has it
 known, plan = (json.loads(base.with_name(x).read_text()) for x in ("known.json", "plan.json"))
 assert a.dry or (os.environ["GATE"], os.environ["NUMPY_MADVISE_HUGEPAGE"], os.environ["CUDA_VISIBLE_DEVICES"]) == ("inherited", "0", "77")
+assert a.fill or a.what != "crew" or os.environ.get("WIDTH_TOGETHER") == ("6" if a.dry else None)
 play, learn = (3 * x for x in plan[a.net])
 cell, out, zero = Path(a.out).parent, Path(a.out), time.monotonic_ns()
 if a.fill:
@@ -568,6 +569,18 @@ def test_the_streams_stand_where_the_line_had_them(bank: SimpleNamespace, tmp_pa
             assert other.random(3).tolist() == stream.random(3).tolist()
     with pytest.raises(RuntimeError, match="belongs to seed 77"):
         bank.forced.entries(tmp_path / "player_0.npz", 78)
+
+
+def test_in_a_rehearsal_the_players_begin_together(bank: SimpleNamespace, tmp_path: Path) -> None:
+    """Else the tiny games of the first player are over before the second has loaded, and no cell counts. The cells on the card do without: they are the line's."""
+    import threading
+    early = threading.Thread(target=bank.forced.meet, args=(tmp_path, 0, 2), daemon=True)
+    early.start()
+    early.join(0.2)
+    assert early.is_alive()
+    bank.forced.meet(tmp_path, 1, 2)
+    early.join(10.0)
+    assert not early.is_alive()
 
 
 def _play_settings(**kw: Any) -> Any:

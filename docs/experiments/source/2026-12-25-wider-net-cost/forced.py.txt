@@ -7,7 +7,7 @@ positions, with 100 or 16 searches as the line did, with the same noise, and eve
 **Every turn is written down** as it ends: the clock (CLOCK_MONOTONIC, one for all processes), the boards of that turn, the rows evaluated so far. A turn takes some tenths of a
 second, so a line costs nothing that counts.
 
-``crew`` in widthcost.py names the folders in the environment: WIDTH_GAMES, WIDTH_TURNS, and for the process that makes the programs WIDTH_ALONE."""
+``crew`` in widthcost.py names the folders in the environment: WIDTH_GAMES, WIDTH_TURNS, and for the process that makes the programs WIDTH_ALONE. WIDTH_TOGETHER is a rehearsal's."""
 from __future__ import annotations
 
 import json
@@ -47,6 +47,13 @@ def first_openings(collect: Any, all_games: int) -> None:
     collect._draw_book = drawn
 
 
+def meet(folder: Path, who: int, players: int) -> None:
+    """Wait for the other players. Only in a rehearsal: its games are over within seconds, and a player that has loaded late would find the first one's boards empty."""
+    (folder / f"here_{who}").touch()
+    while len(list(folder.glob("here_*"))) < players:
+        time.sleep(0.01)
+
+
 def player_main(spec: Any) -> None:
     """The collect's own entry of a player, with the games and the log put in just before it plays."""
     from chess_anti_engine import selfplay
@@ -70,9 +77,11 @@ def player_main(spec: Any) -> None:
         import torch
 
         from chess_anti_engine.selfplay import manager
-        turn, folder, states = manager.run_network_turn, Path(os.environ["WIDTH_TURNS"]), []
+        turn, folder, states, together = manager.run_network_turn, Path(os.environ["WIDTH_TURNS"]), [], int(os.environ.get("WIDTH_TOGETHER", "0"))
         with (folder / f"player_{s.proc}.csv").open("w", buffering=1) as log:
             def run_network_turn(state: Any, net_idxs: Any, *a: Any, **k: Any) -> Any:
+                if together and not states:
+                    meet(folder, s.proc, together)
                 states[:] = [state]
                 boards = len(net_idxs)
                 done = turn(state, net_idxs, *a, **k)

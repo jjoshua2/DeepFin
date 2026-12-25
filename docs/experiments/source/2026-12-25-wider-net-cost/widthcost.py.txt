@@ -314,7 +314,7 @@ class Driver:
 
         def steps() -> None:
             players = self.kid("crew", ["crew", "--net", net, "--run", str(place / "crew"), "--programs", str(self.out / f"fill-{net}/crew/forward-cache")], place,
-                               {"WIDTH_GAMES": str(self.base / "play"), "WIDTH_TURNS": str(place / "turns")})
+                               {"WIDTH_GAMES": str(self.base / "play"), "WIDTH_TURNS": str(place / "turns"), **({"WIDTH_TOGETHER": str(self.known["players"])} if self.dry else {})})
             self.attend(lambda: "stamp collect_first_move" in players.log.read_text() or players.ended())
             learner = self.kid("learner", ["learn", "--net", net, "--run", str(place / "learner")], place, {}, told=True)       # reads the older rows while the crew plays
             self.attend(lambda: players.ended() and ((place / "learner.primed").exists() or learner.ended()))
