@@ -345,10 +345,12 @@ def probe_free(smi: Callable[[Sequence[str]], str], sharing: Sharing) -> tuple[s
     return None, free
 
 
-def probe_memory(smi: Callable[[Sequence[str]], str], home: Path) -> tuple[str | None, str]:
-    """(reason or None, what it saw)."""
+def probe_memory(smi: Callable[[Sequence[str]], str], home: Path, own_mib: int = 0) -> tuple[str | None, str]:
+    """(reason or None, what it saw). ``own_mib``: what the caller's own processes hold there, on top of the idle card."""
     try:
         ceiling, source = memory_ceiling(home)
+        if own_mib:
+            ceiling, source = ceiling + own_mib, f"{source}, and {own_mib} of this launch's own"
         used = _int_lines(smi(["--query-gpu=memory.used", "--format=csv,noheader,nounits"]), "memory")
     except Exception as exc:  # every probe fails closed
         return f"memory probe failed: {exc}", "memory: unreadable"
@@ -861,22 +863,29 @@ def check(
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
 
 
-def still_alone(seams: Seams | None = None) -> tuple[str | None, int | None]:
+def still_alone(seams: Seams | None = None, own_mib: int = 0) -> tuple[str | None, int | None]:
     """For a launch that passed with ``OK``, holds the device and starts its children one after the other, before each further one:
     (why the card is no longer its own, or None; the memory in use in MiB).
 
     The memory clause and the process clause once more, the second without the owner's leave to share: a foreign job that has come
     since is a reason too. The utilisation, whose samples take four seconds, is not read. The memory of a child that has just ended
-    may take a moment to come back, so a reading above the ceiling is taken again, a second later, up to ``SETTLE_READINGS`` times."""
+    may take a moment to come back, so a reading above the ceiling is taken again, a second later, up to ``SETTLE_READINGS`` times.
+    ``own_mib``: the most that a child which already runs holds on the card (one that loads ahead of its turn)."""
     seams = seams or Seams()
     home, left = seams.home if seams.home is not None else Path.home(), SETTLE_READINGS
-    why, seen = probe_memory(seams.nvidia_smi or _run_smi, home)
+    why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib)
     while why is not None and (left := left - 1) > 0:
         seams.sleep(1.0)
-        why, seen = probe_memory(seams.nvidia_smi or _run_smi, home)
+        why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib)
     if why is None:
         why = probe_processes(seams, seams.pid if seams.pid is not None else os.getpid(), seams.uid if seams.uid is not None else os.getuid())[0]
     return None if why is None else one_line(why), _seen_int(r"memory\.used ([0-9/]+) MiB", seen)
+
+
+def card_memory_mib() -> tuple[int, int]:
+    """(the memory in use on the card, whoever holds it; all of its memory). Of several cards the most and the least."""
+    used, total = (_int_lines(_run_smi([f"--query-gpu={what}", "--format=csv,noheader,nounits"]), what) for what in ("memory.used", "memory.total"))
+    return max(used), min(total)
 
 
 def _seen_int(pattern: str, seen: str) -> int | None:

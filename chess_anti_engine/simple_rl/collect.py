@@ -1590,12 +1590,19 @@ def _compiled_charge(settings: CollectSettings) -> dict[str, float]:
             "need_gib": _COMPILED_PLAYER_MARGIN * _COMPILED_PLAYER_MIB * int(settings.collect_procs) / 1024.0}
 
 
+def players_charge(settings: CollectSettings, checkpoint: Path) -> dict[str, float]:
+    """What ``check_vram`` charges these players of this net, for a caller that has no card to read: ``per_proc_mib`` a player, the
+    margin on it (``safety``), and ``need_gib`` for all of them with the margin."""
+    d = (_compiled_charge if compiled_players(settings, checkpoint) else vram_settings_detail)(settings)
+    return {k: float(d[k]) for k in ("per_proc_mib", "safety", "need_gib")}
+
+
 def players_need_gib(settings: CollectSettings, checkpoint: Path) -> float:
     """The GPU memory that ``check_vram`` asks for these players of this net, for a caller that has no card to read."""
-    return float((_compiled_charge if compiled_players(settings, checkpoint) else vram_settings_detail)(settings)["need_gib"])
+    return players_charge(settings, checkpoint)["need_gib"]
 
 
-def check_vram(settings: CollectSettings, checkpoint: Path | None = None) -> dict[str, Any] | None:
+def check_vram(settings: CollectSettings, checkpoint: Path | None = None, *, loaded: bool = False) -> dict[str, Any] | None:
     """Refuse before any work when K processes would not fit in usable GPU memory.
 
     Usable = min(free, VRAM_USABLE_FRACTION x total): past ~83% of the card the
@@ -1605,7 +1612,8 @@ def check_vram(settings: CollectSettings, checkpoint: Path | None = None) -> dic
 
     ``checkpoint``: the net the players will load. Where it and the settings are the measured ones
     (``compiled_players``), each player is charged what was measured, with a margin, on top of what the card
-    holds at this moment, whoever holds it.
+    holds at this moment, whoever holds it. ``loaded``: these players are on the card already (players_ahead.py), so only
+    the margin is asked for.
 
     With ``collect_devices`` each listed device is checked for the processes
     ``proc_device`` puts on it, and the record is ``{"devices": {device:
@@ -1618,11 +1626,11 @@ def check_vram(settings: CollectSettings, checkpoint: Path | None = None) -> dic
             d: _check_vram_one(replace(settings, device=d, collect_procs=n, collect_devices=()),
                                in_driver=k == 1, device_note=f" on {d} ({n} of {k} processes)")
             for d, n in procs_per_device(settings).items()}}
-    return _check_vram_one(settings, compiled=checkpoint is not None and compiled_players(settings, checkpoint))
+    return _check_vram_one(settings, compiled=checkpoint is not None and compiled_players(settings, checkpoint), loaded=loaded)
 
 
 def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
-                    device_note: str = "", compiled: bool = False) -> dict[str, Any]:
+                    device_note: str = "", compiled: bool = False, loaded: bool = False) -> dict[str, Any]:
     """``check_vram`` for the ``collect_procs`` processes sharing ``device``."""
     free, total, source = _gpu_memory(settings, in_driver=in_driver)
     usable = min(free, VRAM_USABLE_FRACTION * total) / 2**30
@@ -1636,6 +1644,9 @@ def _check_vram_one(settings: CollectSettings, *, in_driver: bool | None = None,
         detail.update(_compiled_charge(settings),
                       why=[f"--collect-procs {k} (measured: {_COMPILED_PLAYER_PROCS})"] if k != _COMPILED_PLAYER_PROCS else [])
         charge = {"charge": "compiled_players", "used_gib": (total - free) / 2**30}
+        if loaded:  # what was measured is in use, by them
+            detail["need_gib"] *= 1 - 1 / _COMPILED_PLAYER_MARGIN
+            charge["loaded"] = True
     need, why = detail["need_gib"], detail["why"]
     extrapolated = bool(why)
     record = {"free_gib": free / 2**30, "total_gib": total / 2**30, "usable_gib": usable, "need_gib": need,
@@ -2474,9 +2485,10 @@ def _start_positions(openings: Sequence[dict[str, Any]]) -> list[chess.Board]:
     return list(itertools.islice((b for b in boards if any(b.legal_moves)), compiled_forward.CHECK_POSITIONS))
 
 
-def _own_network(spec: ProcSpec, search: Any) -> tuple[Any, Any, str, dict[str, Any] | None]:
+def _own_network(spec: ProcSpec, search: Any, running: Any = None) -> tuple[Any, Any, str, dict[str, Any] | None]:
     """(the net that is searched with, its evaluator, the device its weights are on, the compiled forward's record or
-    None) of a process that runs its own evaluator. A compiled forward has run at every size when this returns."""
+    None) of a process that runs its own evaluator. A compiled forward has run at every size when this returns.
+    ``running``: the evaluator of a process that has loaded ahead (players_ahead.py), whose compiled net takes this one's weights."""
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     settings = spec.settings
@@ -2493,13 +2505,17 @@ def _own_network(spec: ProcSpec, search: Any) -> tuple[Any, Any, str, dict[str, 
     boards = _start_positions(spec.openings)
     planes = encode_positions_batch_for_model(model, boards)
     exact = compiled_forward.exact_answers(model, planes, settings.device)
-    evaluator = _evaluator(compiled_forward.compiled(model, Path(spec.run_dir) / compiled_forward.CACHE), settings)
+    if running is None:
+        evaluator = _evaluator(compiled_forward.compiled(model, Path(spec.run_dir) / compiled_forward.CACHE), settings)
+    else:
+        compiled_forward.takes(running, model)
+        evaluator = running
     record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact)
     return evaluator.model, evaluator, model_device, record
 
 
 def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | None = None,
-               checkpoint_sha256: str | None = None) -> dict[str, Any]:
+               checkpoint_sha256: str | None = None, ahead: Any = None) -> dict[str, Any]:
     """Play one process's share of the generation into its own directory.
 
     The same code for every K: K = 1 runs it in the driver's process, K > 1 in
@@ -2508,7 +2524,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
 
     ``shared``: a shared collect's evaluator client (``shared_evaluator``), in a worker with no CUDA context;
     the model lives in the owner, so none is loaded here. ``arch`` and ``checkpoint_sha256`` are the driver's
-    readings of the checkpoint (None: read them here)."""
+    readings of the checkpoint (None: read them here). ``ahead``: what a process that started before its net existed has
+    loaded (players_ahead.Loaded)."""
     import torch
 
     from chess_anti_engine.replay.shard import ShardMeta, samples_to_arrays, save_local_shard_arrays
@@ -2556,7 +2573,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     compiled_record: dict[str, Any] | None = None
     torch.manual_seed(seed & 0xFFFFFFFF)  # seeded on both paths, as before (the shared path loads no model)
     if shared is None:
-        model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"])
+        model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"], None if ahead is None else ahead.evaluator)
     else:
         model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
         evaluator = shared
@@ -2865,6 +2882,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             **({"search_heads_only_realised": True} if heads_only else {}),
             # Read off the evaluator's net and torch's counters; absent for the loaded net as it is.
             **({"forward_form_realised": form, "compiled_forward": compiled_record} if compiled_record is not None else {}),
+            # Only of a process that loaded before its net existed: the net that it loaded with, and the seconds.
+            **({"loaded_ahead": ahead.record} if ahead is not None else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
@@ -3099,24 +3118,29 @@ def _stop_children(children: list[Any], grace_s: float = 10.0) -> None:
             c.join()
 
 
-def _run_procs(specs: list[ProcSpec]) -> list[dict[str, Any]]:
+def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
     """Run the unfinished processes: in this process for one, spawned children for more.
 
     Children die with the driver: a ``finally`` stops them on any exception or
     Ctrl-C, and each child's parent-death signal covers a driver SIGKILL/SIGTERM.
     The compiled forward always runs in a spawned child: it sets torch's compiler
-    up for the whole process, and the CUDA driver reads its cache folder once."""
-    if (specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
+    up for the whole process, and the CUDA driver reads its cache folder once.
+    ``crew``: children that this process started earlier (players_ahead.Crew), which have loaded and wait for these specs."""
+    if (crew is None and specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
             and int(specs[0].settings.collect_procs) == 1):
         return [_play_proc(specs[0])]
     import multiprocessing as mp
     from multiprocessing.connection import wait
 
     ctx = mp.get_context("spawn")  # never fork a process that may hold CUDA or engine threads
-    children = [ctx.Process(target=_proc_main, args=(s,), name=f"simple_rl_collect_{s.proc:02d}") for s in specs]
+    children = ([ctx.Process(target=_proc_main, args=(s,), name=f"simple_rl_collect_{s.proc:02d}") for s in specs]
+                if crew is None else crew.children)
     try:
-        for c in children:
-            c.start()
+        if crew is None:
+            for c in children:
+                c.start()
+        else:
+            crew.plays(specs)
         while True:
             codes = [c.exitcode for c in children]
             bad = [(s.proc, code) for s, code in zip(specs, codes, strict=True) if code not in (None, 0)]
@@ -3664,10 +3688,28 @@ def _play_stockfish_blocks(
     return records, fresh, directories, trajectory
 
 
+def proc_specs(settings: CollectSettings, *, gen_dir: Path, generation: int, checkpoint: Path, openings: list[dict[str, Any]],
+               pause_markers: Sequence[Path] = (), carried_in: Sequence[dict[str, Any]] = ()) -> list[ProcSpec]:
+    """One for each process of a collect. Each process's settings name ITS device (``proc_device``), so its model,
+    evaluator and play_batch all run there; everything else is shared."""
+    import torch
+
+    k_procs = int(settings.collect_procs)
+    return [ProcSpec(proc=p, gen_dir=str(gen_dir), generation=int(generation), checkpoint=str(checkpoint),
+                     starts_path=str(gen_dir / "starts.txt"), settings=replace(settings, device=proc_device(settings, p)),
+                     openings=tuple(proc_openings(openings, p, k_procs)),
+                     seed=proc_seed(settings, generation, p), sf_factory=_open_stockfish,
+                     torch_threads=int(torch.get_num_threads()), run_dir=str(gen_dir.parent.parent),
+                     pause_markers=tuple(str(m) for m in pause_markers), parent_pid=os.getpid(),
+                     finish=settings.games // k_procs if settings.carry_games else None,
+                     carried_in=carried_in[p] if carried_in else None)
+            for p in range(k_procs)]
+
+
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
                        settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
                        redo: bool = False, redo_command: str | None = None,
-                       owner_trace: Path | None = None) -> dict[str, Any]:
+                       owner_trace: Path | None = None, crew: Any = None) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
     The opening list is drawn exactly as for one process (the cursor advances by
@@ -3688,7 +3730,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     and the sealed manifest, and the generation is collected whole.
 
     ``owner_trace`` (a shared collect only; benchmarks): the owner writes one JSON line per forward batch there,
-    after a first line with its pid and transport."""
+    after a first line with its pid and transport.
+
+    ``crew``: collect processes that the caller started before ``checkpoint`` existed (players_ahead.Crew). They play in place of
+    processes started here, with the same specs. A crew that has lost a process or loaded for other settings is refused."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     shared = settings.collect_evaluator == "shared"
     if shared:  # the owner's environment knobs, refused here instead of in a spawned process
@@ -3698,9 +3743,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         owner_timeout_s()
     elif owner_trace is not None:
         raise ValueError("owner_trace needs collect_evaluator 'shared': a per-process collect has no owner to write it")
-    vram = check_shared_vram(settings) if shared else check_vram(settings, checkpoint)
-    import torch
-
+    vram = (check_shared_vram(settings) if shared else check_vram(settings, checkpoint) if crew is None
+            else check_vram(settings, checkpoint, loaded=True))
     gen_dir = Path(gen_dir)
     run_dir = gen_dir.parent.parent
     k_procs = int(settings.collect_procs)
@@ -3784,17 +3828,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     if settings.collect_devices:
         print(f"[simple_rl] generation {generation}: collect processes per device {procs_per_device(settings)}",
               flush=True)
-    # Each process's settings name ITS device (``proc_device``), so its model,
-    # evaluator and play_batch all run there; everything else is shared.
-    specs = [ProcSpec(proc=p, gen_dir=str(gen_dir), generation=int(generation), checkpoint=str(checkpoint),
-                      starts_path=str(starts_path), settings=replace(settings, device=proc_device(settings, p)),
-                      openings=tuple(proc_openings(openings, p, k_procs)),
-                      seed=proc_seed(settings, generation, p), sf_factory=_open_stockfish,
-                      torch_threads=int(torch.get_num_threads()), run_dir=str(run_dir),
-                      pause_markers=tuple(str(m) for m in pause_markers), parent_pid=os.getpid(),
-                      finish=settings.games // k_procs if settings.carry_games else None,
-                      carried_in=carried_in[p] if carried_in else None)
-             for p in range(k_procs)]
+    specs = proc_specs(settings, gen_dir=gen_dir, generation=generation, checkpoint=checkpoint, openings=openings,
+                       pause_markers=pause_markers, carried_in=carried_in)
     done: dict[int, dict[str, Any]] = {}
     for s in specs:
         state, record, damage = _spec_state(s, states.get(s.proc_dir))
@@ -3809,8 +3844,11 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                   "openings", flush=True)
     if done:
         print(f"[simple_rl] generation {generation}: keeping finished collect process(es) {sorted(done)}", flush=True)
+    if crew is not None:
+        crew.fits([s for s in specs if s.proc not in done], plan["checkpoint_sha256"])
+    # A crew has its programs, and nobody may empty their folder under it: the next collect without one does what is due.
     fill = (_fill_forward_cache(specs[0])
-            if settings.forward_form != compiled_forward.MODULE and len(done) < len(specs) else None)
+            if crew is None and settings.forward_form != compiled_forward.MODULE and len(done) < len(specs) else None)
     stamp("collect_started", generation=generation)
     t0 = time.perf_counter()
     trajectory = []
@@ -3835,7 +3873,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                         "served, so none of the attempt's rows can be kept: its process output was moved to "
                         f"{refused_to}, and a rerun plays the generation again whole ({exc})") from exc
             else:
-                ran = _run_procs(todo)
+                ran = _run_procs(todo) if crew is None else _run_procs(todo, crew)
             for rec in ran:
                 done[int(rec["proc"])] = rec
         fresh = {s.proc for s in todo}
@@ -3902,6 +3940,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     stats["opening_sampling"] = settings.opening_sampling
     if fill is not None:
         stats["forward_fill"] = fill        # before this collect's clock: no part of wall_seconds or paused_seconds
+    if ahead := sum("loaded_ahead" in r for r in records):
+        stats["loaded_ahead"] = ahead       # so many of the processes had loaded before the net existed
     if slow := [r["proc"] for r in records if (c := r.get("compiled_forward")) and c["from_disk"] < c["programs"]]:
         print(f"[simple_rl] WARNING generation {generation}: collect process(es) {slow} did not find all programs of the "
               f"compiled forward in {run_dir / compiled_forward.CACHE} and compiled them anew: the games are right, their "

@@ -415,7 +415,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     """still_alone: the memory and the holders of the device, not the utilisation. A foreign job counts whatever the owner's leave to share."""
     slept: list[float] = []
 
-    def looks(*memory: int, **kw: Any) -> tuple[str | None, int | None]:
+    def looks(*memory: int, own_mib: int = 0, **kw: Any) -> tuple[str | None, int | None]:
         slept.clear()
         world.smi.calls, left = 0, list(memory)
 
@@ -423,7 +423,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
             world.smi.memory = (left.pop(0) if len(left) > 1 else left[0],)
             return world.smi(args)
 
-        return g.still_alone(world.seams(nvidia_smi=smi, sleep=slept.append, **kw))
+        return g.still_alone(world.seams(nvidia_smi=smi, sleep=slept.append, **kw), own_mib)
 
     ceiling = g.DEFAULT_MEMORY_CEILING_MIB
     world.smi.util = (99,)
@@ -433,6 +433,11 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     assert why is not None
     assert why.startswith(f"GPU memory.used {ceiling + 1} MiB > ceiling")
     assert (seen, world.smi.calls, slept) == (ceiling + 1, g.SETTLE_READINGS, [1.0] * (g.SETTLE_READINGS - 1))
+    assert looks(ceiling + 6_384, own_mib=6_384) == (None, ceiling + 6_384)  # a child that loads ahead of its turn holds so much
+    why, _ = looks(ceiling + 6_385, own_mib=6_384)
+    assert why is not None
+    assert why.startswith(f"GPU memory.used {ceiling + 6_385} MiB > ceiling")
+    assert "6384 of this launch's own" in why
     world.smi.fail = "memory"
     assert str(looks(0)[0]).startswith("memory probe failed")
     world.smi.fail = None

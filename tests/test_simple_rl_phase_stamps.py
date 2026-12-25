@@ -358,6 +358,7 @@ def test_a_supervised_tiny_job_gives_a_table_that_adds_up(tmp_path: Path, monkey
                                                      "--generation", "1"]}
     log = run / "jobs/M-1_a00_0.log"
     supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None, outcome=lambda _why: None)
+    supervisor.puts_away = lambda child: vn_control.Run.puts_away(supervisor, child)  # pyright: ignore[reportArgumentType]
     monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")  # numpy's default: the supervisor's word has to replace it
     rec = vn_control.Run.launch(supervisor, request, log, 0, 0)  # pyright: ignore[reportArgumentType]
     assert rec["code"] == 0, log.read_text()

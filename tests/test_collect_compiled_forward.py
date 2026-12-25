@@ -532,7 +532,8 @@ def test_a_fault_that_shows_after_play_is_not_sealed(tmp_path: Path, monkeypatch
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
     settings, played = _settings(collect_procs=1, games=2, eval_chunk_rows=96), []
 
-    def network(spec: Any, _: Any) -> Any:
+    def network(spec: Any, _: Any, running: Any) -> Any:
+        assert running is None
         net = _wrapped(FastForward(_net(num_layers=1)), seen)
         ev = collect_mod._evaluator(net, spec.settings)
         return net, ev, "cpu", {"sizes": [64, 96], "programs": 2, "from_disk": 2}
