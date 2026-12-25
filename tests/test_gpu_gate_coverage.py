@@ -50,6 +50,7 @@ GATED_PY = {
     "scripts/rl_vp_phase.py": False,
     "scripts/rl_run_phase.py": False,
     "scripts/head_timing.py": False,
+    "scripts/early_nets.py": False,  # `play` on the card; its processes, one a cell, are below the one that passed
     "scripts/side_by_side.py": False,  # one run with several trainers; the trainers inherit its pass
     "scripts/bench_pipeline.py": False,  # no argparse: the override is CAE_ALLOW_BUSY_GPU only
     # Second review round (HIGH agent tools that were ungated with no reason):
@@ -144,7 +145,8 @@ def test_the_launchers_that_may_share_the_card_with_a_foreign_job():
         if "shared_need_mib" in text:
             asks[str(path.relative_to(REPO))] = re.findall(r"require_gpu_idle\((?:[^()]|\([^()]*\))*shared_need_mib=([\w.]+)", text)
     assert asks == {"scripts/rl_vp_phase.py": ["vp_checks.SHARED_NEED_MIB"], "scripts/bt4_node_odds_match.py": ["shared_need_mib"],
-                    "scripts/rl_run_phase.py": ["need"], "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
+                    "scripts/rl_run_phase.py": ["need"], "scripts/early_nets.py": ["NEED_MIB"],  # PyTorch is held to a part of it in each process
+                    "scripts/run_checks.py": [], "scripts/run_control.py": []}  # those two work it out
     flagged = [p.name for p in (REPO / "scripts").rglob("*") if p.suffix in (".py", ".sh") and "--share-gpu" in p.read_text()]
     # run_reading.py for a chain's readings, vp_panel.py for a run with a table, unit_link.py for the distance of the SL base (one net
     # of the size of which two were on the card when the need was measured): all play at fixed nodes. Not for VP.
