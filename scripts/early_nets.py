@@ -236,6 +236,7 @@ def play_cell(cell: dict[str, Any], inputs: Path, folder: Path, device: str, sma
     rep_fix.apply(True)  # before the first board
     torch.set_num_threads(1)
     if device != "cpu":
+        torch.backends.cudnn.allow_tf32 = False  # full 32-bit convolutions: the numbers of the reference, not three digits of them
         torch.cuda.set_per_process_memory_fraction(CAP_MIB * 2**20 / torch.cuda.get_device_properties(0).total_memory)
     start = start_record(inputs)
     settings, book = settings_of(cell, start, small), openings(start, small)
@@ -406,7 +407,8 @@ def read(scores: dict[str, dict[int, float]]) -> dict[str, Any]:
             if None in (us["point"], them["point"], direct["point"]):
                 through[x] = None
                 continue
-            u, v = (np.array(list(scores[f"{k}_{RUNG}"].values())) for k in (OURS, x))
+            order = sorted(scores[f"{OURS}_{RUNG}"])
+            u, v = (np.array([scores[f"{k}_{RUNG}"][i] for i in order]) for k in (OURS, x))
             slope = [400 / math.log(10) / (z.mean() * (1 - z.mean())) for z in (u, v)]
             se = float(np.std(slope[0] * u - slope[1] * v, ddof=1)) / math.sqrt(len(u))  # the same openings on both sides
             gap = us["point"] - them["point"]

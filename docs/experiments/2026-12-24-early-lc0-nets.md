@@ -39,7 +39,7 @@ move is played, no noise. Tablebases inside the search and at the end of the gam
 
 ### Is it fair to every net?
 
-**Value scale: nothing was adjusted, because nothing needed it.** Every net gives the expected result, P(win) − P(loss), in [−1, 1], and was trained on game results. T35's nets give that one number, the others win, draw and loss. On 3,544 stored positions with Stockfish's judgement:
+**Value scale: nothing was adjusted, because nothing needed it.** Every net gives the expected result, P(win) − P(loss), in [−1, 1], and was trained on game results (the published net with up to 10% of its search value mixed in). T35's nets give that one number, the others win, draw and loss. On 3,544 stored positions with Stockfish's judgement:
 
 | | A-615 | 35162 | 35631 | 896 |
 |---|---:|---:|---:|---:|
