@@ -212,7 +212,7 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 
 | | Change | Why in this place | What is there, and what is missing |
 |---|---|---|---|
-| 1 | **384 × 8 net** that has caught up on the line's rows | the only lever with a measured lead behind it: +38 direct for 384 × 12 [M], about +13 against Stockfish expected for this one [G] | only after `SWITCH MAY BE REGISTERED` in [CU](2026-12-24-catch-up-larger-net.md). Missing: a chain that begins with a net from another run, and a word on how often the line then shows each row. CU trains with one showing, the line uses two |
+| 1 | **384 × 8 net** that has caught up on the line's rows | the only lever with a measured lead behind it: +38 direct for 384 × 12 [M], about +13 against Stockfish expected for this one [G] | only after `SWITCH MAY BE REGISTERED` in [CU](2026-12-24-catch-up-larger-net.md). Missing: a chain that begins with a net from another run. The line then shows each row [once](2026-12-24-catch-up-larger-net.md#after-a-switch-each-row-once), as CU does, and not twice as today |
 | 2 | **A longer window with the same showings:** the second showing of a row at a random age of 1 to 16 generations instead of always 1 | costs no time. [VW](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md) changed three things at once and does not answer it | against it: old rows carry the targets of a weaker net. Missing: the sampler, its ledger, and first a replay on banked rows |
 | 3 | **PUCT in self-play** in place of Gumbel search, at the same number of network calls | never tried in this loop | only if [PF](2026-12-21-puct-vs-fb-equal-nodes.md), registered and not played yet, does not speak against it. Missing: the collector, and its cost |
 | 4 | **200 / 32 searches** | last, because it makes a generation 1.7 times as dear [C] and so every stage after it. Two forks read +15.9 [−5, +37] and −11.5 ±21 [M] | the search is there. Missing: a chain whose table may change it |
@@ -289,16 +289,21 @@ So a thinned generation gives 0.40 GiB back and leaves 0.18 as long as its rows 
 - **Letting the rows go takes hours, not minutes.** The packer reads every generation in full from the external drive before it deletes. It thinned 102 generations in its fastest hour [M], so 400 take about four. It has to be started again without `--rows-from`, and the books of these generations have to be laid aside first.
 - **The archive is a poor substitute for rows that are still needed.** `restore` puts whole generations back, 0.58 GiB each, so 400 of them would take 234 GiB at once. So the rows should stay until the word on the test.
 - **The external drive** has 4,000 GiB free [M], enough for about 6,800 generations if nobody else writes there [C].
-- **Going back in form B:** once a stage is sealed and verified, the packer also thins the last two generations of the link before it. After BACK they have to be put back with `restore`, or the packer is held until the stage has been read.
-- **After a BACK the packer never thins the link that was given up,** because it waits for a link that goes on from it. Room by the right-hand column, with nothing else freed [C]:
+- **Going back in form B:** once the first link of a stage is sealed and verified, the packer gives the link at which the stage began its second thinning. **That takes its last two generations and also its whole copy of the lineage,** and the next claim from there reads both: it counts and copies the small files of every generation.
+  - **After a BACK both have to be put back,** with one `restore --generation G` for each generation of the copy, from 0 on, and for each of the last two. `restore --run-name` would put back that link and the one before it in full, 155 to 184 GiB [C].
+  - **Holding the packer instead does not fit:** the stage's own earlier links then stay whole too, about 67 GiB each [C].
+  - **The simplest way out is a rule of the packer,** which the first stage has to bring: it gives the link at which a stage began no second thinning before that stage has its word. The same files then lie there all the time, so the room after a BACK is the same. A stage from A-1455 or A-2175 has 17 or 26 GiB less from its own third claim on [C].
+- **After a BACK the packer never thins the link that was given up,** because it waits for a link that goes on from it. Room by the right-hand column, with the link at which the stage began as the claim needs it, and nothing else freed [C]:
 
 | Read below 0 | First claim of the next stage | Its second claim | The same, with that link thinned |
 |---|---:|---:|---:|
-| a stage from A-975 | +21 | **−51** | +30 |
-| a stage from A-1455 | −17 | −87 | +1 |
-| a stage from A-2175 | −72 | −140 | −42 |
+| a stage from A-975 | +10 | **−61** | +20 |
+| a stage from A-1455 | −34 | −104 | −15 |
+| a stage from A-2175 | −97 | −166 | −67 |
 
-So the next stage would be refused at its second claim, and BACK comes in 32% of cases for a change that does nothing. **Who removes it:** the packer, by a rule that comes with the first stage's record. It thins such a link like any other once the next stage's first link has its copy. **No stage is claimed before the packer can do that.**
+So the next stage would be refused at its second claim, and BACK comes in 32% of cases for a change that does nothing. The first claim has 13, 20 or 31 GiB more if the stage's last link but one has had its second thinning by then. From A-1455 on it would be refused all the same, so there other files have to go as well.
+
+**Who removes the link that was given up:** the packer, by a second rule that comes with the first stage's record. It thins such a link like any other once the next stage's first link has its copy. **No stage is claimed before the packer has both rules.**
 
 **Nothing is deleted by this record.** Every deletion needs the coordinator's word, as before.
 
@@ -326,7 +331,7 @@ LL's and LM's tables keep their digests. Nothing in self-play or training change
 
 1. **A chain whose table changes the recipe.** Every stage needs that.
 2. **A second chain at the link where one was sent BACK.** The claim refuses it today. It may pass only if the reading of the stage that was given up is named, recounted and says BACK.
-3. **The thinning of the link that was given up,** as [above](#disk).
+3. **Two rules of the packer,** as [above](#disk): it gives the link at which a stage began no second thinning before that stage has its word, and it thins the link that was given up.
 
 ## Before LP's first claim
 
@@ -335,7 +340,7 @@ LL's and LM's tables keep their digests. Nothing in self-play or training change
 | LM's link 13 is sealed and its closing reading decided | the point is +30 or more. The claim checks it |
 | The pin: main after the merge | the compiled forward plays its known games, about six minutes of the card; two tiny generations give equal rows and weights at both pins, on the CPU; the claim's identity collect |
 | The line's permit | table, pin, folder, 23 links, 14 days |
-| The driver's kit | a copy of LM's with the new names, **and the closing reading's decision file named as the fork's decision.** LM's kit gives its fork none, and LP's first claim would then be refused. The packer takes the names of all tables of the line, in the order of the alphabet, with the first one's archive |
+| The driver's kit | a copy of LM's with the new names, **and the closing reading's decision file named as the fork's decision.** LM's kit gives its fork none, and LP's first claim would then be refused. The packer takes the names of all tables of the line, in the order of the alphabet, with the first one's archive. **So every new table needs a name that comes later in the alphabet than all before it** (a second bridge is not `LQ` again, and no `LP` follows an `LQ`): the packer takes the last link by name for the newest, and with an ended one there it no longer pauses for a slow line |
 | Room | 146 GiB |
 | After the first sealed generation | `LM-REVOKED` lies beside the links, or `LO-REVOKED` |
 
@@ -383,7 +388,7 @@ The reasons for this record come from two studies of 2026-12-24, a decision plan
 
 ## Recovery
 
-As in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery): every link's end seal is a point to go back to, and the last two generations of the last sealed link stay whole. A-2175, or the generation at which form B begins, stays whole until the next reading.
+As in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery): every link's end seal is a point to go back to, and the last two generations of the last sealed link stay whole. The link at which a stage of form B begins stays whole until the stage has its word only with [the packer's new rule](#disk).
 
 ## Where this may be wrong
 

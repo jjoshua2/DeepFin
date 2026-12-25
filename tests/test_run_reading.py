@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from scripts import run_checks, run_control, run_reading, run_table, vk_panel, vp_panel
+from scripts import run_chain, run_checks, run_control, run_reading, run_table, vk_panel, vp_panel
 from scripts import tied_matches as tm
 from scripts.run_reading import NEW, OLD, Reading, pilot_step, second
 from scripts.tied_prepare import sha, write
@@ -291,6 +291,20 @@ def test_a_closing_reading_covers_any_distance_and_lets_nothing_start(tmp_path, 
     (out2 / "decision.json").write_text(json.dumps({**d, "point": 31.0}))
     with pytest.raises(ValueError, match="decision does not recount"):
         run_control.recount_decision(run, tmp_path / "bank", out2 / "decision.json", end, "LL-02", True)
+
+
+def test_a_registered_reading_can_be_the_last_one_of_its_chain(tmp_path, monkeypatch):
+    """A bridge after a low reading: the claim asks for the last reading of the chain that ended, and here that is no closing one. It recounts as
+    the registered reading that it is, with its limit and its word, and the bridge begins with it."""
+    line = Line(tmp_path, monkeypatch, {BASE + 480: 20.0})
+    r, out = _read(line, 1)
+    line.play(r)
+    entry, end = _held(r, out)["decision"], sha(r.run / "end.json")
+    d = run_control.recount_decision(r.run, tmp_path / "bank", Path(entry["file"]), end, "LL-01", True)
+    assert (d["reading"], d["least"], d["goes_on"], "closing" in d, d["point"]) == (1, 40.0, False, False, pytest.approx(20.0, abs=1.5))
+    old, bridge = _table(), {"kind": "LL-01", "line": "A", "chosen_by": "anew", "last_reading": [None, 40.0]}
+    chain = run_chain.begun_anew(line.chain, run_table.Table(old), d, entry, run_table.Table({**old, "name": "LQ", "parent": bridge}))
+    assert (chain["fork"]["run"], chain["fork"]["base"], chain["fork"]["decision"], chain["links"]) == (str(r.run), BASE + 480, entry, [])
 
 
 def test_a_reading_needs_nets_that_the_last_one_did_not_play(tmp_path, monkeypatch):

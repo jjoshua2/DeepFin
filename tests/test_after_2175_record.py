@@ -266,11 +266,25 @@ def test_the_link_of_a_stage_that_was_given_up_stays_whole(study):
         made = [(g, g + 120) for g in (*range(615, start, 120), *range(start, end, 120), start)]  # the last one is the next stage's first link
         held = sum(study.SMALL + study.NET_GIB * (g >= 600) for g in range(496, 616)) + study.ONCE * (len(made) - 1)
         for i, (a, b) in enumerate(made):
-            whole = 120 if i >= len(made) - 2 else 2 if b == start else 0  # the link given up, the new one; the two that were put back
+            whole = 120 if i >= len(made) - 2 else 2 if b == start else 0  # the link given up, the new one; the two that were put back, with their copy
             held += whole * study.WHOLE + (120 - whole) * study.SMALL + (0 if whole == 120 else 16 - whole) * study.NET_GIB
-            held += study.COPY * (a + 1) * (whole == 120)
+            held += study.COPY * (a + 1) * (whole > 0)
         assert second == pytest.approx(study.FREE_NOW + VO[735] + _held_now(study) - held - study.need(now), abs=0.1)
         gone = 120 * (study.WHOLE - study.SMALL) - 16 * study.NET_GIB + study.COPY * (end - 119)
         assert thinned - second == pytest.approx(gone, abs=0.01)
     copies = [study.COPY * (s + study.stage(s) - 119) for s in (975, 1455, 2175)]
     assert f"{120 * study.WHOLE:.0f} GiB, and {min(copies):.0f} to {max(copies):.0f} for its copy" in _row("in form B, after each BACK")[1]
+
+
+def test_what_goes_with_the_link_where_a_stage_began(study):
+    """The packer's second thinning takes its last two generations and its copy of the lineage; the first one all large files but those two's."""
+    text, starts = RECORD.read_text(), (975, 1455, 2175)
+    two, own = 2 * (study.WHOLE - study.SMALL - study.NET_GIB), 120 * (study.WHOLE - study.SMALL) - 16 * study.NET_GIB
+    back = [two + study.COPY * (s - 119) for s in starts]
+    assert f"A stage from A-1455 or A-2175 has {back[1]:.0f} or {back[2]:.0f} GiB less from its own third claim on" in text
+    assert "The first claim has {:.0f}, {:.0f} or {:.0f} GiB more".format(*(two + study.COPY * (s + study.stage(s) - 239) for s in starts)) in text
+    assert f"stay whole too, about {own - two:.0f} GiB each" in text
+    both = [2 * own + study.COPY * (s - 119 + s - 239) for s in starts]
+    assert f"would put back that link and the one before it in full, {min(both):.0f} to {max(both):.0f} GiB" in text
+    assert [study.after_back(s, VO)[0] > 0 for s in starts] == [True, False, False]
+    assert all(study.after_back(s, VO)[0] + two + study.COPY * (s + study.stage(s) - 239) < 0 for s in starts[1:])

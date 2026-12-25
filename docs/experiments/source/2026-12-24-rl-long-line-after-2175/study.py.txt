@@ -244,11 +244,12 @@ def disk(rows_until: int, more: dict[int, float] | None = None, writers: float =
 
 def after_back(start: int, freed: dict[int, float]) -> tuple[float, float, float]:
     """A stage from ``start`` was sent BACK at its end, the rows are gone, and the next one begins at ``start`` too. The room at that one's first claim, before
-    which the last two generations of its parent are put back; at its second claim, while the last link of the stage that was given up is whole,
-    because no link goes on from it; and at the second claim if that link has been thinned."""
+    which the link that ended at ``start`` is made whole as a claim reads it: its last two generations and its copy of the lineage, both of which the packer took
+    when the stage's first link was verified. Then at its second claim, while the last link of the stage that was given up is whole, because no link goes on
+    from it; and at the second claim if that link has been thinned."""
     end = start + stage(start)
     two = 2 * (WHOLE - SMALL - NET_GIB)
-    free = next(f for e, f, _ in disk(855, freed, last=end) if e == end) - two
+    free = next(f for e, f, _ in disk(855, freed, last=end) if e == end) - two - COPY * (start - LINK + 1)
     # Its copy of the lineage and its 120 generations come. The link before the last one of the stage given up is thinned for good.
     second = free - COPY * (start + 1) - ONCE - LINK * WHOLE + two + COPY * (end - 2 * LINK + 1)
     thinned = LINK * (WHOLE - SMALL) - 16 * NET_GIB + COPY * (end - LINK + 1)
