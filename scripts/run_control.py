@@ -130,9 +130,8 @@ class Run(vp_control.Run):
         self.end_ahead()  # a wait may last for days, and the rows before this job are all taken
         marker, begun = self.run.parent / f"{self.CHECKS.t.name}-HOLD", time.monotonic_ns()
         first = True
-        if os.path.lexists(marker):
-            self.end_block(f"{marker.name} lies beside the run")  # its conductor holds the card
         while os.path.lexists(marker):
+            self.end_block(f"{marker.name} lies beside the run")  # its conductor holds the card
             reason = vn_control.stop_reason(self.si, self.att, reserve)
             if reason:
                 halt(reason)

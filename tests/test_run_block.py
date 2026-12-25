@@ -352,7 +352,10 @@ def test_a_line_in_blocks(sealed):
     assert w.places() == [("A-10", 0), ("A-10", 1), ("A-10", 2), ("A-13", 0), ("A-13", 1)]
     assert [x for x in sealed.said.splitlines() if x.startswith("the block")] == [
         "the block is over after 3 of at most 3 generations: it has made its 3 generations", "the block is over after 2 of at most 3 generations: the walk is at its end"]
-    assert read(w.run / "start.json")["block"] == {"generations": 3, "lanes": 1}
+    start, checks = read(w.run / "start.json"), Checks(w.table, 1)
+    assert start["block"] == {"generations": 3, "lanes": 1}
+    assert checks.registered(start)
+    assert not any(checks.registered({**start, "block": other}) for other in (None, {"generations": 4, "lanes": 1}))
     records = {p.stem: read(p) for p in sorted((w.run / "jobs").glob("*.json"))}
     assert {k: r.get("block") for k, r in records.items()} == {k: j.get("block") for k, j in w.jobs().items()}
     assert "block" not in records["I_a00_0"]
@@ -366,7 +369,9 @@ def test_a_line_without_blocks_knows_nothing_of_them(tmp_path, capfd):
     with Line(tmp_path, None, n=2) as w:
         assert w.start() == 0
         w.recount()
-        assert "block" not in read(w.run / "start.json")
+        start, checks = read(w.run / "start.json"), Checks(w.table, 1)
+        assert "block" not in start
+        assert [checks.registered({**start, **more}) for more in ({}, {"block": {"generations": 2, "lanes": 1}})] == [True, False]
         assert all("block" not in r for r in w.jobs().values())
         assert all("rl_run_block" not in p.read_text() for p in (w.run / "jobs").iterdir())
     assert "the block" not in capfd.readouterr().out
@@ -550,12 +555,12 @@ def test_a_job_inherits_only_the_pass_of_its_conductor(tmp_path, monkeypatch, ca
     monkeypatch.delenv(gpu_gate.ENV_ALLOW, raising=False)
     passed = f"{os.getppid()}:rl_run_block"
 
-    def gate(value: str | None, block: bool = True) -> str:
+    def gate(value: str | None, block: bool = True, **job: bool) -> str:
         (tmp_path / "start.json").write_text(json.dumps({"shared_need_mib": 7000, **({"block": {"generations": 4, "lanes": 1}} if block else {})}))
         monkeypatch.setenv(gpu_gate.ENV_PASSED, value or "")
         if value is None:
             monkeypatch.delenv(gpu_gate.ENV_PASSED)
-        rl_run_phase.gate(tmp_path)
+        rl_run_phase.gate(tmp_path, **job)
         return capsys.readouterr().out
 
     for value in (passed, passed + ":shared"):
@@ -563,14 +568,15 @@ def test_a_job_inherits_only_the_pass_of_its_conductor(tmp_path, monkeypatch, ca
     for value in (f"{os.getpid()}:rl_run_block", f"{os.getppid()}:arena", ""):
         with pytest.raises(Exception, match="not the pass of the block's conductor"):
             gate(value)
-    with pytest.raises(Exception, match="fresh GPU check required"):
-        gate(passed, block=False)
+    for other in ({"block": False}, {"identity": True}):
+        with pytest.raises(Exception, match="fresh GPU check required"):
+            gate(passed, **other)
     with pytest.raises(Exception, match="fresh GPU admission required"):
         gate(None)
     says.status = "OK"
     with pytest.raises(Exception, match="not the pass of the block's conductor"):
         gate(passed)  # its own full pass beside the conductor
-    assert gate(None) == 'RUN_GPU {"status": "OK"}\nRUN_ADMITTED\n'
+    assert gate(None) == gate(None, identity=True) == 'RUN_GPU {"status": "OK"}\nRUN_ADMITTED\n'
 
 
 # ── The table ──────────────────────────────────────────────────────────────

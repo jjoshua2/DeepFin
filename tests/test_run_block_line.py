@@ -68,8 +68,10 @@ def test_a_block_makes_the_bits_that_single_jobs_make(vp, tmp_path):
 
 # ── Four generations, compiled, in four processes ──────────────────────────
 
-# Every moment of a job, of its conductor and of the supervisor is in one of the two. A job or a conductor that is lost after its first move is a failure,
-# of which a generation may have one and a run three (vm_control.MAX_JOB_FAILURES); one lost before it, or with the supervisor, is none.
+# The gate, each stage that a job stamps, the middle of a play and the supervisor's steps after a job are in one of the two, each with one or two of the
+# processes. Left out: ``validation_passed``, which follows on ``gate_passed`` at once here, and the two stamps of the collect processes, which come before
+# ``in play``. A job or a conductor that is lost after its first move is a failure, of which a generation may have one and a run three
+# (vm_control.MAX_JOB_FAILURES); one lost before it, or with the supervisor, is none.
 # (moment, generation, who is lost, the exit code of the supervisor's command or None when it goes on, the job record's word if it has one)
 Loss = tuple[str, int, str, int | None, str | None]
 FIRST: tuple[Loss, ...] = (

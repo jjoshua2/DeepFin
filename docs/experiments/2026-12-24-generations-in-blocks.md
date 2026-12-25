@@ -1,8 +1,8 @@
 # Generations in blocks: the conductor, first step of a faster loop
 
 **BUILT, OFF (2026-12-24). Nothing was launched, and no line has asked for it.** A line's table can now ask for blocks: up to `generations`
-jobs, one after the other in today's order, under one pass of the GPU gate. On the processor the bits are the same as without blocks, also after
-a kill at any stage. **By itself this saves little**, some four or five seconds of the gate's sampling out of about 279 a generation
+jobs, one after the other in today's order, under one pass of the GPU gate. On the processor, with a tiny net, the bits are the same as without blocks,
+also after a kill at every stage. **By itself this saves little**, some four or five seconds of the gate's sampling out of about 279 a generation
 (calculated from the gate's code, not timed on the card). It is the frame for a second lane, whose design is below and which is not built.
 
 ## What it is
@@ -51,13 +51,21 @@ of every generation: games, openings, rows, nets with the optimizer's state, wha
 
 - **Two generations, one collect process, the loaded net** (`tests/test_run_block_line.py`, in every test run): a block that lost its conductor in the middle of a
   play and its supervisor just before the second record holds the same as two single jobs.
-- **Four generations, four collect processes, the net that torch compiles** (the slow part of that file, run by hand): under way.
+- **Four generations, four collect processes, the net that torch compiles** (the slow part of that file). It ran once, in the repository's checks at commit
+  `79ef95d35`, which took the mark `slow` off for that run; the commit after it puts the mark back. All of it passed:
+  - One block of four, made by one conductor, holds the same as four single jobs.
+  - Two more lines in blocks of four lost a process 23 times, at 16 stages from the gate to the check of a sealed generation: the supervisor, the conductor, the job, or
+    all of them with what the job had started. Every loss ended as the table above says, and after the resumes both lines hold the same as the single jobs.
+  - A HOLD in the first generation and foreign memory on the card in the second: each let the generation that played come to its end, and then no process of the block was
+    left. The gate refused the next generation as long as the memory was in use. The line holds the same as the single jobs.
+- **The comparison can see a difference**: between one generation and the next of the same line each of its 16 kinds of item differs. In a second pair of such lines, made on another
+  machine, every value of the reports was compared as well. Only clocks, rates, the run's own path, and digests of files that hold such or are never written the same way twice differ.
 
 ## The second lane: a design, not built
 
 The study behind this step (2026-12-24, not in the repository) finds that nobody plays for 44 % of a generation, and calculates that two jobs at a time, half a generation
 apart, make 1.55 times as many generations [1.45, 1.70]. Its price is that generation *g* is played by the net of *g − 2*. All of that is calculated: two crews have never played
-on this card at once with the compiled forward. What follows is what the second lane needs beside this frame.
+on this card at once with the compiled forward, and a second look at the calculation was not finished when this was written. What follows is what the second lane needs beside this frame.
 
 **Order.** With two lanes job *g* starts when job *g − 2* has ended, and crew *g* makes its first move at least 100 to 130 s after crew *g − 1*. A middle setting, the learner
 beside the play, starts it when job *g − 2* has ended and *g − 1* is sealed. Both use the net of *g − 2*, so they must give the same bits, and the overlap can be turned back at any time.
@@ -100,7 +108,9 @@ change of the recipe, and it needs only this frame, guard 4 and the first half o
 
 ## Not checked
 
-- Nothing ran on the card, and the time that a block saves there is not measured.
-- A block of twelve was not made; the longest here has five.
+- Nothing ran on the card. The time that a block saves there is not measured, and the look between two generations has only read made-up numbers.
+- Four collect processes, not six, and at most four generations in a block, not twelve.
+- Every stage lost a process, but not every process was lost at every stage. A single collect process that is lost while its job goes on was not tried inside a block.
+- The identity collect is a stand-in. A pass beside a foreign job was tried with the gate's real rules and made-up jobs, not with a net.
 - No table asks for blocks. The line that runs now allows no change on the way. The next one, [LO](2026-12-24-rl-long-line-newer-pin.md), would need a dated amendment of its table before
   its first claim, and a line that has begun another table.
