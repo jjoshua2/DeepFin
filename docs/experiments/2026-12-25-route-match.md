@@ -8,7 +8,7 @@ Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed. "Dire
 
 Every plan to give the line a larger net has the same road: a net starts from new weights and learns from the line's stored games until it can take the line's place. The plans assume that it then stands about 8 Elo behind [G].
 
-**The only time that nets raised like this were played, they were far behind.** In [run VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) one of the line's own size lost by 64 [40, 88] against Stockfish's scale, though its policy loss was only 0.036 nats higher [M]. A better recipe has been used since: each row shown once, and a falling learning rate. Nets raised with it have never played a net of the line.
+**The only time that nets raised like this played nets of the line, they were far behind.** In [run VL2](2026-12-12-rl-scratch-gumbel-larger-net-vl.md) one of the line's own size lost by 64 [40, 88] on Stockfish's scale, though its policy loss was only 0.036 nats higher [M]. A better recipe has been used since: each row shown once, and a falling learning rate. Nets raised with it have never played a net of the line.
 
 **Hypothesis.** `ours_1`, raised with that recipe on 71 stored generations, is at most 125 direct Elo weaker than the line's net after the last of these generations. **Control:** that net, `A-495`. Both have the same shape, so the difference belongs to the road and not to the net's size.
 
