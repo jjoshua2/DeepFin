@@ -89,6 +89,7 @@ RECORD_TESTS = (
     "tests/test_core_d2_short_horizon_metadata.py",
     "tests/test_core_k0_saved_endpoint_recovery.py",
     "tests/test_cost_of_net_shapes_record.py",
+    "tests/test_early_nets_record.py",
     "tests/test_compiled_forward_clock_record.py",
     "tests/test_compiled_forward_record.py",
     "tests/test_faster_forward_record.py",
