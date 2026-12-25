@@ -58,6 +58,8 @@ of every generation: games, openings, rows, nets with the optimizer's state, wha
     all of them with what the job had started. Every loss ended as the table above says, and after the resumes both lines hold the same as the single jobs.
   - A HOLD in the first generation and foreign memory on the card in the second: each let the generation that played come to its end, and then no process of the block was
     left. The gate refused the next generation as long as the memory was in use. The line holds the same as the single jobs.
+- **The conductor on CPython 3.10.12**, with which a real run starts it, where the tests use 3.13: tried once by hand, with jobs of a few lines. It made three in a block and the
+  fourth in a new one, and with foreign memory on the card the block was over and the gate refused the next.
 - **The comparison can see a difference**: between one generation and the next of the same line each of its 16 kinds of item differs. In a second pair of such lines, made on another
   machine, every value of the reports was compared as well. Only clocks, rates, the run's own path, and digests of files that hold such or are never written the same way twice differ.
 
@@ -109,6 +111,8 @@ change of the recipe, and it needs only this frame, guard 4 and the first half o
 ## Not checked
 
 - Nothing ran on the card. The time that a block saves there is not measured, and the look between two generations has only read made-up numbers.
+- After the run at `79ef95d35` the program changed in one place. The supervisor looked for a HOLD twice before a job, and one laid between the two looks would have made it wait with the
+  conductor still on the card. Now the block ends inside the wait. The fast tests cover that line, but the four generations were not made again.
 - Four collect processes, not six, and at most four generations in a block, not twelve.
 - Every stage lost a process, but not every process was lost at every stage. A single collect process that is lost while its job goes on was not tried inside a block.
 - The identity collect is a stand-in. A pass beside a foreign job was tried with the gate's real rules and made-up jobs, not with a net.
