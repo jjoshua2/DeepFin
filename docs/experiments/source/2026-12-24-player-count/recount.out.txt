@@ -1,0 +1,31 @@
+cell  players  games   seconds, call to return   start to seal, by the stamps   games an hour
+S0         6    3840         183.64                       181.58                75280
+E0         8    3840         173.90                       171.67                79492
+S1         6    3840         167.47                       165.44                82546
+E1         8    3840         163.90                       161.78                84344
+S2         6    3840         168.19                       165.87                82193
+E2         8    3840         167.21                       165.11                82677
+S3         6    3840         167.99                       165.90                82292
+E3         8    3840         163.66                       161.51                84466
+A3         1     640         102.20                        99.95                22544
+eight over six, sealed games an hour     1.0560 1.0218 1.0059 1.0264   1.0274 [0.9948, 1.0610]   spread of a pair 2.0 %
+generations a day by 357 / (132 + 225 / r) 1.0171 [0.9967, 1.0376]
+the same by the stamps                   1.0578 1.0226 1.0046 1.0272   1.0279 [0.9935, 1.0634]   spread of a pair 2.1 %
+generations a day by 357 / (132 + 225 / r) 1.0174 [0.9959, 1.0391]
+the word by the stamps: NO GAIN SHOWN
+
+eight over six, geometric mean of the four pairs
+rows searched a second while the players play (their mean time)    1.0899 [1.0815, 1.0983]
+rows searched, the whole collect                                   1.0003 [0.9843, 1.0166]
+seconds until the first moves                                      1.2901 [1.0608, 1.5691]
+a player's wait for the card, a row                                1.3765 [1.3356, 1.4187]
+a player's own time, a row                                         1.1221 [1.1040, 1.1404]
+a player's whole time, a row                                       1.2236 [1.2139, 1.2333]
+others' processors                 S0 3.67 E0 3.21 S1 3.39 E1 3.13 S2 3.26 E2 3.13 S3 3.21 E3 3.23 A3 3.16
+of these the largest program       S0 3.5 E0 3.06 S1 3.25 E1 2.99 S2 3.14 E2 3.0 S3 3.11 E3 3.11 A3 3.08
+load of the machine                S0 8.3 E0 10.6 S1 9.5 E1 10.9 S2 9.4 E2 10.0 S3 9.6 E3 10.5 A3 5.8
+card in use, %                     S0 67.3 E0 70.1 S1 74.3 E1 76.0 S2 73.3 E2 74.6 S3 73.7 E3 76.1 A3 22.8
+card in use while all play, %      S0 87.2 E0 93.3 S1 88.0 E1 94.0 S2 87.7 E2 91.1 S3 88.3 E3 92.9 A3 27.8
+card at most, MiB                  S0 9998 E0 11862 S1 9808 E1 11855 S2 9817 E2 11866 S3 9825 E3 11863 A3 5204
+least free of the machine, MiB     S0 66943 E0 61939 S1 65991 E1 62208 S2 66624 E2 63839 S3 66348 E3 63504 A3 89517
+card a player, MiB (most less before): S0 1026 E0 1024 S1 1023 E1 1023 S2 1025 E2 1024 S3 1024 E3 1024 A3 1526

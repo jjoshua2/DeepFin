@@ -4,6 +4,8 @@
 
 **Note of 2026-12-24: LM runs since 13:40.** It was claimed from the end seal of LL's link 1 at A-615, with the values below. [What the change took, the first generations and a correction](#the-start-on-2026-12-24) stand at the end.
 
+**Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at its answers so far are GOOD.** [The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.
+
 **Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward).
 
 **Amended on the same day:** [the speed is read in quiet hours, and the answers are looked up after play](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play).
@@ -306,3 +308,35 @@ Nothing is installed in the line's folders or in its pin. It needs a checkout of
 - **It is silent when all is well** and leaves its numbers in `B`. It ends at a fault (3) or when it could not look (2), and the end is the signal. The loop passes that code on. When the line goes on under another table, it is started again with that name.
 - **A loop that has died is just as silent.** So the coordinator looks at the newest file in `B` at every change of link, and after a restart of the machine or of his session. If it is more than 25 generations older than the newest sealed one, the loop does not run and is started again.
 - **It opens the run's files for reading only,** does not use the card, and waits while `LM-HOLD` or `CPU-QUIET` lies beside the links.
+
+## Link 1: the speed at A-735, and the answers so far
+
+Read on 2026-12-25 by [the amended rules](#amendment-2026-12-24-the-speed-is-read-in-quiet-hours-and-the-answers-are-looked-up-after-play), which were not changed since.
+
+**The seal and the gap.** Link 1 was sealed with A-735 on 12-24 at 23:32 (end seal `7dff4a15a6eaee768db28d2381598b3744f7e03a34b73e7f37a2af009c8d502d`), and the line then stood still until link 2 was claimed at 02:23, while the check of LO's known games, [UL](2026-12-24-unit-link.md), [E0](2026-12-24-early-lc0-nets.md) and [P8](2026-12-24-player-count.md) had the card.
+
+### The speed: PAYS
+
+```
+before: 120 generations, 496 to 615; quiet 25, median 336.0 s; all whose time is known 120, median 424.7 s
+after : 120 generations, 616 to 735; quiet 14, median 251.6 s; all whose time is known 120, median 283.4 s
+PAYS: 283.4 s over all hours against 336.0 s in quiet hours, 1.185 times as fast; the limit is 305.5 s (1.1 times)
+```
+
+- **It was read over all hours,** because only 14 generations of LM were quiet and 20 are needed. The rule allows that in this direction only: other work can make a generation slower and not faster.
+- **94 of the 120 generations were at or below the limit.** LL's fastest one took 330.8 s.
+- **In its 14 quiet generations LM took 251.6 s,** 1.34 times as fast as LL in quiet hours. They are too few to be the reading.
+- **The line does not fall back for its speed,** and no hold of our side jobs is needed for a second reading.
+- **`PAYS` was the likely word** when the reading over all hours was written, as the amendment says. It does not show what the forward alone does: the code changed with it, and FK is the measurement.
+
+### The answers in play: two looks, both GOOD
+
+| Generation | Roots and leaves | Moves' probabilities, mean (allowed 0.0035) | Largest (0.10) | W − L, mean, roots / leaves (0.003) | Largest (0.05) |
+|---|---:|---:|---:|---:|---:|
+| A-691 | 717 and 1,932 | 0.0011 | 0.005 | 0.0008 / 0.0008 | 0.008 |
+| A-715 | 719 and 1,980 | 0.0012 | 0.006 | 0.0010 / 0.0008 | 0.006 |
+
+- **No fault and no answer far off.** Both looks were made a second time for this note, with the same numbers.
+- **The loop began at A-691.** Before that stand the author's readings, the last at A-631. Between those two nobody looked, and the check says nothing about generations that it did not read.
+
+The seconds and the milliseconds an update of all 240 generations, and both looks, are in [link-1.json](2026-12-24-rl-long-line-compiled-forward/link-1.json).

@@ -1,0 +1,135 @@
+"""Second count of the eight-player test: the clock from the collects' own logs, the games from their files, memory from the once-a-second log.
+No module of the project, not the driver's functions and not its decision file.
+
+    python recount.py BANK [readings.json]      # seconds; standard library only
+
+The collect stamps its start and its seal into its log. The registered number also holds the two seconds before the first stamp and after the last one (the
+call and its return), which only the cell's own file has, so both are read. Student's range by hand, with three degrees of freedom.
+"""
+import csv
+import hashlib
+import json
+import math
+import re
+import sys
+from pathlib import Path
+
+BANK = Path(sys.argv[1])
+RUN = BANK / "run"
+known = json.loads((BANK / "inputs/generations.json").read_text())["generations"]
+cells = {}
+looks = [[float(x) for x in row] for row in csv.reader((RUN / "card.csv").open())]
+
+
+def stamps(log, name):
+    return [int(x) / 1e9 for x in re.findall(rf"stamp {name} .*?mono_ns=(\d+)", log)]
+
+
+def one(name):
+    said, log = json.loads((RUN / f"{name}.json").read_text()), (RUN / "logs" / f"{name}.log").read_text()
+    kept = RUN / "kept" / name
+    raw = (kept / "games.jsonl").read_bytes()
+    games = [json.loads(x) for x in raw.splitlines()]
+    (began,), (sealed,), first, ready = (stamps(log, f"collect_{x}") for x in ("started", "sealed", "first_move", "net_ready"))
+    (played,) = stamps(log, "collect_played")
+    n = len({g["game_id"] for g in games})
+    assert n == len(games) == said["games"]
+    assert all(g["result"] in ("1-0", "0-1", "1/2-1/2") and len(g["uci"]) == g["total_plies"] - g["start_ply"] for g in games)
+    at = [x for x in looks if began <= x[0] <= sealed]
+    rows = sum(g["rows"] for g in games)
+    assert rows == said["rows"]
+    live = sum(p["live_rows"] for p in said["players"])
+    return {
+        "generation": said["generation"], "players": len(first), "games": n, "rows": rows, "live_rows": live, "seconds": said["seconds"], "stamped_seconds": round(sealed - began, 3),
+        "last_net_ready_s": round(max(ready) - began, 1), "first_move_s": round(sum(first) / len(first) - began, 1), "last_player_done_s": round(played - began, 1),
+        "sealed_after_that_s": round(sealed - played, 1), "plies": round(sum(len(g["uci"]) for g in games) / n, 2),
+        "openings": hashlib.sha256("\n".join(sorted(g["opening_id"] for g in games)).encode()).hexdigest()[:16], "different_openings": len({g["opening_id"] for g in games}),
+        "games_sha256": hashlib.sha256(raw).hexdigest(), "rows_sha256": said["digest"],
+        "card_most_mib": int(max(x[1] for x in at)), "card_before_mib": said["card"]["card_before_mib"], "host_least_free_mib": int(min(x[-1] for x in at)), "looks": len(at),
+        "card_in_use_percent": round(sum(x[2] for x in at) / len(at), 1),
+        "card_in_use_while_all_play_percent": None, "load": round(said["card"]["load"], 1), "others_processors": said["neighbours"]["all"],
+        "others_largest_program": max(said["neighbours"]["largest"].values()), "a_player_most_card_mib": max(p["card_peak"]["reserved_mib"] for p in said["players"]),
+        "play_s": round(sum(p["seconds"]["play"] for p in said["players"]) / len(first), 1),
+        "us_a_row": {k: round(sum(p["us_a_row"][k] * p["live_rows"] for p in said["players"]) / live, 2) for k in said["players"][0]["us_a_row"]},
+        "player_done_s": [round(x, 1) for x in sorted(said["process_seconds"])], "paused_s": said["paused_seconds"], "form": said["forward_form_realised"],
+        "programs_made_anew": sum(c["programs"] - c["from_disk"] for c in said["compiled_forward"]), "launch": said["launch"], "made_by": said["made_by"]}
+
+
+def in_use(name, low, high):
+    log = (RUN / "logs" / f"{name}.log").read_text()
+    (began,) = stamps(log, "collect_started")
+    at = [x[2] for x in looks if began + low <= x[0] <= began + high]
+    return round(sum(at) / len(at), 1)
+
+
+names = [f"{arm}{i}" for i in range(4) for arm in "SE"]
+for name in (*names, "A3"):
+    c = cells[name] = one(name)
+    c["card_in_use_while_all_play_percent"] = in_use(name, max(c["last_net_ready_s"] + 3, 0), min(c["player_done_s"]))
+for i in range(4):
+    s, e, k = cells[f"S{i}"], cells[f"E{i}"], known[i]
+    assert (s["games_sha256"], s["rows_sha256"], s["rows"]) == (k["games_sha256"], k["digest"], k["rows"])       # six players gave the known games
+    assert e["games_sha256"] != s["games_sha256"]
+    assert e["openings"] == s["openings"] and s["different_openings"] == e["different_openings"]
+    assert (s["players"], e["players"]) == (6, 8) and s["games"] == e["games"] == 3840
+    assert s["launch"] == e["launch"] == cells["S0"]["launch"] and s["made_by"] == e["made_by"] == cells["S0"]["made_by"]
+assert all(c["paused_s"] == 0 and c["programs_made_anew"] == 0 and c["form"] == "lean16_compiled" and c["looks"] > 0.8 * c["stamped_seconds"] for c in cells.values())
+assert max(c["card_most_mib"] for c in cells.values()) < 24 * 1024 and min(c["host_least_free_mib"] for c in cells.values()) > 20 * 1024
+
+
+def middle(x):
+    logs = [math.log(v) for v in x]
+    m = sum(logs) / len(logs)
+    sd = math.sqrt(sum((v - m) ** 2 for v in logs) / (len(logs) - 1))
+    half = 3.182 * sd / math.sqrt(len(logs))
+    return [math.exp(m + k * half) for k in (-1, 0, 1)], sd
+
+
+def days(r):
+    return 357 / (132 + 225 / r)
+
+
+def text(x):
+    return f"{x[1]:.4f} [{x[0]:.4f}, {x[2]:.4f}]"
+
+
+print("cell  players  games   seconds, call to return   start to seal, by the stamps   games an hour")
+for name, c in cells.items():
+    print(f"{name:4} {c['players']:7} {c['games']:7} {c['seconds']:14.2f} {c['stamped_seconds']:28.2f} {c['games'] / c['seconds'] * 3600:20.0f}")
+for key, what in (("seconds", "eight over six, sealed games an hour"), ("stamped_seconds", "the same by the stamps")):
+    r = [cells[f"E{i}"]["games"] / cells[f"E{i}"][key] * cells[f"S{i}"][key] / cells[f"S{i}"]["games"] for i in range(4)]
+    m, sd = middle(r)
+    print(f"{what:40s} {' '.join(f'{x:.4f}' for x in r)}   {text(m)}   spread of a pair {100 * sd:.1f} %")
+    print(f"{'generations a day by 357 / (132 + 225 / r)':40s} {text([days(x) for x in m])}")
+word = "GO" if m[1] >= 1.065 and m[0] >= 1 else "SLOWER" if m[2] < 1 else "NOT DECIDED" if m[2] > 1.12 else "NO GAIN SHOWN"
+print("the word by the stamps:", word)
+
+
+def pairs(what, f):
+    m, _ = middle([f(cells[f"E{i}"]) / f(cells[f"S{i}"]) for i in range(4)])
+    print(f"{what:66s} {text(m)}")
+
+
+print("\neight over six, geometric mean of the four pairs")
+pairs("rows searched a second while the players play (their mean time)", lambda c: c["live_rows"] / c["play_s"])
+pairs("rows searched, the whole collect", lambda c: c["live_rows"])
+pairs("seconds until the first moves", lambda c: c["first_move_s"])
+pairs("a player's wait for the card, a row", lambda c: c["us_a_row"]["wait for the card"])
+pairs("a player's own time, a row", lambda c: c["us_a_row"]["own"])
+pairs("a player's whole time, a row", lambda c: c["us_a_row"]["play"])
+for what, key in (("others' processors", "others_processors"), ("of these the largest program", "others_largest_program"), ("load of the machine", "load"), ("card in use, %", "card_in_use_percent"),
+                  ("card in use while all play, %", "card_in_use_while_all_play_percent"), ("card at most, MiB", "card_most_mib"), ("least free of the machine, MiB", "host_least_free_mib")):
+    print(f"{what:34s}", " ".join(f"{n} {c[key]}" for n, c in cells.items()))
+print("card a player, MiB (most less before):", " ".join(f"{n} {(c['card_most_mib'] - c['card_before_mib']) / c['players']:.0f}" for n, c in cells.items()))
+if len(sys.argv) > 2:       # what the registered rule reads of a cell, and beside it what this program found
+    asked = ("generation", "games", "rows", "net", "finished", "timing_independent", "paused_seconds", "digest", "games_sha256", "openings", "forward_form_realised", "buffer_full_flushes",
+             "collect_procs", "process_seconds", "seconds", "over_the_card_limit_mib", "least_free_mib", "card", "made_by", "launch")
+    raw = {n: json.loads((RUN / f"{n}.json").read_text()) for n in cells}
+    rule = {n: {**{k: c[k] for k in asked}, "compiled_forward": [{k: x[k] for k in ("programs", "from_disk")} for x in c["compiled_forward"]],
+                "players": [{"live_rows": p["live_rows"], "card_reserved_mib": p["card_peak"]["reserved_mib"]} for p in c["players"]]} for n, c in raw.items()}
+    out = {"what": "The nine collects of the eight-player test. cells: what the registered rule reads. counted: what recount.py.txt read from the logs, the games and the once-a-second log.",
+           "cells": rule, "counted": {n: {k: v for k, v in c.items() if k not in ("made_by", "launch")} for n, c in cells.items()}, "known": known,
+           "copy": {k: json.loads((RUN / "copy.json").read_text())[k] for k in ("ms", "a_full_batch_saves_ms", "narrow_rows")}, "decision": json.loads((RUN / "decision.json").read_text()),
+           "sha256": {"decision.json": hashlib.sha256((RUN / "decision.json").read_bytes()).hexdigest(), "SHA256SUMS of the bank": hashlib.sha256((BANK / "SHA256SUMS").read_bytes()).hexdigest(),
+                      "cells": {n: hashlib.sha256((RUN / f"{n}.json").read_bytes()).hexdigest() for n in cells}}}
+    Path(sys.argv[2]).write_text(json.dumps(out, indent=1) + "\n")
