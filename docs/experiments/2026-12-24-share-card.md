@@ -35,7 +35,7 @@ Two halves, on the line's generations 642 and 643. Each cell plays or learns wha
 - **Both crews of `T` play the same generation,** in separate folders. So `S` of that half says exactly how much work each of them had, and the games of both are known.
 - **The learn step is the whole of it:** the rows of two generations, the ledger over all earlier ones, 274 and 276 updates, the readings and the seal. As in the line, the older rows are read while a crew plays, outside the learn step's clock.
 - **No 2 MiB pages for numpy** (`NUMPY_MADVISE_HUGEPAGE=0`), as the line's jobs have it from the next pin on ([#2199](https://github.com/jjoshua2/DeepFin/pull/2199)). LM still asks for them, and on a machine whose memory is full of files the kernel then stalls by chance. In 88 generations of LM the learn step copied its rows in 3 to 19 s. Here the copy of generation 642 took 18 s with these pages and 5 s without, tried once each on the busy machine. Such waits stand in the learn step's clock and leave the card idle, so they would add noise and flatter a second crew. The switch changes no game and no net, and every one of them is compared here.
-- **Nothing runs past the 45 minutes.** A cell has to end a minute earlier, because the look at its games and nets takes about half a minute (27 to 40 s on files of the line, at a busy hour).
+- **Nothing runs past the 45 minutes.** A cell has to end a minute earlier, because the look at its games and nets takes about half a minute (27 to 40 s on files of the line, at a busy hour). Whatever still runs when the time is up is ended, and the word is read from what is there by then.
 - **All times are stamps of the line's own code.** One thing is added: each player's turns are written down from outside (`turnlog.py`).
 
 ## The numbers of a half
@@ -111,7 +111,7 @@ The net that plays is one generation older in both new settings. That should cos
 
 - **Expected on the card:** 3.4 GiB for the idle card, 6.2 for a crew, 4.9 for the trainer. So 15.8 GiB with two crews and 14.5 with a crew and the trainer. The parts are measured, the sums are not.
 - **The card is looked at once a second. Above 24 GiB the cell is stopped.** If it cannot be read for 20 s, the cell is stopped too, as unread. So it is with less than 8 GiB of the machine's memory free.
-- **If the gate names another job on the card after a cell, the run ends as UNREAD,** even if that job leaves a moment later. If it only finds memory or load that nobody accounts for, it is asked for a minute, because our own memory may need a moment to be given back.
+- **If the gate names another job on the card after a cell, the run ends as UNREAD,** even if that job leaves a moment later. If it only finds memory or load that nobody accounts for, it is asked for up to two minutes, because our own memory may need a moment to be given back.
 
 ## What it cannot show
 

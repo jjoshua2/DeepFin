@@ -300,7 +300,7 @@ class Driver:
 
     def ask_gate(self) -> list[str]:
         """Why the GPU gate, asked afresh and without its override, refuses; empty if nobody else is on the card. The memory of our last child may need a moment to be
-        given back, so the gate is asked for a minute. But a job that it names is none of ours (``adopt``) and was there, even if it would be gone the next time. Only
+        given back, so the gate is asked for up to two minutes. But a job that it names is none of ours (``adopt``) and was there, even if it would be gone the next time. Only
         a look at the card is no job."""
         if self.gate is None:
             return []
@@ -402,10 +402,10 @@ class Driver:
                 self.attend(learner.ended)
         except Stopped as exc:
             why = str(exc)
-        finally:
-            self.end_kids()             # what only this process knows is then on the disk before anything else is done: a stop from here on takes no bad word away
+        finally:                        # what only this process knows is on the disk before anything else is done: a stop from here on takes no bad word away
             pc.write(place / "cell.json", {"cell": cell, "finished": False, "why": "the driver ended before it had judged it", "zero": zero,
                                            "over_the_card_limit_mib": self.card.over})
+            self.end_kids()
         ended = time.monotonic() - zero
         self.beside.look()
         if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
@@ -507,12 +507,14 @@ def run(a: argparse.Namespace) -> None:
         raise SystemExit(1)
 
     def stopped(num: int, _frame: Any) -> None:
-        pc.say("signal", num, ": stopped, with the running cell")
+        pc.say("the time is up" if num == signal.SIGALRM else f"signal {num}", ": stopped, with the running cell")
         raise SystemExit(128 + num)
-    for s in (signal.SIGTERM, signal.SIGINT):
+    for s in (signal.SIGTERM, signal.SIGINT, signal.SIGALRM):
         signal.signal(s, stopped)
     adopt()
     d = Driver(a, given)
+    if not a.dry:               # the cells end earlier by themselves. This is for all that can take longer: a look, a question to the gate, a child that does not die
+        signal.setitimer(signal.ITIMER_REAL, d.left())
     pc.say("start", d.out, f"{d.budget / 60:.0f} minutes")
     d.card.seen = time.monotonic()
     threading.Thread(target=d.card.run, daemon=True).start()
@@ -522,6 +524,7 @@ def run(a: argparse.Namespace) -> None:
                 if not d.next(cell):
                     break
     finally:                                # also after HOLD, a signal or a fault of this file: what was played is read, and has a word
+        signal.setitimer(signal.ITIMER_REAL, 0.0)
         d.card.stop.set()
         read(a)
     pc.say("done")

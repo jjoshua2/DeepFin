@@ -861,10 +861,12 @@ def test_a_card_above_the_limit_stops_the_running_cell_for_good(share: Any, tmp_
             run.launch()
 
 
-@pytest.mark.parametrize("where", ["attend", "look_at", "ask_gate"])
+@pytest.mark.parametrize("where", ["attend", "end_kids", "look_at", "ask_gate"])
 def test_a_stop_right_after_a_full_card_takes_no_word_away(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
-    """A signal ends the driver as soon as the card was seen above the limit: still in the cell, during the look at it, or while the gate is asked."""
+    """A signal ends the driver as soon as the card was seen above the limit: still in the cell, while its children are ended, during the look at it, or while the gate
+    is asked."""
     driver, _ = _watched(share, tmp_path, monkeypatch, lambda: "25000, 90, 300, 2000, 60")
+    end_kids = driver.end_kids
 
     def signal(*_: Any) -> None:
         while not driver.card.over:
@@ -873,6 +875,7 @@ def test_a_stop_right_after_a_full_card_takes_no_word_away(share: Any, tmp_path:
     monkeypatch.setattr(driver, where, signal)
     with pytest.raises(SystemExit):
         driver.next("T0")
+    end_kids()
     driver.card.stop.set()
     got = share.decide(*share.cells_of(tmp_path / "bank/run-1"), KNOWN)
     assert (got["verdict"], got["no_room"]) == ("NOT USABLE", ["T0: 25000 MiB on the card, the limit is 24576"])
@@ -998,6 +1001,39 @@ def test_a_cell_leaves_time_for_the_look_and_the_look_ends_with_the_run(share: A
     assert time.monotonic() - began < 30
     assert made[0].p.poll() is not None
     assert min(share.NEED_S.values()) > share.LOOK_S + 200.0            # a cell that begins has the time that it takes, and the look's
+
+
+@pytest.mark.parametrize("in_time", [False, True], ids=["stuck", "in time"])
+def test_the_time_ends_whatever_still_runs_but_not_the_reading(share: Any, tmp_path: Path, in_time: bool) -> None:
+    """With a real clock and a second left: a driver that is stuck in a cell for a minute, and one that is done at once but then reads for longer than the second."""
+    (tmp_path / "inputs").mkdir()
+    (tmp_path / "inputs/generations.json").write_text(json.dumps({"halves": KNOWN}))
+    code = f"""
+import argparse, threading, time
+from pathlib import Path
+from types import SimpleNamespace
+import sharecard as share
+class Driver:
+    budget = 1.0
+    def __init__(self, a, given):
+        self.out, self.card = Path(a.out), SimpleNamespace(seen=0.0, run=lambda: None, stop=threading.Event())
+        self.out.mkdir()
+    def left(self):
+        return 1.0
+    def play(self, cell):
+        time.sleep({0 if in_time else 60})
+        return {{"finished": False}}
+def table(res):
+    time.sleep(1.5)
+    yield "read"
+share.BANK, share.Driver, share.table = Path({str(tmp_path)!r}), Driver, table
+share.run(argparse.Namespace(out={str(tmp_path / "run-1")!r}, code="", dry="", minutes=1.0))
+"""
+    env = gpu_free_env({**os.environ, "PYTHONPATH": str(Path(share.__file__).parent)})
+    p = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=40, check=False)
+    assert (p.returncode, "the time is up : stopped, with the running cell" in p.stdout) == ((0, False) if in_time else (128 + 14, True)), p.stderr
+    assert "\nread \n" in p.stdout
+    assert "== UNREAD ->" in p.stdout
 
 
 def test_a_machine_without_memory_stops_the_cell(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
