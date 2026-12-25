@@ -82,8 +82,9 @@ class Bench:
         return SimpleNamespace(**rec, text=text, place=run_block.place(text, "RUN"), file=log)
 
     def alone(self) -> bool:
-        """Nothing of a block is left."""
-        return self.walk.block is None and not bt.left(self.run)
+        """Nothing of a block is left: no process, and no open link to the last one."""
+        last = self.walk.playing
+        return self.walk.block is None and (last is None or last.block.link.fileno() < 0) and not bt.left(self.run)
 
 
 @pytest.fixture
