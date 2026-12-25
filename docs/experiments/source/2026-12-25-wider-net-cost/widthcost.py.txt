@@ -363,16 +363,21 @@ def number(p: Path) -> int:
     return int(n) if (n := p.name.rpartition("-")[2]).isdigit() else 0
 
 
-def earlier(out: Path) -> dict[str, dict[str, str]]:
-    """The words of the launches before this one."""
-    return {p.name: pc.load(p / "decision.json").get("words", {}) for p in sorted(out.parent.glob("run-*"), key=number) if number(p) < number(out)}
+def first_words(out: Path) -> dict[str, tuple[str, str]]:
+    """What the launches before this one have said: of every net that has a word the first, and which launch said it. It stands."""
+    said: dict[str, tuple[str, str]] = {}
+    for p in sorted((p for p in out.parent.glob("run-*") if number(p) < number(out)), key=number):
+        for net, word in pc.load(p / "decision.json").get("words", {}).items():
+            if word != "UNREAD":
+                said.setdefault(net, (word, p.name))
+    return said
 
 
 def run(a: argparse.Namespace) -> None:
     if not a.dry and (BANK / "HOLD").exists():
         pc.say("HOLD present: not started")
         raise SystemExit(1)
-    had = {n: w for words in earlier(Path(a.out).resolve()).values() for n, w in words.items() if w != "UNREAD"}
+    had = first_words(Path(a.out).resolve())
     if set(had) == set(WIDE):
         pc.say("not started: every net has its word, and a word is not played away:", had)
         raise SystemExit(1)
@@ -390,7 +395,7 @@ def run(a: argparse.Namespace) -> None:
     d.card.seen = time.monotonic()
     threading.Thread(target=d.card.run, daemon=True).start()
     try:
-        d.nets = [net for net in NETS if d.fill(net)]
+        d.nets = [net for net in NETS if had.get(net, ("",))[0] != "NOT USABLE" and d.fill(net)]
         for cell in ORDER:
             if OURS in d.nets and net_of(cell) in d.nets and not d.next(cell):
                 break
@@ -602,25 +607,25 @@ def the_searches(_out: Path, cells: dict[str, dict[str, Any]], numbers: dict[str
 
 
 def read(a: argparse.Namespace) -> None:
-    """The words first, then the readings, then the words again. A reading that breaks says so and hides nothing."""
+    """The words first, then the readings, then the words again. A net that got its word from an earlier launch keeps it, here and in decision.json, whatever this one would say.
+    A reading that breaks says so and hides nothing."""
     out, (_, known) = Path(a.out).resolve(), inputs(a.dry)
     cells = cells_of(out)
     numbers = {n: measured(c, known) for n, c in cells.items() if not problems(n, c, known)}
-    res = decide(cells, numbers, known)
-    res.update(first_tries_that_do_not_count=[p for n in ORDER if (c := pc.load(out / f"{n}.first/cell.json")) for p in problems(n, c, known)], numbers=numbers, made_by=pc.load(out / "made_by.json"))
+    res, had = decide(cells, numbers, known), first_words(out)
+    alone, res["words"] = res["words"], {n: had[n][0] if n in had else word for n, word in res["words"].items()}
+    res.update(words_of_this_launch_alone=alone, words_from_before={n: launch for n, (_, launch) in had.items()}, first_tries_that_do_not_count=[p for n in ORDER if (c := pc.load(out / f"{n}.first/cell.json")) for p in problems(n, c, known)], numbers=numbers, made_by=pc.load(out / "made_by.json"))
     pc.write(out / "decision.json", res)
-    print(json.dumps({k: res[k] for k in ("words", "no_room", "problems", "first_tries_that_do_not_count", "made_by")}, indent=1))
+    print(json.dumps({k: res[k] for k in ("words", "words_from_before", "words_of_this_launch_alone", "no_room", "problems", "first_tries_that_do_not_count", "made_by")}, indent=1))
     print("\n".join(table(res, numbers)) + "\n")
     for what in (the_card, the_searches):
         try:
             print("\n".join(what(out, cells, numbers, known)) + "\n")
         except Exception as exc:        # whatever breaks here, the words are known and must be printed
             print(f"the reading {what.__name__} broke: {type(exc).__name__}: {exc}\n")
-    for name, words in earlier(out).items():
-        print(f"{name} said {words}. What a net was told first stands, unless it was UNREAD")
     for n, word in res["words"].items():
-        needs = f" ({res['nets'][n]['needs_elo_a_doubling'][2]:.0f} Elo)" if word == "IN ONLY WITH PROOF" else ""
-        pc.say("==", n, word, "->", FOLLOWS[word] + needs)
+        needs = f" ({res['nets'][n]['needs_elo_a_doubling'][2]:.0f} Elo)" if word == "IN ONLY WITH PROOF" and n not in had else ""
+        pc.say("==", n, word, "->", FOLLOWS[word] + needs + (f". So said {had[n][1]}, and it stands; this launch alone: {alone[n]}" if n in had else ""))
 
 
 def main() -> None:

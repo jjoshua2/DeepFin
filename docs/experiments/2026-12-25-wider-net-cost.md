@@ -33,9 +33,9 @@ A larger net learns more from a row and makes a generation longer. By the line's
 | Net | What it is | Same first move as the line's net | Entropy of the prior, nats | Value, mean distance |
 |---|---|---:|---:|---:|
 | 256 × 8 | the line's net itself | | 1.13 | |
-| 384 × 8 | the whole net | 97% | 1.07 | 0.01 |
+| 384 × 8 | the whole net | 96% | 1.14 | 0.01 |
 | 384 × 6 | the net without blocks 3 and 4 | 64% | 1.14 | 0.16 |
-| 384 × 5 | the net without blocks 3, 4 and 6 | 56% | 1.14 | 0.22 |
+| 384 × 5 | the net without blocks 3, 4 and 6 | 55% | 1.14 | 0.22 |
 
 All [M], on 256 positions of that generation. The two shorter ones are weak nets. That does not matter here, because they do not choose the moves.
 
@@ -112,6 +112,7 @@ So a net that needs at most 25 is a good bet, and one that needs more than 38 is
 - **Strength, or how well a wide net learns.** That is for the design round.
 - **Two lanes.** The words hold for today's order, one crew at a time. If [run SC](https://github.com/jjoshua2/DeepFin/pull/2205) leads to two crews at once, the card has less idle time to hide a larger net in. The ratio then lies between the one here and that of the card's own time, and it has to be calculated with SC's formula before the design round uses it.
 - **The line's usual load.** During this cell no side job of ours runs, while beside the line some often do. Slower players hide part of a larger net's cost, so the line's ratios should be a little lower than these.
+- **The rest of LO's generation.** The 30.7 s are LM's. LO is estimated to save 3 to 20 s a generation, the same for every net. With 10 s less, a ratio that is read here as 1.19 would be 1.20 [C].
 - **Other blocks.** Nets with a small smolgen or with tables in some blocks are cheaper. They are not timed here.
 - **The compiled time of a trained wide net.** The arithmetic is the same, the trees are not. That is why evaluations a search are printed.
 - **Rare things:** a freeze, a slow start, a hot card.

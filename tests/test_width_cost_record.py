@@ -304,7 +304,9 @@ def test_a_word_is_not_played_away(bank: SimpleNamespace, tmp_path: Path) -> Non
         wc.run(a)
     assert stop.value.code == 1
     assert not (tmp_path / "run-3").exists()
-    assert set(wc.earlier(tmp_path / "run-2")) == {"run-1"}
+    assert wc.first_words(tmp_path / "run-3") == {"384x5": ("IN", "run-1"), "384x6": ("IN", "run-2"), "384x8": ("NOT USABLE", "run-2")}
+    assert wc.first_words(tmp_path / "run-2") == {"384x5": ("IN", "run-1")}
+    assert wc.first_words(tmp_path / "run-1") == {}
 
 
 STAND_IN = '''"""In place of the crew and the learn step: it writes what they write. A second of the line is 3 milliseconds here, and it is slept through."""
@@ -316,7 +318,9 @@ for x in ("net", "run", "out", "dry", "programs"):
     p.add_argument(f"--{x}")
 p.add_argument("--fill", action="store_true")
 a = p.parse_args()
-known, plan = (json.loads(Path(a.dry).with_name(x).read_text()) for x in ("known.json", "plan.json"))
+base = Path(a.dry or Path(__file__).resolve().parents[1] / "inputs/known.json")         # as widthcost.inputs has it
+known, plan = (json.loads(base.with_name(x).read_text()) for x in ("known.json", "plan.json"))
+assert a.dry or (os.environ["GATE"], os.environ["NUMPY_MADVISE_HUGEPAGE"], os.environ["CUDA_VISIBLE_DEVICES"]) == ("inherited", "0", "77")
 play, learn = (3 * x for x in plan[a.net])
 cell, out, zero = Path(a.out).parent, Path(a.out), time.monotonic_ns()
 if a.fill:
@@ -365,12 +369,16 @@ out.write_text(json.dumps({"net": known["nets"][a.net]["sha256"], "forward_form_
 '''
 
 
+def _games(bank: SimpleNamespace) -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """Twelve made-up games, and what is known of them."""
+    games = [{"opening_id": f"o{n}", "dole_index": n // 6, "moves": [1, 2, n], "result": "1-0", "resolution": "resign", "rows": 15, "resign": None} for n in range(12)]
+    return games, {**KNOWN, "games": 12, "rows": 180, "digest": bank.mkinputs.digest(games)}
+
+
 @pytest.fixture
 def small_run(bank: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Any:
     """The whole driver with stand-in children, a made-up card, and a clock on which a second of the line is 3 milliseconds. -> play it with a plan"""
-    wc, games = bank.widthcost, [{"opening_id": f"o{n}", "dole_index": n // 6, "moves": [1, 2, n], "result": "1-0", "resolution": "resign", "rows": 15, "resign": None} for n in range(12)]
-    known = {**KNOWN, "games": 12, "rows": 180, "digest": bank.mkinputs.digest(games)}
-    card = tmp_path / "card"
+    wc, (games, known), card = bank.widthcost, _games(bank), tmp_path / "card"
     card.write_text("9000, 70, 0, 0, 0")
     (tmp_path / "stand_in.py").write_text(STAND_IN)
     (tmp_path / "known.json").write_text(json.dumps(known))
@@ -436,6 +444,89 @@ def test_the_driver_repeats_a_cell_and_leaves_out_a_net_that_is_too_large(small_
     assert "ended with 5" in res["first_tries_that_do_not_count"][0]
     assert not (tmp_path / "run-1/384x8-2").exists()
     assert "25000 MiB" in res["no_room"][0]
+
+
+def test_the_first_word_of_a_net_stands(small_run: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """A later launch plays all of it again for a net that has no word. The others keep theirs, whatever it would say now, and a net that was too large for the card is not loaded again."""
+    (tmp_path / "run-0").mkdir()
+    (tmp_path / "run-0/decision.json").write_text(json.dumps({"words": {"384x5": "OUT", "384x6": "UNREAD", "384x8": "NOT USABLE"}}))
+    res = small_run(SECONDS)
+    assert res["words"] == {"384x5": "OUT", "384x6": "IN", "384x8": "NOT USABLE"}
+    assert res["words_of_this_launch_alone"] == {"384x5": "IN", "384x6": "IN", "384x8": "UNREAD"}
+    assert res["words_from_before"] == {"384x5": "run-0", "384x8": "run-0"}
+    assert not list((tmp_path / "run-1").glob("*384x8*"))
+    said = [x.split(" == ")[1] for x in capsys.readouterr().out.splitlines() if " == " in x]
+    assert [x.split(" -> ")[0] for x in said] == ["384x5 OUT", "384x6 IN", "384x8 NOT USABLE"]
+    assert said[0].endswith("So said run-0, and it stands; this launch alone: IN")
+    assert "run-0" not in said[1]
+
+
+DRIVE = '''"""The driver as launch.sh starts it, with a made-up gate and card. ``gate``: what the gate says after each cell; empty is a pass, and when nothing is left, too."""
+import os, sys, types
+from pathlib import Path
+here = Path(__file__).resolve().parent
+sys.path.insert(0, str(here))
+import widthcost as wc
+bank, asked = here.parent, 0
+
+
+def require_gpu_idle(tool):
+    print("the gate is asked for", tool)
+    os.environ["GATE"] = "inherited"
+
+
+def check(tool, env):
+    global asked
+    assert "GATE" not in env
+    said = (bank / "gate").read_text().splitlines()
+    asked += 1
+    reasons = [x for x in (said[asked - 1] if asked <= len(said) else "").split(";") if x]
+    if "HOLD" in reasons:
+        (bank / "HOLD").touch()
+        reasons = []
+    return types.SimpleNamespace(passed=not reasons, reasons=reasons)
+
+
+gate = types.ModuleType("gpu_gate")
+gate.ENV_PASSED, gate.ENV_ALLOW, gate.require_gpu_idle, gate.check = "GATE", "ALLOW", require_gpu_idle, check
+sys.modules["chess_anti_engine.utils.gpu_gate"] = gate
+sleep = wc.time.sleep
+wc.HERE, wc.time.sleep = here / "stand_in.py", lambda s: sleep(min(s, 0.05))
+wc.REST_S, wc.pc.Card.EVERY_S = wc.REST_S * 3e-3, 0.01
+wc.pc.smi = lambda: "9000, 70, 0, 0, 0"
+wc.pc.Card.__init__.__defaults__ = (wc.pc.smi,)
+wc.pc.free_mib = lambda: 40_000
+wc.main()
+'''
+
+
+@pytest.mark.parametrize(("gate", "code", "played", "said"), [
+    # memory that nobody accounts for is ours and goes back; a look at the card is no job
+    (["GPU memory.used 9000 MiB > ceiling 4608 MiB", "GPU utilisation 12 %;a process holds the GPU device: pid 77 via fd 3: nvidia-smi"], 0, 8, "== 384x8 IN ONLY WITH PROOF"),
+    (["", "a process holds the GPU device: pid 77 via fd 8: python"], 0, 2, "the run ends here: a process holds the GPU device: pid 77"),
+    (["", "", "HOLD"], 3, 3, "HOLD appeared: stopped before 256x8-1")])
+def test_a_launch_goes_through_the_gate(bank: SimpleNamespace, tmp_path: Path, gate: list[str], code: int, played: int, said: str) -> None:
+    """The way that a rehearsal does not take: the gate before the start and after every cell, HOLD, and the pass that the children inherit."""
+    import os
+    import subprocess
+    (games, known), scripts = _games(bank), tmp_path / "bank/scripts"
+    shutil.copytree(bank.folder, scripts, ignore=shutil.ignore_patterns("__pycache__"))
+    (tmp_path / "bank/inputs").mkdir()
+    for name, text in (("scripts/stand_in.py", STAND_IN), ("scripts/drive.py", DRIVE), ("gate", "\n".join(gate)), ("inputs/known.json", json.dumps(known)),
+                       ("inputs/plan.json", json.dumps({**SECONDS, "games": games}))):
+        (tmp_path / "bank" / name).write_text(text)
+    env = {**{k: v for k, v in os.environ.items() if k != "NUMPY_MADVISE_HUGEPAGE"}, "CUDA_VISIBLE_DEVICES": "77"}         # no such card. A launch leaves the name as it is
+    done = subprocess.run([sys.executable, "-B", str(scripts / "drive.py"), "run", "--out", str(tmp_path / "bank/run-1"), "--code", str(ROOT)], env=env, capture_output=True, text=True,
+                          timeout=100, check=False)
+    assert done.returncode == code, done.stdout + done.stderr
+    assert said in done.stdout
+    assert "the gate is asked for width_cost" in done.stdout
+    cells = sorted((tmp_path / "bank/run-1").glob("*-[12]/cell.json"))
+    assert len(cells) == played
+    res = json.loads((tmp_path / "bank/run-1/decision.json").read_text())
+    assert ("UNREAD" in res["words"].values()) == (played < 8)
+    if played == 8:
+        assert res["problems"] == []
 
 
 # ---------------------------------------------------------------- the games
@@ -659,6 +750,13 @@ def test_the_wide_nets_answer_as_the_net_that_they_were_made_from(bank: SimpleNa
         payload = torch.load(tmp_path / f"nets/{name}.pt", weights_only=True)
         assert nets.shape_of(payload["arch"]) == shape
         assert got[name]["shape"] == list(shape)
+    # the shorter net was made sharper and the wide one was made after it: nothing of that may be left in it
+    assert got["shorter"]["sharpened"] != 1.0
+    wide = torch.load(tmp_path / "nets/wide.pt", weights_only=True)["model"]
+    assert float(wide["policy_own.log_temp"]) == pytest.approx(float(sealed["policy_own.log_temp"]) + 0.5 * math.log(48 / 32), abs=1e-6)
+    nets.make(source, x, legal, tmp_path / "alone", {n: shapes[n] for n in ("ours", "wide")}, {2: (), 1: (1,)})
+    for k, v in torch.load(tmp_path / "alone/wide.pt", weights_only=True)["model"].items():
+        assert torch.equal(v, wide[k]), k
     assert got["wide"]["from_the_lines_net"]["policy_kl"] < 0.02
     assert got["wide"]["from_the_lines_net"]["value"] < 0.02
     assert got["shorter"]["from_the_same_net_256_wide"]["policy_kl"] < 0.02

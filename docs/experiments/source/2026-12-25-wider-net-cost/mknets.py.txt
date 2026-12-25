@@ -123,12 +123,12 @@ def entropy(scores: torch.Tensor) -> float:
 
 
 def sharpen(state: State, scores: torch.Tensor, legal: torch.Tensor, want: float) -> float:
-    """Set the policy's sharpness so that the mean entropy is ``want``. -> the factor"""
+    """Set the policy's sharpness so that the mean entropy is ``want``. -> the factor. ``state`` gets a new tensor: the old one may be that of the net from which the others are made."""
     low, high = 0.5, 4.0
     for _ in range(40):
         mid = math.sqrt(low * high)
         low, high = (mid, high) if entropy(scores.masked_fill(~legal, 0.0).mul(mid).masked_fill(~legal, -1e9)) > want else (low, mid)
-    state["policy_own.log_temp"] += math.log(high)
+    state["policy_own.log_temp"] = state["policy_own.log_temp"] + math.log(high)
     return high
 
 
