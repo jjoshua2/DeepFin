@@ -1,0 +1,138 @@
+"""What runs inside a player of the cost cell, put in from outside. The line's code is not touched.
+
+**The games are the line's.** Whatever net a player holds, it plays the moves that the line sealed. The collect itself can do that: after a kill it plays its journaled moves
+again and searches every position anew (``forced_prefixes``). Here every ply comes from such a list, which mkinputs.py made of the sealed records. So each net searches the same
+positions, with 100 or 16 searches as the line did, with the same noise, and every game ends where it ended. What a net's own search would have played is worked out and not used.
+
+**Every turn is written down** as it ends: the clock (CLOCK_MONOTONIC, one for all processes), the boards of that turn, the rows evaluated so far. A turn takes some tenths of a
+second, so a line costs nothing that counts.
+
+``crew`` in widthcost.py names the folders in the environment: WIDTH_GAMES, WIDTH_TURNS, and for the process that makes the programs WIDTH_ALONE. WIDTH_TOGETHER is a rehearsal's."""
+from __future__ import annotations
+
+import json
+import os
+import time
+from pathlib import Path
+from typing import Any
+
+EACH, ROUNDS = 40, 5        # forwards one behind the other, and how often, for the time of the card alone
+
+
+def entries(path: Path, seed: int) -> dict[int, list[dict[str, Any]]]:
+    """The journal of a player's games, as the collect would have written it: by game, one entry a searched ply. ``drawn`` counts the random numbers that the game had used."""
+    import numpy as np
+    out: dict[int, list[dict[str, Any]]] = {}
+    with np.load(path) as z:
+        if int(z["seed"]) != seed:
+            raise RuntimeError(f"{path.name} belongs to seed {int(z['seed'])}, this player has {seed}")
+        columns = [z[k].tolist() for k in ("game", "ply", "move", "full", "drawn", "value")]
+    stream, at = np.random.PCG64(), 0
+    for game, ply, move, full, drawn, value in zip(*columns, strict=True):
+        if game not in out:         # the generator of the line's own streams (numpy's default)
+            stream, at, out[game] = np.random.PCG64(np.random.SeedSequence(seed, spawn_key=(game,))), 0, []
+        stream.advance(drawn - at)
+        at, state = drawn, stream.state
+        out[game].append({"i": game, "p": ply, "m": move, "f": bool(full), "s0": state, "s1": state, "v": value})
+    return out
+
+
+def first_openings(collect: Any, all_games: int) -> None:
+    """The collect module draws the openings of the line's ``all_games`` games and takes the first of them, as many as it is to play. Each player then gets its first ones."""
+    draw = collect._draw_book
+
+    def drawn(gen_dir: Path, generation: int, book: Path, settings: Any, games: int) -> Any:
+        openings, *rest = draw(gen_dir, generation, book, settings, all_games)
+        return (openings[:games], *rest)
+    collect._draw_book = drawn
+
+
+def meet(folder: Path, who: int, players: int) -> None:
+    """Wait for the other players. Only in a rehearsal: its games are over within seconds, and a player that has loaded late would find the first one's boards empty."""
+    (folder / f"here_{who}").touch()
+    while len(list(folder.glob("here_*"))) < players:
+        time.sleep(0.01)
+
+
+def player_main(spec: Any) -> None:
+    """The collect's own entry of a player, with the games and the log put in just before it plays."""
+    from chess_anti_engine import selfplay
+    from chess_anti_engine.simple_rl import collect
+    games = entries(Path(os.environ["WIDTH_GAMES"]) / f"player_{spec.proc}.npz", int(spec.seed))
+    searched = sum(len(g) for g in games.values())
+    own, play, batch, held = collect._own_network, collect._play_proc, selfplay.play_batch, {}
+
+    def own_network(*a: Any) -> Any:
+        got = own(*a)
+        held["evaluator"] = got[1]
+        got[1].shape_ledger.start_counting()        # the check of the programs is over, from here on it is play
+        return got
+
+    def play_batch(*a: Any, **k: Any) -> Any:
+        if k["forced_prefixes"] or sorted(games) != list(k["doled_game_indices"]) or k["game_rng_base"] != int(spec.seed):
+            raise RuntimeError("these are not the games that this player was to play")
+        return batch(*a, **{**k, "forced_prefixes": games})
+
+    def play_proc(s: Any) -> Any:
+        import torch
+
+        from chess_anti_engine.selfplay import manager
+        turn, folder, states, together = manager.run_network_turn, Path(os.environ["WIDTH_TURNS"]), [], int(os.environ.get("WIDTH_TOGETHER", "0"))
+        with (folder / f"player_{s.proc}.csv").open("w", buffering=1) as log:
+            def run_network_turn(state: Any, net_idxs: Any, *a: Any, **k: Any) -> Any:
+                if together and not states:
+                    meet(folder, s.proc, together)
+                states[:] = [state]
+                boards = len(net_idxs)
+                done = turn(state, net_idxs, *a, **k)
+                log.write(f"{time.monotonic_ns()},{boards},{sum(n * c for (_, n), c in held['evaluator'].shape_ledger._counts.items())}\n")
+                return done
+            manager.run_network_turn = run_network_turn
+            done = play(s)
+        e = held["evaluator"]
+        calls, programs = e.shape_ledger.stop_counting(), {}
+        for (_, rows), c in calls.items():
+            for part in range(0, rows, e.forward_chunk_rows):
+                size = e.rows_run(min(rows - part, e.forward_chunk_rows))
+                programs[size] = programs.get(size, 0) + c
+        card = torch.cuda.is_initialized()
+        (folder / f"player_{s.proc}.json").write_text(json.dumps({
+            "searched_plies": searched, "not_played": sum(len(g) for g in (states[0].forced_prefixes or {}).values()), "rows": sum(n * c for (_, n), c in calls.items()),
+            "calls": sum(calls.values()), "programs": programs, "reserved_mib": torch.cuda.max_memory_reserved() >> 20 if card else 0}))
+        return done
+    collect._own_network, collect._play_proc, selfplay.play_batch = own_network, play_proc, play_batch
+    collect._proc_main(spec)
+
+
+def fill_main(spec: Any) -> None:
+    """The collect's own entry of the process that makes the programs. When they are made, the card is timed alone."""
+    from chess_anti_engine.simple_rl import collect
+    own = collect._own_network
+
+    def own_network(*a: Any) -> Any:
+        got = own(*a)
+        Path(os.environ["WIDTH_ALONE"]).write_text(json.dumps(card_alone(got[1])))
+        return got
+    collect._own_network = own_network
+    collect._fill_main(spec)
+
+
+def card_alone(e: Any) -> dict[str, Any]:
+    """Milliseconds of a forward of every program, with its copies to the card and back, when nobody else is there and the card never waits: EACH launched one behind the other.
+    ``waiting`` is the share of that time that was left when the last one had been launched. Near zero the launches decide and not the card."""
+    import torch
+    card, times = e._use_cuda, {n: [] for n in e.compiled_sizes}
+    for _ in range(ROUNDS):
+        for n, got in times.items():
+            if card:
+                torch.cuda.synchronize()
+            began = time.perf_counter()
+            events = [e.evaluate_inplace_async(n, slot=0)[2] for _ in range(EACH if card else 1)]
+            launched = time.perf_counter()
+            if card:
+                events[-1].synchronize()
+                torch.cuda.synchronize()
+            ended = time.perf_counter()
+            got.append((1e3 * (ended - began) / len(events), (ended - launched) / max(ended - began, 1e-9)))
+    return {"ms": {str(n): sorted(t for t, _ in got)[len(got) // 2] for n, got in times.items()}, "waiting": {str(n): round(min(w for _, w in got), 3) for n, got in times.items()},
+            "ms_all": {str(n): [round(t, 4) for t, _ in got] for n, got in times.items()}}

@@ -350,6 +350,8 @@ It uses BN's tool as it is for the training, the losses, the match and the recou
 
 Open.
 
+**Note of 2026-12-25. It changes nothing above.** [Run WC](2026-12-25-wider-net-cost.md) is to time 384 × 8 too, beside 384 × 5 and 384 × 6, on whole games that are the same for every net. This section takes the numbers of this record's own cell. If WC is played and this cell is not, whether WC's ratio may stand here is for an amendment, made before the reading at 975.
+
 ## Verdict
 
 Open.
