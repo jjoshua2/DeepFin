@@ -23,6 +23,7 @@ import math
 import multiprocessing
 import os
 import signal
+import subprocess
 import sys
 import threading
 import time
@@ -387,7 +388,7 @@ def games_word(small: dict[str, Any], large: dict[str, Any]) -> dict[str, Any]:
         return {"word": "UNREAD", "clear": False}
     if a <= 0:
         return {"word": "LESS FROM A GAME", "clear": small["interval"][1] < 0}
-    if b >= 0:
+    if b > 0:
         return {"word": "FOUR TIMES AS MUCH FROM A GAME", "clear": large["interval"][0] > 0}
 
     def factor(x: float, y: float) -> float:
@@ -445,8 +446,18 @@ def sealed(out: Path, cell: dict[str, Any]) -> bool:
     return (out / "cells" / cell["label"] / "DONE").exists()
 
 
+def needs_revision(root: Path, revision: str) -> None:
+    """The code that is about to play is the revision that its cells will name."""
+    git = ("git", "--no-optional-locks", "-C", str(root))
+    head, changes = (subprocess.run([*git, *x], capture_output=True, text=True, check=True).stdout.strip()
+                     for x in (("rev-parse", "HEAD"), ("status", "--porcelain")))
+    tm._need(head == revision, f"this code is {head}, the start record names {revision}")
+    tm._need(not changes, f"this checkout has changes: {changes[:200]}")
+
+
 def play_wave(inputs: Path, out: Path, wave: int, device: str, small: Sequence[int] | None) -> int:
     """Plays the open cells of a wave at once and seals those that end well. The number of cells that did not."""
+    needs_revision(Path(__file__).resolve().parents[1], start_record(inputs)["revision"])
     todo = [c for c in cells() if c["wave"] == wave and not sealed(out, c)]
     for name in ("cells", "logs", "aside"):
         (out / name).mkdir(parents=True, exist_ok=True)

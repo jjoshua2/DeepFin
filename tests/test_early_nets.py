@@ -255,7 +255,8 @@ def test_a_lead_is_the_elo_of_the_mean_with_openings_as_its_unit():
 
 @pytest.mark.parametrize(("small", "large", "word", "clear"), [
     (-60, -160, "LESS FROM A GAME", True), (-10, -120, "LESS FROM A GAME", False), (60, -60, "MORE FROM A GAME", True), (10, -60, "MORE FROM A GAME", False),
-    (120, 40, "FOUR TIMES AS MUCH FROM A GAME", True), (120, 5, "FOUR TIMES AS MUCH FROM A GAME", False), (-20, 20, "UNREAD", False),
+    (120, 40, "FOUR TIMES AS MUCH FROM A GAME", True), (120, 5, "FOUR TIMES AS MUCH FROM A GAME", False), (120, 0, "MORE FROM A GAME", False), (0, -120, "LESS FROM A GAME", False),
+    (-20, 20, "UNREAD", False),
     (60, 120, "UNREAD", False), (-120, -60, "UNREAD", False)])
 def test_what_a_game_teaches(small, large, word, clear):
     out = e.read(reading(small, large, -230))
@@ -318,6 +319,32 @@ def test_the_registered_cells_are_not_played_on_the_processor(tmp_path):
             e.main([*base, *extra])
         assert stop.value.code == 2
     assert not (tmp_path / "o").exists()
+
+
+def test_only_the_named_revision_plays(tmp_path):
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "-C", str(tmp_path), "-c", "user.name=t", "-c", "user.email=t@example.invalid", *args],
+                              capture_output=True, text=True, check=True).stdout.strip()
+
+    git("init", "-q")
+    (tmp_path / "code.py").write_text("1")
+    git("add", "code.py")
+    git("commit", "-q", "-m", "one")
+    head = git("rev-parse", "HEAD")
+    e.needs_revision(tmp_path, head)
+    with pytest.raises(ValueError, match="the start record names"):
+        e.needs_revision(tmp_path, "0" * 40)
+    (tmp_path / "code.py").write_text("2")
+    with pytest.raises(ValueError, match="has changes"):
+        e.needs_revision(tmp_path, head)
+
+
+def test_a_wave_asks_for_its_revision_before_it_makes_a_folder(tmp_path):
+    start = {"revision": "0" * 40, "torch": "t", "syzygy": "/a:/b", "book": "/c", "stockfish": "/s"}
+    (tmp_path / "start.json").write_text(json.dumps(start))
+    with pytest.raises(ValueError, match="the start record names"):
+        e.play_wave(tmp_path, tmp_path / "out", 1, "cpu", [1, 2])
+    assert not (tmp_path / "out").exists()
 
 
 def test_next_names_the_first_wave_with_an_open_cell(tmp_path, capsys):
