@@ -257,16 +257,17 @@ def sweep(group: int, patience: float = 60.0) -> None:
 
 
 def on_the_card(card: str, group: int) -> list[str]:
-    """Who else has the card open now. A look with nvidia-smi does not count."""
+    """Who else has the card open now. Not counted, as in the line's readings: a look with nvidia-smi, and a job that hides the card from itself."""
     found = []
     for pid in everybody():
         try:
             if not any(os.readlink(f"/proc/{pid}/fd/{fd}") == card for fd in os.listdir(f"/proc/{pid}/fd")):
                 continue
             who = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+            hidden = b"CUDA_VISIBLE_DEVICES=" in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
         except OSError:                         # it has ended, or it is another user's
             continue
-        if who and Path(who.split()[0]).name != "nvidia-smi" and stat(pid)[0] != group:
+        if who and not hidden and Path(who.split()[0]).name != "nvidia-smi" and stat(pid)[0] != group:
             found.append(f"pid {pid}, {who[:120]}")
     return found
 

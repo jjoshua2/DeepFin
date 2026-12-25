@@ -134,8 +134,9 @@ class Bank:
         self.started += [driver, last]
         return driver
 
-    def other_job(self) -> subprocess.Popen[bytes]:
-        job = subprocess.Popen([sys.executable, "-c", f"import time; f = open({str(self.stand / 'card')!r}); print(1, flush=True); time.sleep(600)"], stdout=subprocess.PIPE)
+    def other_job(self, hidden: bool = False) -> subprocess.Popen[bytes]:
+        env = {**{k: v for k, v in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **({"CUDA_VISIBLE_DEVICES": ""} if hidden else {})}
+        job = subprocess.Popen([sys.executable, "-c", f"import time; f = open({str(self.stand / 'card')!r}); print(1, flush=True); time.sleep(600)"], stdout=subprocess.PIPE, env=env)
         assert job.stdout is not None
         job.stdout.readline()
         self.started.append(job)
@@ -266,6 +267,19 @@ def test_two_failures_of_its_own_end_unread(bank: Bank) -> None:
     assert bank.decision()["word"] == "UNREAD"
     assert bank.folders() == ["refused_02", "try_01", "try_03"]
     assert "it has its word" in bank.tool("check", "--bank", bank.b).stdout
+
+
+def test_a_job_that_hides_the_card_excuses_nothing(bank: Bank) -> None:
+    bank.modes("sits", "fails")
+    driver = bank.drive()
+    bank.until((bank.run / "tries/try_01/games.jsonl").exists)
+    job = bank.other_job(hidden=True)
+    time.sleep(0.5)
+    for p in bank.players():
+        os.kill(p, signal.SIGKILL)
+    bank.until((bank.run / "tries/try_01/failed.json").exists)
+    job.kill()
+    assert bank.ends(driver).startswith("UNREAD")
 
 
 def test_a_try_has_a_time_limit(bank: Bank) -> None:
