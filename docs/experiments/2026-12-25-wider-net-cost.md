@@ -55,7 +55,7 @@ All [M], on 256 positions of that generation. The two shorter ones are weak nets
 
 - **Whole play** = the play of the cell, from the players' first moves (their mean) to the end of the last player, plus the 1,536 games that were left out. These would be played while all boards are full. Their searches are known from the sealed rows. Times the evaluations a search of this cell, divided by its evaluations a second while all boards were full, they give the seconds that are missing. As a check of the sum: six players of today's net needed 145 to 146 s of play for a whole generation in [P8](2026-12-24-player-count.md) [M].
 - **A generation** = load + whole play + learn step + 30.7 s.
-  - The load is the median of all cells, because it was the noisiest part of P8 (14 to 31 s) and hardly depends on the net. Each cell's own load is printed.
+  - The load is the median of all cells, because it was the noisiest part of P8: 18.5 to 36.6 s from the start of a collect to its players' first moves (their mean), over the eight cells with six and eight players [M]. That it hardly depends on the net is a guess, because nobody has loaded a compiled net of width 384 on the card yet [G]. Each cell's own load is printed. *Corrected on 2026-12-25, before the start: "14 to 31 s" stood here. That is the time until the nets were ready, 13.7 to 31.9 s with the cell of one player included.*
   - The learn step runs from the start of the trainer's construction to its last reading.
   - 30.7 s is what no net changes: sealing, copying rows, checks, the change of jobs. It is the median of 29 generations of the line [M].
 - **The ratio** of a net is its generation over that of 256 × 8, as the geometric mean of the two rounds.
@@ -111,7 +111,16 @@ So a net that needs at most 25 is a good bet, and one that needs more than 38 is
 
 - **Strength, or how well a wide net learns.** That is for the design round.
 - **Two lanes.** The words hold for today's order, one crew at a time. If [run SC](2026-12-24-share-card.md) leads to two crews at once, the card has less idle time to hide a larger net in. The ratio then lies between the one here and that of the card's own time, and it has to be calculated with SC's formula before the design round uses it.
-- **The line's usual load.** During this cell no side job of ours runs, while beside the line some often do. Slower players hide part of a larger net's cost, so the line's ratios should be a little lower than these.
+- **The line's usual load.** During this cell no side job of ours runs, while beside the line some often do. Slower players hide part of a larger net's cost, so the line's ratios are lower than these. *Added on 2026-12-25, before the start:* for 384 × 8 the difference is larger than this cell's error, ±1.3% at best, and it reaches across the limit for IN, 1.173:
+
+  | A generation with 384 × 8, today's net = 1 [C] | Quiet machine, as in this cell | The line's usual load |
+  |---|---:|---:|
+  | The check of the study that the prices at the top come from | 1.22 to 1.26 | 1.16 to 1.18 |
+  | The model of this record's reviewer | 1.16 to 1.20 | 1.07 to 1.13 |
+
+  - Both models take P8's cells for the quiet machine, with 145.5 s of play. For the usual load the first takes collects of 199 s, the second 163 to 170 s of play. LM needed 175.5 s of play at the median of A-616 to A-832, and 164 to 186 s in the middle half [M]. The 1.16 to 1.26 at the top are the first model's two machines together. The first is in the bank `NEXT-NET-20261225`, the second in `WIDTH-COST-LOAD-20261225`.
+  - **The design round goes by the line as it runs, at its usual load.** So an IN ONLY WITH PROOF for 384 × 8 is read together with a ratio calculated for that load: by both models, set to what this cell measures, with today's net at the median play of LO's generations sealed before the gap. An IN of this cell holds at the usual load too.
+  - 384 × 5 and 384 × 6 are IN on both machines by both models. **No limit and no word changes.**
 - **The rest of LO's generation.** The 30.7 s are LM's. LO is estimated to save 3 to 20 s a generation, the same for every net. With 10 s less, a ratio that is read here as 1.19 would be 1.20 [C].
 - **Other blocks.** Nets with a small smolgen or with tables in some blocks are cheaper. They are not timed here.
 - **The compiled time of a trained wide net.** The arithmetic is the same, the trees are not. That is why evaluations a search are printed.
