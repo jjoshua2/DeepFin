@@ -37,8 +37,8 @@ Read by [the rule](#the-rule-fixed-before-the-start), which was not changed afte
 
 ### Deviations
 
-- **Both arms ran with `NUMPY_MADVISE_HUGEPAGE=0`,** so numpy asks for no 2 MiB pages. The registration does not name this switch, and the cells do not record it; it was set at the start for the whole run. The line's next version will run with it (#2199), LM does not. It was the same in all cells, so it favours neither form.
-- **An unrelated job of the machine's owner ran all the time.** The programs of others took 3.1 to 3.7 processors in each cell, 3.3 on average. All but 0.1 to 0.2 of that stands under one program's name, that of this job. The registration allows that. It was a little less beside eight players (3.2) than beside six (3.4), so it did not hold them back.
+- **Both arms ran with `NUMPY_MADVISE_HUGEPAGE=0`,** so numpy asks for no 2 MiB pages. The registration does not name this switch, and the cells do not record it; it was set at the start for the whole run. The line's next version will run with it (#2199), LM does not. It was the same in all cells, but equal settings need not act equally on six and on eight processes. Its effect on the ratio was not measured.
+- **An unrelated job of the machine's owner ran all the time.** The programs of others took 3.1 to 3.7 processors in each cell, 3.3 on average. All but 0.1 to 0.2 of that stands under one program's name, that of this job. The registration allows that. It took about as much beside eight players (3.2) as beside six (3.4). That does not show that eight suffer no more from it than six, so on a machine without it the ratio may be another.
 - **The common lock of our side jobs was held by the launcher,** so that none could start. `SKIP` named it, because the start otherwise refuses while any lock is in use.
 
 ### What follows
@@ -57,7 +57,7 @@ Read by [the rule](#the-rule-fixed-before-the-start), which was not changed afte
 | Eight players alone, [this record's model](#why): 1.05 to 1.19 times the games an hour while a player's own time grows by up to a fifth | **Too high.** The own time grew by 1.12, where the model says about 1.08 to 1.12. The clock says 1.027. The model has the gain in play about right. Its description says nothing of a longer start |
 | Eight players among the later, faster loops ([#2200](https://github.com/jjoshua2/DeepFin/pull/2200)) | Drops out |
 | Two crews at once, 1.47 to 1.55 times the generations a day ([#2205](https://github.com/jjoshua2/DeepFin/pull/2205), calculated) | **Open, and to be read with more doubt.** Its gain comes mostly from the time in which nobody plays, about 115 s a generation. P8 did not measure that. But it also comes from a model of the card, and the card has less room beside a playing crew than "two thirds in use" suggests. That test's own cells decide |
-| A learn step beside play, 1.25 times (the same) | The same |
+| A learn step beside play, 1.25 times (#2205, calculated too) | Open, as above |
 | Pace of the line with six players | Unchanged |
 
 **Evidence:** [`readings.json`](source/2026-12-24-player-count/readings.json) holds the cells as the rule reads them, and the tests apply the registered rule to them again. The second program is [`recount.py.txt`](source/2026-12-24-player-count/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-player-count/recount.out.txt). The bank is `PLAYER-COUNT-20261224`.

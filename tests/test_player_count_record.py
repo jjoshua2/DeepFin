@@ -691,7 +691,9 @@ def test_the_room_and_the_company() -> None:
     others = {arm: [COUNTED[f"{arm}{i}"]["others_processors"] for i in range(4)] for arm in "SE"}
     both = others["S"] + others["E"]
     assert f"took {min(both):.1f} to {max(both):.1f} processors in each cell, {statistics.mean(both):.1f} on average" in _said()
-    assert f"beside eight players ({statistics.mean(others['E']):.1f}) than beside six ({statistics.mean(others['S']):.1f})" in _said()
+    assert (f"It took about as much beside eight players ({statistics.mean(others['E']):.1f}) as beside six ({statistics.mean(others['S']):.1f}). "
+            "That does not show that eight suffer no more from it than six") in _said()
+    assert "Its effect on the ratio was not measured." in _said()  # the page setting: equal in all cells, but not on record there
     assert all(0.05 < COUNTED[n]["others_processors"] - COUNTED[n]["others_largest_program"] < 0.25 for pair in PAIRS for n in pair)
     assert f"save {READINGS['copy']['a_full_batch_saves_ms']:.2f} ms a full batch, and 0.5 was asked for" in _said()
     assert READINGS["copy"]["narrow_rows"] == "do not build"
@@ -703,6 +705,8 @@ def test_the_records_that_wait_for_this_word_name_it() -> None:
     newer = (docs / "experiments/2026-12-24-rl-long-line-newer-pin.md").read_text()
     assert f"is NO GAIN SHOWN: {mid:.3f} times the sealed games an hour [{low:.3f}, {high:.3f}]" in newer
     index = (docs / "experiments/README.md").read_text()
-    assert "2026-12-24-player-count.md#verdict" in index
-    assert f"{mid:.3f} times as many games an hour as six [{low:.3f}, {high:.3f}]" in index
+    line = next(x for x in index.splitlines() if "2026-12-24-player-count.md#verdict" in x)
+    slow, a_day, fast = READINGS["decision"]["generations_a_day"]
+    assert (f"**{READINGS['decision']['verdict']} (2026-12-25; the entry above is the registration).** Eight players seal {mid:.3f} times as many games an hour as six [{low:.3f}, {high:.3f}], "
+            f"{a_day:.3f} times the generations a day [{slow:.3f}, {fast:.3f}]. The line and LO stay at six.") in line
     assert "clock of eight](experiments/2026-12-24-player-count.md#verdict) showed no gain" in (docs / "simple_rl_loop.md").read_text()

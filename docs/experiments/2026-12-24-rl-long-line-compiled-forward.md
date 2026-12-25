@@ -4,7 +4,7 @@
 
 **Note of 2026-12-24: LM runs since 13:40.** It was claimed from the end seal of LL's link 1 at A-615, with the values below. [What the change took, the first generations and a correction](#the-start-on-2026-12-24) stand at the end.
 
-**Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at its answers so far are GOOD.** [The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.
+**Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at link 1's answers are GOOD.** [The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.
 
 **Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward).
 

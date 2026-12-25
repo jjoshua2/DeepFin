@@ -230,7 +230,39 @@
   "A-615_35631_own-temperature": 458,
   "A-615_published-896_own-temperature": 592
  },
+ "value_scales": {
+  "what": "Values among Stockfish's five best moves of stored positions, no search: Stockfish's difference of W - L per unit of the net's with its 95% range, and the spread of the net's values. From proofs/scales.txt of the bank; ours is A-614.",
+  "worth_of_a_unit": {
+   "A-614": [
+    0.57,
+    0.497,
+    0.634
+   ],
+   "35162": [
+    0.726,
+    0.655,
+    0.786
+   ],
+   "35631": [
+    0.652,
+    0.599,
+    0.7
+   ],
+   "published-896": [
+    0.651,
+    0.599,
+    0.699
+   ]
+  },
+  "spread": {
+   "A-614": 0.178,
+   "35162": 0.15,
+   "35631": 0.177,
+   "published-896": 0.18
+  }
+ },
  "sha256": {
+  "proofs/scales.txt of the bank": "804ca1a193a84c59cd6210c4e663fe1b8d624c9f8b7748e7616df5c0d15f2d53",
   "decision.json": "adf061bfe1004bcd992d65ca2b4d1c2246c75a27494cbc33a449c4d4228081ec",
   "SHA256SUMS of the bank": "4d0a1e52ffea10a039df457a47d40f24465fd788e0aadb0206fbb7a9b225cc57",
   "games": {

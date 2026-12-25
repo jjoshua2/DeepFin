@@ -35,7 +35,7 @@ Read by [the rule](#the-rule-fixed-before-any-game), which was not changed after
 | the direct games at own temperatures | straight line / published ratings | 3.2 / 2.4 |
 | the games against Stockfish | straight line / published ratings | 2.2 / 1.7 |
 
-- **So read it as about two to three.** The registration already said that the true F is rather lower, because T35 gained faster at first.
+- **All these ways lie between 1.7 and 3.2.** The registration already said that the true F is rather lower, because T35 gained faster at first.
 - **The interval [2.5, 3.4] holds the games only,** not the choice between these ways, nor the luck of one net a side.
 
 ### Two readings of the lead over net 35162
@@ -49,12 +49,23 @@ Read by [the rule](#the-rule-fixed-before-any-game), which was not changed after
 
 ### The common exploration constant does not act alike on every net
 
-This is the reviewer's note on #2204. **"Nothing was adjusted, because nothing needed it" ([below](#is-it-fair-to-every-net)) is too strong.** The stored positions hold two signs that net 35162 explores more than ours under the same constant:
+This is the reviewer's note on #2204, taken further in the review of this verdict. **"Nothing was adjusted, because nothing needed it" ([below](#is-it-fair-to-every-net)) is too strong.** The stored positions hold two signs that T35's nets explore more than ours under the same constant of 1.25:
 
-- **The spread of its values** acts like a constant of 1.5 where ours has 1.25. The registration names this one.
-- **What a difference of its values is worth.** Among Stockfish's best moves one unit is worth 0.73 [0.66, 0.79] for it and 0.57 [0.50, 0.63] for ours (measured with A-614). By the reviewer's calculation that is 1.6 against 1.25.
+| What the constant acts like, where ours has 1.25 | Net 35162 | Net 35631 |
+|---|---:|---:|
+| By the spread of the net's values: 0.150 and 0.177, ours 0.178. The registration names this sign | 1.49 | 1.26 |
+| By what one unit of its value difference is worth among Stockfish's best moves: 0.73 [0.66, 0.79] and 0.65 [0.60, 0.70], ours 0.57 [0.50, 0.63] | 1.60 | 1.43 |
 
-**Which side this helps, and by how much, is unknown.** The third wave does not test it, because it changes only the priors. To change the word it would have to be worth 165 Elo to us, the lower end of the lead. The factor could move with less.
+(Ours was measured with A-614.) So both signs hold for net 35162, and only the second for net 35631.
+
+**Which side this helps, and by how much, is unknown.** The third wave does not test it, because it changes only the priors. By the rule the point decides the word, and `clear` goes by the end of the interval. So this is what the constant would have to be worth:
+
+| If the constant | `clear` is lost at | The word changes at | It is then |
+|---|---:|---:|---|
+| helps us against net 35162 | 165 Elo | 201 Elo | LESS FROM A GAME |
+| costs us strength against net 35631 | 39 Elo | 69 Elo | FOUR TIMES AS MUCH FROM A GAME |
+
+The second change is the nearer one. The factor moves with less than either.
 
 ### The published net
 
@@ -87,8 +98,8 @@ This is the reviewer's note on #2204. **"Nothing was adjusted, because nothing n
 ### What follows
 
 - **The plans stay as they are.** The word asks for no change, and it starts and stops nothing.
-- **No text of ours uses the factor as a claim.** The rule says "No claim is then made from this block" when the third wave gives another word. It does not say whether that also holds when only the published net's word changes. This record takes it strictly.
-- **Where the result is mentioned, it reads:** at 64 searches, and counted in games alone, T35 needed about two to three times as many games as our line.
+- **No text of ours uses the factor as a claim.** The rule says "No claim is then made from this block" when the third wave gives another word. It does not say whether that also holds when only the published net's word changes. This record takes it strictly, and so does the tool: its `same_words` compares both words and is false.
+- **Where the result is mentioned,** the text calls it a reading of one block and says that no claim is made from it.
 
 **Evidence:** [`readings.json`](source/2026-12-24-early-lc0-nets/readings.json) holds the points of every opening, the decision file and the digests of the ten sealed cells, and the tests apply the registered rule to it again. The second program is [`recount.py.txt`](source/2026-12-24-early-lc0-nets/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-early-lc0-nets/recount.out.txt).
 `early_nets.py check` recounts the decision file too. The bank is `LC0-EARLY-20261224`.

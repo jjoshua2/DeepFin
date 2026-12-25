@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 from dataclasses import astuple
 from pathlib import Path
@@ -53,7 +54,11 @@ def test_the_speed_at_735_is_what_the_program_makes_of_the_two_logs(tmp_path: Pa
         (tmp_path / name).write_text("".join(
             "health " + json.dumps({"generation": int(g), "ns": None if s is None else s * 1e9, "train_wall_s": ms / 1000, "updates": 1}) + "\n" for g, (s, ms) in LINK_1[name].items()))
     assert lp.main(["--before", str(tmp_path / "before"), "--after", str(tmp_path / "after"), "--last", "735"]) == lp.PAYS
-    assert f"```\n{capsys.readouterr().out}```" in RECORD
+    printed = capsys.readouterr().out
+    assert f"```\n{printed}```" in RECORD
+    (now, then, least), = re.findall(r"^PAYS: ([\d.]+) s over all hours against ([\d.]+) s in quiet hours, .*; the limit is ([\d.]+) s", printed, re.M)
+    assert (f"compiled-forward.md#link-1-the-speed-at-a-735-and-the-answers-so-far),** {now} s a generation over all hours against {then} s in LL's quiet hours (limit {least}), "
+            "and two looks at its answers in play are GOOD.") in (DOCS / "README.md").read_text()
     seconds = [s for s, _ in LINK_1["after"].values()]
     old = lp.generations(tmp_path / "before")
     limit = lp.median(old, lp.quiet(old, lp.QUIET_MS)) / lp.GAIN

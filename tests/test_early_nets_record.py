@@ -60,11 +60,23 @@ def _with_range(point: float, ends: list[float]) -> str:
     return f"{_signed(point)} [{', '.join(f'{x:.0f}' for x in ends)}]".replace("-", "\N{MINUS SIGN}")
 
 
-def _table(heading: str) -> list[list[str]]:
+def _ahead(lead: dict[str, Any]) -> str:
+    return f"{lead['point']:.0f} Elo [{lead['interval'][0]:.0f}, {lead['interval'][1]:.0f}]"
+
+
+def _behind(lead: dict[str, Any]) -> str:
+    return f"{-lead['point']:.0f} [{-lead['interval'][1]:.0f}, {-lead['interval'][0]:.0f}]"
+
+
+def _factor(way: dict[str, Any]) -> tuple[str, str]:
+    return f"{way['factor']:.1f}", "[{:.1f}, {:.1f}]".format(*way["factor_at_the_intervals_ends"])
+
+
+def _table(heading: str, which: int = 0) -> list[list[str]]:
+    """The rows of a table below ``heading``, the first unless ``which`` says another, without its head and without bold type."""
     lines = _said().split(f"\n{heading}\n", 1)[1].splitlines()
-    first = next(i for i, x in enumerate(lines) if x.startswith("|"))
-    last = next(i for i, x in enumerate(lines[first:], first) if not x.startswith("|"))
-    return [[c.strip().strip("*") for c in x.strip("|").split("|")] for x in lines[first + 2:last]]
+    tables = [list(rows) for is_row, rows in itertools.groupby(lines, key=lambda x: x.startswith("|")) if is_row]
+    return [[c.strip().strip("*") for c in x.strip("|").split("|")] for x in tables[which][2:]]
 
 
 def _same(a: Any, b: Any) -> None:
@@ -96,16 +108,46 @@ def test_the_table_and_the_head_hold_the_leads() -> None:
         assert other.removeprefix("published-") in row[0]
         cells = [GOT["leads"][f"{e.OURS}_{other}{suffix}"] for suffix in ("", "_own-temperature")]
         assert row[1:] == [x for c in cells for x in (f"{c['score'] + 1e-9:.3f}", _with_range(c["point"], c["interval"]))]
-    for row, way in zip(rows[4:5] * 2, (GOT, GOT["at_own_temperature"]), strict=True):
-        low, high = way["factor_at_the_intervals_ends"]
-        assert f"{way['factor']:.1f} [{low:.1f}, {high:.1f}]" in row
-    head = _said().split("\n## Verdict\n")[0]
-    first, second, theirs = (GOT["leads"][f"{e.OURS}_{x}"] for x in (e.SMALL, e.LARGE, e.PUBLISHED))
-    assert f"is {first['point']:.0f} Elo [{first['interval'][0]:.0f}, {first['interval'][1]:.0f}] ahead of T35's net" in head
-    assert f"{-second['point']:.0f} [{-second['interval'][1]:.0f}, {-second['interval'][0]:.0f}] behind its net after 10.0M" in head
-    assert f"leads ours by {-theirs['point']:.0f} [{-theirs['interval'][1]:.0f}, {-theirs['interval'][0]:.0f}]: CARD USE" in head
-    assert -theirs["interval"][0] < e.PUBLISHED_ZONES[1]
-    assert f"T35 needed {GOT['factor']:.1f} times our games" in head
+    first, second, theirs, tempered = (GOT["leads"][f"{e.OURS}_{x}"] for x in (e.SMALL, e.LARGE, e.PUBLISHED, f"{e.PUBLISHED}_own-temperature"))
+    factor, ends = _factor(GOT)
+    ours, small, large = (f"{e.GAMES[x] / 1e6:.{d}f}M" for x, d in ((e.OURS, 2), (e.SMALL, 2), (e.LARGE, 1)))
+    lines = _said().splitlines()
+    assert lines[2] == (f"**{GOT['word']} (2026-12-25): with {e.SEARCHES} searches our net {e.OURS} ({ours} games) is {_ahead(first)} ahead of T35's net after {small} games and "
+                        f"{_behind(second)} behind its net after {large}. By the registered straight line T35 needed {factor} times our games for our strength {ends}.**")
+    own = GOT["at_own_temperature"]
+    assert (f"- **The published small net leads ours by {_behind(theirs)}: {GOT['published']}.** With each net's prior at its own best temperature it leads by {_behind(tempered)}, "
+            f"and that word is {own['published']}. So this answer depends on how sharp the priors are.") in lines
+    low, high = e.PUBLISHED_ZONES
+    assert low < -theirs["interval"][1] < -theirs["interval"][0] < high
+    assert f"It began at {high:.0f}, and the interval ends at {-theirs['interval'][0]:.0f}." in _said()
+
+
+def test_the_table_and_the_text_name_the_words() -> None:
+    own = GOT["at_own_temperature"]
+    assert (own["word"], GOT["clear"], own["clear"]) == (GOT["word"], True, True)
+    assert _table("## Verdict")[3:] == [
+        ["What a game teaches", "", f"{GOT['word']},** `clear`", "", "the same word, `clear`"],
+        ["T35's games over ours, F", "", " ".join(_factor(GOT)), "", " ".join(_factor(own))],
+        ["The published net", "", GOT["published"], "", own["published"]]]
+    assert f"**For our plans both words say the same.** {GOT['published']}: speed comes first, and its recipe is not copied. {own['published']}: the question is closed." in _said()
+    small, large = (GOT["leads"][f"{e.OURS}_{x}"]["point"] for x in (e.SMALL, e.LARGE))
+    assert "- **Expected:** 0 to +80 Elo against the first, \N{MINUS SIGN}80 to +20 against the second.\n" in RECORD.read_text(encoding="utf-8")
+    assert small > 2 * 80
+    assert -80 < large < 20
+    assert "**The first lead is far above the expected 0 to +80.** The second lies inside the expected \N{MINUS SIGN}80 to +20." in _said()
+
+
+def test_no_claim_is_made() -> None:
+    """The rule: no claim from this block if the third wave gives another word. The tool compares both words."""
+    assert not GOT["at_own_temperature"]["same_words"]
+    assert "No claim is then made from this block.\n" in RECORD.read_text(encoding="utf-8").split("\n## The registration\n")[1]
+    said = [x for x in _said().splitlines() if "claim" in x.lower()]
+    for line, (start, end) in zip(said, (
+            ("- **No claim is made from this block.** The rule asks for that when the third wave gives another word", "and for the published net it does."),
+            ("- **Strength in general.** 64 searches, one search rule, one net a side.", "A claim of strength needs 100 and 256."),
+            ("- **No text of ours uses the factor as a claim.** The rule says \"No claim is then made from this block\"", "`same_words` compares both words and is false."),
+            ("- **Where the result is mentioned,** the text calls it a reading of one block", "says that no claim is made from it.")), strict=True):
+        assert (line[:len(start)], line[-len(end):]) == (start, end)
 
 
 def _share(small: float, large: float) -> float:
@@ -133,7 +175,12 @@ def test_the_other_ways_to_the_factor() -> None:
     assert _straight(direct) == pytest.approx(GOT["factor"])
     assert [r[-1] for r in _table("### How far to trust the factor")] == [
         f"{_straight(direct):.1f}", f"{_bent(direct):.1f}", f"{_straight(own):.1f} / {_bent(own):.1f}", f"{_straight(stock):.1f} / {_bent(stock):.1f}"]
-    assert f"it is {_bent(stock):.1f} to {_bent(own):.1f}" in _said()
+    assert (f"- **The factor is rather too high.** Counted with T35's published ratings, or through Stockfish, it is {_bent(stock):.1f} to {_bent(own):.1f}. "
+            "Every way gives more than 1.\n") in _said()
+    every = [way(x) for way in (_straight, _bent) for x in (direct, own, stock)]
+    assert min(every) > 1
+    assert f"**All these ways lie between {min(every):.1f} and {max(every):.1f}.**" in _said()
+    assert f"**The interval {_factor(GOT)[1]} holds the games only,**" in _said()
 
 
 def test_the_two_readings_of_a_lead() -> None:
@@ -151,7 +198,51 @@ def test_the_two_readings_of_a_lead() -> None:
     apart = [GOT["leads"][f"{e.OURS}_{x}"]["point"] for x in (e.SMALL, e.LARGE)]
     rung = [GOT["leads"][f"{x}_{e.RUNG}"]["point"] for x in (e.LARGE, e.SMALL)]
     assert f"{apart[0] - apart[1]:.0f} Elo apart in their games against us and {rung[0] - rung[1]:.0f} in those against Stockfish" in said
-    assert f"it would have to be worth {GOT['leads'][f'{e.OURS}_{e.SMALL}']['interval'][0]:.0f} Elo to us" in said
+
+
+CONSTANT = "### The common exploration constant does not act alike on every net"
+
+
+def test_what_the_common_constant_acts_like() -> None:
+    """A net whose values differ by less, or whose differences are worth more, explores more under the same constant."""
+    worth, spread = (READINGS["value_scales"][k] for k in ("worth_of_a_unit", "spread"))
+    by_spread, by_worth = _table(CONSTANT)
+    nets = (e.SMALL, e.LARGE)
+    assert by_spread[1:] == [f"{e.C * spread['A-614'] / spread[x]:.2f}" for x in nets]
+    assert by_worth[1:] == [f"{e.C * worth[x][0] / worth['A-614'][0]:.2f}" for x in nets]
+    assert "{:.3f} and {:.3f}, ours {:.3f}".format(*(spread[x] for x in (*nets, "A-614"))) in by_spread[0]
+    assert "{} and {}, ours {}".format(*("{:.2f} [{:.2f}, {:.2f}]".format(*worth[x]) for x in (*nets, "A-614"))) in by_worth[0]
+
+
+def test_where_the_common_constant_would_change_the_word() -> None:
+    """The point decides the word and the interval's end decides ``clear``, in both directions."""
+    def read_with(against: str, elo: float) -> dict[str, Any]:
+        """The rule's answer without the constant's effect: ``elo`` for us against the older net, or against us with the newer one."""
+        moved = []
+        for net, by in ((e.SMALL, -elo), (e.LARGE, elo)):
+            x, by = GOT["leads"][f"{e.OURS}_{net}"], by if net == against else 0.0
+            moved.append({**x, "point": x["point"] + by, "interval": [y + by for y in x["interval"]]})
+        return e.games_word(*moved)
+
+    rows = _table(CONSTANT, 1)
+    assert [r[0] for r in rows] == [f"helps us against net {e.SMALL}", f"costs us strength against net {e.LARGE}"]
+    for (_, unclear, other, word), against in zip(rows, (e.SMALL, e.LARGE), strict=True):
+        at, changes = (int(x.removesuffix(" Elo")) for x in (unclear, other))
+        assert [(x["word"], x["clear"]) for x in (read_with(against, at - 0.5), read_with(against, at + 0.5))] == [(GOT["word"], True), (GOT["word"], False)]
+        assert [read_with(against, changes + d)["word"] for d in (-0.5, 0.5)] == [GOT["word"], word]
+    assert [r[3] for r in rows] == ["LESS FROM A GAME", "FOUR TIMES AS MUCH FROM A GAME"]
+    assert "**Which side this helps, and by how much, is unknown.**" in _said()
+
+
+def test_the_other_measures_of_work_are_the_registrations() -> None:
+    ours, theirs = (354, 202)
+    registration = RECORD.read_text(encoding="utf-8").split("\n## The registration\n")[1]
+    assert f"{theirs}M multiply-adds against our {ours}M), all plies as training rows, and 800 searches a move by Lc0's documentation" in registration
+    rows = {r[0]: r[1:] for r in _table("### A game is one of several measures of work")}
+    assert rows["Cost of one evaluation, multiply-adds"] == [f"{ours}M", f"{theirs}M"]
+    assert rows["Searches for the same cost in play"] == [str(e.SEARCHES), f"{e.SEARCHES * ours / theirs:.0f}"]
+    assert rows["Searches a move in self-play"] == ["100 on a quarter of the moves, 16 on the others", "800, by Lc0's documentation"]
+    assert rows["Plies that become training rows"] == ["that quarter", "all"]
 
 
 def test_every_net_read_as_its_reference_on_the_card() -> None:
@@ -159,6 +250,7 @@ def test_every_net_read_as_its_reference_on_the_card() -> None:
     assert set(seen) == set(e.NETS)
     assert all(x["prior"] < 0.0008 < e.AGREE and x["value"] < 0.0001 and (x["positions"], x["same_first_move"]) == (164, 1.0) for x in seen.values())
     assert max(READINGS["most_mib"].values()) < e.CAP_MIB
+    assert "no prior was off by more than 0.0008 and no value by more than 0.0001, with the same first move in 164 of 164 positions, in all ten cells." in _said()
 
 
 def test_the_second_count_agrees() -> None:
@@ -182,8 +274,14 @@ def test_the_second_count_agrees() -> None:
 
 def test_the_index_names_the_verdict() -> None:
     line = next(x for x in (DOCS / "README.md").read_text(encoding="utf-8").splitlines() if "2026-12-24-early-lc0-nets.md#verdict" in x)
-    small, large = (GOT["leads"][f"{e.OURS}_{x}"] for x in (e.SMALL, e.LARGE))
-    assert "MORE FROM A GAME" in line
-    assert "no claim is made" in line
-    assert f"{small['point']:.0f} Elo [{small['interval'][0]:.0f}, {small['interval'][1]:.0f}] ahead" in line
-    assert f"{-large['point']:.0f} [{-large['interval'][1]:.0f}, {-large['interval'][0]:.0f}] behind" in line
+    small, large, theirs = (GOT["leads"][f"{e.OURS}_{x}"] for x in (e.SMALL, e.LARGE, e.PUBLISHED))
+    own, tempered = GOT["at_own_temperature"], GOT["leads"][f"{e.OURS}_{e.PUBLISHED}_own-temperature"]
+    factor, ends = _factor(GOT)
+    low, high = re.findall(r"through Stockfish, it is ([\d.]+) to ([\d.]+)\.", _said())[0]
+    through = GOT["through_stockfish"][e.SMALL]
+    assert line.split(" \N{EM DASH} ", 1)[1] == (
+        f"**{GOT['word']} (2026-12-25; the entry above is the registration).** {e.OURS} is {_ahead(small)} ahead of T35's net with as many games and {_behind(large)} behind the one "
+        f"with {e.GAMES[e.LARGE] / 1e6:.1f}M. By the registered straight line T35 needed {factor} times our games {ends}; with its published ratings, or through Stockfish, it is "
+        f"{low} to {high}. The published net leads ours by {_behind(theirs)} ({GOT['published']}), or by {-tempered['point']:.0f} with each prior at its own temperature "
+        f"({own['published']}), so no claim is made from the block. Games are one of several measures of work; {e.SEARCHES} searches, one net a side. Against Stockfish the lead over "
+        f"T35's equal net reads only {through['lead_through_stockfish']:.0f} [{through['interval'][0]:.0f}, {through['interval'][1]:.0f}]")
