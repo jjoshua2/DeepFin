@@ -104,6 +104,36 @@ The second change is the nearer one. The factor moves with less than either.
 **Evidence:** [`readings.json`](source/2026-12-24-early-lc0-nets/readings.json) holds the points of every opening, the decision file and the digests of the ten sealed cells, and the tests apply the registered rule to it again. The second program is [`recount.py.txt`](source/2026-12-24-early-lc0-nets/recount.py.txt), its output [`recount.out.txt`](source/2026-12-24-early-lc0-nets/recount.out.txt).
 `early_nets.py check` recounts the decision file too. The bank is `LC0-EARLY-20261224`.
 
+## Corrected on 2026-12-25: the scale of the neutral positions
+
+**The word, the factor F and the four temperatures do not depend on this.** The word and F come from the points of the games, the temperatures from how much weight a prior gives to Stockfish's best move. Read again with the right scale, they come out the same. Two statements of the registration used a wrong scale for Stockfish's judgement of the 1,277 neutral positions.
+The old text stands below as it was, each time with a note beside it.
+
+**What was wrong.** The factor 1.552 belongs to a value made from centipawns (0.00368 for each centipawn). It turns that value into the expected result of our own games. Here it was applied to Stockfish's own win-draw-loss number, which is much steeper already.
+So 73% of these positions counted as decided (an expected score beyond 0.035 or 0.965), where 39% are. The right scale is the one that the positions of our own games had from the start: centipawns, then
+[run HT's table by the number of men](2026-12-23-taught-mistakes.md#the-scale-of-the-values).
+
+| Our net's value is as good as T35's after so many games | As registered | Corrected |
+|---|---|---|
+| neutral positions | 0.8M [0.4, 1.5] | **1.4M [0.7, 2.6]** |
+| positions of our own games | 2.7M [1.9, 3.9] | unchanged |
+
+- **So no lag of our value behind T35's at equal games is shown.** We had 2.36M games, and that lies inside both intervals. Over all 3,544 positions our value equals T35's after 2.3M games [1.7, 3.2]. With the wrong scale it was 1.6M [1.1, 2.2], and that did look like a lag. (The positions of our own games are not in this repository.)
+- **Our first moves still stand far ahead of our value on T35's scale** (7.6M games [4.6, 13.6]). The published net shows the same there, so this says more about the yardstick than about us.
+
+| Stockfish's expected result per unit of the net's value | A-615 | 35162 | 35631 | 896 |
+|---|---:|---:|---:|---:|
+| positions of our games, unchanged | 0.96 | 1.04 | 0.93 | 0.88 |
+| neutral book positions, as registered | 1.11 | 1.16 | 1.09 | 1.07 |
+| neutral book positions, corrected | 1.00 | 1.04 | 0.96 | 0.94 |
+| neutral random starts, as registered | 1.08 | 1.14 | 1.08 | 1.06 |
+| neutral random starts, corrected | 0.97 | 1.01 | 0.94 | 0.93 |
+
+- **"In each row of scales the four nets lie within 10% of their mean" still holds,** so the reason for adjusting nothing stands. With the right scale the neutral rows also agree with the row of our own games, as they should.
+- **Not touched:** the spread and the worth of a unit among Stockfish's five best moves. They were made from centipawns, and HT's table moves them by 0.02 at most.
+
+[`neutral-positions.csv`](source/2026-12-24-early-lc0-nets/neutral-positions.csv) holds Stockfish's centipawns and win-draw-loss number for each neutral position with eight nets' values. The tests make both tables' neutral rows from it, the wrong and the right ones. The intervals come from whole games drawn again and are not repeated there.
+
 ## The registration
 
 *From here on the text is the registration, as it was before the start.*
@@ -112,6 +142,8 @@ One block of about 25 minutes on the card, in a gap of the long line. The coordi
 
 **The problem.** Our line needs far fewer network evaluations than any published chess run of its strength. Whether it also needs fewer *games* is open. On fixed positions our newest net chooses first moves as well as Lc0's run T35 did after 7.6M games
 (4.6M to 13.6M), but its value is only as good as T35's after 0.8M to 2.7M. We had 2.36M. A search lives on the value, and **no game has ever joined one of our nets to an Lc0 net.** This block plays those games.
+
+*Note of 2026-12-25: the 0.8M rests on a wrong scale. The right one gives 1.4M to 2.7M, and our 2.36M lie inside both intervals ([correction](#corrected-on-2026-12-25-the-scale-of-the-neutral-positions)).*
 
 ## Question and hypotheses
 
@@ -158,6 +190,8 @@ move is played, no noise. Tablebases inside the search and at the end of the gam
 | Temperature at which the prior fits Stockfish's move best | 1.65 | 1.15 | 1.10 | 0.90 |
 
 (The spread in the first column is A-614's.)
+
+*Note of 2026-12-25: the two neutral rows rest on a wrong scale. The right one gives 1.00, 1.04, 0.96, 0.94 and 0.97, 1.01, 0.94, 0.93 ([correction](#corrected-on-2026-12-25-the-scale-of-the-neutral-positions)). What follows from the table holds.*
 
 - **In each row of scales the four nets lie within 10% of their mean.** A value that is too small by a factor acts like an exploration constant that is too large by it. The widest gap, net 35162's spread, is worth a constant of 1.5 instead of 1.25 for that net.
 - **The priors do differ.** Ours is much too sure of itself, the published net's a little too modest. At temperature 1 for all, which is how the nets were trained, that is part of what a net has learned. Wave 3 gives every net its own best temperature by one and the same rule.
