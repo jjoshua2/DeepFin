@@ -1,0 +1,1444 @@
+{
+ "what": "The nine collects of the eight-player test. cells: what the registered rule reads. counted: what recount.py.txt read from the logs, the games and the once-a-second log.",
+ "cells": {
+  "S0": {
+   "generation": 533,
+   "games": 3840,
+   "rows": 74258,
+   "net": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "0baa086c2a0444e86ea598dadf0c8e98cd71899ad4cc1a9059fca94de9352289",
+   "games_sha256": "ff94ceb6873eec8551f7c735c4e7bd9179823affe5ff1569a8a8cad6cf91742b",
+   "openings": "9ba4ca2b1ba86ab1f0b575da4a3ec5a5aaf42c0fe7cd4c813824760b5ca579cc",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 6,
+   "process_seconds": [
+    173.58425945800263,
+    175.39292727096472,
+    175.15491666900925,
+    173.47280715196393,
+    176.285400415014,
+    176.08564258099068
+   ],
+   "seconds": 183.63563455204712,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 66943,
+   "card": {
+    "card_peak_mib": 9998,
+    "card_before_mib": 3839,
+    "looks": 187,
+    "load": 8.332834224598935
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1808868,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1840668,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1846344,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1831113,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1863067,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1876621,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "E0": {
+   "generation": 533,
+   "games": 3840,
+   "rows": 73010,
+   "net": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "8f1e9e2ac5878d0f74a5285f72ce4b895dcafc01811dca0b67e66df332659ad0",
+   "games_sha256": "f3d48c92137376c6a289587f193df8d6e12a0afb03f0912b0622aba2cef40e9d",
+   "openings": "9ba4ca2b1ba86ab1f0b575da4a3ec5a5aaf42c0fe7cd4c813824760b5ca579cc",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 8,
+   "process_seconds": [
+    166.68097630800912,
+    160.68758714402793,
+    163.92416671995306,
+    162.10936613194644,
+    163.44905505498173,
+    163.55972071003634,
+    163.4458407930215,
+    165.0625100079924
+   ],
+   "seconds": 173.904591546976,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 61939,
+   "card": {
+    "card_peak_mib": 11862,
+    "card_before_mib": 3668,
+    "looks": 178,
+    "load": 10.564719101123599
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1410198,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1322110,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1377146,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1351538,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1357715,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1362161,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1373560,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1384938,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "S1": {
+   "generation": 534,
+   "games": 3840,
+   "rows": 74884,
+   "net": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "157c94fd9c29f71eadfd0e5c6ef35301d4c65c28236446bfbc8834ca20d0911f",
+   "games_sha256": "40f92d50fffdbb20c207252459234faebd8e8fc847e4855d7ed20122952264b7",
+   "openings": "dff22f43bd3a07f5635c178a5e1d9a3046f7291da477221865dece3ee9f04eb0",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 6,
+   "process_seconds": [
+    159.42339082603576,
+    156.91818784101633,
+    159.82010135398014,
+    159.44873092294438,
+    158.6382906200015,
+    160.2475837849779
+   ],
+   "seconds": 167.469840803009,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 65991,
+   "card": {
+    "card_peak_mib": 9808,
+    "card_before_mib": 3669,
+    "looks": 172,
+    "load": 9.480755813953488
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1852462,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1825202,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1887823,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1890473,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1859707,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1876885,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "E1": {
+   "generation": 534,
+   "games": 3840,
+   "rows": 74518,
+   "net": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "c047120d85e9966f4d4d2427837846e7ef67092332fe5fb3a38c73f421bf1910",
+   "games_sha256": "045c553a0c6875e68598c7e9ecf8d6516fdf8e184691c66af9aad09e8a3b6c35",
+   "openings": "dff22f43bd3a07f5635c178a5e1d9a3046f7291da477221865dece3ee9f04eb0",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 8,
+   "process_seconds": [
+    152.7235989900073,
+    150.41540902503766,
+    156.72444864100544,
+    153.46224744303618,
+    152.04761875397526,
+    150.75045784999384,
+    148.52439345396124,
+    152.36326991399983
+   ],
+   "seconds": 163.8996412930428,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 62208,
+   "card": {
+    "card_peak_mib": 11855,
+    "card_before_mib": 3668,
+    "looks": 168,
+    "load": 10.891666666666659
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1392361,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1360598,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1473101,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1431035,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1402056,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1367342,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1329258,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1394787,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "S2": {
+   "generation": 535,
+   "games": 3840,
+   "rows": 74327,
+   "net": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "4ddcff5f44ac17f05896dab322ad754ce338e75ec9c361e1f051b40d5711ab5a",
+   "games_sha256": "bb1c15e7111f9ba91c7decd0c434a7a40ecd0d9c36ffaa5ebe696d9103a862d0",
+   "openings": "2d9bbf3921384ccc6777577e90f479aec831bedd8de9cef75d0626889c51608c",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 6,
+   "process_seconds": [
+    156.3876505419612,
+    156.87663870700635,
+    159.2186531770276,
+    159.28833567502443,
+    160.53069570899243,
+    157.72945365897613
+   ],
+   "seconds": 168.19035563699435,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 66624,
+   "card": {
+    "card_peak_mib": 9817,
+    "card_before_mib": 3669,
+    "looks": 172,
+    "load": 9.409883720930234
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1825058,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1829409,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1877942,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1858652,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1868981,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1852799,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "E2": {
+   "generation": 535,
+   "games": 3840,
+   "rows": 75258,
+   "net": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "5078a7dcf8794971bec0b88fa0e94ce78e076fa23bc5e6aede287e6d34a699ae",
+   "games_sha256": "472f5355e06bd5e2bfb1311ff9d10b1924febe2bb98facfdf9581ef40f9128cf",
+   "openings": "2d9bbf3921384ccc6777577e90f479aec831bedd8de9cef75d0626889c51608c",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 8,
+   "process_seconds": [
+    146.97799589898204,
+    154.9368264589575,
+    156.24752947199158,
+    158.0962356539676,
+    155.70142394502182,
+    155.6850515549886,
+    150.4559664480039,
+    159.7073218000005
+   ],
+   "seconds": 167.2051330480026,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 63839,
+   "card": {
+    "card_peak_mib": 11866,
+    "card_before_mib": 3672,
+    "looks": 170,
+    "load": 10.016705882352934
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1386882,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1375872,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1395652,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1431859,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1388166,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1379986,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1417947,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1468411,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "S3": {
+   "generation": 536,
+   "games": 3840,
+   "rows": 74557,
+   "net": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "be702dfdc3f2f0bfa2eec25e0f472793ce0aa3457d68e612c924d7eab16d5936",
+   "games_sha256": "c33a0db753f69362cda8349bba4053f12fdac30b375418524733d631e3a286af",
+   "openings": "54cfaf80007bfd5f7d4d40c20a72927a90e4a63b8174b33530c62ba6d69c9123",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 6,
+   "process_seconds": [
+    156.56532039894955,
+    156.79125348903472,
+    160.4645213559852,
+    159.30935666698497,
+    160.43630200996995,
+    159.04059869295452
+   ],
+   "seconds": 167.98671360797016,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 66348,
+   "card": {
+    "card_peak_mib": 9825,
+    "card_before_mib": 3678,
+    "looks": 171,
+    "load": 9.564502923976603
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1840204,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1833781,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1864299,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1865179,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1874162,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1859814,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "E3": {
+   "generation": 536,
+   "games": 3840,
+   "rows": 74704,
+   "net": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "67a49284665a53a10fc31cd45b662d12aca88b662e71083e14d0fb16ee02b787",
+   "games_sha256": "a601a97151ebb49852ddaa269f321a3358a19a825e3c620e1ed6eb83b0e79e8d",
+   "openings": "54cfaf80007bfd5f7d4d40c20a72927a90e4a63b8174b33530c62ba6d69c9123",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 8,
+   "process_seconds": [
+    150.3699648200418,
+    153.08320869202726,
+    147.8352046610089,
+    152.96759748499608,
+    156.24376452097204,
+    151.59218355000485,
+    155.27993884700118,
+    153.0298478520126
+   ],
+   "seconds": 163.66266528400593,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 63504,
+   "card": {
+    "card_peak_mib": 11863,
+    "card_before_mib": 3675,
+    "looks": 167,
+    "load": 10.48796407185628
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    },
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1419178,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1394691,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1365397,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1374742,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1457279,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1354290,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1427821,
+     "card_reserved_mib": 432
+    },
+    {
+     "live_rows": 1397620,
+     "card_reserved_mib": 432
+    }
+   ]
+  },
+  "A3": {
+   "generation": 536,
+   "games": 640,
+   "rows": 12490,
+   "net": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "finished": true,
+   "timing_independent": true,
+   "paused_seconds": 0.0,
+   "digest": "214de34e8927800865c1480ae3f0075470d320849d39fb3278c8b6a132f3fa33",
+   "games_sha256": "b1accef9cd77d36ffde8dcad7e8bf293a45bc506ece1f0272ae8d12ee5edca6f",
+   "openings": "9dafe22ec33feaee9728ee729a6247909d721644eb1b2e0cdb734e8ceccb482a",
+   "forward_form_realised": "lean16_compiled",
+   "buffer_full_flushes": 0,
+   "collect_procs": 1,
+   "process_seconds": [
+    96.6681078139809
+   ],
+   "seconds": 102.2005687369965,
+   "over_the_card_limit_mib": 0,
+   "least_free_mib": 89517,
+   "card": {
+    "card_peak_mib": 5204,
+    "card_before_mib": 3678,
+    "looks": 104,
+    "load": 5.765192307692306
+   },
+   "made_by": {
+    "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+    "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+    "code": "3310818330521e50d005aabddea33c6558f02d54"
+   },
+   "launch": 1798181555341742466,
+   "compiled_forward": [
+    {
+     "programs": 7,
+     "from_disk": 7
+    }
+   ],
+   "players": [
+    {
+     "live_rows": 1868387,
+     "card_reserved_mib": 432
+    }
+   ]
+  }
+ },
+ "counted": {
+  "S0": {
+   "generation": 533,
+   "players": 6,
+   "games": 3840,
+   "rows": 74258,
+   "live_rows": 11066681,
+   "seconds": 183.63563455204712,
+   "stamped_seconds": 181.583,
+   "last_net_ready_s": 31.3,
+   "first_move_s": 33.6,
+   "last_player_done_s": 179.9,
+   "sealed_after_that_s": 1.7,
+   "plies": 77.6,
+   "openings": "9ba4ca2b1ba86ab1",
+   "different_openings": 3840,
+   "games_sha256": "ff94ceb6873eec8551f7c735c4e7bd9179823affe5ff1569a8a8cad6cf91742b",
+   "rows_sha256": "0baa086c2a0444e86ea598dadf0c8e98cd71899ad4cc1a9059fca94de9352289",
+   "card_most_mib": 9998,
+   "card_before_mib": 3839,
+   "host_least_free_mib": 66943,
+   "looks": 168,
+   "card_in_use_percent": 67.3,
+   "card_in_use_while_all_play_percent": 87.2,
+   "load": 8.3,
+   "others_processors": 3.67,
+   "others_largest_program": 3.5,
+   "a_player_most_card_mib": 432,
+   "play_s": 139.5,
+   "us_a_row": {
+    "wait for the card": 29.51,
+    "launch: rows out, programs started": 9.96,
+    "launch: the rest of the evaluator": -4.76,
+    "C: leaves prepared": 16.84,
+    "search: Python": 7.54,
+    "records": 1.94,
+    "finishing games": 9.56,
+    "tablebase adjudication": 2.14,
+    "the rest": 2.88,
+    "play": 75.62,
+    "own": 46.11
+   },
+   "player_done_s": [
+    173.5,
+    173.6,
+    175.2,
+    175.4,
+    176.1,
+    176.3
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "E0": {
+   "generation": 533,
+   "players": 8,
+   "games": 3840,
+   "rows": 73010,
+   "live_rows": 10939366,
+   "seconds": 173.904591546976,
+   "stamped_seconds": 171.669,
+   "last_net_ready_s": 31.9,
+   "first_move_s": 36.6,
+   "last_player_done_s": 169.9,
+   "sealed_after_that_s": 1.7,
+   "plies": 77.08,
+   "openings": "9ba4ca2b1ba86ab1",
+   "different_openings": 3840,
+   "games_sha256": "f3d48c92137376c6a289587f193df8d6e12a0afb03f0912b0622aba2cef40e9d",
+   "rows_sha256": "8f1e9e2ac5878d0f74a5285f72ce4b895dcafc01811dca0b67e66df332659ad0",
+   "card_most_mib": 11862,
+   "card_before_mib": 3668,
+   "host_least_free_mib": 61939,
+   "looks": 159,
+   "card_in_use_percent": 70.1,
+   "card_in_use_while_all_play_percent": 93.3,
+   "load": 10.6,
+   "others_processors": 3.21,
+   "others_largest_program": 3.06,
+   "a_player_most_card_mib": 432,
+   "play_s": 126.2,
+   "us_a_row": {
+    "wait for the card": 41.04,
+    "launch: rows out, programs started": 20.34,
+    "launch: the rest of the evaluator": -14.21,
+    "C: leaves prepared": 18.96,
+    "search: Python": 8.09,
+    "records": 2.17,
+    "finishing games": 10.24,
+    "tablebase adjudication": 2.32,
+    "the rest": 3.34,
+    "play": 92.31,
+    "own": 51.26
+   },
+   "player_done_s": [
+    160.7,
+    162.1,
+    163.4,
+    163.4,
+    163.6,
+    163.9,
+    165.1,
+    166.7
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "S1": {
+   "generation": 534,
+   "players": 6,
+   "games": 3840,
+   "rows": 74884,
+   "live_rows": 11192552,
+   "seconds": 167.469840803009,
+   "stamped_seconds": 165.437,
+   "last_net_ready_s": 18.1,
+   "first_move_s": 18.8,
+   "last_player_done_s": 163.8,
+   "sealed_after_that_s": 1.6,
+   "plies": 78.6,
+   "openings": "dff22f43bd3a07f5",
+   "different_openings": 3840,
+   "games_sha256": "40f92d50fffdbb20c207252459234faebd8e8fc847e4855d7ed20122952264b7",
+   "rows_sha256": "157c94fd9c29f71eadfd0e5c6ef35301d4c65c28236446bfbc8834ca20d0911f",
+   "card_most_mib": 9808,
+   "card_before_mib": 3669,
+   "host_least_free_mib": 65991,
+   "looks": 153,
+   "card_in_use_percent": 74.3,
+   "card_in_use_while_all_play_percent": 88.0,
+   "load": 9.5,
+   "others_processors": 3.39,
+   "others_largest_program": 3.25,
+   "a_player_most_card_mib": 432,
+   "play_s": 138.2,
+   "us_a_row": {
+    "wait for the card": 29.64,
+    "launch: rows out, programs started": 8.33,
+    "launch: the rest of the evaluator": -3.28,
+    "C: leaves prepared": 15.75,
+    "search: Python": 7.4,
+    "records": 1.89,
+    "finishing games": 9.36,
+    "tablebase adjudication": 2.16,
+    "the rest": 2.83,
+    "play": 74.07,
+    "own": 44.43
+   },
+   "player_done_s": [
+    156.9,
+    158.6,
+    159.4,
+    159.4,
+    159.8,
+    160.2
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "E1": {
+   "generation": 534,
+   "players": 8,
+   "games": 3840,
+   "rows": 74518,
+   "live_rows": 11150538,
+   "seconds": 163.8996412930428,
+   "stamped_seconds": 161.78,
+   "last_net_ready_s": 19.8,
+   "first_move_s": 24.1,
+   "last_player_done_s": 160.0,
+   "sealed_after_that_s": 1.8,
+   "plies": 78.43,
+   "openings": "dff22f43bd3a07f5",
+   "different_openings": 3840,
+   "games_sha256": "045c553a0c6875e68598c7e9ecf8d6516fdf8e184691c66af9aad09e8a3b6c35",
+   "rows_sha256": "c047120d85e9966f4d4d2427837846e7ef67092332fe5fb3a38c73f421bf1910",
+   "card_most_mib": 11855,
+   "card_before_mib": 3668,
+   "host_least_free_mib": 62208,
+   "looks": 148,
+   "card_in_use_percent": 76.0,
+   "card_in_use_while_all_play_percent": 94.0,
+   "load": 10.9,
+   "others_processors": 3.13,
+   "others_largest_program": 2.99,
+   "a_player_most_card_mib": 432,
+   "play_s": 127.1,
+   "us_a_row": {
+    "wait for the card": 41.69,
+    "launch: rows out, programs started": 11.93,
+    "launch: the rest of the evaluator": -6.09,
+    "C: leaves prepared": 18.34,
+    "search: Python": 7.83,
+    "records": 2.08,
+    "finishing games": 9.96,
+    "tablebase adjudication": 2.22,
+    "the rest": 3.25,
+    "play": 91.21,
+    "own": 49.53
+   },
+   "player_done_s": [
+    148.5,
+    150.4,
+    150.8,
+    152.0,
+    152.4,
+    152.7,
+    153.5,
+    156.7
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "S2": {
+   "generation": 535,
+   "players": 6,
+   "games": 3840,
+   "rows": 74327,
+   "live_rows": 11112841,
+   "seconds": 168.19035563699435,
+   "stamped_seconds": 165.873,
+   "last_net_ready_s": 18.8,
+   "first_move_s": 19.1,
+   "last_player_done_s": 164.2,
+   "sealed_after_that_s": 1.7,
+   "plies": 77.93,
+   "openings": "2d9bbf3921384ccc",
+   "different_openings": 3840,
+   "games_sha256": "bb1c15e7111f9ba91c7decd0c434a7a40ecd0d9c36ffaa5ebe696d9103a862d0",
+   "rows_sha256": "4ddcff5f44ac17f05896dab322ad754ce338e75ec9c361e1f051b40d5711ab5a",
+   "card_most_mib": 9817,
+   "card_before_mib": 3669,
+   "host_least_free_mib": 66624,
+   "looks": 153,
+   "card_in_use_percent": 73.3,
+   "card_in_use_while_all_play_percent": 87.7,
+   "load": 9.4,
+   "others_processors": 3.26,
+   "others_largest_program": 3.14,
+   "a_player_most_card_mib": 432,
+   "play_s": 136.5,
+   "us_a_row": {
+    "wait for the card": 29.55,
+    "launch: rows out, programs started": 8.37,
+    "launch: the rest of the evaluator": -3.44,
+    "C: leaves prepared": 16.04,
+    "search: Python": 7.25,
+    "records": 1.85,
+    "finishing games": 9.25,
+    "tablebase adjudication": 2.07,
+    "the rest": 2.75,
+    "play": 73.69,
+    "own": 44.15
+   },
+   "player_done_s": [
+    156.4,
+    156.9,
+    157.7,
+    159.2,
+    159.3,
+    160.5
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "E2": {
+   "generation": 535,
+   "players": 8,
+   "games": 3840,
+   "rows": 75258,
+   "live_rows": 11244775,
+   "seconds": 167.2051330480026,
+   "stamped_seconds": 165.114,
+   "last_net_ready_s": 20.1,
+   "first_move_s": 27.6,
+   "last_player_done_s": 163.3,
+   "sealed_after_that_s": 1.8,
+   "plies": 78.91,
+   "openings": "2d9bbf3921384ccc",
+   "different_openings": 3840,
+   "games_sha256": "472f5355e06bd5e2bfb1311ff9d10b1924febe2bb98facfdf9581ef40f9128cf",
+   "rows_sha256": "5078a7dcf8794971bec0b88fa0e94ce78e076fa23bc5e6aede287e6d34a699ae",
+   "card_most_mib": 11866,
+   "card_before_mib": 3672,
+   "host_least_free_mib": 63839,
+   "looks": 151,
+   "card_in_use_percent": 74.6,
+   "card_in_use_while_all_play_percent": 91.1,
+   "load": 10.0,
+   "others_processors": 3.13,
+   "others_largest_program": 3.0,
+   "a_player_most_card_mib": 432,
+   "play_s": 126.1,
+   "us_a_row": {
+    "wait for the card": 40.04,
+    "launch: rows out, programs started": 11.13,
+    "launch: the rest of the evaluator": -5.37,
+    "C: leaves prepared": 18.27,
+    "search: Python": 7.95,
+    "records": 2.12,
+    "finishing games": 10.0,
+    "tablebase adjudication": 2.24,
+    "the rest": 3.31,
+    "play": 89.7,
+    "own": 49.66
+   },
+   "player_done_s": [
+    147.0,
+    150.5,
+    154.9,
+    155.7,
+    155.7,
+    156.2,
+    158.1,
+    159.7
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "S3": {
+   "generation": 536,
+   "players": 6,
+   "games": 3840,
+   "rows": 74557,
+   "live_rows": 11137439,
+   "seconds": 167.98671360797016,
+   "stamped_seconds": 165.895,
+   "last_net_ready_s": 17.4,
+   "first_move_s": 18.5,
+   "last_player_done_s": 164.2,
+   "sealed_after_that_s": 1.7,
+   "plies": 78.15,
+   "openings": "54cfaf80007bfd5f",
+   "different_openings": 3840,
+   "games_sha256": "c33a0db753f69362cda8349bba4053f12fdac30b375418524733d631e3a286af",
+   "rows_sha256": "be702dfdc3f2f0bfa2eec25e0f472793ce0aa3457d68e612c924d7eab16d5936",
+   "card_most_mib": 9825,
+   "card_before_mib": 3678,
+   "host_least_free_mib": 66348,
+   "looks": 152,
+   "card_in_use_percent": 73.7,
+   "card_in_use_while_all_play_percent": 88.3,
+   "load": 9.6,
+   "others_processors": 3.21,
+   "others_largest_program": 3.11,
+   "a_player_most_card_mib": 432,
+   "play_s": 136.7,
+   "us_a_row": {
+    "wait for the card": 29.79,
+    "launch: rows out, programs started": 8.2,
+    "launch: the rest of the evaluator": -3.3,
+    "C: leaves prepared": 15.8,
+    "search: Python": 7.17,
+    "records": 1.85,
+    "finishing games": 9.37,
+    "tablebase adjudication": 2.05,
+    "the rest": 2.68,
+    "play": 73.62,
+    "own": 43.83
+   },
+   "player_done_s": [
+    156.6,
+    156.8,
+    159.0,
+    159.3,
+    160.4,
+    160.5
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "E3": {
+   "generation": 536,
+   "players": 8,
+   "games": 3840,
+   "rows": 74704,
+   "live_rows": 11191018,
+   "seconds": 163.66266528400593,
+   "stamped_seconds": 161.506,
+   "last_net_ready_s": 18.8,
+   "first_move_s": 25.4,
+   "last_player_done_s": 159.7,
+   "sealed_after_that_s": 1.8,
+   "plies": 78.69,
+   "openings": "54cfaf80007bfd5f",
+   "different_openings": 3840,
+   "games_sha256": "a601a97151ebb49852ddaa269f321a3358a19a825e3c620e1ed6eb83b0e79e8d",
+   "rows_sha256": "67a49284665a53a10fc31cd45b662d12aca88b662e71083e14d0fb16ee02b787",
+   "card_most_mib": 11863,
+   "card_before_mib": 3675,
+   "host_least_free_mib": 63504,
+   "looks": 147,
+   "card_in_use_percent": 76.1,
+   "card_in_use_while_all_play_percent": 92.9,
+   "load": 10.5,
+   "others_processors": 3.23,
+   "others_largest_program": 3.11,
+   "a_player_most_card_mib": 432,
+   "play_s": 126.2,
+   "us_a_row": {
+    "wait for the card": 40.35,
+    "launch: rows out, programs started": 11.16,
+    "launch: the rest of the evaluator": -5.41,
+    "C: leaves prepared": 18.22,
+    "search: Python": 8.24,
+    "records": 2.12,
+    "finishing games": 9.86,
+    "tablebase adjudication": 2.29,
+    "the rest": 3.36,
+    "play": 90.19,
+    "own": 49.84
+   },
+   "player_done_s": [
+    147.8,
+    150.4,
+    151.6,
+    153.0,
+    153.0,
+    153.1,
+    155.3,
+    156.2
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  },
+  "A3": {
+   "generation": 536,
+   "players": 1,
+   "games": 640,
+   "rows": 12490,
+   "live_rows": 1868387,
+   "seconds": 102.2005687369965,
+   "stamped_seconds": 99.954,
+   "last_net_ready_s": 13.7,
+   "first_move_s": 14.9,
+   "last_player_done_s": 99.6,
+   "sealed_after_that_s": 0.4,
+   "plies": 78.74,
+   "openings": "9dafe22ec33feaee",
+   "different_openings": 640,
+   "games_sha256": "b1accef9cd77d36ffde8dcad7e8bf293a45bc506ece1f0272ae8d12ee5edca6f",
+   "rows_sha256": "214de34e8927800865c1480ae3f0075470d320849d39fb3278c8b6a132f3fa33",
+   "card_most_mib": 5204,
+   "card_before_mib": 3678,
+   "host_least_free_mib": 89517,
+   "looks": 95,
+   "card_in_use_percent": 22.8,
+   "card_in_use_while_all_play_percent": 27.8,
+   "load": 5.8,
+   "others_processors": 3.16,
+   "others_largest_program": 3.08,
+   "a_player_most_card_mib": 432,
+   "play_s": 80.3,
+   "us_a_row": {
+    "wait for the card": 11.87,
+    "launch: rows out, programs started": 6.13,
+    "launch: the rest of the evaluator": -2.92,
+    "C: leaves prepared": 9.91,
+    "search: Python": 5.44,
+    "records": 1.23,
+    "finishing games": 7.69,
+    "tablebase adjudication": 1.73,
+    "the rest": 1.89,
+    "play": 42.97,
+    "own": 31.1
+   },
+   "player_done_s": [
+    96.7
+   ],
+   "paused_s": 0.0,
+   "form": "lean16_compiled",
+   "programs_made_anew": 0
+  }
+ },
+ "known": [
+  {
+   "generation": 533,
+   "net": "net_533.pt",
+   "net_sha256": "42252d9a1ae3e65712f33f5417fc8739d3f13b98ceefd98f095ba0a1c073151f",
+   "manifest": "manifest_533.json",
+   "previous_manifest": "manifest_532.json",
+   "games": 3840,
+   "rows": 74258,
+   "digest": "0baa086c2a0444e86ea598dadf0c8e98cd71899ad4cc1a9059fca94de9352289",
+   "games_sha256": "ff94ceb6873eec8551f7c735c4e7bd9179823affe5ff1569a8a8cad6cf91742b"
+  },
+  {
+   "generation": 534,
+   "net": "net_534.pt",
+   "net_sha256": "ed56493320ee368e2ee354c4b4af216a262c5b5a62a5581963aa1178768ba15d",
+   "manifest": "manifest_534.json",
+   "previous_manifest": "manifest_533.json",
+   "games": 3840,
+   "rows": 74884,
+   "digest": "157c94fd9c29f71eadfd0e5c6ef35301d4c65c28236446bfbc8834ca20d0911f",
+   "games_sha256": "40f92d50fffdbb20c207252459234faebd8e8fc847e4855d7ed20122952264b7"
+  },
+  {
+   "generation": 535,
+   "net": "net_535.pt",
+   "net_sha256": "a6e8e4b2f60975dfe070c3d37ad678a1ebc7369eaa39ebd3c9e7e876732266e6",
+   "manifest": "manifest_535.json",
+   "previous_manifest": "manifest_534.json",
+   "games": 3840,
+   "rows": 74327,
+   "digest": "4ddcff5f44ac17f05896dab322ad754ce338e75ec9c361e1f051b40d5711ab5a",
+   "games_sha256": "bb1c15e7111f9ba91c7decd0c434a7a40ecd0d9c36ffaa5ebe696d9103a862d0"
+  },
+  {
+   "generation": 536,
+   "net": "net_536.pt",
+   "net_sha256": "56afb56ffe9c4fbc5e85d2ebe7b041831020dd14f01137627e1cbdccf6d8de6a",
+   "manifest": "manifest_536.json",
+   "previous_manifest": "manifest_535.json",
+   "games": 3840,
+   "rows": 74557,
+   "digest": "be702dfdc3f2f0bfa2eec25e0f472793ce0aa3457d68e612c924d7eab16d5936",
+   "games_sha256": "c33a0db753f69362cda8349bba4053f12fdac30b375418524733d631e3a286af"
+  }
+ ],
+ "copy": {
+  "ms": {
+   "copy_4672": {
+    "median": 0.3874400109052658,
+    "low": 0.38390401005744934,
+    "high": 0.4052160084247589
+   },
+   "copy_1858": {
+    "median": 0.1443839967250824,
+    "low": 0.13385599851608276,
+    "high": 0.19855999946594238
+   },
+   "widen": {
+    "median": 0.06388800218701363,
+    "low": 0.05593600124120712,
+    "high": 0.12892800569534302
+   }
+  },
+  "a_full_batch_saves_ms": 0.30694401636719704,
+  "narrow_rows": "do not build"
+ },
+ "decision": {
+  "six_gave_other_games_than_the_known": [],
+  "no_room": [],
+  "problems": [],
+  "games_an_hour": {
+   "S0": 75280,
+   "E0": 79492,
+   "S1": 82546,
+   "E1": 84344,
+   "S2": 82193,
+   "E2": 82677,
+   "S3": 82292,
+   "E3": 84466
+  },
+  "eight_over_six": [
+   1.056,
+   1.0218,
+   1.0059,
+   1.0264
+  ],
+  "middle_and_range": [
+   0.9948,
+   1.0274,
+   1.061
+  ],
+  "generations_a_day": [
+   0.9967,
+   1.0171,
+   1.0376
+  ],
+  "verdict": "NO GAIN SHOWN",
+  "set_aside": [],
+  "cells_made_by": {
+   "script": "b84b17c90cfb92bb50cf1c0cf5ae105523f2f72cc7bc2395d50c4ccb54c6b279",
+   "timers": "ecda5a08c0a1eb65abdf092bbe6c2a1bb075d94f138f79d469f3aca79c8ff8a6",
+   "code": "3310818330521e50d005aabddea33c6558f02d54"
+  }
+ },
+ "sha256": {
+  "decision.json": "1643b61c9452596583db40de552a92801e96a4e84224c44755970edaeaa4bc5e",
+  "SHA256SUMS of the bank": "180c4195c211ca6c5a0e3027c493cfe5f3df35a457266704e2642d43aa25cf6d",
+  "cells": {
+   "S0": "87f734c777428b7c2b001fa580e2f1abbab33cb66d0e9c2f5e266fc66f258de0",
+   "E0": "4986ed4625e4b998a84d6afd18bb753c53f1a4c2461c8944f48df824c02a53e3",
+   "S1": "175ecd0a635dd585a1a5b3b00505c8d864a89f3e478c328bbc60bd1ddf584aed",
+   "E1": "4cb061c2d3d48c009cb8c474d103f97706e7bf593d4b92ee253f81d8aa95d182",
+   "S2": "56c6d18e6f6d84913e2306139fdf3288fcdb6542d9f61870a5f3bc639168957b",
+   "E2": "222d0910e1d1d012cb6d40073020994937b578db7f6bc667f97bf9291fd2c203",
+   "S3": "6c777f8f71d028ab3762da3fd3f7e8ac0a24144540667b66f07f6a3f6bd0aa22",
+   "E3": "4e72cfee25114ebf9f239a6e656e70ee31d3fac8fadff6c6ad0a8280a74d5aae",
+   "A3": "ab085c8c7a1a1e341877eb61fb5e4a202f1b39fb0f3056c511ba89ed980f8e24"
+  }
+ }
+}
