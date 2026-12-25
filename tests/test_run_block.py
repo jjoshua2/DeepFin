@@ -207,6 +207,18 @@ def test_a_stop_reaches_the_job_and_waits_for_its_answer(bench, monkeypatch):
     assert b.alone()
 
 
+def test_a_stop_that_comes_before_the_job_exists_is_passed_on_to_it(bench, monkeypatch):
+    """Only the conductor hears it. Unless it tells the job, that one goes on until the whole group is killed, and the conductor's end stands for the job's."""
+    b = bench()
+    monkeypatch.setattr(run_block, "PROGRAM", Path(bt.programs(b.at / "programs", conductor=("card", "stopped"))["conductor"]))
+    here = b.at / "programs/stop"
+    monkeypatch.setattr(vn_control, "stop_reason", lambda *a: "marker" if here.exists() else None)
+    r = b.launch(ADMITTED + "import time\ntime.sleep(60)\n")
+    assert (r.code, r.interrupted, b.walk.playing.code) == (-signal.SIGTERM, "marker", -signal.SIGTERM)
+    assert r.place["index"] == 0
+    assert b.alone()
+
+
 def test_a_conductor_that_is_lost_takes_its_job_with_it(bench):
     b = bench()
     r = b.launch(ADMITTED + "import os, signal, time\nos.kill(os.getppid(), signal.SIGKILL)\ntime.sleep(60)\n")

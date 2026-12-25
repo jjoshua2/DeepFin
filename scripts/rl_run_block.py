@@ -72,10 +72,15 @@ def looks(start: dict, made: int, status: str) -> tuple[str | None, dict]:
 
 def plays(argv: list[str]) -> int:
     """The job's exit code. A stop goes to the whole group (child_group.stop_child_group), which has only as long as its leader lives: the job
-    answers it, and this process waits for that. A handler, not SIG_IGN, which the job would inherit."""
-    signal.signal(signal.SIGTERM, lambda *_: None)
+    answers it, and this process waits for that. A handler, not SIG_IGN, which the job would inherit. A stop that comes before there is a job
+    is passed on to it."""
+    stopped: list[int] = []
+    signal.signal(signal.SIGTERM, lambda signum, _: stopped.append(signum))
     try:
-        return subprocess.Popen(argv, stdin=subprocess.DEVNULL).wait()
+        job = subprocess.Popen(argv, stdin=subprocess.DEVNULL)
+        if stopped:
+            job.terminate()  # it did not exist yet when its group got the stop
+        return job.wait()
     finally:
         signal.signal(signal.SIGTERM, signal.SIG_DFL)
 

@@ -208,6 +208,23 @@ def holds() -> int:
         return rl_run_block.main()
 
 
+def stopped() -> int:
+    """A conductor that gets a stop after it has set its handler and before its job exists. It waits there for it, and says so with the file ``stop`` beside
+    the world's."""
+    real = subprocess.Popen
+
+    def starts(*a: Any, **kw: Any) -> subprocess.Popen:
+        signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGTERM})
+        Path(os.environ[WORLD]).with_name("stop").touch()
+        while signal.SIGTERM not in signal.sigpending():
+            time.sleep(0.01)
+        signal.pthread_sigmask(signal.SIG_UNBLOCK, {signal.SIGTERM})  # the handler runs now
+        return real(*a, **kw)
+
+    with patch.object(subprocess, "Popen", starts):
+        return rl_run_block.main()
+
+
 def _identity(run: Path) -> None:
     done = vm_control.job_dest(run, {"label": "I", "kind": "identity"}) / vm_control.completion_file({"kind": "identity"})
     done.parent.mkdir(parents=True)
