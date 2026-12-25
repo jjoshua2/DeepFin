@@ -189,7 +189,6 @@ The line stands still meanwhile. Seven hours cost it 65 generations: 10 Elo at o
 ## What may mislead
 
 - **The factor of two** between direct matches and matches against Stockfish is rough, and it stands in the line of the match.
-  - **Note of 2026-12-25:** between Q247 and the SL base a direct Elo counted [about 0.89](2026-12-24-unit-link.md#what-800-direct-becomes) against Stockfish and not half, though the direct value there is little more than a bound. These two nets are far apart in size, training and strength. The line of the match stays.
 - **The gain of 384 × 8 is scaled, not measured,** and one seed stands behind the +38 it comes from.
 - **The growth law** cannot be told from a dying rate after generation 187. That is why the reading decides whether the test is due.
 - **Off-policy rows.** The new net learns from games that another net chose. VL2 showed that this route can fall short for reasons that have nothing to do with size. NOT CAUGHT UP is therefore no word on size.

@@ -115,6 +115,12 @@ def test_the_head_gives_the_word_the_distance_and_the_date() -> None:
     assert f"{when['days']:.0f} days [{', '.join(f'{x:.0f}' for x in when['days_interval'])}] if growth" in follows
     one, se = _joint((SL, 1.0), (NEW, -1.0))
     assert f"at a single opponent the distance is {one:.0f} {_range(one, math.hypot(se, 5.0))}" in head
+    late = u.when(one, math.hypot(se, 5.0))
+    days = f"{late['days']:.0f} {{}}[{', '.join(f'{x:.0f}' for x in late['days_interval'])}]"
+    assert "after " + days.format("days ") in head
+    assert days.format("") + " when read at one opponent" in follows
+    assert f"{round(when['days'], -1):.0f} to {round(late['days'], -1):.0f} days, range {when['days_interval'][0]:.0f} to {late['days_interval'][1]:.0f}" in head
+    assert "the number is provisional" in head
     about = f"about {round(d['point'], -1):.0f} to {round(one, -1):.0f}"
     assert about in head
     assert about in follows
@@ -189,14 +195,18 @@ def test_what_800_direct_becomes() -> None:
         _signed(READINGS["decision"]["reported"]["usual_minus_panel_search"]["point"]), full[2]]
     said = _section('### What "800 direct" becomes')
     assert [float(x.replace("\N{MINUS SIGN}", "-")) for x in re.findall(r"(?<=[ ])[+\N{MINUS SIGN}]\d+\.\d", said)] == [x[0] for x in CHAIN.values()]
-    assert f"{pair[0]:.0f} stands against a direct point of 759" in said
+    assert f"{pair[0]:.0f} stands against a direct match that was saturated" in said
     usual = _sl_minus(OLD, usual=True)
     assert f"about {round(800 - then[0], -1):.0f} to {round(800 - usual[0], -1):.0f} less" in said
     assert f"that distance is {full[0]}, or {usual[0]:.0f} {_range(*usual)} with the SL base's usual search" in said
-    assert (round(pair[0] / 759, 2), round(pair[0] / 610, 1)) == (0.89, 1.1)
-    assert "counts about 0.89 here" in said
-    assert round(math.exp((800 - then[0]) / u.LAW), 1) == 4.5
-    assert "are 4.5 times the generations" in said
+    # the direct match gave a lower bound only, so it bounds the ratio from above and leaves it open
+    assert f"nominal point of 759 it would be {pair[0] / 759:.2f}, with the upper end of its nominal interval, 1,061, {pair[0] / 1061:.2f}." in said
+    assert "stays open" in said
+    higher = u.difference(SL, UPPER)["point"] - STEP
+    assert f"at one opponent every distance in this table is {higher:.0f} higher" in said
+    assert f"counts at most {pair[0] / 610:.1f} here ({(pair[0] + higher) / 610:.1f} with the {higher:.0f} more), and there is no lower limit" in said
+    assert f"({round(800 - then[0] - higher, -1):.0f} to {round(800 - usual[0] - higher, -1):.0f} at one opponent)" in said
+    assert f"are {math.exp((800 - then[0]) / u.LAW):.1f} times the generations ({round(800 - then[0] - higher, -1):.0f} are {math.exp((800 - then[0] - higher) / u.LAW):.1f} times)" in said
     law = u.LAW * math.log(u.CENTRE["new"] / u.CENTRE["old"])
     assert f"more than the law since net 495 ({math.exp((grown - law) / u.LAW):.1f} times)" in said
     assert f"({u.PACE} for 216, {u.PACE / 216:.1f} times)" in said
@@ -227,6 +237,9 @@ def test_the_records_that_join_the_two_units_quote_this_reading(name: str) -> No
     d, x = READINGS["decision"]["distance"], READINGS["decision"]["reported"]["new_minus_old"]
     assert re.search(rf"\b{d['point']:.0f} (?:Elo )?{re.escape(_range(d['point'], d['se']))}", text)
     assert "2026-12-24-unit-link.md#" in text
+    one = u.difference(SL, NEW)         # the check of the step failed, so no record gives the first number alone
+    assert "provisional" in text
+    assert f"{one['point']:.0f} {_range(one['point'], math.hypot(one['se'], 5.0))}" in text
     if name != "2026-12-17-rl-scratch-fill-and-sl-gap.md":
         assert re.search(rf"\{_signed(x['point'])} (?:Elo )?\[{x['interval'][0]:.0f}, {x['interval'][1]:.0f}\]", text)
 

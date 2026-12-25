@@ -8,7 +8,7 @@ decided this before any reading. LM takes over the fork, both readings and their
 
 **Note of 2026-12-25: how far the SL base is, in this line's unit.** [UL](2026-12-24-unit-link.md#verdict) let the SL base, the nets 612–615 and the fork's 492–495 play the same openings against the same Stockfish.
 
-- **The SL base is 483 Elo [440, 527] ahead of the nets 612–615** at 256 searches (537 [491, 583] when read at a single opponent). By this record's logarithm the line is level at about generation 13,100, 50 days [23, 104] after A-615; if the rate is dying, never.
+- **The SL base is 483 Elo [440, 527] ahead of the nets 612–615** at 256 searches. **This is provisional:** it rests on a step between two opponents that failed its check by a hair. Read at a single opponent it is 537 [491, 583]. By this record's logarithm the line is level 50 days [23, 104] after A-615, or 71 [31, 159] at the single opponent; if the rate is dying, never.
 - **This takes the place of "+800 in 250 to 470 days"** in the study that the fits below come from (`operations/BIG-LEVERS-20261222`). There a distance from direct matches was put into the law, which counts against Stockfish. The fits themselves are not touched.
 - **The nets 612–615 read +79 [43, 114] over 492–495,** where the logarithm gives +34 and the dying rate +28. **It is no reading of this line and changes no limit.** [What it says and what it does not](2026-12-24-unit-link.md#nets-612615-minus-492495) stands there. The reading at 975 uses the same nets 492–495, so the two are not independent.
 
