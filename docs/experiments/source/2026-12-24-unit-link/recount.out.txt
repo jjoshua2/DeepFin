@@ -1,0 +1,13 @@
+games replayed: 6800 {'checkmate': 3532, 'threefold or fifty moves': 278, 'tablebase': 2987, 'stalemate': 3}
+SL 2048      400 openings  score 0.9400 [0.9266, 0.9534]  Elo +478.0
+SL 4096      400 openings  score 0.7800 [0.7572, 0.8028]  Elo +219.9
+usual 4096   200 openings  score 0.7163 [0.6835, 0.7490]  Elo +160.9
+new 2048     400 openings  score 0.4156 [0.3835, 0.4477]  Elo -59.2
+old 2048     400 openings  score 0.3113 [0.2829, 0.3396]  Elo -138.0
+old 1024    1600 openings  score 0.6198 [0.6042, 0.6355]  Elo +84.9
+distance, by the rule                       +483.4 [+439.9, +526.9]
+distance at one opponent, 2,048 nodes       +537.2 [+493.7, +586.8]
+nets 612-615 minus 492-495                   +78.8 [+43.8, +113.9]
+step 1,024 to 2,048, nets 492-495           +222.9 [+198.4, +248.1]
+step 2,048 to 4,096, SL base                +258.1 [+214.6, +305.5]
+usual search minus the panels', SL base      -44.2 [-86.0, -3.4]

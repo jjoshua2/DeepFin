@@ -142,6 +142,9 @@ method the SL base is more than about 600 Elo ahead in each of the three cells u
   lower limit is barely above zero and this is one cell. At 10 simulations the SL base already wins 392 of 400
   against Q247 at 100.
 
+**Note of 2026-12-25: these are Elo of direct matches. Do not set them against the line's growth, which is counted against Stockfish.** [UL](2026-12-24-unit-link.md#what-800-direct-becomes) has measured the SL base in that unit: 483 [440, 527] ahead of the line's nets 612–615 at 256
+searches, provisionally (537 [491, 583] when read at a single opponent). For Q247 itself there is no such number: the line's search was repaired in between, and that step was not measured well enough to reckon back.
+
 ### What GAP does and does not establish
 
 - It is one net per side, one seed, 400 games per cell, and a direct match. It measures a distance between these
