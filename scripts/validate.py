@@ -103,6 +103,7 @@ RECORD_TESTS = (
     "tests/test_no_absolute_home_paths.py",
     "tests/test_recorded_pass_record.py",
     "tests/test_run_table_record.py",
+    "tests/test_share_card_record.py",
     "tests/test_small_bt6_record.py",
     "tests/test_two_link_nets_record.py",
     "tests/test_two_link_nets_withdrawn.py",
