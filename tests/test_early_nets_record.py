@@ -308,6 +308,7 @@ def test_the_index_names_the_verdict() -> None:
 
 CORRECTED = "## Corrected on 2026-12-25: the scale of the neutral positions"
 SLOPE = 0.00368208                                                                 # expected score of a centipawn on the logistic scale, as in run HS
+LINES = {"one line": 0.00571, "flatter line": 0.0047, "steeper line": 0.0067}           # the same for every number of men, a centipawn
 BY_MEN = ((23, 1.565, 0.198), (13, 2.215, 0.509), (0, 3.434, 1.769))                 # run HT: from there to the results of our own games
 T35 = {"35032": 0.258, "35051": 0.515, "35082": 1.012, "35162": 2.353, "35327": 5.008, "35631": 10.007}      # million games
 
@@ -322,7 +323,7 @@ def _logit(p: Any) -> Any:
 
 
 def _neutral() -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]]:
-    """Which set each position belongs to, the wrong and the right label of each, and every net's expected score."""
+    """Which set each position belongs to, its label on every scale, and every net's expected score."""
     with (SOURCE / "neutral-positions.csv").open(encoding="utf-8") as f:
         rows = list(csv.DictReader(f))
     column = {k: np.array([float(r[k]) for r in rows]) for k in rows[0] if k != "set"}
@@ -330,7 +331,8 @@ def _neutral() -> tuple[np.ndarray, dict[str, np.ndarray], dict[str, np.ndarray]
     men = column.pop("men")
     a, c = (np.select([men >= least for least, _, _ in BY_MEN], [band[i] for band in BY_MEN]) for i in (1, 2))
     win, loss = _expit(a * x - c), _expit(-a * x - c)
-    labels = {"wrong": _expit(1.552 * _logit(column.pop("win_draw_loss"))), "right": win + (1 - win - loss) / 2}
+    labels = {"wrong": _expit(1.552 * _logit(column.pop("win_draw_loss"))), "table": win + (1 - win - loss) / 2}
+    labels |= {k: _expit(a_centipawn / SLOPE * x) for k, a_centipawn in LINES.items()}
     return np.array([r["set"] for r in rows]), labels, {k: (v + 1) / 2 for k, v in column.items()}
 
 
@@ -364,43 +366,52 @@ def test_the_scale_is_the_one_of_run_ht() -> None:
 
 
 def test_the_corrected_table_of_the_value_scales() -> None:
-    """The wrong label gives the registered rows back, the right one gives the rows of the correction."""
+    """The wrong scale gives the registered rows back, HT's table gives the rows of the correction, and one line comes near them."""
     sets, labels, nets = _neutral()
     rows = {r[0]: r[1:] for r in _table(CORRECTED, 1)}
     (note,) = [x for x in RECORD.read_text(encoding="utf-8").splitlines() if x.startswith("*Note of 2026-12-25: the two neutral rows ")]
+    line: list[Any] = []
     for name, which in (("neutral book positions", "book"), ("neutral random starts", "random")):
         at = sets == which
         slopes = {k: [np.polyfit(2 * nets[n][at] - 1, 2 * y[at] - 1, 1)[0] for n in (e.OURS, e.SMALL, e.LARGE, e.PUBLISHED)] for k, y in labels.items()}
         assert [f"{x:.2f}" for x in slopes["wrong"]] == _registered_row(f"the same, {name}") == rows[f"{name}, as registered"]
-        assert [f"{x:.2f}" for x in slopes["right"]] == rows[f"{name}, corrected"]
+        assert [f"{x:.2f}" for x in slopes["table"]] == rows[f"{name}, corrected"]
         assert ", ".join(rows[f"{name}, corrected"]) in note
-        assert max(abs(x / np.mean(slopes["right"]) - 1) for x in slopes["right"]) < 0.10
+        for scale in ("table", "one line"):
+            assert max(abs(x / np.mean(slopes[scale]) - 1) for x in slopes[scale]) < 0.10
+        line += slopes["one line"]
+    assert f"On one line they do too ({min(line):.2f} to {max(line):.2f}), so this does not prove the table." in _corrected()
     assert rows["positions of our games, unchanged"] == _registered_row("Stockfish's expected result per unit of the net's value, positions of our games")
 
 
 def test_how_many_positions_counted_as_decided() -> None:
     _, labels, _ = _neutral()
-    wrong, right = (f"{100 * np.mean(np.abs(labels[k] - 0.5) > 0.465):.0f}%" for k in ("wrong", "right"))
-    assert f"So {wrong} of these positions counted as decided (an expected score beyond 0.035 or 0.965), where {right} are." in _corrected()
+    wrong, table, line = (f"{100 * np.mean(np.abs(labels[k] - 0.5) > 0.465):.0f}%" for k in ("wrong", "table", "one line"))
+    assert f"So {wrong} of these positions counted as decided (an expected score beyond 0.035 or 0.965), where {table} are by HT's table and {line} by one line." in _corrected()
 
 
 def test_where_our_value_stands_on_the_neutral_positions() -> None:
-    """T35's error falls along a straight line in the logarithm of its games; our net is read off that line."""
+    """T35's error falls along a straight line in the logarithm of its games; our net is read off that line. The answer depends on the scale."""
     sets, labels, nets = _neutral()
     found = {}
     for k, y in labels.items():
         error = {n: np.mean(np.concatenate([_error(v[sets == s], y[sets == s]) for s in ("book", "random")])) for n, v in nets.items()}
         slope, start = np.polyfit(np.log(list(T35.values())), np.log([error[n] for n in T35]), 1)
         found[k] = math.exp((math.log(error[e.OURS]) - start) / slope)
-    (row,) = [r for r in _table(CORRECTED) if r[0].startswith("neutral positions")]
-    wrong, right = (re.match(r"([\d.]+)M \[([\d.]+), ([\d.]+)\]$", x) for x in row[1:])
-    assert wrong
-    assert right
-    assert found["right"] == pytest.approx(float(right[1]), abs=0.06)
-    assert found["wrong"] == pytest.approx(float(wrong[1]), abs=0.1)               # the study's coarser fit gave 0.8, this one 0.7
+    rows = {r[0]: [[float(x) for x in re.findall(r"[\d.]+", c)] for c in r[1:]] for r in _table(CORRECTED)}
+    wrong, table, line = rows["neutral positions"]
+    assert found["table"] == pytest.approx(table[0], abs=0.06)
+    assert found["one line"] == pytest.approx(line[0], abs=0.06)
+    assert found["wrong"] == pytest.approx(wrong[0], abs=0.1)                      # the study's coarser fit gave 0.8, this one 0.7
+    for other in ("flatter line", "steeper line"):
+        assert found[other] == pytest.approx(line[0], abs=0.1)
     ours = e.GAMES[e.OURS] / 1e6
-    assert float(wrong[3]) < ours
-    assert float(right[2]) < ours < float(right[3])
+    assert wrong[2] < ours
+    assert table[1] < ours < table[2]
+    assert line[2] < ours                                                         # so the neutral positions alone do not decide
+    assert "**The neutral positions alone leave open whether our value lags behind T35's at equal games.**" in _corrected()
+    for _, low, high in rows["both, 3,544 positions"][1:]:
+        assert low < ours < high
 
 
 def test_the_registration_keeps_its_words_and_names_the_correction() -> None:
