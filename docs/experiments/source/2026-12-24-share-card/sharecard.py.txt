@@ -198,24 +198,34 @@ def values(train: Path) -> dict[str, str]:
 
 
 def check(a: argparse.Namespace) -> None:
-    """After a cell's clock and without the card: did it make the sealed games, rows and net?"""
+    """After a cell's clock and without the card: did it make the sealed games, rows and net? What a crew or a learn step did not seal is left out. Each answer is
+    written down at once, and a part that cannot be read keeps no other from its answer."""
     begin()
     from scripts.simple_rl_collect_gates import content_digest
     base, given = inputs(a.dry)
-    half, place, out = given["halves"][a.half], Path(a.cell), {}
-    for who in ("a", "b"):
-        folder = place / who / f"gen_{int(half['generation']):04d}/collect"
-        if not (folder / "manifest.json").exists():
-            continue
-        same, lines = content_digest(folder), [json.loads(x) for x in (folder / "games.jsonl").read_text().splitlines()]
-        out[who] = {"digest": same["content_sha256"], "games_sha256": same["games_sha256"], "plies": sum(int(x["total_plies"]) - int(x["start_ply"]) for x in lines),
-                    "openings": hashlib.sha256("\n".join(sorted(x["opening_id"] for x in lines)).encode()).hexdigest()}
+    half, place, out, broken = given["halves"][a.half], Path(a.cell), {}, []
     train = f"gen_{int(half['learn']):04d}/train"
-    if (place / "learner" / train / "manifest.json").exists():
-        mine, sealed = values(place / "learner" / train), values(base / "line" / train)
+
+    def games(folder: Path) -> dict[str, Any]:
+        same, lines = content_digest(folder), [json.loads(x) for x in (folder / "games.jsonl").read_text().splitlines()]
+        return {"digest": same["content_sha256"], "games_sha256": same["games_sha256"], "plies": sum(int(x["total_plies"]) - int(x["start_ply"]) for x in lines),
+                "openings": hashlib.sha256("\n".join(sorted(x["opening_id"] for x in lines)).encode()).hexdigest()}
+
+    def net(folder: Path) -> dict[str, Any]:
+        mine, sealed = values(folder), values(base / "line" / train)
         other = [k for k in {**mine, **sealed} if mine.get(k) != sealed.get(k)]
-        out["net"] = {"values": len(sealed), "different": len(other), "some": other[:5]}
+        return {"values": len(sealed), "different": len(other), "some": other[:5]}
+    collect = f"gen_{int(half['generation']):04d}/collect"
     pc.write(Path(a.out), out)
+    for name, folder, look in (("a", place / "a" / collect, games), ("b", place / "b" / collect, games), ("net", place / "learner" / train, net)):
+        if (folder / "manifest.json").exists():
+            try:
+                out[name] = look(folder)
+            except Exception as exc:
+                broken.append(f"{name}: {type(exc).__name__}: {exc}")
+            pc.write(Path(a.out), out)
+    if broken:
+        raise SystemExit("; ".join(broken))
 
 
 # ---------------------------------------------------------------- the driver
@@ -385,6 +395,7 @@ class Driver:
             why = str(exc)
         finally:
             self.end_kids()
+        ended = time.monotonic() - zero
         self.beside.look()
         if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
             why = "; ".join(x for x in (why, self.look_at(cell)) if x)
@@ -403,7 +414,7 @@ class Driver:
             k.update(found.get(who, {}), turns=turns_of(place, who, zero))
         if c["learner"] is not None and "net" in found:
             c["learner"]["net"] = found["net"]
-        c["silent"] = silences({f"{who}{p}": t for who, k in c["crews"].items() for p, t in enumerate(k["turns"])})
+        c["silent"] = silences(by_player(c["crews"], ended))
         card = self.out / "card.csv"
         c.update(took_s=time.monotonic() - self.began, neighbours=self.beside.shares(), card=pc.peak(card, self.began), least_free_mib=pc.least_free(card, self.began),
                  over_the_card_limit_mib=0 if others else self.card.over)
@@ -524,6 +535,11 @@ def turns_of(place: Path, who: str, zero: float) -> list[list[float]]:
     return [[round(int(m[1]) / 1e9 - zero, 4) for m in re.finditer(r"^(\d+),\d+$", p.read_text(), re.MULTILINE)] for p in logs]
 
 
+def by_player(crews: dict[str, dict[str, Any]], ended: float) -> dict[str, list[float]]:
+    """The turns of every player by its name. If its crew was cut off, the end of the cell stands behind its last turn: so a player that fell silent for good is found."""
+    return {f"{who}{p}": t if "played" in k else [*(t or [k["launched"]]), ended] for who, k in crews.items() for p, t in enumerate(k["turns"])}
+
+
 def silences(turns: dict[str, list[float]]) -> list[dict[str, Any]]:
     """Where a player made no turn for SILENT_S after its first one, and how many of those that were at play made one meanwhile."""
     out = []
@@ -536,9 +552,16 @@ def silences(turns: dict[str, list[float]]) -> list[dict[str, Any]]:
     return sorted(out, key=lambda s: s["from"])
 
 
+def cell_of(place: Path) -> dict[str, Any]:
+    """What the driver wrote of a cell. If it ended before that, a look that was made counts all the same."""
+    if (c := pc.load(place / "cell.json")) or not (found := pc.load(place / "check.json")):
+        return c
+    return {"finished": False, "crews": {who: found[who] for who in "ab" if who in found}, "learner": {"net": found["net"]} if "net" in found else None}
+
+
 def cells_of(out: Path) -> tuple[dict[str, dict[str, Any]], dict[str, dict[str, Any]]]:
     """The cells that count, and those that were played a first time and then again."""
-    return {c: pc.load(out / c / "cell.json") for c in ORDER}, {c: x for c in ORDER if (x := pc.load(out / f"{c}.first/cell.json"))}
+    return {c: cell_of(out / c) for c in ORDER}, {c: x for c in ORDER if (x := cell_of(out / f"{c}.first"))}
 
 
 # ---------------------------------------------------------------- the rule
@@ -564,17 +587,17 @@ def at_play(c: dict[str, Any]) -> tuple[float, float]:
 def spans(c: dict[str, Any]) -> dict[str, list[tuple[str, float, float]]]:
     """Where the speeds of T or L are read: which crew, from when, to when, always with all its players at play. In T each crew is alone for a while, the first before
     the second is started, and then whichever plays on when the other has ended. In L the crew is alone when the learn step is done. Such a time counts from MEET_S on."""
-    a = c["crews"]["a"]
-    start, end = at_play(a)
-    if "b" in c["crews"]:
-        b = c["crews"]["b"]
-        second, last = at_play(b)
-        at = {"alone": [("a", start, min(b["launched"], end)), ("b", max(a["played"], second), last), ("a", max(b["played"], start), end)],
-              "both": [(who, second, min(end, last)) for who in "ab"], "loading": [("a", b["launched"], min(*b["first"], end))]}
+    def at(who: str, x: float, y: float) -> tuple[str, float, float]:
+        start, end = at_play(c["crews"][who])
+        return who, max(start, x), min(end, y)
+    a, b, learner = c["crews"]["a"], c["crews"].get("b"), c["learner"]
+    if b is not None:
+        (one, two), (one_ends, two_ends) = zip(at_play(a), at_play(b), strict=True)
+        alone = [at("a", 0.0, b["launched"]), at("b", a["played"], math.inf), at("a", b["played"], math.inf)]
+        rest = {"both": [(who, max(one, two), min(one_ends, two_ends)) for who in "ab"], "loading": [at("a", b["launched"], min(b["first"]))]}
     else:
-        done = c["learner"]["done"]
-        at = {"alone": [("a", max(done, start), end)], "beside": [("a", start, min(done, end))]}
-    return {**at, "alone": [x for x in at["alone"] if x[2] - x[1] >= MEET_S]}
+        alone, rest = [at("a", learner["done"], math.inf)], {"beside": [at("a", learner["released"], learner["done"])]}
+    return {"alone": [x for x in alone if x[2] - x[1] >= MEET_S], **rest}
 
 
 def got_done(alone: Sequence[Sequence[float]], turns: Sequence[Sequence[float]], x: float, y: float) -> float:

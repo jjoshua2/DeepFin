@@ -100,7 +100,7 @@ The net that plays is one generation older in both new settings. That should cos
 
 ## Readings without a verdict
 
-- **Silent players.** Every player that makes no turn for 5 s after its first one is named, with the time, the length, and how many of the others at play moved meanwhile.
+- **Silent players.** Every player that makes no turn for 5 s after its first one is named, with the time, the length, and how many of the others at play moved meanwhile. In a cell that was cut off the time runs until then, so a player that fell silent for good is named too.
 - **`r` and `v` a second way,** from the stamps alone and against `S`: each second that a crew needed beyond `w` is taken off. Beside them, how much slower the machine was in `T` and `L` than in `S`, and a crew's speed during each part of the learn step.
 - **The card's memory** once a second, its use in percent, the machine's load and free memory, and the processors that every other program used.
 - **Where the time goes:** loading, sealing, the parts of the learn step.

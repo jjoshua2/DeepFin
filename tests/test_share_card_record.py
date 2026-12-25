@@ -201,6 +201,24 @@ def test_both_play_only_until_one_of_them_ends(share: Any) -> None:
     assert next(iter(share.another_way(Path(), cells, KNOWN))).startswith("half 0: by the stamps alone r 0.81 and")
 
 
+def test_a_first_crew_that_loads_for_longer_than_the_lag_gives_no_speed_beside_a_loading_one(share: Any) -> None:
+    """It begins to play at 180 s, when the second has long begun: nobody played while that one loaded."""
+    a = _turns(180.0, (NEVER, 0.5))
+    b = _turns(148.0, (180.0, 1.0), (a[0][-1], 0.5), (NEVER, 1.0))
+    cell = _cell("T0", {"a": _crew(0, 0.0, 180.0, a), "b": _crew(0, 120.0, 148.0, b)})
+    assert share.problems("T0", cell, KNOWN[0]) == ["T0: a speed was read for less than 5 s: loading"]
+    begins, ends = share.at_play(cell["crews"]["a"])
+    assert all(x >= begins and y <= ends for v in share.spans(cell).values() for who, x, y in v if who == "a")
+    assert {x for _, x, _ in share.spans(cell)["both"]} == {begins}
+
+
+def test_the_time_beside_the_learn_step_begins_with_its_word(share: Any) -> None:
+    """In a rehearsal that comes when every player has made a turn."""
+    half = _half(0)
+    half["L0"] = _cell("L0", {"a": _crew(0, 0.0, 28.0, _turns(28.0, (60.0, 1.0), (135.0, 0.5), (NEVER, 1.0)))}, _learner(0, 60.0, 75.0))
+    assert _timeline(share, half)["crew_beside_the_learner"] == pytest.approx(0.5, abs=5e-3)
+
+
 def test_a_learn_step_that_ends_before_the_play_begins_costs_the_crew_nothing(share: Any) -> None:
     half = _half(0)
     half["L0"] = _cell("L0", {"a": _crew(0, 0.0, 28.0, _turns(28.0, (NEVER, 1.0)))}, _learner(0, 0.0, 20.0))
@@ -482,6 +500,12 @@ def test_a_silent_player_is_found(share: Any) -> None:
     assert [(s["others_at_play"], s["of_them_moved"]) for s in share.silences(waiting)] == [(5, 1)] * 5        # five wait for one
 
 
+def test_only_a_crew_that_was_cut_off_is_silent_after_its_last_turn(share: Any) -> None:
+    crews = {"a": {"launched": 0.0, "played": 31.0, "turns": [[30.0, 31.0]]}, "b": {"launched": 5.0, "turns": [[30.0, 31.0], [30.0, 39.0], []]}}
+    assert share.by_player(crews, 40.0) == {"a0": [30.0, 31.0], "b0": [30.0, 31.0, 40.0], "b1": [30.0, 39.0, 40.0], "b2": [5.0, 40.0]}
+    assert [(s["player"], s["from"], s["seconds"]) for s in share.silences(share.by_player(crews, 40.0))] == [("b2", 5.0, 35.0), ("b1", 30.0, 9.0), ("b0", 31.0, 9.0)]
+
+
 def test_the_turn_log_is_written_beside_the_real_call(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from chess_anti_engine.simple_rl import collect
     manager: Any = importlib.import_module("chess_anti_engine.selfplay.manager")            # stand-ins with other arguments take its function's place
@@ -534,6 +558,41 @@ def test_every_number_of_a_learn_step_is_compared(share: Any, tmp_path: Path) ->
         assert [k for k in sealed if got[k] != sealed[k]] == [["model.pt/model/w", "model.pt/step"][n]]
 
 
+def test_an_answer_of_the_look_is_kept_when_another_part_cannot_be_read(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    gates: Any = importlib.import_module("scripts.simple_rl_collect_gates")
+    for part in ("a/gen_0005/collect", "b/gen_0005/collect", "learner/gen_0004/train"):
+        (tmp_path / part).mkdir(parents=True)
+        (tmp_path / part / "manifest.json").touch()
+        (tmp_path / part / "games.jsonl").write_text('{"total_plies": 90, "start_ply": 10, "opening_id": "o1"}\n')
+
+    def digest(folder: Path) -> dict[str, str]:
+        if folder.parts[-3] == "a":
+            raise OSError("not readable")
+        return {"content_sha256": "other", "games_sha256": "games0"}
+    monkeypatch.setattr(share, "begin", lambda: None)
+    monkeypatch.setattr(share, "inputs", lambda _: (tmp_path, {"halves": KNOWN}))
+    monkeypatch.setattr(gates, "content_digest", digest)
+    monkeypatch.setattr(share, "values", lambda folder: {"w": str("learner" in folder.parts), "step": "7"})
+    args = argparse.Namespace(half=0, cell=str(tmp_path), out=str(tmp_path / "check.json"), dry="")
+    with pytest.raises(SystemExit, match=r"^a: OSError: not readable$"):
+        share.check(args)
+    got = share.pc.load(tmp_path / "check.json")
+    assert (sorted(got), got["b"]["digest"], got["b"]["plies"]) == (["b", "net"], "other", 80)
+    assert got["net"] == {"values": 2, "different": 1, "some": ["w"]}
+
+    def cut_off(_: Path) -> dict[str, str]:
+        raise SystemExit("cut off")
+    monkeypatch.setattr(gates, "content_digest", lambda _: {"content_sha256": "other", "games_sha256": "games0"})
+    monkeypatch.setattr(share, "values", cut_off)
+    with pytest.raises(SystemExit, match="cut off"):
+        share.check(args)
+    assert sorted(share.pc.load(tmp_path / "check.json")) == ["a", "b"]         # each answer was on the disk before the next was sought
+    (tmp_path / "learner/gen_0004/train/manifest.json").unlink()
+    (tmp_path / "a/gen_0005/collect/manifest.json").unlink()
+    share.check(args)
+    assert sorted(share.pc.load(tmp_path / "check.json")) == ["b"]              # what was not sealed is not asked
+
+
 def test_the_learn_step_finds_the_line_as_it_was(share: Any, tmp_path: Path) -> None:
     line, run = tmp_path / "line", tmp_path / "run/learner"
     for g in (1, 2, 3, 4):
@@ -570,6 +629,13 @@ if fault == "stop":
     sys.exit(3)
 if fault == "hang":
     time.sleep(60)
+if fault == "freeze":
+    while time.monotonic_ns() < t0 + 60 * 10**9:
+        for p in range(6):
+            if p or time.monotonic_ns() < t0 + 10**8:
+                with (Path(os.environ["SHARE_TURNS"]) / f"player_{p}.csv").open("a") as f:
+                    f.write(f"{time.monotonic_ns()},128\\n")
+        time.sleep(0.05)
 known = plan["known"][int(a.get("--half", 0))]
 def stamp(name, at, more=""):
     print(f"[simple_rl] stamp {name} generation=1 mono_ns={t0 + int(at * 1e9)} wall_ns=1 pid=1{more}", flush=True)
@@ -712,6 +778,36 @@ def test_what_a_crew_sealed_is_looked_at_also_when_the_other_crew_fails(share: A
     assert (verdict, played) == ("NOT THE SAME DATA", ["fill", "S0", "T0"])             # and not played once more
     assert got["other_games"] == ["T0: crew a gave other games than the line sealed"]
     assert share.pc.load(tmp_path / "bank/run-1/T0/cell.json")["why"] == "b ended with 3, see b.log"
+
+
+def test_a_look_that_was_made_counts_even_if_the_driver_ends_before_it_has_judged_the_cell(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run = _Run(share, tmp_path, monkeypatch, {"T0/check": [{"a": {"digest": "other"}}]})
+
+    def ask_gate(self: Any) -> list[str]:
+        if (self.out / "T0").exists():
+            raise RuntimeError("the gate cannot be asked")
+        return []
+    monkeypatch.setattr(share.Driver, "ask_gate", ask_gate)
+    with pytest.raises(RuntimeError, match="the gate cannot be asked"):
+        run.launch()
+    got = json.loads((tmp_path / "bank/run-1/decision.json").read_text())
+    assert not (tmp_path / "bank/run-1/T0/cell.json").exists()
+    assert (got["verdict"], got["other_games"]) == ("NOT THE SAME DATA", ["T0: crew a gave other games than the line sealed"])
+    assert "T0 did not finish: the driver ended before it had judged it" in got["problems"]
+
+
+def test_a_player_that_falls_silent_for_good_is_named(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """Its crew never ends, so its cell is cut off, and no turn comes after the silence."""
+    run = _Run(share, tmp_path, monkeypatch, {"T0/a": ["freeze"] * 2})
+    monkeypatch.setattr(share, "SILENT_S", 1.0)
+    monkeypatch.setattr(share.Driver, "left", lambda self: share.LOOK_S + 3.0 if (self.out / "T0").exists() else 1e9)
+    monkeypatch.setitem(share.NEED_S, "T", 0.0)
+    verdict, _, got = run.launch()
+    assert verdict == "UNREAD"
+    silent = [x for x in got["silent"] if x["cell"] == "T0" and x["player"][0] == "a"]
+    assert [x["player"] for x in silent] == ["a0"]              # the others of its crew made turns until the end
+    assert silent[0]["seconds"] > 1.0
+    assert "SILENT: T0, player a0: no turn for" in capsys.readouterr().out
 
 
 def test_another_net_beside_a_crew_is_judged_when_both_learn_steps_alone_are_known(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
