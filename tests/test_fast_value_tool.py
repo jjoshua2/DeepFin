@@ -288,7 +288,6 @@ def test_every_fast_move_becomes_a_row_and_teaches_no_policy(bank: Bank, trained
         assert record["left_out_held_rows"] == len(_expected(trained, g, held_too=True)) - len(want) > 0
         with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _):
             assert np.asarray(arrs["has_policy"]).tolist() == [0] * len(want)
-            assert not np.asarray(arrs["policy_target"]).any()
             assert np.asarray(arrs["is_network_turn"]).all()
             for i, ((_, ply), row) in enumerate(want.items()):
                 assert (int(meta["game_id"][i]), int(meta["ply_index"][i]), int(meta["stored_of_game"][i])) == (row["game_id"], ply, row["stored"])
@@ -347,11 +346,13 @@ def test_each_net_shows_its_share_once_and_h_is_part_of_a(bank: Bank) -> None:
 
 def test_the_reading_refuses_other_rows_than_planned(bank: Bank) -> None:
     fast = json.loads((bank.inputs / "fast.json").read_text())
+    r: dict[str, Any]
+    c: dict[str, Any]
     r, c = (json.loads(bank.window(n, 2).read_text()) for n in ("H1", "C1"))
     faults = bank.fv.record_faults(bank.plan(), fast, "H1", r, c, first=False)
     assert faults == []
     for change, says in (
-            ({"extra_rows": r["extra_rows"] - 1}, "not the planned extra rows"), ({"extra_ids_sha256": "0"}, "not the planned extra rows"),
+            ({"extra_rows": r["extra_rows"] - 1, "value_rows": r["value_rows"] - 1}, "not the planned extra rows"), ({"extra_ids_sha256": "0"}, "not the planned extra rows"),
             ({"policy_rows": r["policy_rows"] + r["extra_rows"]}, "other policy rows"), ({"value_rows": r["own_rows"]}, "other value rows"), ({"updates": 1}, "other updates"),
             ({"own_order_sha256": "0"}, "other stored rows"), ({"own_coins_sha256": "0"}, "other mirror coins"), ({"holdout_presented": 1}, "a held-out row was shown"),
             ({"optimizer_continued": False}, "the optimizer was not carried"), ({"realised_w_wdl": 0.5}, "another value weight"),
@@ -359,6 +360,9 @@ def test_the_reading_refuses_other_rows_than_planned(bank: Bank) -> None:
         found = bank.fv.record_faults(bank.plan(), fast, "H1", {**r, **change}, c, first=False)
         assert len(found) == 1
         assert says in found[0]
+    r["code"] = c["code"] = {**r["code"], "dirty": True}
+    assert bank.fv.record_faults(bank.plan(), fast, "H1", r, c, first=False) == []           # a proof run
+    assert "the code had changes" in bank.fv.record_faults({**bank.plan(), **bank.fv.REGISTERED}, fast, "H1", r, c, first=False)[0]
 
 
 # ---------------------------------------------------------------- the switch: what the extra rows do, and what they leave alone
@@ -403,18 +407,21 @@ def _one(bank: Bank, arm: str, folder: str, **settings: Any) -> dict[str, np.nda
 
 
 def _apart(a: dict[str, np.ndarray], b: dict[str, np.ndarray]) -> float:
-    return max(float(np.abs(a[k] - b[k]).max()) for k in a)
+    """The largest difference outside the value head."""
+    return max(float(np.abs(a[k] - b[k]).max()) for k in a if not k.startswith("value_wdl"))
 
 
 def test_the_extra_rows_reach_the_net_through_the_value_loss_alone(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Without a value loss the net with every fast move beside its rows learns what the control learns, in a short last batch too. With the plain batch size in place of
-    RowsAStep it does not: that would multiply the policy's gradient by up to 3.5."""
-    control = _one(bank, "C", "c0", w_wdl=0.0)
-    before = _one(bank, "C", "c1")
-    assert _apart(_one(bank, "A", "a0", w_wdl=0.0), control) < 2e-5
-    assert _apart(_one(bank, "A", "a1"), before) > 1e-4
+    """With next to no weight on the value loss, the net with every fast move beside its rows learns what the control learns, in a short last batch too. With the plain batch
+    size in place of RowsAStep it does not: that would multiply the policy's gradient by up to 3.5. With the line's weight it learns something else."""
+    control, none = _one(bank, "C", "c0", w_wdl=1e-9), _one(bank, "C", "c1")
+    same = _apart(_one(bank, "A", "a0", w_wdl=1e-9), control)
+    taught = _apart(_one(bank, "A", "a1"), none)
     monkeypatch.setattr(bank.fv.RowsAStep, "__float__", lambda self: float(int(self)))
-    assert _apart(_one(bank, "A", "a2", w_wdl=0.0), control) > 1e-4
+    plain = _apart(_one(bank, "A", "a2", w_wdl=1e-9), control)
+    assert same < 1e-5
+    assert min(taught, plain) > 20 * same
+    assert min(taught, plain) > 1e-4
 
 
 def test_a_games_rows_weigh_one_over_the_root_of_all_that_the_test_shows_of_it(bank: Bank, trained: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -436,7 +443,7 @@ def test_a_games_rows_weigh_one_over_the_root_of_all_that_the_test_shows_of_it(b
     _one(bank, "A", "weights")
     g = START + 1
     assert sum(b["x"].shape[0] for b in seen) == json.loads(bank.window("A1", 1).read_text())["value_rows"]
-    rows = {f: np.concatenate([np.asarray(b[f]) for b in seen]) for f in ("x", "has_policy", "value_row_weight", "wdl_target")}
+    rows = {f: np.concatenate([np.asarray(b[f]) for b in seen]) for f in ("x", "has_policy", "policy_target", "value_row_weight", "wdl_target")}
     want: dict[bytes, float] = {}
     for h in (g - 1, g):
         counts, at = {}, 0
@@ -447,16 +454,19 @@ def test_a_games_rows_weigh_one_over_the_root_of_all_that_the_test_shows_of_it(b
         with open_shard_arrays(_collect(trained, h) / "shards/shard_00000.zarr", lazy=True) as (arrs, _):
             x = np.asarray(arrs["x"])
         for i, line in enumerate(lines):
-            want.update({x[r].tobytes(): 1 / math.sqrt(counts[i]) for r in range(at, at + line["rows"])})
+            if not _held(line["game_id"]):                      # the first game of every generation has the same positions
+                want.update({x[r].tobytes(): 1 / math.sqrt(counts[i]) for r in range(at, at + line["rows"])})
             at += line["rows"]
     raw = np.asarray([want[x.tobytes()] for x in rows["x"]])     # as they come from the sampler, before the coins fall
     scale = rows["value_row_weight"] / raw
     assert rows["value_row_weight"].mean() == pytest.approx(1.0, abs=1e-5)
     assert np.ptp(scale) < 1e-4 * scale.mean()
-    assert 0 < rows["has_policy"].sum() < rows["has_policy"].size
+    fast = rows["has_policy"] == 0
+    assert 0 < fast.sum() < fast.size
+    assert not rows["policy_target"][fast].any()
 
 
-@pytest.mark.parametrize(("fault", "says"), [("policy", "carries a policy"), ("target", "carries a policy"), ("not counted", "would not count for the value"), ("field", "has no \\['has_policy'\\]"),
+@pytest.mark.parametrize(("fault", "says"), [("policy", "carries a policy"), ("not counted", "would not count for the value"), ("field", "has no \\['has_policy'\\]"),
                                              ("store", "is not the sealed store"), ("held", "fast moves of a held-out game"), ("fewer", "not those of fast.json")])
 def test_a_fast_row_that_is_not_value_only_is_refused(bank: Bank, monkeypatch: pytest.MonkeyPatch, fault: str, says: str) -> None:
     from chess_anti_engine.simple_rl import collect
@@ -467,8 +477,8 @@ def test_a_fast_row_that_is_not_value_only_is_refused(bank: Bank, monkeypatch: p
 
     def gather(groups: Any, **k: Any) -> Any:
         out = real(groups, **k)
-        if "/fast/" in str(groups[0][0][0]) and fault in ("policy", "target", "not counted"):
-            out[0][{"policy": "has_policy", "target": "policy_target", "not counted": "is_network_turn"}[fault]][-1] = fault != "not counted"
+        if "/fast/" in str(groups[0][0][0]) and fault in ("policy", "not counted"):
+            out[0][{"policy": "has_policy", "not counted": "is_network_turn"}[fault]][-1] = fault != "not counted"
         return out
 
     def declared(shard: Path, keys: Any) -> Any:
@@ -482,12 +492,13 @@ def test_a_fast_row_that_is_not_value_only_is_refused(bank: Bank, monkeypatch: p
     meta = shards / "shard_00000.meta.npz"
     if fault in ("store", "held", "fewer"):
         with np.load(meta) as z:
-            small = {k: z[k] for k in z.files}
+            small: dict[str, Any] = {k: z[k] for k in z.files}
         if fault == "held":
             small["game_id"][0] = next(i for i in range(10**6) if _held(i))
         else:
             small["rank"][:] += 2 * (fault == "fewer")
-        np.savez(meta, **{**small, "more": np.ones(1)})
+        small["more"] = np.ones(1)
+        np.savez(meta, **small)
         if fault != "store":
             _edit(bank.inputs / "fast.json", lambda f: f["stores"].update({f"gen_{START + 1:04d}": sha256_tree(shards)}))
     assert step.holdout_mask({"game_id": np.asarray([next(i for i in range(10**6) if _held(i))])}, HOLDOUT).all()
@@ -579,9 +590,9 @@ def _second(bank: Bank, arm: str) -> None:
 
 
 @pytest.mark.parametrize(("h", "a", "arm", "second", "word"), [
-    (4, 0, "H", 4, "PAYS"), (4, 0, "H", 0, "NO LARGE JUMP SEEN, RATE UNREAD"), (0, 6, "A", 4, "PAYS"), (0, 0, None, None, "NO LARGE JUMP SEEN, RATE UNREAD")])
+    (4, 0, "H", 4, "PAYS"), (2, 0, "H", 0, "NO LARGE JUMP SEEN, RATE UNREAD"), (0, 6, "A", 4, "PAYS"), (0, 0, None, None, "NO LARGE JUMP SEEN, RATE UNREAD")])
 def test_the_words(bank: Bank, h: int, a: int, arm: str | None, second: int | None, word: str) -> None:
-    """Of 20 pairs, h won by H and a by A, the rest split: 4 pairs are +70 Elo, 6 are +108. With these prices the bars are 22.5 and 34.4. The better arm against its bar, and
+    """Of 20 pairs, h won by H and a by A, the rest split: 2 pairs are +35 Elo, 4 are +70, 6 are +108. With these prices the bars are 22.5 and 34.4. The better arm against its bar, and
     only that one, gets the second seed, and the mean of its two leads decides."""
     bars = {k: x["bar"] for k, x in _clock(bank, 9.2, 27.4)["arms"].items()}
     assert bars == {"H": pytest.approx(22.6, abs=0.3), "A": pytest.approx(34.7, abs=0.5)}

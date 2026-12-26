@@ -284,8 +284,9 @@ def build_store(source: dict[str, str], out: Path, *, holdout: float, games: int
         x, mask, y, game, ply, key, rank, of_game, stored = (list(c) for c in zip(*kept, strict=True))
         arrs: dict[str, Any] = {f: np.zeros((k, *shape), dtype=dt) for f, (dt, shape) in fields.items()}
         arrs.update(x=np.stack(x), legal_mask=np.stack(mask).astype(fields["legal_mask"][0]), wdl_target=np.asarray(y, dtype=fields["wdl_target"][0]))
+        arrs["policy_target"] += arrs["legal_mask"] / arrs["legal_mask"].sum(axis=1, keepdims=True)       # a shard must have something here; the loader blanks it
         for f in ("has_legal_mask", "is_network_turn", "has_is_network_turn", "is_selfplay", "has_is_selfplay", "priority"):
-            arrs[f][:] = 1                                      # has_policy, has_search_wdl and their targets stay zero: a fast move teaches no policy
+            arrs[f][:] = 1                                      # has_policy and has_search_wdl stay zero: a fast move teaches no policy
         path = out / "shards" / f"shard_{n['shards']:05d}.zarr"
         save_local_shard_arrays(path, arrs={**arrs, **marks}, meta={**shard_meta, "positions": k})
         np.savez(path.with_name(path.name.replace(".zarr", ".meta.npz")), game_id=np.asarray(game, dtype=np.int64), ply_index=np.asarray(ply, dtype=np.int32),
@@ -523,9 +524,10 @@ def fast_rows(inputs: Path, stores_sha: dict[str, str], arm: str, g: int, own: d
 
 
 def value_only(rows: dict[str, Any]) -> dict[str, Any]:
-    """Refuse rows that would count as policy rows, or not as value rows."""
-    if "has_policy" not in rows or np.any(rows["has_policy"]) or np.any(rows["policy_target"]):
+    """Refuse rows that would count as policy rows, or not as value rows, and blank what stands in the place of a policy."""
+    if "has_policy" not in rows or np.any(rows["has_policy"]):
         raise SystemExit("a row beside the phase's own carries a policy")
+    rows["policy_target"] = np.zeros_like(rows["policy_target"])
     if not all(np.all(np.asarray(rows[k]) == 1) for k in ("is_network_turn", "has_is_network_turn", "has_legal_mask")):
         raise SystemExit("a row beside the phase's own would not count for the value")
     return rows
@@ -540,7 +542,7 @@ def stored_again(row_ids: np.ndarray, key: np.ndarray, own: dict[str, Any], tabl
         use[mine] = (stored_places(t.key, t.game_id, t.ply) % 2 == half)[row_ids[mine, 1]]
         of_game.update({(h, int(k)): int(c) for k, c in zip(*np.unique(t.key, return_counts=True), strict=True)})
     rows = {k: np.asarray(v)[use] for k, v in own.items() if not k.startswith("_") and k != "value_row_weight"}
-    rows["has_policy"], rows["policy_target"] = np.zeros_like(rows["has_policy"]), np.zeros_like(rows["policy_target"])
+    rows["has_policy"] = np.zeros_like(rows["has_policy"])
     return Extra(value_only(rows), row_ids[use, 0], row_ids[use, 1], key[use], of_game)
 
 
@@ -759,7 +761,7 @@ def one_window(folder: Path, inputs: Path, arm: str, g: int, seed: int, device: 
         "mean_label": log.get("mean_label"), "losses": s["losses"], "heldout": s["heldout_after"], "heldout_average": s["weight_average"]["heldout_average"],
         "holdout_presented": sum(h["holdout_presented"] for h in s["presentation_histograms"].values()),
         "trunk_gradient_stored_rows_only": s.get("trunk_grad_probe"), "value_head": {k: s["value_head_lr"].get(k) for k in ("mult", "computed_step_norm", "applied_step_norm")},
-        "clipping": {k: v for k, v in full.items() if "clip" in k and isinstance(v, (int, float))}, "optimizer_continued": s["optimizer_continued"],
+        "clipping": {k: v for k, v in full.items() if "clip" in k and k.endswith("_rate")}, "optimizer_continued": s["optimizer_continued"],
         "realised_w_wdl": s["realised_w_wdl"], "model_avg_sha256": m["outputs"]["model_avg"]["sha256"], "code": m["git"]}
     if device.startswith("cuda"):
         import torch
@@ -1041,7 +1043,8 @@ def record_faults(plan: dict[str, Any], fast: dict[str, Any], name: str, r: dict
             ("a held-out row was shown", r["holdout_presented"] == 0),
             ("the optimizer was not carried", r["optimizer_continued"] is True),
             ("another value weight than the line", r["realised_w_wdl"] == control["realised_w_wdl"]),
-            ("another code than the control", r["code"] == control["code"] and not r["code"]["dirty"])):
+            ("another code than the control", r["code"] == control["code"]),
+            ("the code had changes", not r["code"]["dirty"] or core(plan) != REGISTERED)):          # a proof run may have some
         if not holds:
             bad.append(f"{name}, generation {r['generation']}: {what}")
     a, b = r["first_update"]["policy_loss"], control["first_update"]["policy_loss"]
