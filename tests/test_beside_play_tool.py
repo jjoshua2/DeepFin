@@ -114,6 +114,7 @@ class Test:
             (self.kit / "inputs").mkdir()
             subprocess.run(["bash", str(self.kit / "parent.sh"), str(vp.run)], env=gpu_free_env(self.env), check=True, timeout=MOST_S)
             assert read_env(self.kit / "parent.env") == {"PARENT": str(vp.run), "END_SHA": given["end-sha"]}
+            assert (self.kit / "PARENT-SUMS").read_text() == "".join(f"{sha(self.kit / x)}  {x}\n" for x in ("parent.env", "inputs/parent-files.txt"))
             command = ["bash", str(self.kit / "prepare.sh")]
         else:
             command = [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), *(y for k, x in given.items() for y in (f"--{k}", x)), "--hold", str(self.hold),
@@ -367,7 +368,7 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
 
     anew()
     assert t.ends(t.begins(minutes=0.05)) == 1
-    assert "0.05 minutes are over" in read(t.out / "stopped.json")["why"]
+    assert "can no longer end inside its 0.05 minutes" in read(t.out / "stopped.json")["why"]
     anew()
     driver = t.begins()
     new = read(t.out / "plan.json")["sides"]["new"]
@@ -478,7 +479,7 @@ def _lost(why: str, *pairs: int, gib: float = 3.0) -> dict:
     ((), {}, GOOD), ((0.79, 0.77, 0.81, 0.78), {}, GOOD), ((0.79, 0.77), {}, "UNREAD"), ((0.95, 0.97, 0.96), {}, BAD), ((1.05, 1.02, 1.1), {}, BAD),
     ((0.6, 0.9, 1.1), {}, "NOT DECIDED"), ((0.895, 0.9, 0.905), {}, GOOD), ((0.88, 0.9, 0.92), {}, "NOT DECIDED"), ((0.9, 0.9, 0.9), {}, GOOD), ((0.902, 0.902, 0.902), {}, BAD),
     ((0.8, 0.88, 0.96), {}, "NOT DECIDED"),
-    ((), _lost(SMI), GOOD), ((0.95, 0.97, 0.96), _lost(SMI, 0, 1, 2), BAD), ((), _lost(FULL), GOOD), ((), _lost(FULL, 0, 2), "DOES NOT FIT"), ((), _lost(MEMORY, 0, 2), "DOES NOT FIT"),
+    ((), _lost(SMI), GOOD), ((0.95, 0.97, 0.96), _lost(SMI, 0, 1, 2), BAD), ((), _lost(FULL), GOOD), ((), _lost(FULL, 0, 2), "DOES NOT FIT"), ((), _lost(MEMORY, 0, 2), "DOES NOT FIT"), ((0.79, 0.77), _lost(FULL, 0, 1), "UNREAD"),
     ((), _lost(MEMORY, 0, 2, gib=37.0), GOOD),  # those pairs are left out before (pairs_of), and here three others stand
     ((), _lost(PLAN), "NOT THE SAME DATA"), ((), _lost("it was started ahead and ended with 1"), "UNREAD"),
     ((), {"stopped": "somebody took the card with the line's play.sh"}, GOOD), ((0.79, 0.77), {"stopped": "somebody took the card with the line's play.sh"}, "UNREAD"),
@@ -505,6 +506,8 @@ def test_a_card_that_was_full_once_is_named_and_twice_is_a_word(bp):
     assert bp.word(facts)["verdict"] == GOOD
     facts["cells"][4]["card_peak_mib"] = 24 * 1024
     assert bp.word(facts)["verdict"] == GOOD
+    assert bp.word({**facts, **_lost(FULL, 0)})["verdict"] == GOOD  # both in the same pair
+    assert bp.word({**facts, **_lost(FULL, 1)})["verdict"] == "DOES NOT FIT"  # one pair lost its early play for want of room, and another was full
     facts["cells"][4]["card_peak_mib"] = 24 * 1024 + 1
     assert bp.word(facts)["verdict"] == "DOES NOT FIT"
 
@@ -596,7 +599,13 @@ def test_the_driver_stops_and_adds_pairs_by_that_clock(bp, tmp_path, monkeypatch
     began = now[0]
     with pytest.raises(bp.Stopped, match="can no longer end inside its 100 minutes: at the present pace 3 pairs need"):
         begins(1.7)
-    assert now[0] - began < 700
+    assert now[0] - began < 550  # before the end of the first step: it counts itself
+    # a fourth pair that takes longer than the ones before is ended by the limit itself
+    drive.done, drive.began, drive.until = [("I", 315.0)] * 2 + [("new", 710.0), ("today", 300.0)] * 3, now[0] - 3000, now[0]
+    drive.watched()
+    now[0] += 1
+    with pytest.raises(bp.Stopped, match="^the 100 minutes are over$"):
+        drive.watched()
 
 
 def test_a_memory_that_was_hardly_read_is_named(bp):
@@ -742,7 +751,8 @@ def _sealed_run(at: Path, name: str, first: float, each: float, size: int, refus
             (run / f"jobs/A-{g}_a00_0.log").write_text("gpu_gate: REFUSED\n")
         wait = refused if k == 0 else 0.0
         write(run / f"jobs/A-{g}_a00_1.json", {"begin": round((now + wait) * 1e9), "end": round((now + each - 1) * 1e9), "code": 0, "gpu": {"status": "OK"}})
-        (run / f"jobs/A-{g}_a00_1.log").write_text(f"RUN_ADMITTED\n[simple_rl] stamp collect_sealed generation={g} mono_ns={round((now + each - 60) * 1e9)} x\n")
+        stamps = (("collect_first_move", now + 10), ("collect_first_move", now + 14), ("collect_sealed", now + each - 60))  # two players
+        (run / f"jobs/A-{g}_a00_1.log").write_text("RUN_ADMITTED\n" + "".join(f"[simple_rl] stamp {name} generation={g} mono_ns={round(at * 1e9)} x\n" for name, at in stamps))
         now += each
         said.append({"t": now, "side": name, "line": f"validated A-{g} after 1s"})
     return {"run": str(run), "line": "A", "base": 975}, said
@@ -765,6 +775,7 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
         ("new", [976, 977, 978]), ("today", [976]), ("new", [979, 980, 981]), ("today", [977]), ("new", [982, 983, 984]), ("today", [978])]
     assert [c["seconds"] for c in d["cells"]] == [207.0, 262.0] * 3
     assert d["generations"]["today"][0]["refused"] == 1
+    assert d["generations"]["new"][1]["since_the_seal"] == {"first moves": 74.0, "turn": 60.0}  # when both had moved
     assert [(x["generation"], x["pair"], x["others_gib"]) for x in d["lost"]][:3] == [(977, 0, 9.0), (978, 0, 2.0), (980, 1, 2.0)]
     assert d["ratio"] == pytest.approx(bp.ratio(207 / 262), abs=2e-4)
     assert [p["pair"] for p in d["pairs"]] == [0, 1, 2]
@@ -785,6 +796,10 @@ def test_a_pair_without_memory_for_other_jobs_sake_is_left_out(bp, tmp_path):
     assert [p["pair"] for p in d["pairs"]] == [1, 2]
     assert d["verdict"] == "UNREAD"
     assert "2 pairs are whole, and 3 are the least" in d["because"]
+    shutil.rmtree(new["run"])  # as after the word
+    with pytest.raises(FileNotFoundError, match="only they can be read again"):
+        bp.read(SimpleNamespace(out=tmp_path))
+    assert len(read(tmp_path / "decision.json")["pairs"]) == 2
 
 
 def test_from_which_loading_time_on_the_gain_is_gone(bp):
@@ -806,6 +821,7 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     m = bp.Machine(tmp_path / "machine.csv", notes.append)
     spins = "import os, time\nend = time.monotonic() + 1\nwhile time.monotonic() < end: pass\n"
     subprocess.run([sys.executable, "-c", spins], env=gpu_free_env({}), check=True)
+    m.look()  # that one has ended in the meantime, and its work is ours all the same
     child = subprocess.Popen([sys.executable, "-c", spins + "print('spun', flush=True)\ntime.sleep(600)"], env=gpu_free_env({}), stdout=subprocess.PIPE)
     try:
         assert child.stdout is not None
@@ -814,13 +830,15 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     finally:
         child.kill()
         child.communicate()
-    at, own, other, *_, gib = bp.written(tmp_path / "machine.csv")[0].split(",")
+    ended, now = (x.split(",") for x in bp.written(tmp_path / "machine.csv"))
+    assert float(ended[1]) > 0.2
+    at, own, other, *_, gib = now
     assert float(gib) > 0
     assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == float(gib)
     assert bp.others_held(tmp_path / "machine.csv", float(at) - 1) is None
     assert float(own) > 0.2
     assert float(other) >= 0
-    cells: list[dict] = [{"begin": float(at) - 1, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
+    cells: list[dict] = [{"begin": float(at) - 0.01, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
     bp.busy(tmp_path / "machine.csv", cells)
     assert cells[0]["machine"]["own processors"] == float(own)
     assert "machine" not in cells[1]
@@ -928,6 +946,11 @@ def test_no_launch_from_a_parent_that_the_packer_has_thinned(bp, bank, capsys, m
     assert code == 1
     assert "besideplay.py lineage" in said
     assert "PARENT-SUMS" in said
+    bank.seals()
+    code, said = says()
+    assert code == 1  # a list with nothing in it is wrong by itself, too
+    assert "besideplay.py lineage" in said
+    assert "PARENT-SUMS" not in said
     (bank.at / "PARENT-SUMS").unlink()
     assert says() == (1, "WRONG: no parent is named: give parent.sh with the line's newest sealed link\n")
 

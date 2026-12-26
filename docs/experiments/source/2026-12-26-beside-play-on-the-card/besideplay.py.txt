@@ -276,33 +276,41 @@ def share_of_waiting(what: str) -> int:
 
 def seen(disk: list[str]) -> dict[str, Any]:
     """The machine at this moment. ``disk``: the two numbers of the device."""
-    jobs: dict[int, tuple[int, int, str, int]] = {}
+    jobs: dict[int, tuple[int, int, str, int, int]] = {}  # parent, ticks, name, pages, ticks with those of its children that have ended
     for p in Path("/proc").glob("[0-9]*/stat"):
         with contextlib.suppress(OSError):
             name, _, rest = p.read_text().partition("(")[2].rpartition(")")
             f = rest.split()
-            jobs[int(p.parent.name)] = (int(f[1]), int(f[11]) + int(f[12]), name, int(f[21]))
+            ticks = [int(x) for x in f[11:15]]
+            jobs[int(p.parent.name)] = (int(f[1]), sum(ticks[:2]), name, int(f[21]), sum(ticks))
     ticks = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
     blocks = next((f for x in Path("/proc/diskstats").read_text().splitlines() if (f := x.split())[:2] == disk), ["0"] * 10)
     return {"t": time.monotonic(), "jobs": jobs, "busy": sum(ticks) - ticks[3] - ticks[4], "read": int(blocks[5]) * 512, "written": int(blocks[9]) * 512,
             "cpu": share_of_waiting("cpu"), "io": share_of_waiting("io")}
 
 
+def own_family(jobs: dict[int, tuple[int, int, str, int, int]]) -> set[int]:
+    """This process and all that it started, as far as it lives."""
+    ours, more = {os.getpid()}, True
+    while more:
+        more = {p for p, (parent, *_) in jobs.items() if parent in ours and p not in ours}
+        ours |= more
+    return ours
+
+
 def between(was: dict[str, Any], now: dict[str, Any]) -> dict[str, Any]:
     """What the machine did from one look to the next: the processors in use by this process with all that it started, and by everybody else; who took the most of the rest; the
     memory in the others' hands; what the disk read and wrote; and for which share of the time some process waited."""
     took, a_second = now["t"] - was["t"], os.sysconf("SC_CLK_TCK")
-    ours, more = {os.getpid()}, True
-    while more:
-        more = {p for p, (parent, *_) in now["jobs"].items() if parent in ours and p not in ours}
-        ours |= more
+    ours = own_family(now["jobs"])
+    # what one of ours used that has ended since is in its parent's sum
+    own = max(0, sum(now["jobs"][p][4] for p in ours if p in now["jobs"]) - sum(was["jobs"][p][4] for p in own_family(was["jobs"]) if p in was["jobs"]))
     used: dict[str, int] = {}
-    own = theirs = 0
-    for p, (_, ticks, name, pages) in now["jobs"].items():
-        new = ticks - (was["jobs"][p][1] if p in was["jobs"] else 0 if p in ours else ticks)  # one that is new and not ours may have run for long under another number
-        own += new if p in ours else 0
+    theirs = 0
+    for p, (_, ticks, name, pages, _) in now["jobs"].items():
         theirs += 0 if p in ours else pages
-        used[name] = used.get(name, 0) + (0 if p in ours else new)
+        if p not in ours and p in was["jobs"]:  # a new one may have run for long under another number
+            used[name] = used.get(name, 0) + ticks - was["jobs"][p][1]
     largest = max(used, key=lambda k: used[k], default="")
     return {"own": own / a_second / took, "others": max(0, now["busy"] - was["busy"] - own) / a_second / took, "largest": largest, "its": used.get(largest, 0) / a_second / took,
             "read": (now["read"] - was["read"]) / 1e6 / took, "written": (now["written"] - was["written"]) / 1e6 / took,
@@ -830,19 +838,19 @@ def word(f: dict) -> dict:
     enough = f["stopped"] and NO_FAULT.search(f["stopped"]) and len(pairs) >= f["least"]  # what was broken off is a pair more than the plan needs
     unread = [*([f["stopped"]] if f["stopped"] and not enough else []), *f["trouble"], *(f"generation {x['generation']} was not begun early: {x['why']}" for x in odd)]
     room = [x for x in lost if NO_ROOM.search(x["why"]) and not of_the_machine(x)]
-    full = [f"pair {c['pair'] + 1}: the card held {c['card_peak_mib']} MiB, and the limit is {CARD_LIMIT_MIB}" for c in f["cells"]
-            if c["side"] == "new" and (c["card_peak_mib"] or 0) > CARD_LIMIT_MIB]
-    if not unread and (len({x["pair"] for x in room}) > 1 or len(full) > 1):
-        return {**out, "verdict": "DOES NOT FIT", "because": [*(f"generation {x['generation']}: {x['why']}" for x in room), *full]}
+    full = {c["pair"]: f"pair {c['pair'] + 1}: the card held {c['card_peak_mib']} MiB, and the limit is {CARD_LIMIT_MIB}" for c in f["cells"]
+            if c["side"] == "new" and (c["card_peak_mib"] or 0) > CARD_LIMIT_MIB}
     if len(pairs) < f["least"]:
         unread.append(f"{len(pairs)} pairs are whole, and {f['least']} are the least")
+    if not unread and len({x["pair"] for x in room} | set(full)) > 1:
+        return {**out, "verdict": "DOES NOT FIT", "because": [*(f"generation {x['generation']}: {x['why']}" for x in room), *full.values()]}
     if unread or middle is None or bounds is None:
         return {**out, "verdict": "UNREAD", "because": unread}
     says = f"{middle:.3f}, between {bounds[0]:.3f} and {bounds[1]:.3f}"
     if middle >= MARK and bounds[0] >= LEVEL:
         few = sum(c["readings"] for c in f["cells"] if c["side"] == "new") < FEW_READINGS
         return {**out, "verdict": "LEARNER BESIDE PLAY", "because": [f"{says}: at least {MARK:.2f}, and the lower bound at least {LEVEL}",
-                                                                     *full, *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
+                                                                     *full.values(), *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
     if bounds[1] < MARK:
         return {**out, "verdict": "LOAD AHEAD ALONE", "because": [f"{says}: all of it below {MARK:.2f}", *(
             [f"early play was lost {len(lost)} times for want of an answer, a name or room: this closes nothing, and the test may be repeated"] if lost else [])]}
@@ -861,6 +869,8 @@ FOLLOWS = {
 def read(a: argparse.Namespace) -> dict:
     """Reads a launch from its files, prints the numbers and the word, and lays both into ``decision.json``."""
     out, plan = a.out.absolute(), load(a.out / "plan.json")
+    if gone := [side["run"] for side in plan["sides"].values() if not Path(side["run"]).is_dir()]:
+        raise FileNotFoundError(f"the runs are deleted, and only they can be read again: {gone}. What was read is in {out / 'decision.json'}, which stays as it is")
     events = [json.loads(x) for x in written(out / "events.jsonl")]
     stopped = load(out / "stopped.json")["why"] if (out / "stopped.json").exists() else "the driver left no last word: it was killed"
     heard = {name: [e for e in events if e.get("side") == name] for name in plan["sides"]}
