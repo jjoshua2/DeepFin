@@ -7,9 +7,10 @@
 ``S``  one crew of six players alone, and when it is done the learn step of the generation before, alone
 ``T``  two crews, the second LAG_S after the first, each in a run folder of its own. Both play the same generation, so that S says what each of them had to do
 ``L``  the crew and that learn step, started together
-``D``  the crew alone with the leaf cache: a reading, played at the end if the time allows
+``D``  the crew alone with the leaf cache: a reading, played at the end if the time allows, and not with --rule-only
 
-S, T and L of one generation make a half; there are two. Games, rows and nets are known, because the line sealed them. ``turnlog.py`` writes down the moment of
+S, T and L of one generation make a half; there are two. Games, rows and nets are known, because the line sealed them. The compiled programs are the line's too, a
+sealed copy: programs that are made anew can round otherwise, and then other games follow (note of 2026-12-26 in the record). ``turnlog.py`` writes down the moment of
 every player's turns. ``playcount.py`` is the harness of the eight-player test, unchanged: from it come the looks at the card, at the machine's memory and at the
 other programs. Every launch has a folder of its own and is read by itself. Nothing is written outside --out."""
 from __future__ import annotations
@@ -46,7 +47,7 @@ LEARNS = "SL"                           # the cells with a learn step
 # ---- the rule, fixed before the run (docs/experiments/2026-12-24-share-card.md)
 SETTINGS = ("TODAY'S ORDER", "LEARNER BESIDE PLAY", "TWO LANES")        # the simpler one first
 MARGIN = 1.065                          # so many times the generations a day is a step worth: 10 Elo by the growth law
-LAG_S = 120.0                           # from the start of the first crew to that of the second
+LAG_S = 45.0                            # from the start of the first crew to that of the second
 CHECK_S = 5.0                           # what the line's job does beside these cells: it audits its collect and its learn step. An estimate, see AROUND_S
 BLOCK = 12                              # generations that one program makes before it ends
 FINAL = ("NOT USABLE", "NOT THE SAME DATA")     # words that end a run as soon as they are known, and that no repeat takes away
@@ -54,12 +55,14 @@ FINAL = ("NOT USABLE", "NOT THE SAME DATA")     # words that end a run as soon a
 # ---- readings and limits
 SILENT_S = 5.0                          # a player without a turn for so long, after its first one, is reported
 MEET_S = 5.0                            # a speed that was read for less time does not count (the tiny line of a rehearsal names a time of its own)
+BOTH_S = 30.0                           # and that of two crews together not for less than this
 AROUND_S = 6.5 + 1.8                    # the line's job between its collect's seal and the trainer, without copying rows, and after its last reading (medians of A-616 to A-644)
 CACHE = 16384                           # entries of the leaf cache in D
 LOOK_S = 60.0                           # a cell ends so long before the run's time is up, for the look at what it made (27 to 40 s on the line's files, at a busy hour)
 NEED_S = {"S": 330.0, "T": 400.0, "L": 290.0, "D": 290.0}               # no cell begins with less time left
-LIMIT_S = {"fill": 400.0, "S": 480.0, "T": 600.0, "L": 420.0, "D": 360.0}
+LIMIT_S = {"S": 480.0, "T": 600.0, "L": 420.0, "D": 360.0}
 LOOK_LIMIT_S = 180.0
+SHARED_BLIND_S = 60.0                   # playcount's BLIND_S while two crews run: one that loads beside one that plays kept the card's memory from being read for 11 to 20 s
 HOST_LEAST_FREE_MIB = 8 * 1024          # below it a cell is stopped: the machine must not begin to swap
 PIECE_S = 200.0                         # after so long a rehearsal gives the lock of the side jobs to others, between two cells
 STAMP = re.compile(r"\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)")
@@ -77,6 +80,23 @@ def digest_of(*files: Path) -> str:
     for f in files:
         h.update(f.read_bytes())
     return h.hexdigest()
+
+
+def tree(folder: Path) -> str:
+    """One digest over the names and the contents of all files below a folder, the same as mkinputs.py's."""
+    h = hashlib.sha256()
+    for p in sorted(x for x in folder.rglob("*") if x.is_file()):
+        h.update(f"{p.relative_to(folder)}\0{digest_of(p)}\n".encode())
+    return h.hexdigest()
+
+
+def bring(sealed: Path, to: Path) -> None:
+    """A launch's own copy of the line's compiled programs, because the graphics driver writes into their folder. Triton's lists name the files of a kernel by their whole
+    path. Here they get that of the copy: else the crews would read the folder in which the programs were made, or, if it is gone, compile the kernels again without a word."""
+    shutil.copytree(sealed, to)
+    for listing in to.glob("triton/*/__grp__*"):
+        files = pc.load(listing)["child_paths"]
+        pc.write(listing, {"child_paths": {name: str(listing.with_name(name)) for name in files}})
 
 
 # ---------------------------------------------------------------- the children
@@ -112,12 +132,6 @@ def crew(a: argparse.Namespace) -> None:
     if a.programs:                          # two crews of a line would find the same programs in one folder; here each has a run folder of its own
         (run / "forward-cache").symlink_to(Path(a.programs), target_is_directory=True)
     collect._proc_main = turnlog.player_main
-    if a.fill:                              # only the programs, which a run pays once: they are made before the players start, and no clock counts them
-        def stop(_: list[Any]) -> Any:
-            pc.write(Path(a.out), {"filled": pc.load(run / "forward-cache/filled.json")})
-            sys.stdout.flush()
-            os._exit(0)
-        collect._run_procs = stop
     stats = collect.collect_generation(gen_dir=run / f"gen_{g:04d}/collect", generation=g, checkpoint=base / half["net"], train_jsonl=base / given["book"],
                                        settings=settings)
     keep = ("rows", "games", "wall_seconds", "paused_seconds", "timing_independent", "forward_form_realised", "gumbel_search_calls", "gumbel_leaf_batches",
@@ -236,6 +250,11 @@ def adopt() -> None:
     ctypes.CDLL(None).prctl(36, 1, 0, 0, 0)  # PR_SET_CHILD_SUBREAPER
 
 
+def blind(now: float, seen: float, two: float) -> bool:
+    """Whether the card's memory went unread for too long. ``seen``: the last look at it. ``two``: the last moment at which two crews ran."""
+    return now - max(seen, two) > pc.BLIND_S or now - seen > SHARED_BLIND_S
+
+
 class Stopped(Exception):
     """Why a cell was ended before its children were through."""
 
@@ -288,11 +307,15 @@ class Driver:
             assert "torch" not in sys.modules
         (self.out / "tmp").mkdir(parents=True)          # only now: a launch that the gate refused leaves no run behind
         pc.write(self.out / "made_by.json", self.made_by)
+        self.sealed, self.programs = inputs(self.dry)[0] / "programs", self.out / "programs"
+        bring(self.sealed, self.programs)
         self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")         # a rehearsal has no card, but goes the same way
         self.kids: list[Kid] = []
         fd = os.environ.get("SHARE_LOCK_FD", "") if self.dry else ""
         self.lock, self.locked = (int(fd), float(os.environ["SHARE_LOCKED_AT"])) if fd else (None, 0.0)          # held by series.sh, on a descriptor that is ours too
         self.began = self.deadline = self.looked = math.inf
+        self.two = 0.0                  # when two crews were last seen to run
+        self.hold, self.since = a.hold, a.since
         self.beside = pc.Neighbours()
 
     def left(self) -> float:
@@ -330,9 +353,8 @@ class Driver:
     def crew(self, cell: str, who: str) -> Kid:
         place = self.out / cell
         (place / f"{who}_turns").mkdir()
-        programs = [] if cell == "fill" else ["--programs", str(self.out / "fill/a/forward-cache")]
-        return self.kid(who, ["crew", "--half", "0" if cell == "fill" else cell[1], "--run", str(place / who), *programs, *(["--cache"] if cell[0] == "D" else []),
-                              *(["--fill"] if cell == "fill" else [])], place, {"SHARE_TURNS": str(place / f"{who}_turns")})
+        return self.kid(who, ["crew", "--half", cell[1], "--run", str(place / who), "--programs", str(self.programs), *(["--cache"] if cell[0] == "D" else [])],
+                        place, {"SHARE_TURNS": str(place / f"{who}_turns")})
 
     def primed(self, cell: str) -> Kid:
         """The learn step, ready to begin."""
@@ -344,16 +366,32 @@ class Driver:
     def playing(self, crew: Kid) -> None:
         self.attend(lambda: "stamp collect_first_move" in crew.log.read_text() or crew.ended())
 
+    def give_way(self) -> None:
+        """The line's gap lends the card to this run. Whoever wants it for a game calls the line's play.sh, which touches the line's hold file once more, and back.sh takes
+        that file away. In both cases this run ends at once, with the running cell."""
+        if self.hold:
+            try:
+                if Path(self.hold).stat().st_mtime_ns <= self.since:
+                    return
+                why = "was touched after the launch: somebody wants the card"
+            except FileNotFoundError:
+                why = "is gone: the line has the card back"
+            pc.say(Path(self.hold).name, why, ": stopped, with the running cell")
+            raise SystemExit(3)
+
     def attend(self, until: Callable[[], bool]) -> None:
         """Wait, and look after the running cell: the children, the card, the clock."""
         while not until():
+            self.give_way()
             for k in self.kids:
                 k.ended()
-            now = time.monotonic()
+            now, seen = time.monotonic(), max(self.began, self.card.seen)
             if self.card.over:
                 raise Stopped(f"{self.card.over} MiB on the card, the limit is {pc.CARD_LIMIT_MIB}")
-            if now - max(self.began, self.card.seen) > pc.BLIND_S:
-                raise Stopped(f"the card's memory could not be read for {pc.BLIND_S:.0f} s")
+            if sum(k.name in KINDS["T"] and k.p.poll() is None for k in self.kids) == 2:
+                self.two = now
+            if blind(now, seen, self.two):
+                raise Stopped(f"the card's memory could not be read for {now - seen:.0f} s")
             if now > self.deadline:
                 raise Stopped("time limit")
             if now - self.looked >= 5.0:
@@ -370,10 +408,11 @@ class Driver:
         if not self.dry and (BANK / "HOLD").exists():
             pc.say("HOLD appeared: stopped before", cell)
             raise SystemExit(3)
+        self.give_way()
         self.my_turn()
-        place, kind = self.out / cell, "fill" if cell == "fill" else cell[0]
+        place, kind = self.out / cell, cell[0]
         place.mkdir()
-        self.kids, why, zero = [], "", 0.0
+        self.kids, why, zero, clock = [], "", 0.0, time.time_ns()
         self.card.over = 0              # what was on the card before this cell is not this cell's
         self.began = self.looked = time.monotonic()
         self.deadline = self.began + min(LIMIT_S[kind] if not self.dry else math.inf, self.left() - LOOK_S)
@@ -408,8 +447,7 @@ class Driver:
             self.end_kids()
         ended = time.monotonic() - zero
         self.beside.look()
-        if kind != "fill":              # also after a failure: what was sealed before it can still be other than the line's
-            why = "; ".join(x for x in (why, self.look_at(cell)) if x)
+        why = "; ".join(x for x in (why, self.look_at(cell)) if x)              # also after a failure: what was sealed before it can still be other than the line's
         others = self.ask_gate()        # our processes have ended: whoever holds the card now was not one of them, and may have been there before
         c: dict[str, Any] = {"cell": cell, "finished": not (why or others), "why": "; ".join([*others, *([why] if why else [])]), "others": bool(others), "zero": zero,
                              "crews": {}, "learner": None}
@@ -418,7 +456,7 @@ class Driver:
             times = stamps(k.log.read_text(errors="replace"), zero)
             if k.name == "learner":
                 c["learner"] = {**told, **times, **{x: told[f"{x}_ns"] / 1e9 - zero for x in ("released", "done") if f"{x}_ns" in told}}
-            elif kind != "fill":
+            else:
                 c["crews"][k.name] = {**told, **times, "launched": k.launched - zero}
         found = pc.load(place / "check.json")
         for who, k in c["crews"].items():
@@ -428,10 +466,15 @@ class Driver:
         c["silent"] = silences(by_player(c["crews"], ended))
         card = self.out / "card.csv"
         c.update(took_s=time.monotonic() - self.began, neighbours=self.beside.shares(), card=pc.peak(card, self.began), least_free_mib=pc.least_free(card, self.began),
-                 over_the_card_limit_mib=0 if others else self.card.over)
+                 over_the_card_limit_mib=0 if others else self.card.over, made_anew=self.made_anew(clock))
         pc.write(place / "cell.json", c)
         pc.say(cell, f"{c['took_s']:.0f} s, {self.left():.0f} s left", c["why"])
         return c
+
+    def made_anew(self, since: int) -> list[str]:
+        """What was written among the network's programs and kernels since then. A crew counts whole programs only, not the kernels that triton compiles again. In the line nothing
+        is ever written there after the programs were made; the graphics driver's own store beside them does grow."""
+        return sorted(str(p.relative_to(self.programs)) for part in ("inductor", "triton") for p in (self.programs / part).rglob("*") if p.is_file() and p.stat().st_mtime_ns > since)
 
     def look_at(self, cell: str) -> str:
         """What a cell sealed, against the line's; after its clock and without the card, so nothing that stopped the cell stops this. -> why it could not be told"""
@@ -439,6 +482,7 @@ class Driver:
         k = self.kid("check", ["check", "--half", cell[1], "--cell", str(self.out / cell)], self.out / cell, {"CUDA_VISIBLE_DEVICES": ""})
         try:
             while not k.ended():
+                self.give_way()         # this process holds the card's device until it ends, though it uses nothing of the card
                 if time.monotonic() > end:
                     raise Stopped("the look at it took too long")
                 time.sleep(0.05)
@@ -473,6 +517,9 @@ class Driver:
             if not (why := problems(cell, c, known[int(cell[1])])):
                 return True
             pc.say(cell, "does not count:", "; ".join(why))
+            if c.get("made_anew"):      # whatever is played next finds the sealed programs again, and those that this cell changed stay in its folder
+                self.programs.rename(self.out / cell / "programs")
+                bring(self.sealed, self.programs)
             if again or not must:
                 return not must
             (self.out / cell).rename(self.out / f"{cell}.first")
@@ -498,12 +545,15 @@ def blocked(out: Path, known: Sequence[dict[str, Any]]) -> str:
 
 
 def run(a: argparse.Namespace) -> None:
-    _, given = inputs(a.dry)
+    base, given = inputs(a.dry)
     if not a.dry and (BANK / "HOLD").exists():
         pc.say("HOLD present: not started")
         raise SystemExit(1)
     if why := blocked(Path(a.out).resolve(), given["halves"]):
         pc.say("not started:", why)
+        raise SystemExit(1)
+    if tree(base / "programs") != given["programs"]:
+        pc.say("not started: the copy of the line's compiled programs is not the sealed one")
         raise SystemExit(1)
 
     def stopped(num: int, _frame: Any) -> None:
@@ -515,14 +565,13 @@ def run(a: argparse.Namespace) -> None:
     d = Driver(a, given)
     if not a.dry:               # the cells end earlier by themselves. This is for all that can take longer: a look, a question to the gate, a child that does not die
         signal.setitimer(signal.ITIMER_REAL, d.left())
-    pc.say("start", d.out, f"{d.budget / 60:.0f} minutes")
+    pc.say("start", d.out, f"{d.budget / 60:.0f} minutes;", f"ends when {Path(a.hold).name} is touched or taken away" if a.hold else "no hold file was named, so a game is not noticed")
     d.card.seen = time.monotonic()
     threading.Thread(target=d.card.run, daemon=True).start()
     try:
-        if d.play("fill")["finished"]:      # the gate has just passed; after every cell it is asked again
-            for cell in ORDER:
-                if not d.next(cell):
-                    break
+        for cell in ORDER:                  # the gate has just passed; after every cell it is asked again
+            if (cell[0] == "D" and a.rule_only) or not d.next(cell):
+                break
     finally:                                # also after HOLD, a signal or a fault of this file: what was played is read, and has a word
         signal.setitimer(signal.ITIMER_REAL, 0.0)
         d.card.stop.set()
@@ -693,6 +742,8 @@ def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
             return [f"{me}: not every player is on record"]
         if cell[0] == "D" and (k["openings"] != known["openings"] or not (k.get("leaf_cache") or {}).get("hits") or k.get("leaf_cache_never_hit")):
             bad.append(f"{me} did not play the same openings with a cache that works")
+    if c.get("made_anew"):
+        bad.append(f"{cell} compiled programs anew: {len(c['made_anew'])} files, {c['made_anew'][0]} first")
     if learner is not None:
         if learner["updates"] != known["updates"] or learner["generation"] != known["learn"]:
             bad.append(f"{cell}: the learn step made {learner['updates']} updates of generation {learner['generation']}")
@@ -702,9 +753,10 @@ def problems(cell: str, c: dict[str, Any], known: dict[str, Any]) -> list[str]:
             bad.append(f"{cell}: the net of the learn step was not compared with the line's")
     if ((c.get("card") or {}).get("looks") or 0) < pc.LOOKS_A_SECOND * c["crews"]["a"]["sealed"] or c.get("least_free_mib") is None:
         bad.append(f"{cell}: the memory of the card and the machine was not watched")
-    least = known.get("meet_s", MEET_S)
-    if cell[0] in "TL" and (short := [k for k, v in spans(c).items() if k != "alone" and any(y - x < least for _, x, y in v)]):
-        bad.append(f"{cell}: a speed was read for less than {least:g} s: {', '.join(short)}")
+    for k, v in spans(c).items() if cell[0] in "TL" else ():
+        least = known.get("meet_s", BOTH_S if k == "both" else MEET_S)
+        if k != "alone" and any(y - x < least for _, x, y in v):
+            bad.append(f"{cell}: a speed was read for less than {least:g} s: {k}")
     return bad
 
 
@@ -843,7 +895,7 @@ def read(a: argparse.Namespace) -> None:
     known = given["halves"]
     cells, firsts = cells_of(out)
     res = decide(cells, firsts, known)
-    res.update(first_tries_that_do_not_count=[p for n, c in firsts.items() for p in problems(n, c, known[int(n[1])])], fill=pc.load(out / "fill/cell.json").get("why", "not played"),
+    res.update(first_tries_that_do_not_count=[p for n, c in firsts.items() for p in problems(n, c, known[int(n[1])])],
                silent=[{"cell": n, **s} for n, c in {**{f"{n}, first": c for n, c in firsts.items()}, **cells}.items() for s in c.get("silent", [])],
                earlier_launches=earlier(out, known), made_by=pc.load(out / "made_by.json"))
     pc.write(out / "decision.json", res)
@@ -870,12 +922,14 @@ def main() -> None:
         q.add_argument("--dry", default="", metavar="GENERATIONS.json", help="a rehearsal on the CPU with these tiny generations; HOLD and the gate are not asked")
     jobs["run"].add_argument("--code", required=True)
     jobs["run"].add_argument("--minutes", type=float, default=45.0)
+    jobs["run"].add_argument("--rule-only", action="store_true", help="without the leaf cache's cells, which the rule does not need")
+    jobs["run"].add_argument("--hold", default="", metavar="FILE", help="the hold file of the line whose gap this is. The run ends at once when it is touched after --since, or gone")
+    jobs["run"].add_argument("--since", type=int, default=0, metavar="NS", help="the moment of the launch, as date +%%s%%N gives it")
     for n in ("crew", "learn", "check"):
         jobs[n].add_argument("--half", type=int, required=True)
     for n in ("crew", "learn"):
         jobs[n].add_argument("--run", required=True)
     jobs["crew"].add_argument("--programs", default="")
-    jobs["crew"].add_argument("--fill", action="store_true")
     jobs["crew"].add_argument("--cache", action="store_true")
     jobs["learn"].add_argument("--until-build", action="store_true", help="a look at the copies on the CPU: stop where the trainer would be built")
     jobs["check"].add_argument("--cell", required=True)

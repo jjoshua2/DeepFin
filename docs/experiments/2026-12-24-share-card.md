@@ -1,6 +1,6 @@
 # 2026-12-24 · SC · Can the long line play two generations at once, or learn while it plays?
 
-**REGISTERED, not launched.** One cell of at most 45 minutes on the card, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses. Its word chooses the order of work for the line's next design.
+**REGISTERED on 2026-12-24. Four launches on 12-25 and 12-26 gave no word for a setting.** The last one found other games. The [note of 2026-12-26](#note-of-2026-12-26) says why, and what changes before the next launch. One cell of at most 45 minutes on the card, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses. Its word chooses the order of work for the line's next design.
 
 ## Why
 
@@ -18,6 +18,8 @@ A generation of the line takes about 300 s (median of A-617 to A-640). In about 
 - **What it is worth.** By the line's growth law (160 Elo against Stockfish for each factor e in generations) 1.25 times the pace is about 35 Elo in the end, 1.5 times about 65.
 
 ## The run
+
+*This is the form of 2026-12-24. The [note of 2026-12-26](#note-of-2026-12-26) changes three things in it: no launch makes programs, the second crew starts after 45 s, and the two cells of the leaf cache are left out.*
 
 Two halves, on the line's generations 642 and 643. Each cell plays or learns what the line has sealed, so every result is known beforehand.
 
@@ -95,7 +97,7 @@ The net that plays is one generation older in both new settings. That should cos
 
 ## Same games, same net
 
-- **Games:** the digest over all rows of a collect and that of its list of games, against those of the line's sealed generation. Games depend on the net, the openings, the seeds and the settings, not on the time: [run FK](2026-12-24-compiled-forward-clock.md) and the check before the line's change gave the same games three times, with programs compiled twice.
+- **Games:** the digest over all rows of a collect and that of its list of games, against those of the line's sealed generation. Games depend on the net, the openings, the seeds and the settings, not on the time: [run FK](2026-12-24-compiled-forward-clock.md) and the check before the line's change gave the same games three times, with programs compiled twice. *(Corrected on 12-26: they depend on the compiled programs too. That two makings gave the same games was chance.)*
 - **Net:** every number that the learn step leaves in the net, its average, the optimizer and the average's state, and the order in which the rows were shown. The card [repeats a training bit for bit](2026-12-23-recorded-training-pass.md). If the learn step alone does not end on the line's net in both halves, the nets say nothing about sharing. Then only the clock counts, and the verdict says so.
 - **Leaf cache:** it takes answers from other batches, so the last digits may differ and other games may follow. `D` must play the same openings to their end with a cache that finds something. Its rows, plies and draws are printed beside those of `S`, without a test.
 
@@ -110,7 +112,7 @@ The net that plays is one generation older in both new settings. That should cos
 ## Memory
 
 - **Expected on the card:** 3.4 GiB for the idle card, 6.2 for a crew (3.7 and 6.0 in P8), 4.9 for the trainer. So 15.8 GiB with two crews and 14.5 with a crew and the trainer. The parts are measured, the sums are not.
-- **The card is looked at once a second. Above 24 GiB the cell is stopped.** If it cannot be read for 20 s, the cell is stopped too, as unread. So it is with less than 8 GiB of the machine's memory free.
+- **The card is looked at once a second. Above 24 GiB the cell is stopped.** If it cannot be read for 20 s, the cell is stopped too, as unread *(since 12-26: for 60 s while two crews run)*. So it is with less than 8 GiB of the machine's memory free.
 - **If the gate names another job on the card after a cell, the run ends as UNREAD,** even if that job leaves a moment later. If it only finds memory or load that nobody accounts for, it is asked for up to two minutes, because our own memory may need a moment to be given back.
 
 ## What it cannot show
@@ -130,6 +132,78 @@ The net that plays is one generation older in both new settings. That should cos
 - **The rehearsal** runs the whole driver on the processor, in a sandbox without the card: a tiny line of four generations with the compiled forward and real learn steps, all nine cells, then planted faults.
 - **After a stop without a word** the same command begins again in a new folder. A cell that a person cut off is not looked at. The line itself needs no recovery: it goes on from its last sealed generation.
 - **The deciding command** is `sharecard.py read --out run-<n>`; the run itself ends with it.
+
+## Note of 2026-12-26
+
+**Written after run-3 and run-4, before any further run.** Half 0 of run-3 was known by then: 270, 207 and 203 s a generation for today's order, the learner beside play and two lanes, with `r` 1.12. **The marks of the rule and all its words stay as they are.** The new run plays both halves again and takes nothing over.
+
+### The four launches
+
+| Launch | Word | What ended it |
+|---|---|---|
+| run-1, 12-25 13:40 | UNREAD | a job of the owner on the card, during `S0` |
+| run-2, 12-25 13:49 | UNREAD | the same, while the programs were made |
+| run-3, 12-26 00:04 | UNREAD | half 0 was read. Then `T1` had a problem twice: the card's memory went unread for 20 s, and in the second try the two crews were never at play together |
+| run-4, 12-26 00:34 | NOT THE SAME DATA | `S0` gave other games than the line sealed |
+
+### Why run-4 gave other games
+
+**Its compiled programs were others.** `S0` is a crew alone on the card, so sharing was not the cause. When torch compiles the network, it measures for each batch size whether the first matrix product is faster with the 175 input planes padded to 176, and pads if it is at least 1.1 times as fast. A stopwatch decides, anew at every making. In run-4 the product of 512 rows took 0.140 ms without padding, and torch left it so. In 13 other makings of these programs it took 0.053 to 0.069 ms, and torch padded. The network is the same, but the last digits of its answers are not.
+
+| Answers in run-4's `S0`, against those of the sealed collect [measured] | Compared | Different |
+|---|---:|---:|
+| roots, where both used the same smaller program | 50,998 | 0 |
+| leaves, where both used the same smaller program | 2,433 | 0 |
+| leaves from the program for 512 rows | 285,870 | 15.4% |
+
+The differences reach 0.006 at most and lean to no side. But a search can turn on one of them: 1,885 of the 3,840 games parted from the sealed ones.
+
+- **Games depend on the programs,** beside the net, the openings, the seeds and the settings. In 4 of 14 makings at least one choice was not the usual one.
+- **Sharing the card changed nothing.** The programs of run-3 had the usual choices. All seven collects of its finished cells gave the sealed games, four of them with a second crew on the card and two beside the learn step. Its three learn steps ended on the line's net, two of them beside a crew [measured].
+- **The line takes no harm.** A link makes its programs once and keeps them, also over a stop. But its generations can be played again bit for bit only with those very programs.
+
+### What changes
+
+1. **No launch makes programs.** Every cell uses a copy of those with which the line played both generations. A launch is refused if the copy is not the sealed one, or was made for another torch, Python or network code. With these programs one other game, row or number is NOT THE SAME DATA, as before. If `S0` gives other games again, the explanation above is wrong or not the whole of it, and nothing shares the card until the rest is found.
+2. **A cell that writes among the programs does not count.** A crew counts the programs it finds on the disk, but not the kernels inside them. Triton keeps those in files that its lists name by their full path. In a copy these lists would lead back to the line's folder or, once that is gone, to a new compilation without a word. So each launch gets a copy whose lists name its own files. After a cell that wrote there all the same, the next one gets a new copy.
+3. **The second crew starts 45 s after the first, not 120.** Beside a playing crew the second one needed 55 to 58 s to its first moves. After 120 s, both crews were at play together for 11 s in `T0` and never in `T1` [measured]. The table is worked out from the turns of run-3. For the old lag the same calculation gives 13 s and none.
+
+   | Second crew starts after | Both at play, as in run-3 | if it loads 20 s longer | and all play 4% faster |
+   |---:|---:|---:|---:|
+   | 120 s | 0 to 22 s | 0 | 0 |
+   | 75 s | 52 to 102 s | 23 to 73 s | 15 to 64 s |
+   | **45 s** | **106 to 156 s** | **77 to 127 s** | **69 to 118 s** |
+
+   The ranges cover both generations, and the quickest and the slowest start of a first crew. A crew is still alone for 28 to 79 s of the cell.
+4. **The joint speed of two crews counts from 30 s on, not 5.** The other two speeds stay at 5 s.
+5. **While two crews run, the card's memory may go unread for 60 s, not 20.** In run-3 a second crew that loaded beside a playing one held the reading up for 11, 20 and 14 s. The most that was ever read in these cells is 15.1 GiB, and the limit stays at 24. As soon as one of the two crews has ended, 20 s are the limit again.
+6. **A game ends the run at once.** The line's script that frees the card for a game touches a file, and the driver looks at that file all the time. The word is then UNREAD.
+7. **The two cells of the leaf cache are left out.** They would keep the card for eight more minutes, and the rule does not need them.
+
+Expected: 29 minutes, or 35 if one cell has to be played twice; 45 at most, as before. If `S0` gives other games, the run ends after five.
+
+### What half 0 says
+
+**Its 270 s are about 17 too long.** The graphics driver keeps a store of finished code beside the programs, and it was not yet full when `S0` began: 73 files were added while the crew loaded. Its players moved first after 42 s on average, in `L0` and `L1` after 25 and 23. The line shows the same. In the first two generations after its programs were made the first moves came after 31 to 44 s, later after 23 to 28 (medians of four links) [measured; that the store is the cause is inferred]. The slow first cells of [P8](2026-12-24-player-count.md) would fit too. The sealed copy brings the line's full store along. So `S0` should start like the other cells now, and today's order is no longer put at a disadvantage.
+
+With a usual start half 0 gives 253, 207 and 203 s [calculated]. That is LEARNER BESIDE PLAY at 1.22 times today's generations a day, and two lanes at only 1.02 times those of the learner beside play. **My expectation now:** LEARNER BESIDE PLAY in nine of ten runs that end with a word for a setting.
+
+### What the line gains if the word is LEARNER BESIDE PLAY
+
+**About 1.22 times as many generations a day by half 0,** which is 32 Elo in the end by the growth law, less about 2% of the growth for the older net [calculated]. The players that load ahead ([#2207](https://github.com/jjoshua2/DeepFin/pull/2207)) passed their clock test on 12-26 with 1.044 against the mark 1.04. The two gains do not add up, because in both of them the next crew loads beside the learn step. For a line that has the first, 1.17 times or 25 Elo are left.
+
+**Two pull requests are still missing, and neither is open.** Main has the [blocks](2026-12-24-generations-in-blocks.md) ([#2203](https://github.com/jjoshua2/DeepFin/pull/2203)), the players that load ahead, and the memory charge for a second crew ([#2193](https://github.com/jjoshua2/DeepFin/pull/2193)).
+
+1. **The program.** It is the middle setting in the [design of the second lane](2026-12-24-generations-in-blocks.md#the-second-lane-a-design-not-built). A crew that has loaded ahead begins at once with the net of g − 2, where it now waits for that of g − 1. With it come that design's guards: the net and the opening cursor that a collect expects, the order of the seals, the check of the parent before the learn step, the rule when old rows may be packed, and a supervisor that holds two open requests. Today the code refuses a second lane as not built. The proof on the processor is points 2 to 4 of the design.
+2. **The record and the table of the next link.** It asks for the block, for `players_ahead` and for the older net. That changes the recipe and not only the speed, so the record has to say it. Before the first claim one block of four runs on copies on the card (point 5 of the design).
+
+### The rehearsal of this form
+
+`launch.sh`, every script beside it and the pin's GPU gate run in a sandbox without the card, in a gap that the line's own script opens. Stand-ins take the place of the crews and the learn step; they play by the clock with known speeds, which the driver has to find again. The scenes: a whole run in which `T1` breaks once and the card goes unread for 36 s, other games in `S0`, a job of the owner during a cell and at the start, a game while two crews play, a wrong copy, and a full card. Triton's own code looks for the 141 real kernels there too: it finds all of them in a launch's copy, and none in a plain one.
+
+The tiny line on the processor was not played again. What a crew and a learn step do has not changed since run-3 and run-4, where both ran on the card, except that no crew makes programs any more.
+
+Of 26 faults planted in a copy of the driver the tests saw 25. The last one was a game that comes between two cells; since then a test sees that too.
 
 ## Files
 

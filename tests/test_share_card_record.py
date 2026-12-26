@@ -89,6 +89,18 @@ def _learner(h: int, released: float, seconds: float) -> dict[str, Any]:
             "updating": released + 15.0, "updated": released + seconds - 7.0, "done": released + seconds, "net": {"values": 800, "different": 0, "some": []}}
 
 
+def _programs(share: Any, folder: Path) -> str:
+    """The line's compiled programs, as small as can be: a graph, a kernel whose list names its files where they were once made, and the graphics driver's store. -> the digest"""
+    (folder / "inductor").mkdir(parents=True)
+    (folder / "inductor/graph").write_text("a graph")
+    (folder / "cuda").mkdir()
+    (folder / "cuda/index").write_text("finished code")
+    (folder / "triton/k1").mkdir(parents=True)
+    (folder / "triton/k1/k1.cubin").write_text("a kernel")
+    (folder / "triton/k1/__grp__k1.json").write_text('{"child_paths": {"k1.cubin": "/gone/forward-cache/triton/k1/k1.cubin"}}')
+    return share.tree(folder)
+
+
 def _cell(name: str, crews: dict[str, Any], learner: dict[str, Any] | None = None) -> dict[str, Any]:
     return {"cell": name, "finished": True, "why": "", "others": False, "zero": 0.0, "crews": crews, "learner": learner, "silent": [], "neighbours": {},
             "card": {"card_peak_mib": 16000, "card_before_mib": 3400, "looks": 300, "load": 5.0}, "least_free_mib": 50000, "over_the_card_limit_mib": 0}
@@ -335,12 +347,15 @@ def test_two_lanes_whose_crews_hardly_meet(share: Any) -> None:
 
 def test_the_rule_is_the_records(share: Any) -> None:
     text = RECORD.read_text()
-    assert (share.MARGIN, share.LAG_S, share.CACHE, share.pc.CARD_LIMIT_MIB, share.SILENT_S, share.MEET_S) == (1.065, 120.0, 16384, 24 * 1024, 5.0, 5.0)
+    assert (share.MARGIN, share.CACHE, share.pc.CARD_LIMIT_MIB, share.SILENT_S, share.MEET_S) == (1.065, 16384, 24 * 1024, 5.0, 5.0)
     assert "at least 1.065 times the generations a day of every simpler setting" in text
     assert "The mean of the two halves decides" in text
     assert f"check {share.CHECK_S:g} s" in text
     assert f"blocks of {share.BLOCK} generations" in text
-    assert "120 s after the first" in text
+    assert (share.LAG_S, share.BOTH_S, share.pc.BLIND_S, share.SHARED_BLIND_S) == (45.0, 30.0, 20.0, 60.0)
+    assert "**The second crew starts 45 s after the first, not 120.**" in text
+    assert "**The joint speed of two crews counts from 30 s on, not 5.**" in text
+    assert "**While two crews run, the card's memory may go unread for 60 s, not 20.**" in text
     assert "Above 24 GiB the cell is stopped" in text
     assert "16,384 entries" in text
     assert "no turn for 5 s" in text
@@ -408,7 +423,8 @@ def _change(name: str, part: str = "", **what: Any) -> Any:
     (_change("T1", "a", turns=[[28.0, 226.0]] * 5), "not every player is on record"), (_change("S0", "a", turns=[[28.0, 187.0]] * 5 + [[]]), "not every player is on record"),
     (lambda c: c["L1"]["crews"]["a"].pop("first"), "not every player is on record"), (lambda c: c["S0"]["crews"]["a"].pop("sealed"), "not every player is on record"),
     (lambda c: c["T0"]["crews"].pop("b"), "T0: not everything that belongs to it ran"), (_change("L0", learner=None), "L0: not everything that belongs to it ran"),
-    (_change("T0", "a", turns=_turns(27.0, (NEVER, 1.3))), "T0: a speed was read for less than 5 s: both"),
+    (_change("T0", "a", turns=_turns(27.0, (NEVER, 1.3))), "T0: a speed was read for less than 30 s: both"),
+    (_change("T1", made_anew=["triton/k1/k1.cubin"]), "T1 compiled programs anew: 1 files"),
     (_change("L0", "learner", done=33.0), "L0: a speed was read for less than 5 s: beside"),
     (_change("T1", "b", turns=[t[:-1] for t in _turns(148.0, (NEVER, 0.8))]), "half 1: the players did not make the same number of turns in every cell"),
     (_change("S0", "learner", updates=273), "S0: the learn step made 273 updates"), (_change("L1", "learner", generation=4), "of generation 4"),
@@ -425,6 +441,13 @@ def test_what_makes_it_unread(share: Any, spoil: Any, said: str) -> None:
     assert said in "; ".join(got["problems"])
     assert len(got["halves"]) == 1          # the other half is still worked out for the reader
     assert "seconds_a_generation" not in got
+
+
+def test_two_crews_must_play_together_for_half_a_minute(share: Any) -> None:
+    for together, counts in ((29.0, False), (31.0, True)):
+        ends = 148.0 + together
+        cell = _cell("T0", {"a": _crew(0, 0.0, 27.0, [[27.0, ends]] * 6), "b": _crew(0, 120.0, 148.0, _turns(148.0, (NEVER, 1.0)))})
+        assert share.problems("T0", cell, KNOWN[0]) == ([] if counts else ["T0: a speed was read for less than 30 s: both"])
 
 
 def test_a_tiny_line_may_name_another_limit_for_a_speed(share: Any) -> None:
@@ -619,7 +642,7 @@ def test_the_learn_step_finds_the_line_as_it_was(share: Any, tmp_path: Path) -> 
 STAND_IN = """
 import json, os, sys, time
 from pathlib import Path
-words = [x for x in sys.argv[2:] if x not in ("--fill", "--cache")]
+words = [x for x in sys.argv[2:] if x != "--cache"]
 job, a, t0 = sys.argv[1], dict(zip(words[::2], words[1::2])), time.monotonic_ns()
 out = Path(a["--out"])
 cell, who = out.parent.name, out.stem
@@ -645,15 +668,23 @@ known = plan["known"][int(a.get("--half", 0))]
 def stamp(name, at, more=""):
     print(f"[simple_rl] stamp {name} generation=1 mono_ns={t0 + int(at * 1e9)} wall_ns=1 pid=1{more}", flush=True)
 if job == "crew":
-    if cell != "fill":
-        assert Path(a["--programs"]).parts[-3:] == ("fill", "a", "forward-cache")
-        c = plan["crews"][f"{cell[0]}/{who}"]
-        for p, turns in enumerate(c["turns"]):
-            stamp("collect_net_ready", c["first"] - 2, f" proc={p}/6")
-            stamp("collect_first_move", c["first"], f" proc={p}/6")
-            (Path(os.environ["SHARE_TURNS"]) / f"player_{p}.csv").write_text("".join(f"{t0 + int(t * 1e9)},128\\n" for t in turns))
-        stamp("collect_played", c["played"])
-        stamp("collect_sealed", c["sealed"])
+    programs = Path(a["--programs"])
+    assert programs == out.parents[1] / "programs"
+    kernel = json.loads((programs / "triton/k1/__grp__k1.json").read_text())["child_paths"]["k1.cubin"]
+    assert Path(kernel) == programs / "triton/k1/k1.cubin"
+    out.with_suffix(".found").write_text(Path(kernel).read_text() + ", " + (programs / "cuda/index").read_text())
+    (programs / "cuda" / f"{cell}-{who}").write_text("more of it")             # the graphics driver adds to its store as it likes
+    if fault == "compiles":
+        Path(kernel).write_text("made again")
+        (programs / "inductor/another").write_text("a graph")
+        fault = None
+    c = plan["crews"][f"{cell[0]}/{who}"]
+    for p, turns in enumerate(c["turns"]):
+        stamp("collect_net_ready", c["first"] - 2, f" proc={p}/6")
+        stamp("collect_first_move", c["first"], f" proc={p}/6")
+        (Path(os.environ["SHARE_TURNS"]) / f"player_{p}.csv").write_text("".join(f"{t0 + int(t * 1e9)},128\\n" for t in turns))
+    stamp("collect_played", c["played"])
+    stamp("collect_sealed", c["sealed"])
     told = {k: known[k] for k in ("generation", "games", "rows")} | {"net": known["net_sha256"], "forward_form_realised": "lean16_compiled", "timing_independent": True,
         "paused_seconds": 0.0, "buffer_full_flushes": 0, "collect_procs": 6, "compiled_forward": [{"programs": 7, "from_disk": 7}] * 6, "draw_rate": 0.1,
         "leaf_cache": {"hits": 17, "leaves": 100} if "--cache" in sys.argv else None, "leaf_cache_never_hit": []}
@@ -679,13 +710,15 @@ out.write_text(json.dumps({**told, **(fault or {})}))
 
 class _Run:
     """The real driver and reading over stand-in children that write what they would have seen, launch after launch. ``faults``: what a child does the first, second, ...
-    time that it is started: "stop", "hang", or other values in what it tells."""
+    time that it is started: "stop", "hang", "compiles", or other values in what it tells."""
 
     def __init__(self, share: Any, tmp: Path, monkeypatch: pytest.MonkeyPatch, faults: dict[str, list[Any]]) -> None:
         self.share, self.tmp, self.launches = share, tmp, 0
-        (tmp / "known.json").write_text(json.dumps({"halves": KNOWN, "lag_s": 0.1, "players": 6}))
+        (tmp / "known.json").write_text(json.dumps({"halves": KNOWN, "programs": _programs(share, tmp / "programs"), "lag_s": 0.1, "players": 6}))
         half = {**_half(0), "D0": _cell("D0", {"a": _crew(0, 0.0, 27.0, _turns(27.0, (NEVER, 1.05)))})}
-        # here the second crew is started at once and not after two minutes: so it tells its times two minutes earlier, and the first crew does too
+        # here the second crew is started at once and not after two minutes: so it tells its times two minutes earlier, and the first crew does too. Some of them lie before
+        # the start, and on a machine that came up only now this clock, which begins at zero then, would not have them yet
+        time.sleep(max(0.0, 150.0 - time.monotonic()))
         crews = {f"{cell[0]}/{who}": {"first": c["first"][2] - early, "played": c["played"] - early, "sealed": c["sealed"] - early, "turns": [[t - early for t in x] for x in c["turns"]]}
                  for cell, early in (("S0", 0.0), ("T0", 120.0), ("L0", 0.0), ("D0", 0.0)) for who, c in half[cell]["crews"].items()}
         (tmp / "plan.json").write_text(json.dumps({"known": KNOWN, "faults": faults, "learn": {"S": 65, "L": 75}, "crews": crews}))
@@ -698,13 +731,14 @@ class _Run:
         monkeypatch.setattr(share.signal, "signal", lambda *_: None)
         monkeypatch.setattr(share, "adopt", (tmp / "adopted").touch)    # the driver runs in the tests' own process, which must stay as it is
 
-    def args(self, n: int) -> argparse.Namespace:
-        return argparse.Namespace(out=str(self.tmp / f"bank/run-{n}"), code=str(ROOT), dry=str(self.tmp / "known.json"), minutes=45.0)
+    def args(self, n: int, **more: Any) -> argparse.Namespace:
+        return argparse.Namespace(**{"out": str(self.tmp / f"bank/run-{n}"), "code": str(ROOT), "dry": str(self.tmp / "known.json"), "minutes": 45.0, "rule_only": False, "hold": "",
+                                     "since": 0, **more})
 
-    def launch(self) -> tuple[str, list[str], dict[str, Any]]:
+    def launch(self, **more: Any) -> tuple[str, list[str], dict[str, Any]]:
         """-> the verdict, the cells that this launch played in their order, the decision"""
         before, self.launches = len(self.played()), self.launches + 1
-        self.share.run(self.args(self.launches))
+        self.share.run(self.args(self.launches, **more))
         got = json.loads((self.tmp / f"bank/run-{self.launches}/decision.json").read_text())
         return got["verdict"], self.played()[before:], got
 
@@ -713,7 +747,7 @@ class _Run:
         return [x.partition("/")[0] for x in file.read_text().split() if x.endswith("/a")] if file.exists() else []
 
 
-ALL = ["fill", "S0", "T0", "L0", "L1", "T1", "S1", "D1", "D0"]
+ALL = ["S0", "T0", "L0", "L1", "T1", "S1", "D1", "D0"]
 
 
 def test_a_whole_run_and_a_second_launch(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -747,17 +781,49 @@ def test_a_whole_run_and_a_second_launch(share: Any, tmp_path: Path, monkeypatch
 def test_a_cell_with_a_problem_is_played_once_more_and_both_are_kept(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Run(share, tmp_path, monkeypatch, {"T0/b": ["stop"], "S1/learner": [{"updates": 1}]})
     verdict, played, got = run.launch()
-    assert (verdict, played) == ("TWO LANES", ["fill", "S0", "T0", "T0", "L0", "L1", "T1", "S1", "S1", "D1", "D0"])
+    assert (verdict, played) == ("TWO LANES", ["S0", "T0", "T0", "L0", "L1", "T1", "S1", "S1", "D1", "D0"])
     assert ["T0 did not finish: b ended with 3" in x or "S1: the learn step made 1 updates" in x for x in got["first_tries_that_do_not_count"]] == [True, True]
     assert (tmp_path / "bank/run-1/T0.first/cell.json").exists()
     assert (tmp_path / "bank/run-1/T0/cell.json").exists()
+
+
+def test_every_launch_has_its_own_copy_of_the_lines_programs(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The stand-ins look: a crew gets the launch's folder, and the kernels' lists name files in it, whatever they named where the programs were made. After a cell in which a
+    kernel was compiled again, the next crews find the sealed one all the same."""
+    run, bank = _Run(share, tmp_path, monkeypatch, {"T0/b": ["compiles"]}), tmp_path / "bank"
+    sealed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()}
+    verdict, played, got = run.launch()
+    assert (verdict, played) == ("TWO LANES", ["S0", "T0", "T0", "L0", "L1", "T1", "S1", "D1", "D0"])
+    assert got["first_tries_that_do_not_count"] == ["T0 compiled programs anew: 2 files, inductor/another first"]
+    assert (bank / "run-1/T0.first/programs/triton/k1/k1.cubin").read_text() == "made again"
+    assert [p.read_text() for p in bank.glob("run-1/*/*.found") if p.parent.name != "T0.first"] == ["a kernel, finished code"] * 10
+    assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()} == sealed
+
+
+@pytest.mark.parametrize("spoil", ["another byte", "a file less", "a file more"])
+def test_programs_that_are_not_the_sealed_ones_are_not_started(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], spoil: str) -> None:
+    run, kernel = _Run(share, tmp_path, monkeypatch, {}), tmp_path / "programs/triton/k1/k1.cubin"
+    if spoil == "a file less":
+        kernel.unlink()
+    else:
+        (kernel if spoil == "another byte" else kernel.with_name("k2.cubin")).write_text("another kernel")
+    monkeypatch.setattr(share, "Driver", lambda *_: pytest.fail("it was started"))
+    with pytest.raises(SystemExit) as stopped:
+        run.launch()
+    assert stopped.value.code == 1
+    assert "not started: the copy of the line's compiled programs is not the sealed one" in capsys.readouterr().out
+    assert not (tmp_path / "bank/run-1").exists()
+
+
+def test_the_leaf_cache_can_be_left_out(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert _Run(share, tmp_path, monkeypatch, {}).launch(rule_only=True)[:2] == ("TWO LANES", ALL[:-2])
 
 
 def test_a_problem_that_comes_again_ends_the_run_and_the_next_launch_has_its_own_word(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                                                                                       capsys: pytest.CaptureFixture[str]) -> None:
     run = _Run(share, tmp_path, monkeypatch, {"L0/learner": ["stop", {"rows_ahead": []}]})
     verdict, played, _ = run.launch()
-    assert (verdict, played) == ("UNREAD", ["fill", "S0", "T0", "L0"])           # the first time the learn step stopped before a crew was started
+    assert (verdict, played) == ("UNREAD", ["S0", "T0", "L0"])           # the first time the learn step stopped before a crew was started
     capsys.readouterr()
     verdict, played, got = run.launch()
     assert (verdict, played) == ("TWO LANES", ALL)
@@ -768,7 +834,7 @@ def test_a_problem_that_comes_again_ends_the_run_and_the_next_launch_has_its_own
 def test_other_games_end_the_run_and_block_the_next_until_somebody_explains_them(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Run(share, tmp_path, monkeypatch, {"T0/check": [{"b": {"digest": "other"}}]})
     verdict, played, got = run.launch()
-    assert (verdict, played) == ("NOT THE SAME DATA", ["fill", "S0", "T0"])
+    assert (verdict, played) == ("NOT THE SAME DATA", ["S0", "T0"])
     assert got["other_games"] == ["T0: crew b gave other games than the line sealed"]
     with pytest.raises(SystemExit):
         run.launch()
@@ -782,7 +848,7 @@ def test_other_games_end_the_run_and_block_the_next_until_somebody_explains_them
 def test_what_a_crew_sealed_is_looked_at_also_when_the_other_crew_fails(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     run = _Run(share, tmp_path, monkeypatch, {"T0/b": ["stop"], "T0/check": [{"a": {"digest": "other"}}]})
     verdict, played, got = run.launch()
-    assert (verdict, played) == ("NOT THE SAME DATA", ["fill", "S0", "T0"])             # and not played once more
+    assert (verdict, played) == ("NOT THE SAME DATA", ["S0", "T0"])             # and not played once more
     assert got["other_games"] == ["T0: crew a gave other games than the line sealed"]
     assert share.pc.load(tmp_path / "bank/run-1/T0/cell.json")["why"] == "b ended with 3, see b.log"
 
@@ -965,6 +1031,7 @@ print(["PPid:", str(os.getpid())] in [x.split() for x in open(f"/proc/{{player}}
 
 def test_a_card_that_cannot_be_read_stops_the_cell_and_is_no_finding(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(share.pc, "BLIND_S", 1.0)
+    monkeypatch.setattr(share, "SHARED_BLIND_S", 1.0)
     answers = iter(["9000, 90, 300, 2000, 60"] * 5)
 
     def read() -> str:
@@ -978,6 +1045,73 @@ def test_a_card_that_cannot_be_read_stops_the_cell_and_is_no_finding(share: Any,
     assert "could not be read" in got["why"]
     assert all(k.p.poll() is not None for k in driver.kids)
     assert share.decide({"T0": got}, {}, KNOWN)["verdict"] == "UNREAD"
+
+
+def test_for_how_long_the_card_may_go_unread(share: Any) -> None:
+    """20 s, and 60 while two crews run: a crew that loads beside one that plays keeps the card's memory from being read. When one of them ends, the 20 s begin, but not a new 60."""
+    assert [share.blind(now, seen=0.0, two=0.0) for now in (20.0, 20.1)] == [False, True]                # nobody shares
+    assert [share.blind(now, seen=0.0, two=now) for now in (60.0, 60.1)] == [False, True]
+    assert [share.blind(now, seen=0.0, two=15.0) for now in (35.0, 35.1)] == [False, True]
+    assert [share.blind(now, seen=0.0, two=55.0) for now in (60.0, 60.1)] == [False, True]
+    assert [share.blind(now, seen=90.0, two=15.0) for now in (110.0, 110.1)] == [False, True]            # a look begins it anew
+
+
+def test_two_crews_hide_the_card_for_longer(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real driver, and a card that is never read. The crews that hang make no move: one alone, two, and one whose neighbour has ended."""
+    monkeypatch.setattr(share.pc, "BLIND_S", 1.0)
+    monkeypatch.setattr(share, "SHARED_BLIND_S", 5.0)
+    took = []
+    for n, hang in enumerate((["S0/a"], ["T0/a", "T0/b"], ["T0/b"])):
+        (tmp_path / str(n)).mkdir()
+        run = _Run(share, tmp_path / str(n), monkeypatch, {x: ["hang"] for x in hang})
+        driver = share.Driver(run.args(1), {**share.pc.load(tmp_path / str(n) / "known.json"), "players": 0})
+        got = driver.play(hang[0][:2])          # no thread looks at the card
+        assert "the card's memory could not be read for " in got["why"]
+        took.append(float(got["why"].partition(" read for ")[2].partition(" s")[0]))
+    assert 1.0 <= took[0] < 4.5
+    assert 5.0 <= took[1] < 15.0
+    assert 1.0 <= took[2] < 4.5
+
+
+@pytest.mark.parametrize("what", ["touched", "gone"])
+@pytest.mark.parametrize(("hangs", "cells"), [(["T0/a", "T0/b"], ["S0", "T0"]), (["S0/check"], ["S0"])], ids=["while two crews play", "while the games are looked at"])
+def test_a_game_ends_the_run_at_once(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], hangs: list[str], cells: list[str],
+                                     what: str) -> None:
+    """The line's play.sh touches its hold file, which lies there since the gap was opened; its back.sh takes the file away."""
+    run, hold, made = _Run(share, tmp_path, monkeypatch, {x: ["hang"] for x in hangs}), tmp_path / "LO-HOLD", []
+    known = tmp_path / "known.json"
+    known.write_text(json.dumps({**share.pc.load(known), "players": 0}))        # nothing waits for the moves of these crews, because they never make one
+    hold.touch()
+    kid = share.Driver.kid
+
+    def follow(self: Any, name: str, *a: Any, **k: Any) -> Any:
+        made.append(kid(self, name, *a, **k))
+        if name == hangs[-1].partition("/")[2]:
+            threading.Timer(0.5, hold.touch if what == "touched" else hold.unlink).start()
+        return made[-1]
+    monkeypatch.setattr(share.Driver, "kid", follow)
+    began, since = time.monotonic(), time.time_ns() + 10**7            # a file's clock may be some milliseconds behind
+    with pytest.raises(SystemExit) as stopped:
+        run.launch(hold=str(hold), since=since)
+    assert (stopped.value.code, run.played()) == (3, cells)
+    assert time.monotonic() - began < 30
+    assert all(k.p.poll() is not None for k in made)
+    got = share.pc.load(tmp_path / "bank/run-1/decision.json")
+    assert (got["verdict"], got["problems"][0]) == ("UNREAD", f"{cells[-1]} did not finish: the driver ended before it had judged it")
+    printed = capsys.readouterr().out
+    assert ("LO-HOLD was touched after the launch: somebody wants the card" if what == "touched" else "LO-HOLD is gone: the line has the card back") in printed
+    assert " == UNREAD -> " in printed.splitlines()[-1]
+
+
+def test_a_game_between_two_cells_lets_no_other_begin(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    run, hold = _Run(share, tmp_path, monkeypatch, {}), tmp_path / "LO-HOLD"
+    hold.touch()
+    monkeypatch.setattr(share.Driver, "ask_gate", lambda self: hold.touch() or [])
+    with pytest.raises(SystemExit) as stopped:
+        run.launch(hold=str(hold), since=time.time_ns() + 10**7)
+    assert stopped.value.code == 3
+    assert (tmp_path / "bank/run-1/S0/cell.json").exists()
+    assert not (tmp_path / "bank/run-1/T0").exists()
 
 
 def test_a_cell_leaves_time_for_the_look_and_the_look_ends_with_the_run(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1007,7 +1141,7 @@ def test_a_cell_leaves_time_for_the_look_and_the_look_ends_with_the_run(share: A
 def test_the_time_ends_whatever_still_runs_but_not_the_reading(share: Any, tmp_path: Path, in_time: bool) -> None:
     """With a real clock and a second left: a driver that is stuck in a cell for a minute, and one that is done at once but then reads for longer than the second."""
     (tmp_path / "inputs").mkdir()
-    (tmp_path / "inputs/generations.json").write_text(json.dumps({"halves": KNOWN}))
+    (tmp_path / "inputs/generations.json").write_text(json.dumps({"halves": KNOWN, "programs": _programs(share, tmp_path / "inputs/programs")}))
     code = f"""
 import argparse, threading, time
 from pathlib import Path
@@ -1020,14 +1154,14 @@ class Driver:
         self.out.mkdir()
     def left(self):
         return 1.0
-    def play(self, cell):
+    def next(self, cell):
         time.sleep({0 if in_time else 60})
-        return {{"finished": False}}
+        return False
 def table(res):
     time.sleep(1.5)
     yield "read"
 share.BANK, share.Driver, share.table = Path({str(tmp_path)!r}), Driver, table
-share.run(argparse.Namespace(out={str(tmp_path / "run-1")!r}, code="", dry="", minutes=1.0))
+share.run(argparse.Namespace(out={str(tmp_path / "run-1")!r}, code="", dry="", minutes=1.0, hold="", rule_only=False))
 """
     env = gpu_free_env({**os.environ, "PYTHONPATH": str(Path(share.__file__).parent)})
     p = subprocess.run([sys.executable, "-B", "-c", code], env=env, capture_output=True, text=True, timeout=40, check=False)
@@ -1039,7 +1173,7 @@ share.run(argparse.Namespace(out={str(tmp_path / "run-1")!r}, code="", dry="", m
 def test_a_machine_without_memory_stops_the_cell(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     driver, _ = _watched(share, tmp_path, monkeypatch, lambda: "9000, 90, 300, 2000, 60")
     monkeypatch.setattr(share.pc, "free_mib", lambda: 8 * 1024 - 1)
-    fast = SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime")}, monotonic=lambda: 50.0 * time.monotonic())       # it looks every 5 s
+    fast = SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime", "time_ns")}, monotonic=lambda: 50.0 * time.monotonic())       # it looks every 5 s
     monkeypatch.setattr(share, "time", fast)
     monkeypatch.setattr(share.pc, "BLIND_S", 1e12)
     got = driver.play("T0")
@@ -1052,15 +1186,15 @@ def test_no_cell_begins_that_cannot_end_in_time_and_the_cache_is_the_first_to_go
     run, last = _Run(share, tmp_path, monkeypatch, {}), ["L0"]
     monkeypatch.setattr(share.Driver, "left", lambda _: 229.0 if last[0] in run.played() else 1e9)
     verdict, played, got = run.launch()
-    assert (verdict, played) == ("UNREAD", ["fill", "S0", "T0", "L0"])
+    assert (verdict, played) == ("UNREAD", ["S0", "T0", "L0"])
     assert got["problems"] == ["L1 was not played", "T1 was not played", "S1 was not played"]
     (tmp_path / "played").unlink()
     last[0] = "S1"
-    assert run.launch()[:2] == ("TWO LANES", ["fill", "S0", "T0", "L0", "L1", "T1", "S1"])
+    assert run.launch()[:2] == ("TWO LANES", ["S0", "T0", "L0", "L1", "T1", "S1"])
 
 
 def test_a_rehearsal_gives_the_lock_away_only_when_its_piece_is_over(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    lock = tmp_path / "lock"
+    lock, stands = tmp_path / "lock", _Run(share, tmp_path, monkeypatch, {})
     lock.touch()
     waiters: list[threading.Thread] = []
     # while the lock is free, whoever waits for it has as much time as he needs
@@ -1070,7 +1204,7 @@ def test_a_rehearsal_gives_the_lock_away_only_when_its_piece_is_over(share: Any,
         monkeypatch.setenv("SHARE_LOCK_FD", str(ours.fileno()))
         for n, (held, given_away) in enumerate(((share.PIECE_S - 60.0, False), (share.PIECE_S + 1.0, True))):
             monkeypatch.setenv("SHARE_LOCKED_AT", str(time.monotonic() - held))
-            driver = share.Driver(argparse.Namespace(out=str(tmp_path / f"run-{n}"), code=str(ROOT), dry="x", minutes=45.0), {"halves": KNOWN})
+            driver = share.Driver(_Run.args(stands, n), {"halves": KNOWN})
             had = []
             waiters.append(threading.Thread(target=lambda had=had: (fcntl.flock(others, fcntl.LOCK_EX), had.append(1), fcntl.flock(others, fcntl.LOCK_UN)), daemon=True))
             waiters[-1].start()
