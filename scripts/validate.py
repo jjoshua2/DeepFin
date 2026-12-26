@@ -93,6 +93,7 @@ RECORD_TESTS = (
     "tests/test_early_nets_record.py",
     "tests/test_compiled_forward_clock_record.py",
     "tests/test_compiled_forward_record.py",
+    "tests/test_fast_value_tool.py",
     "tests/test_faster_forward_record.py",
     "tests/test_grow_replay_record.py",
     "tests/test_hard_starts_extra_readings.py",
