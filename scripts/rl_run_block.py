@@ -75,6 +75,8 @@ def says(**word: object) -> None:
 
 # ── The next job, ahead of its turn ────────────────────────────────────────
 
+NO_ANSWER_TRIES = 3  # so often the card is asked for its memory before a job is started ahead, when it does not answer in time
+
 
 class Ahead:
     """The job after the one that runs, started while that one learns; the processes of its collect load meanwhile (rl_run_phase.goes_ahead). ``why``: why it
@@ -84,7 +86,7 @@ class Ahead:
         """``job``: its label and command, ``after``, the file that seals the collect before its own, and ``unless``, the run's HOLD."""
         self.start, self.job, self.supervisor = start, job, os.getppid()
         self.why: str | None = "the generation before it ended first"
-        self.tried = False
+        self.tries = NO_ANSWER_TRIES
         self.process: subprocess.Popen | None = None
         self.said: Any = None  # the file that keeps its words until its turn
         self.link: socket.socket | None = None
@@ -96,9 +98,13 @@ class Ahead:
             if self.why is None:
                 if (why := self.forbidden()) is not None:
                     self.ends(why)
-            elif not self.tried and os.path.exists(self.job["after"]):
-                self.tried = True
-                self.why = self.forbidden() or self.no_room()
+            elif self.tries and os.path.exists(self.job["after"]):
+                self.tries -= 1
+                try:
+                    self.why = self.forbidden() or self.no_room()
+                    self.tries = 0
+                except subprocess.TimeoutExpired as exc:  # nobody knows yet whether there is room: asked again at the next look
+                    self.why = f"the card did not say how much of it is in use: {type(exc).__name__}: {exc}"
                 if self.why is None:
                     self.begins()
         except Exception as exc:

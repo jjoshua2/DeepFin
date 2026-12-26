@@ -158,7 +158,8 @@ All of it ran on GitHub's machines: the slow part and the faults in run 51951273
 **After the review** ([its findings](https://github.com/jjoshua2/DeepFin/pull/2219#issuecomment-8096363376)): the conductor looks again who is left when a job is lost during the look at the card. A job that is killed
 while it makes its folder leaves a hidden `.gen_NNNN.new` with nothing played in it; it now goes when its generation is played, also in its turn. Four faults that the reviewer planted had passed every test. Each has a test
 now: early play of a generation that a resume recovered is not lost; the log says that a job goes on before the mark goes; a recount takes nothing but early play for an empty folder; and the audit refuses early play in a run
-without the flag.
+without the flag. And one change that the reviewer did not ask for: when `nvidia-smi` does not answer in its 20 s, the conductor asks up to three times whether there is room for early players, not once. This also holds for
+players that only load ahead.
 
 ## Not checked
 

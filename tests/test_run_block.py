@@ -586,6 +586,27 @@ def test_the_room_is_looked_for_once_when_the_collect_is_sealed(ahead):
     assert ahead.job.why == "17000 of the card's 32607 MiB are in use, and the players and the learn step may take 10722"
 
 
+@pytest.mark.parametrize("hangs", [2, 3])
+def test_a_card_that_does_not_answer_is_asked_three_times(ahead, monkeypatch, hangs):
+    """nvidia-smi can take longer than the 20 seconds that it has, also beside a job that learns alone. That says nothing about the room."""
+    answers = [*[subprocess.TimeoutExpired("nvidia-smi", 20)] * hangs, (3000, 32607), (3000, 32607)]
+    asked: list[Any] = []
+
+    def memory() -> tuple[int, int]:
+        asked.append(answers.pop(0))
+        if isinstance(asked[-1], Exception):
+            raise asked[-1]
+        return asked[-1]
+
+    monkeypatch.setattr(gpu_gate, "card_memory_mib", memory)
+    ahead.job.looks()
+    assert ahead.job.why == "the card did not say how much of it is in use: TimeoutExpired: Command 'nvidia-smi' timed out after 20 seconds"
+    for _ in range(4):
+        ahead.job.looks()
+    assert len(asked) == 3
+    assert ahead.job.runs() is (hangs == 2)
+
+
 def test_after_a_stop_no_job_is_started_ahead(tmp_path):
     """The stop is for the whole block. Its job may take a while to answer, and seal its collect in that time."""
     old, looked = signal.getsignal(signal.SIGTERM), []
@@ -608,8 +629,8 @@ def test_a_job_that_waits_ends_with_its_block(tmp_path, monkeypatch, over):
         def __init__(self, _: dict, job: dict) -> None:
             self.job = job
 
-        def runs(self) -> bool:
-            return True
+        def is_for(self, job: dict) -> bool:
+            return job["label"] == self.job["label"]
 
         def ends(self, why: str) -> None:
             did.append((self.job["label"], why))

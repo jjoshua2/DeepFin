@@ -236,6 +236,69 @@ class Card:
             self.look()
 
 
+def share_of_waiting(what: str) -> int:
+    """For how many microseconds since the machine's start some process waited for a processor (``cpu``) or for the disk (``io``). 0: this kernel does not say it."""
+    with contextlib.suppress(OSError):
+        return int(Path(f"/proc/pressure/{what}").read_text().split("total=")[1].split()[0])
+    return 0
+
+
+class Machine:
+    """Writes down every five seconds what the machine did since the last time: the clock, the processors in use by this test and by everybody else, who took the most of the
+    rest, what the disk read and wrote in MB a second, and for which share of the time some process waited for a processor and for the disk. A thread of its own, because the
+    card's can hang."""
+
+    EVERY_S = 5.0
+
+    def __init__(self, path: Path, note: Callable[[str], None]) -> None:
+        self.path, self.note, self.done, self.failed = path, note, threading.Event(), 0
+        at = path.parent.stat().st_dev
+        self.disk = [str(os.major(at)), str(os.minor(at))]
+        self.last = self.now()
+        self.thread = threading.Thread(target=self._looks, daemon=True)
+
+    def now(self) -> dict[str, Any]:
+        jobs: dict[int, tuple[int, int, str]] = {}
+        for p in Path("/proc").glob("[0-9]*/stat"):
+            with contextlib.suppress(OSError):
+                name, _, rest = p.read_text().partition("(")[2].rpartition(")")
+                f = rest.split()
+                jobs[int(p.parent.name)] = (int(f[1]), int(f[11]) + int(f[12]), name)
+        ticks = [int(x) for x in Path("/proc/stat").read_text().split("\n", 1)[0].split()[1:9]]
+        disk = next((f for x in Path("/proc/diskstats").read_text().splitlines() if (f := x.split())[:2] == self.disk), ["0"] * 10)
+        return {"t": time.monotonic(), "jobs": jobs, "busy": sum(ticks) - ticks[3] - ticks[4], "read": int(disk[5]) * 512, "written": int(disk[9]) * 512,
+                "cpu": share_of_waiting("cpu"), "io": share_of_waiting("io")}
+
+    def look(self) -> None:
+        was, now = self.last, self.now()
+        self.last, took, a_second = now, now["t"] - was["t"], os.sysconf("SC_CLK_TCK")
+        ours, more = {os.getpid()}, True
+        while more:
+            more = {p for p, (parent, _, _) in now["jobs"].items() if parent in ours and p not in ours}
+            ours |= more
+        used: dict[str, int] = {}
+        own = 0
+        for p, (_, ticks, name) in now["jobs"].items():
+            new = ticks - (was["jobs"][p][1] if p in was["jobs"] else 0 if p in ours else ticks)  # one that is new and not ours may have run for long under another number
+            own += new if p in ours else 0
+            used[name] = used.get(name, 0) + (0 if p in ours else new)
+        largest = max(used, key=lambda k: used[k], default="")
+        cores = [x / a_second / took for x in (own, max(0, now["busy"] - was["busy"] - own), used.get(largest, 0))]
+        rates = [(now[k] - was[k]) / 1e6 / took for k in ("read", "written")]
+        waits = [(now[k] - was[k]) / 1e6 / took for k in ("cpu", "io")]
+        with self.path.open("a") as f:
+            f.write(f"{now['t']:.2f},{cores[0]:.2f},{cores[1]:.2f},{largest.replace(',', ' ')},{cores[2]:.2f},{rates[0]:.1f},{rates[1]:.1f},{waits[0]:.3f},{waits[1]:.3f}\n")
+
+    def _looks(self) -> None:
+        while not self.done.wait(self.EVERY_S):
+            try:
+                self.look()
+            except Exception as exc:
+                self.failed += 1
+                if self.failed == 1:
+                    self.note(f"the machine's load could not be read: {type(exc).__name__}: {exc}. Nothing is stopped for that")
+
+
 # ── The driver ─────────────────────────────────────────────────────────────
 
 
@@ -318,7 +381,7 @@ class Drive:
         self.until, self.minutes = time.monotonic() + minutes * 60, minutes
         self.signals: list[int] = []
         self.lock = threading.Lock()
-        self.card = Card(out / "card.csv", card, self.note)
+        self.card, self.machine = Card(out / "card.csv", card, self.note), Machine(out / "machine.csv", self.note)
 
     # what is written down
     def event(self, **what: Any) -> None:
@@ -430,6 +493,7 @@ class Drive:
         for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
             signal.signal(s, lambda signum, _: self.signals.append(signum))
         self.card.thread.start()
+        self.machine.thread.start()
         try:
             for side, last in self.attempts():
                 self.note(f"{side}: its supervisor goes on" + (" to the end of its run" if last is None else f" until generation {last} is made"))
@@ -441,6 +505,7 @@ class Drive:
         finally:
             self.ends()
             self.card.done.set()
+            self.machine.done.set()
         write(self.out / "stopped.json", {"why": why})
         self.note("all four cells were played" if why is None else f"STOPPED: {why}")
         return why
@@ -487,6 +552,10 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     for name, at in STAMP.findall(log):
         stamps.setdefault(name, []).append(int(at) / 1e9)
     begin = record["begin"] / 1e9
+    clock = {name: max(stamps[key]) for name, key in (("players ready", "collect_net_ready"), ("first moves", "collect_first_move"), ("played", "collect_played"),
+                                                      ("sealed", "collect_sealed")) if key in stamps}
+    waited = [tuple(float(x) for x in f) for f in re.findall(r"^\[trainer\] window_timing .*?train_time_s=([\d.]+) batch_prefetch_wait_s=([\d.]+)", log, re.MULTILINE)]
+    reads = [float(a or b) for a, b in re.findall(r"copied on \d+ thread\(s\) in ([\d.]+) s|; ([\d.]+) s on its thread", log)]
     asked = min(r["begin"] for _, r in records) / 1e9  # with what the gate refused before, which costs the line its time too
     parts = {name: round(stamps[key][i] - begin, 1) for name, key, i in (
         ("first move", "collect_first_move", 0), ("played", "collect_played", -1), ("sealed", "collect_sealed", -1), ("first update", "first_update", 0),
@@ -494,8 +563,33 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     return {"generation": g, "asked": asked, "begin": begin, "validated": seen[0], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
             "other_tries": sum(r["code"] not in (0, 8) for _, r in records), "index": said(log, "RUN_BLOCK").get("index"), "early_s": ahead.get("played_seconds"),
             "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
-            "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "rows": stats["rows"], "games": stats["games"],
+            "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "clock": clock,
+            "loading_s": ahead.get("loading_seconds"), "trained_s": round(sum(x[0] for x in waited), 1), "waited_for_batches_s": round(sum(x[1] for x in waited), 1), "read_rows_s": reads, "rows": stats["rows"], "games": stats["games"],
             "shared": (record.get("gpu") or {}).get("status") != "OK"}
+
+
+def since_the_seal(rows: list[dict | None], n: int) -> None:
+    """Into every generation but a cell's first: when its players were ready, when all of them had moved, when its turn came and when they had played, in seconds after the seal
+    of the generation before. With early play a crew starts within a second of that seal."""
+    for k, row in enumerate(rows):
+        before = rows[k - 1] if k % n else None
+        if row is not None and before is not None and "sealed" in before["clock"]:
+            at = {**row["clock"], "turn": row["begin"]}
+            row["since_the_seal"] = {name: round(at[name] - before["clock"]["sealed"], 1) for name in ("players ready", "first moves", "turn", "played") if name in at}
+
+
+def loading(rows: dict[str, list[dict | None]], cells: list[dict], n: int) -> dict | None:
+    """How late the first moves may come before the gain is gone, for blocks of ``n`` and of 12. Calculated: a crew that moves a second later ends its play a second later, and
+    so does the generation. That is the most it can cost, because the learn step beside it may end later still."""
+    moves = {side: [r["since_the_seal"]["first moves"] for r in filter(None, rows[side]) if "first moves" in r.get("since_the_seal", {}) and (side == "today" or r["early_s"] is not None)]
+             for side in rows}
+    each = {side: [c["each"] for c in cells if c["side"] == side] for side in rows}
+    if not all(moves.values()) or not all(each.values()):
+        return None
+    now, today = statistics.mean(moves["new"]), statistics.mean(y for x in each["today"] for y in x)
+    first, later = statistics.mean(x[0] for x in each["new"]), statistics.mean(y for x in each["new"] for y in x[1:])
+    return {"first_moves": {k: round(statistics.mean(x), 1) for k, x in moves.items()}, "slowest": {k: max(x) for k, x in moves.items()},
+            "too_late": {f"blocks of {m}": {f"{ratio:.2f}": round(now + (m * today / ratio - first) / (m - 1) - later, 1) for ratio in (MARK, 1.0)} for m in (n, 12)}}
 
 
 def why_not_early(row: dict, events: list[dict]) -> str:
@@ -548,6 +642,20 @@ def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
         elif rows["today"][-1]:
             notes.append("today's setting played the line's own games in all generations")
     return {"wrong": wrong, "played": played, "notes": notes}
+
+
+def busy(machine: Path, cells: list[dict]) -> None:
+    """Into every cell: what the processors and the disk did, on average, and the most that others took of the processors in five seconds."""
+    found = [x.split(",") for x in written(machine)]
+    for c in cells:
+        mine = [x for x in found if c["begin"] <= float(x[0]) <= c["end"]]
+        if mine:
+            names: dict[str, float] = {}
+            for x in mine:
+                names[x[3]] = names.get(x[3], 0.0) + float(x[4]) / len(mine)
+            c["machine"] = {**{name: round(statistics.mean(float(x[i]) for x in mine), 2) for name, i in (
+                ("own processors", 1), ("other processors", 2), ("disk read MB/s", 5), ("disk written MB/s", 6), ("waits for a processor", 7), ("waits for the disk", 8))},
+                "most by others": max(float(x[2]) for x in mine), "largest other": max(names, key=lambda k: names[k])}
 
 
 def held(card: Path, cells: list[dict]) -> dict:
@@ -621,6 +729,9 @@ def read(a: argparse.Namespace) -> dict:
     rows = {name: [generation(side, side["base"] + k, heard[name]) for k in range(1, ORDER.count(name) * n + 1)] for name, side in plan["sides"].items()}
     cells = cells_of(plan, rows)
     card = held(out / "card.csv", cells)
+    busy(out / "machine.csv", cells)
+    for side in rows:
+        since_the_seal(rows[side], n)
     lost, trouble = [], []
     for name in rows:
         for k, row in enumerate(rows[name]):
@@ -632,7 +743,7 @@ def read(a: argparse.Namespace) -> dict:
                 trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else "another job was on the card"))
     found = data(plan, rows) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
     slow = [e.get("event") or e["line"] for e in events if SLOW.search(e.get("line", "")) or e.get("event", "").startswith("SLOW")]
-    facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow}
+    facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow, "loading": loading(rows, cells, n)}
     decision = {**word(facts), **facts}
     write(out / "decision.json", decision)
     keeps(plan, out / "evidence")
@@ -662,6 +773,13 @@ def table(d: dict, n: int) -> list[str]:
         if mine:
             first, later = statistics.mean(x[0] for x in mine), statistics.mean(y for x in mine for y in x[1:])
             out.append(f"{side}: the first of a cell {first:.1f} s, the later ones {later:.1f} s; a block of 12 would take {(first + 11 * later) / 12:.1f} s a generation [calculated]")
+    out += [f"cell {c['cell'] + 1}: processors in use {c['machine']['own processors']} by the test and {c['machine']['other processors']} by others (at most {c['machine']['most by others']}, mostly "
+            f"{c['machine']['largest other']}); disk {c['machine']['disk read MB/s']} MB/s read, {c['machine']['disk written MB/s']} written; some process waited for a processor "
+            f"{c['machine']['waits for a processor']:.0%} of the time, for the disk {c['machine']['waits for the disk']:.0%}" for c in d["cells"] if "machine" in c]
+    if d["loading"]:
+        x = d["loading"]
+        out.append(f"first moves after the seal before: new {x['first_moves']['new']} s (at most {x['slowest']['new']}), today {x['first_moves']['today']} s. The gain falls below the mark, or is "
+                   "gone, when they come later than: " + "; ".join(f"{k}: {v[f'{MARK:.2f}']} s, {v['1.00']} s" for k, v in x["too_late"].items()) + " [calculated]")
     pairs = [(a, b) for a, b in ((0, 1), (3, 2)) if {a, b} <= {c["cell"] for c in d["cells"]}]
     by = {c["cell"]: c["seconds"] for c in d["cells"]}
     if pairs:
@@ -671,6 +789,8 @@ def table(d: dict, n: int) -> list[str]:
             out.append(f"  {side:5} {r['generation']}: job {r['job_s']:.0f} s, rows {r['rows']}, games {r['games']}, "
                        + (f"early play {r['early_s']:.0f} s, " if r["early_s"] is not None else f"not early ({r['not_early']}), " if side == "new" else "")
                        + ", ".join(f"{k} {x:.0f}" for k, x in r["parts"].items()) + f"; card at its turn {r['card_at_turn_mib']} MiB")
+            out.append(f"        after the seal before: {', '.join(f'{k} {x:.0f} s' for k, x in r.get('since_the_seal', {}).items()) or 'the first of its cell'}; the trainer waited "
+                       f"{r['waited_for_batches_s']} of its {r['trained_s']} s for batches; older rows read in {r['read_rows_s']} s")
     out += [f"  note: {x}" for x in d["data"]["notes"]]
     out += [f"  early play lost: generation {x['generation']}: {x['why']}" for x in d["lost"]]
     out.append(f"the card gave {d['card']['readings']} readings, {d['card']['slow']} of them after {SLOW_S:.0f} s or more, the slowest after {d['card']['longest_s']:.0f} s; "
