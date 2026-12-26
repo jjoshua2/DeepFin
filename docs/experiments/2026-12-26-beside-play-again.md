@@ -4,8 +4,10 @@
 and the two settings are the same. New are the order of the cells, the way they are compared, the condition for a start, and a stop that comes as soon as the plan can no longer end in time. **This record stands by itself:**
 no time of the first launch goes into its word, and what is said of that launch here explains the plan and nothing else.
 
-**The launch waits (2026-12-26).** The trainer that stood still in the first launch waited for answers of the card, and those waits go together with status queries that the card leaves unanswered while players work. This test's own
-reader is such a query, and so are the conductor's looks. First it is found out which of them has to go, and the program may change for it. The plan below then holds for the changed program, with its commit named here.
+**The launch waits (2026-12-26).** The trainer that stood still in the first launch waited for answers of the card. Such waits also came in the running line on that day, without players that begin early: a new process, more memory, the
+end of a process and status queries went unanswered for up to minutes while other processes computed. **Which reader or program is the cause, if one of them is, is not known.** In the two generations of the line that could be looked at
+closely no status query was open when the wait began, so the queries are rather another victim. The program may still change for such hours. The plan below then holds for the changed program, with its commit named here. If this test's own
+reader of the card has to go too, the row DOES NOT FIT has nothing left to read, and that rule needs a new look before the launch.
 
 Every number here says whether it was measured, calculated or guessed.
 
@@ -38,6 +40,8 @@ prints when each generation moved first, also those that are left out.
 - **A cycle** of the new setting: from the seal of one generation to the seal of the next. That is what every generation of a block adds, but the first. A new cell gives two of them.
 - **A generation of today's:** the second of its cell, from check to check, as the line lives through it.
 - **A pair:** the mean cycle of a new cell, divided by the mean of its neighbours: today's cell after it and the one before. So a load that rises or falls steadily drops out. Only the first pair has one neighbour.
+  Its counted generation of today's comes about 12 minutes after its new cycles. If the machine gets 10% slower in each pair's time, that alone makes a true 1.062 read as 1.083, and a true 1.10 as 1.122 [calculated, by the review]:
+  a load that rises counts for the new setting. No word turns on that alone, but it is read beside the hours' load.
 - **The ratio** is that of a block of twelve, the length that a line would use: `12 / (1 + 11 q)`, with `q` the pair's quotient. The first generation of a block has no early play and takes what it takes today.
 
 **The deciding number** is the ratio of the mean logarithm of `q` over the whole pairs, with bounds by how the pairs scatter (Student's t, as for eight of ten). **They hold the truth in about seven of ten tests, not in eight,**
@@ -59,7 +63,8 @@ The first row that holds decides. Four things are said beforehand:
 
 - **Early play that is lost through a late answer of the card, a gate that names nobody, or a bare `nvidia-smi` is no failure.** Its time counts and it is named. If the word is then LOAD AHEAD ALONE, it keeps `older_net` off for
   now and closes nothing. That rule was added before the first launch, and it holds here.
-- **Memory in other jobs' hands is no word about the setting.** When early play is refused because the machine's memory is short while others hold more than 10 GiB of it, that pair is left out. With fewer than three others
+- **Memory in other jobs' hands is no word about the setting.** When early play is refused because the machine's memory is short while others hold more than 10 GiB of it, that pair is left out. What the others hold is read for the
+  time in which the conductor can refuse: from the seal of the generation before for 61 s, or up to the generation's turn if it ended players that it had started already. The most in that time counts. With fewer than three others
   the word is UNREAD.
 - **One full pair is no word either,** nor is a single reading, or one between two jobs. In the first launch two readings, one second apart and between two jobs, showed 27.9 GiB, probably of another project's job [guessed]. A full
   pair is named, and a second one would decide.
@@ -113,8 +118,9 @@ process waited.
 
 Every start of a link reads the lineage again in the parent's folder. The line's packer deletes there in two steps: the large files of all but the last two generations, when the next link has its copy; the last two and the copy of the
 earlier ones, when the next link is sealed and verified. **After the first step a link can still be made:** the first launch's parent was in that state [measured]. So nothing has to be changed in the line, if the test ends before the
-line's third link is sealed and verified. The check before a launch looks for each of the files, by a list that `parent.sh` makes when the parent is sealed. If they are gone, give `parent.sh` the next link. Links that `prepare.sh`
-made from an older parent are then refused, by that check and by `prepare.sh`: they must be deleted and made again.
+line's third link is sealed and verified. The check before a launch looks for each of the files, by a list that `parent.sh` makes when the parent is sealed. **If they are gone this test is over before it began.**
+Both tables go on from the line's second link (`parent.kind`), and the marks, the generations and the count of links are that link's. A start from the third link is another test: it needs new tables and a new record. `parent.sh` refuses
+every other parent. It can only be given again for the same link, and links that `prepare.sh` made for another end seal of it are refused, by the check and by `prepare.sh`.
 
 ## Time and disk
 

@@ -1,0 +1,347 @@
+{
+ "about": "The reading of the long line at A-975. decision: the file that the registered command wrote, with the name of the run in place of its path. cells: 200 games each; n = Stockfish nodes, A = the net, s = searches. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "bank": "LONG-LINE-LO-20261224",
+ "decision_sha256": "233121361c316bc6f72fa5a871f0e3b857042cf43a4631e3bd4847bb97e2f5e8",
+ "decision": {
+  "against_the_fork": null,
+  "at": {
+   "100": {
+    "bound": 20.78448111970139,
+    "interval": [92.27294457660193, 133.84190681600472],
+    "plain_interval": [97.56824704102198, 128.54660435158468],
+    "point": 113.05742569630333,
+    "readable": true,
+    "scores": {
+     "new": 0.60046875,
+     "old": 0.4396875
+    },
+    "se": 7.902642171061916
+   },
+   "256": {
+    "bound": 20.881187156229,
+    "interval": [107.42965176820846, 149.19202608066647],
+    "plain_interval": [112.69213292638939, 143.92954492248555],
+    "point": 128.31083892443746,
+    "readable": true,
+    "scores": {
+     "new": 0.5040625,
+     "old": 0.3271875
+    },
+    "se": 7.968727550024528
+   }
+  },
+  "first_scores": {
+   "100": {
+    "new": 0.60046875,
+    "old": 0.4396875
+   },
+   "256": {
+    "new": 0.5040625,
+    "old": 0.3271875
+   }
+  },
+  "generation": 975,
+  "goes_on": true,
+  "least": 40.0,
+  "line": "A",
+  "missing": [],
+  "nets": {
+   "new": [972, 973, 974, 975],
+   "old": [492, 493, 494, 495]
+  },
+  "openings": ["openings_ll/panel_2400.jsonl", "6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4"],
+  "opponents": {
+   "100": ["n768"],
+   "256": ["n2048"]
+  },
+  "pilot": {
+   "100": {
+    "chosen": "n768",
+    "scores": {
+     "n768": 0.57375
+    },
+    "status": "in band"
+   },
+   "256": {
+    "chosen": "n2048",
+    "scores": {
+     "n1536": 0.59375,
+     "n2048": 0.46625
+    },
+    "status": "in band"
+   }
+  },
+  "played_at": "c099c98137f765f1dff3eb21a4ca25b15074c2f5",
+  "point": 128.31083892443746,
+  "reading": 1,
+  "rule": "the point estimate at 256 searches, the newest four nets minus the older four; below the least the line ends",
+  "run": "LO-01-20261225",
+  "search": {
+   "q_spread_floor": 2.0
+  },
+  "since": 495,
+  "unread": null
+ },
+ "gain_by_block_972_minus_492_and_so_on": {
+  "256": [129.0, 136.2, 146.8, 101.3],
+  "100": [94.9, 142.7, 115.7, 99.0]
+ },
+ "cells": {
+  "n2048_A-492_s256_c0": {
+   "wins_draws_losses": [45, 42, 113],
+   "games_sha256": "3b360258ccb9c5476cfe5170aa0cfd2b9b3abf9b3fba3dc7f5253a52ed673232"
+  },
+  "n2048_A-492_s256_c1": {
+   "wins_draws_losses": [50, 35, 115],
+   "games_sha256": "38fa61e88e191222a0a97ece161b81561ac17b99aa25c9b288cb51e0980612b5"
+  },
+  "n2048_A-492_s256_c8": {
+   "wins_draws_losses": [50, 30, 120],
+   "games_sha256": "e77656f3453ca768d24f00d3ed53333954e02871770ee09e55528e16ee113ed7"
+  },
+  "n2048_A-492_s256_c9": {
+   "wins_draws_losses": [41, 37, 122],
+   "games_sha256": "7e627a8af0182ed253363cce016b9e52b04efc6f9fd04507e9fa8dfe4f133921"
+  },
+  "n2048_A-493_s256_c10": {
+   "wins_draws_losses": [50, 20, 130],
+   "games_sha256": "ccea22db5a617169fd30a7131fe99ca2dad0c73428eaed435831567028b45553"
+  },
+  "n2048_A-493_s256_c11": {
+   "wins_draws_losses": [49, 31, 120],
+   "games_sha256": "312d864ee9093a8dfb7f084aeff18640619585fe455b210810e6903a5c29f6f2"
+  },
+  "n2048_A-493_s256_c2": {
+   "wins_draws_losses": [44, 30, 126],
+   "games_sha256": "66e2c7dbd6a55060c05c1b5b10f90aa0ffb6f64e72a9d88f20e13ac05af4ffff"
+  },
+  "n2048_A-493_s256_c3": {
+   "wins_draws_losses": [47, 26, 127],
+   "games_sha256": "79b1cb037a36b5c7a4fa989902a0e15b0757c6c6fd97b020a1926de15a9804b1"
+  },
+  "n2048_A-494_s256_c12": {
+   "wins_draws_losses": [51, 31, 118],
+   "games_sha256": "7dac5eecbe0679836e8f0dccbcc06d65ea5e63d3ebd49a82b8c1eede930d318d"
+  },
+  "n2048_A-494_s256_c13": {
+   "wins_draws_losses": [41, 39, 120],
+   "games_sha256": "5c82ba2ee2cc583e24c52141ef51e7e315c8cace61f7250bf0ba9a9b4ac2732d"
+  },
+  "n2048_A-494_s256_c4": {
+   "wins_draws_losses": [52, 21, 127],
+   "games_sha256": "7c7ebabacd36c6d4f1ecdf19207ac926376dc4566d5130eedb0e4fce1d148fa5"
+  },
+  "n2048_A-494_s256_c5": {
+   "wins_draws_losses": [55, 26, 119],
+   "games_sha256": "cbde089472fdd5c8ccffefab79c71b19e27e60ff16cbe3fb9cc6d256af0fb1cd"
+  },
+  "n2048_A-495_s256_c14": {
+   "wins_draws_losses": [50, 36, 114],
+   "games_sha256": "349d8af21229f6313adfbec2618f8c3ce21998ffdc79eb8f49c4406c52df78fe"
+  },
+  "n2048_A-495_s256_c15": {
+   "wins_draws_losses": [56, 39, 105],
+   "games_sha256": "3b6febd56b4d86ce215521aac25fb19d27bc6c3f0f40ad7a6b5445887bf0ed02"
+  },
+  "n2048_A-495_s256_c6": {
+   "wins_draws_losses": [56, 35, 109],
+   "games_sha256": "045e499acbdef43f031d216c3339cfc3f87f6e21a54c0ae456e149b1d6493345"
+  },
+  "n2048_A-495_s256_c7": {
+   "wins_draws_losses": [56, 30, 114],
+   "games_sha256": "89bb17ec4b5cd7ba7b0e46f0817910e482027bdc566e2d3c2e2748d65f76bf77"
+  },
+  "n2048_A-972_s256_c0": {
+   "wins_draws_losses": [77, 41, 82],
+   "games_sha256": "96d496e5f45714b042460e472b5d77b0b3280eabd539ea27cdcd99cd7453f1e5"
+  },
+  "n2048_A-972_s256_c1": {
+   "wins_draws_losses": [79, 40, 81],
+   "games_sha256": "ea1dc2765205cef31b622b88babd3e0851b3cc848ddb37daeea87edbcd9e0391"
+  },
+  "n2048_A-972_s256_c8": {
+   "wins_draws_losses": [77, 41, 82],
+   "games_sha256": "5d47a142c78ad196575b7e194d79fb6fc4612e6ca7bd0f249fb9c41ced893c75"
+  },
+  "n2048_A-972_s256_c9": {
+   "wins_draws_losses": [87, 38, 75],
+   "games_sha256": "76ebcc8e113a56182fbd6c129272bb458cae6bee1f5b293e792501a12e9bf2f5"
+  },
+  "n2048_A-973_s256_c10": {
+   "wins_draws_losses": [81, 34, 85],
+   "games_sha256": "03b9a3148a718db6e76231038592b37ca1dff8b99a3d06bce9b2c2bd06b99293"
+  },
+  "n2048_A-973_s256_c11": {
+   "wins_draws_losses": [79, 32, 89],
+   "games_sha256": "3a2477c56be2d8078012301620fae34c9761aa49d2c0b8e082ca62b0b9e96549"
+  },
+  "n2048_A-973_s256_c2": {
+   "wins_draws_losses": [83, 39, 78],
+   "games_sha256": "71e326b901e3b6972342be79ecdf78b45cee6e505d7cc6e99e0b5eb62240580d"
+  },
+  "n2048_A-973_s256_c3": {
+   "wins_draws_losses": [76, 40, 84],
+   "games_sha256": "6468752b21adcd75fcb13c59d76d8f928fa6149b4791b8a65ce5a9965f0f8559"
+  },
+  "n2048_A-974_s256_c12": {
+   "wins_draws_losses": [86, 49, 65],
+   "games_sha256": "0332144e240916833c6690af2fb76ba0c7a8b85865ea4767b92c5eacb947fc6d"
+  },
+  "n2048_A-974_s256_c13": {
+   "wins_draws_losses": [77, 47, 76],
+   "games_sha256": "ad7c68a74aa985d8884dd4d96ce85337df824f30bd7c2fa78d1994ea99250618"
+  },
+  "n2048_A-974_s256_c4": {
+   "wins_draws_losses": [80, 39, 81],
+   "games_sha256": "82e78b0f13e891d7fb5464143761965f2cb610caf9dc0c7f365cacf7b6721513"
+  },
+  "n2048_A-974_s256_c5": {
+   "wins_draws_losses": [88, 43, 69],
+   "games_sha256": "c3ad2355ac4a235553ed57e4a08603236876217f01624f93da6b40caf185d90d"
+  },
+  "n2048_A-975_s256_c14": {
+   "wins_draws_losses": [82, 41, 77],
+   "games_sha256": "d4acee47e69cd5081b92f66338fb5f59ed4853aa0807c51d92d5532c2ca26b19"
+  },
+  "n2048_A-975_s256_c15": {
+   "wins_draws_losses": [86, 38, 76],
+   "games_sha256": "b36b220df71272c21c5e2212f169ea0b3f39251e057c6ed7c226e4ce63505d9f"
+  },
+  "n2048_A-975_s256_c6": {
+   "wins_draws_losses": [74, 43, 83],
+   "games_sha256": "ac868ff69d84b25152901feb6c8aa1c163c4770e678a5ce397b447e3c40390f6"
+  },
+  "n2048_A-975_s256_c7": {
+   "wins_draws_losses": [76, 45, 79],
+   "games_sha256": "d736cd60e87a0977949100dba9b3b75d1cef9eaecfa95462c21f348d2ae81fc1"
+  },
+  "n768_A-492_s100_c0": {
+   "wins_draws_losses": [79, 17, 104],
+   "games_sha256": "2a44cfa583b3c6494aee54675ab138693af24b54f0c5255a2d6688a600e8fdbb"
+  },
+  "n768_A-492_s100_c1": {
+   "wins_draws_losses": [92, 20, 88],
+   "games_sha256": "54ec77825e62a038751f81c48655984376adb0ee1899cbacaa630bc15178ac9c"
+  },
+  "n768_A-492_s100_c8": {
+   "wins_draws_losses": [73, 25, 102],
+   "games_sha256": "bd0ad95a7d452c1fa8d0f59418ff65e92bcf9116cd4a7c0c0b9680188436c529"
+  },
+  "n768_A-492_s100_c9": {
+   "wins_draws_losses": [74, 13, 113],
+   "games_sha256": "c76ba48d0b49c5e6118ba1c3a5157719ed35665e0c2bcdf1f61649337beab8e5"
+  },
+  "n768_A-493_s100_c10": {
+   "wins_draws_losses": [61, 22, 117],
+   "games_sha256": "cde00e9b9b74e033813398be14346baf4e712b60d8ea1690cfa84a6c15db1ec4"
+  },
+  "n768_A-493_s100_c11": {
+   "wins_draws_losses": [73, 25, 102],
+   "games_sha256": "44f1f31d123ca6fbb0fc4290e66c83d765583406e2ca452e74576500e26f3035"
+  },
+  "n768_A-493_s100_c2": {
+   "wins_draws_losses": [76, 27, 97],
+   "games_sha256": "8c57ee1417adc042ad446974ec153dedb8260b7cd3be04376b919da9d1385e6c"
+  },
+  "n768_A-493_s100_c3": {
+   "wins_draws_losses": [65, 25, 110],
+   "games_sha256": "83d26c75aa4b17ef492601f8dff185efb6827ebdccc6ae7156f05f13d347148f"
+  },
+  "n768_A-494_s100_c12": {
+   "wins_draws_losses": [87, 15, 98],
+   "games_sha256": "4086ce31bdc3be10b2e193cf0171d4029d9992b8528041eaf5933f1255b76c45"
+  },
+  "n768_A-494_s100_c13": {
+   "wins_draws_losses": [75, 21, 104],
+   "games_sha256": "27909e7117a332c3db47d258789f76e92959f9bd12f66abae75ff44d331a22c8"
+  },
+  "n768_A-494_s100_c4": {
+   "wins_draws_losses": [92, 13, 95],
+   "games_sha256": "3f252c300b1993b1d1a1da5090e4124897c1cd07c5294ca265eff4be777dcbed"
+  },
+  "n768_A-494_s100_c5": {
+   "wins_draws_losses": [76, 27, 97],
+   "games_sha256": "28a69dd33e24bea9e742a0640c0e7080357721c1fdfdce262eb0d18d06017f6b"
+  },
+  "n768_A-495_s100_c14": {
+   "wins_draws_losses": [79, 21, 100],
+   "games_sha256": "9cb5c5b9701e6809a51b43a9083b35b4fe3803301fc7af1af87fe11137dfdf54"
+  },
+  "n768_A-495_s100_c15": {
+   "wins_draws_losses": [72, 24, 104],
+   "games_sha256": "8eaaf8c3477eb8acb813c698f299b551457758414bf3171f62edae75af8ecd25"
+  },
+  "n768_A-495_s100_c6": {
+   "wins_draws_losses": [84, 26, 90],
+   "games_sha256": "52f415225dce301bf305f9a5328351c0d0f7ccba8afbe9d42fb0a95ae241ba31"
+  },
+  "n768_A-495_s100_c7": {
+   "wins_draws_losses": [82, 13, 105],
+   "games_sha256": "8b0e74f432be0031cc9664b3be22add1077cfae1f3a8c6830e4f9fc0aa1a3f64"
+  },
+  "n768_A-972_s100_c0": {
+   "wins_draws_losses": [102, 27, 71],
+   "games_sha256": "a87a368881e4124c377cd10a45413e3468fb85816cc95e536378714194a75f9e"
+  },
+  "n768_A-972_s100_c1": {
+   "wins_draws_losses": [112, 18, 70],
+   "games_sha256": "4b367d66f247ab2e86676d7e22168f10839e63de16f6f08ee58741b968144b6a"
+  },
+  "n768_A-972_s100_c8": {
+   "wins_draws_losses": [103, 19, 78],
+   "games_sha256": "c5d80013842f4ec2ff98485ae527872aa4339f1c0858cdbe37da36c33c6412a2"
+  },
+  "n768_A-972_s100_c9": {
+   "wins_draws_losses": [106, 18, 76],
+   "games_sha256": "0614119877bc9ccdc3377b8308821ca59fcc21e3e431f404b160190bf3536e5b"
+  },
+  "n768_A-973_s100_c10": {
+   "wins_draws_losses": [113, 19, 68],
+   "games_sha256": "c21dc3a7390c184ad07d16fd3daa56f7dfc189b26015abd2409161ef111d5afc"
+  },
+  "n768_A-973_s100_c11": {
+   "wins_draws_losses": [109, 30, 61],
+   "games_sha256": "95b0d4b1f740618d45aea973a77583a42b73c1e02665b3c34880c2328567a5dd"
+  },
+  "n768_A-973_s100_c2": {
+   "wins_draws_losses": [117, 18, 65],
+   "games_sha256": "37160effe2792897f7a7f6b7d60584f32ab1e9ab6a693f71f76c3547f2b7cbbd"
+  },
+  "n768_A-973_s100_c3": {
+   "wins_draws_losses": [103, 22, 75],
+   "games_sha256": "ead98ee29f613acc4bac3da0a85aa13431a0a33ef2f967672b37d6bc35288bb1"
+  },
+  "n768_A-974_s100_c12": {
+   "wins_draws_losses": [106, 26, 68],
+   "games_sha256": "4571da24e4b81abb7f3fd98307ce5025382d509eda4e83efa60bc0c2963ac0bb"
+  },
+  "n768_A-974_s100_c13": {
+   "wins_draws_losses": [115, 25, 60],
+   "games_sha256": "7e42f5f9de6c03302d5be747baa614b094e086bbfd1ec95c441fe35a1cf831f7"
+  },
+  "n768_A-974_s100_c4": {
+   "wins_draws_losses": [104, 32, 64],
+   "games_sha256": "bfc652c3cfd7963d65e5bfd05715721279dbd8ba31beb0738ebac773830e7357"
+  },
+  "n768_A-974_s100_c5": {
+   "wins_draws_losses": [123, 19, 58],
+   "games_sha256": "06b35a5024ab19ecfddc7a775663879ab1cf67cab95059307a55aaf128771ed8"
+  },
+  "n768_A-975_s100_c14": {
+   "wins_draws_losses": [108, 26, 66],
+   "games_sha256": "ad29f7f3db0d7cda8ecc5b3d4f7f7616f50a635b24ca97bf63320650558dedc2"
+  },
+  "n768_A-975_s100_c15": {
+   "wins_draws_losses": [109, 21, 70],
+   "games_sha256": "ae50c6b0b1830d0e1b14cacb528cf068b497199998cf4dc16b9cd07926b8e94f"
+  },
+  "n768_A-975_s100_c6": {
+   "wins_draws_losses": [100, 27, 73],
+   "games_sha256": "85530ad086b6576c224f5616a6103547e1b883b18006672caa7be52d2caf77a1"
+  },
+  "n768_A-975_s100_c7": {
+   "wins_draws_losses": [105, 26, 69],
+   "games_sha256": "e80d63ee1cc8b6e3f0c0085bff73c47675fad0bfa437a7b75613da2455062ac1"
+  }
+ }
+}

@@ -56,6 +56,8 @@ GATES = ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED", "CAE_GPU_GATE_TEST", "CUDA
 SLOW = re.compile(r"TimeoutExpired|timed out|probe failed|does not answer")
 NO_ROOM = re.compile(r"MiB are in use|of the machine's memory are|memory\.used \d+ MiB > ceiling")
 MACHINE_FULL = re.compile(r"of the machine's memory are")
+ENDED_LATER = "the supervisor starts no job with less than"  # the conductor's words when it ends players that it has started ahead, for want of the machine's memory
+ADMISSION_S = 61.0  # so long after a seal it may still look for room: three questions to the card, which has 20 s for each answer
 ANOTHER_JOB = re.compile(r"GPU work is running|holds the GPU device|a foreign process|another launch began")
 HOLDER = re.compile(r"holds the GPU device(?:: pid \d+)? via fd \w+: (\S+)")  # the gate's words for a process that has the card open, and the program of that one
 NOBODY = "the gate passed beside a foreign job"  # the conductor's words for every ``OK shared``. One that names somebody has ended the launch before
@@ -753,10 +755,13 @@ def busy(machine: Path, cells: list[dict]) -> None:
                 "most by others": max(float(x[2]) for x in mine), "largest other": max(names, key=lambda k: names[k])}
 
 
-def others_held(machine: Path, at: float) -> float | None:
-    """The memory in other jobs' hands in the minute before, in GiB."""
-    mine = [float(x[9]) for x in (r.split(",") for r in written(machine)) if at - 60 <= float(x[0]) <= at]
-    return round(statistics.mean(mine), 1) if mine else None
+def others_held(machine: Path, sealed: float, turn: float, why: str) -> float | None:
+    """The most memory in other jobs' hands, in GiB, while the players of a generation could be refused for want of it. That is right after the seal of the generation before: the
+    conductor looks for room within a quarter of a second, and up to three times when the card does not answer. What has loaded or plays already it can end at any moment
+    until its turn (``forbidden``), which may be minutes later. None: nobody has written it down then."""
+    until = turn if ENDED_LATER in why else min(turn, sealed + ADMISSION_S)
+    mine = [float(x[9]) for x in (r.split(",") for r in written(machine)) if sealed - Machine.EVERY_S <= float(x[0]) <= until + Machine.EVERY_S]
+    return max(mine, default=None)
 
 
 def held(card: Path, cells: list[dict]) -> dict:
@@ -891,8 +896,11 @@ def read(a: argparse.Namespace) -> dict:
             if row is None:
                 continue
             if name == "new" and k % plan["pair"][name] and row["early_s"] is None:
-                lost.append({"generation": row["generation"], "pair": k // plan["pair"][name], "why": why_not_early(row, heard[name]), "seconds": row["lost_s"],
-                             "others_gib": others_held(out / "machine.csv", row["begin"])})
+                before = rows[name][k - 1]
+                sealed = before["clock"].get("sealed") if before is not None else None  # without it: the minute before its turn
+                why = why_not_early(row, heard[name])
+                lost.append({"generation": row["generation"], "pair": k // plan["pair"][name], "why": why, "seconds": row["lost_s"],
+                             "others_gib": others_held(out / "machine.csv", row["begin"] - 60 if sealed is None else sealed, row["begin"], why)})
             if row["other_tries"] or row["beside"]:
                 trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else f"another job was on the card: {row['beside'][0]}"))
     found = data(plan, rows) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
@@ -1041,7 +1049,7 @@ def check(a: argparse.Namespace) -> int:
         wrong.append(f"{listed.name} does not say what a start looks for in the parent's folder: make it with besideplay.py lineage")
     if gone := [name for size, name in due if not same_size(parent / name, int(size))]:
         wrong.append(f"{len(gone)} of the {len(due)} files that every start looks for in {parent.name} are gone or others, first {gone[0]}: once the line's next link is sealed and "
-                     "verified, the packer deletes them. Name a newer parent with parent.sh")
+                     "verified, the packer deletes them. The two tables go on from this link and from no other, so the test then needs new tables and a new record")
     if a.launch:
         ready = newest(bank)
         if ready is None:
@@ -1049,7 +1057,7 @@ def check(a: argparse.Namespace) -> int:
         else:
             print(f"ready: {ready.name}")
             made = load(ready / "plan.json")
-            if [made.get("parent"), made.get("end_sha")] != [env["PARENT"], env["END_SHA"]]:
+            if [made.get("parent"), made.get("end_sha")] != [str(parent), env["END_SHA"]]:  # as prepare.sh wrote it: a path without the slash that somebody may have typed at its end
                 wrong.append(f"{ready.name} goes on from {Path(made.get('parent') or 'nothing').name}, and the parent named now is {parent.name}, or it has another end seal: delete {ready.name} "
                              "and give prepare.sh again")
         if os.nice(0):
@@ -1081,8 +1089,13 @@ def same_size(path: Path, size: int) -> bool:
 def lineage(a: argparse.Namespace) -> int:
     """What the program itself takes over from the parent, by its own list: every start of a link reads all of it again in the parent's folder (``vn_checks.verify_prepared``)."""
     sys.path.insert(0, str(a.pin))
-    from scripts import vn_checks
+    from scripts import run_table, vn_checks
 
+    due = {run_table.load(x)["parent"]["kind"] for x in NAMES.values()}
+    if a.parent.name.rpartition("-")[0] not in due or len(due) != 1:
+        say(f"the tables {' and '.join(NAMES.values())} go on from {' and '.join(sorted(due))} and from no other link, not from {a.parent.name}: a test from another parent has other generations, "
+            "other nets and other games. It needs new tables and a new record")
+        return 1
     names = []
     for line, made in load(a.parent / "end.json")["generations"].items():
         loop, last = a.parent / line / "loop", max(x["generation"] for x in made)

@@ -474,6 +474,7 @@ A_652 = SHARING + ("gpu_gate: rl_run_phase: note: memory.used 3833 MiB, ceiling 
 NAMED = "pid 7 holds the GPU device via fd 3: python3 train.py"
 WITH = A_859.replace("gpu_gate: rl_run_phase: note: memory", f"gpu_gate: rl_run_phase: note: shared with: {NAMED}\ngpu_gate: rl_run_phase: note: memory")
 MEMORY = "39 GiB of the machine's memory are free, and 51 are wanted"
+ENDED = "only 11 GiB of the machine's memory are free, and the supervisor starts no job with less than 20"
 GOOD, BAD = "LEARNER BESIDE PLAY", "LOAD AHEAD ALONE"
 
 
@@ -834,6 +835,33 @@ def test_from_which_loading_time_on_the_gain_is_gone(bp):
     assert bp.loading(rows, []) is None
 
 
+@pytest.mark.parametrize(("held", "why", "gib"), [
+    ((1000, 1030), MEMORY, 37.0),  # gone long before the turn, and there when room was looked for
+    ((1062, 1064), MEMORY, 37.0), ((1070, 1300), MEMORY, 2.0),  # after the conductor's last look
+    ((900, 990), MEMORY, 2.0), ((1070, 1080), ENDED, 37.0), ((1310, 1400), ENDED, 2.0), ((1070, 1080), None, 2.0)])
+def test_others_memory_is_read_when_players_can_be_refused(bp, tmp_path, held, why, gib):
+    """The generation before is sealed at 1000 and the turn comes at 1300. ``None``: words that name no time, after a seal and a turn that lie closer together."""
+    (tmp_path / "machine.csv").write_text("".join(f"{t}.0,5.0,4.0,python3,3.0,1.0,1.0,0.0,0.0,{37.0 if held[0] <= t <= held[1] else 2.0}\n" for t in range(800, 1500, 2)))
+    turn = 1300.0 if why else 1040.0
+    assert bp.others_held(tmp_path / "machine.csv", 1000.0, turn, why or MEMORY) == gib
+    assert bp.of_the_machine({"why": why or MEMORY, "others_gib": gib}) is (gib > 10)
+
+
+def test_the_words_that_name_a_refusal_are_the_programs_own(bp, monkeypatch, tmp_path):
+    """The tool tells by them when others' memory counts."""
+    room = {"free_mib": 10722, "usable_share": 0.9, "host_gib": 51}
+    x = rl_run_block.Ahead({"players_ahead": room}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "HOLD")})
+    monkeypatch.setattr(gpu_gate, "card_memory_mib", lambda: (3000, 32607))
+    monkeypatch.setattr(rl_run_block.vn_control, "mem_available_kib", lambda: 39 << 20)
+    assert x.no_room() == MEMORY
+    assert bp.ENDED_LATER not in MEMORY
+    monkeypatch.setattr(rl_run_block.vn_control, "mem_available_kib", lambda: 11 << 20)
+    said = x.forbidden()
+    assert said == ENDED
+    assert bp.ENDED_LATER in said
+    assert bp.MACHINE_FULL.search(said)
+
+
 def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     notes: list[str] = []
     m = bp.Machine(tmp_path / "machine.csv", notes.append)
@@ -852,8 +880,8 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     assert float(ended[1]) > 0.2
     at, own, other, *_, gib = now
     assert float(gib) > 0
-    assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == pytest.approx((float(ended[-1]) + float(gib)) / 2, abs=0.06)  # the mean of the last minute
-    assert bp.others_held(tmp_path / "machine.csv", float(ended[0]) - 1) is None
+    assert bp.others_held(tmp_path / "machine.csv", float(at) - 1, float(at) + 60, MEMORY) == max(float(ended[-1]), float(gib))
+    assert bp.others_held(tmp_path / "machine.csv", float(at) + 60, float(at) + 90, MEMORY) is None
     assert float(own) > 0.2
     assert float(other) >= 0
     cells: list[dict] = [{"begin": float(at) - 0.01, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
@@ -944,6 +972,30 @@ def bank(tmp_path) -> SimpleNamespace:
     return SimpleNamespace(at=bank, pin=pin, seals=seals, git=git, parent=parent)
 
 
+def test_only_the_link_that_the_tables_name_can_be_the_parent(bp, tmp_path, monkeypatch, capsys):
+    """LO-02 for both. Another one is refused before anything is written, and ``parent.sh`` keeps the parent that it had."""
+    from scripts import vn_checks
+
+    tables = [run_table.load(x) for x in bp.NAMES.values()]
+    assert [t["parent"]["kind"] for t in tables] == ["LO-02"] * 2
+    monkeypatch.setattr(vn_checks, "inventory", lambda *_: ["probe.npz"])
+    monkeypatch.setattr(vn_checks, "diagnostics", lambda _: [])
+    out = tmp_path / "parent-files.txt"
+    for name, code in (("LO-03-20261227", 1), ("LO-01-20261225", 1), ("LO-02-20261226", 0)):
+        loop = tmp_path / name / "A/loop"
+        for x in ("probe.npz", "gen_1095/phase.json", "gen_1095/collect/manifest.json"):
+            (loop / x).parent.mkdir(parents=True, exist_ok=True)
+            (loop / x).write_text("{}")
+        write(tmp_path / name / "end.json", {"generations": {"A": [{"generation": 1095}]}})
+        assert bp.main(["lineage", "--pin", str(ROOT), "--parent", str(tmp_path / name), "--out", str(out)]) == code
+        said = capsys.readouterr().out
+        assert out.exists() is (code == 0)
+        assert ("BR and TR go on from LO-02 and from no other link, not from" in said) is (code == 1)
+    assert out.read_text() == "2 A/loop/gen_1095/phase.json\n2 A/loop/probe.npz\n"
+    script = (SOURCE.parent / "parent.sh.txt").read_text()
+    assert script.index("besideplay.py\" lineage") < script.index("rm -f \"$B/PARENT-SUMS\"")
+
+
 @pytest.mark.parametrize("name", ["A/loop/gen_0975/train/model.pt", "A/loop/gen_0500/collect/manifest.json"])
 def test_no_launch_from_a_parent_that_the_packer_has_thinned(bp, bank, capsys, monkeypatch, name):
     """Its last generation or its copy of an earlier one: every start of a link reads both again."""
@@ -998,6 +1050,12 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
         assert "and the parent named now is LO-01, or it has another end seal: delete run-1 and give prepare.sh again" in said
     write(bank.at / "run-1/plan.json", {"parent": parent, "end_sha": end})
     assert says("--launch") == (0, f"ready: run-1\n{look}nothing is in the way\n")
+    named = (bank.at / "parent.env").read_text()
+    (bank.at / "parent.env").write_text(named.replace(parent, f"{parent}/"))  # as somebody may type it for parent.sh
+    bank.seals()
+    assert says("--launch") == (0, f"ready: run-1\n{look}nothing is in the way\n")
+    (bank.at / "parent.env").write_text(named)
+    bank.seals()
     others["others"] = 6.1
     code, said = says("--launch")
     assert (code, said.splitlines()[-1]) == (3, "NOT YET: other jobs use 6.1 processors, and a launch begins with at most 6")
