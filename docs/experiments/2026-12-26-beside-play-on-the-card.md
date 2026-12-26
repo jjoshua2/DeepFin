@@ -86,11 +86,25 @@ or the end of the gap; a HOLD in the bank; a signal; 90 minutes. Then the run is
 | --- | --- | --- |
 | the gate, before every job of today's line and at the start of a block | 20 s for each of its readings | the job is refused and asked for again after 20 s. No failure is counted |
 | the conductor, before each further job of a block (`still_alone`) | five times 20 s | the block is over. **Early play of that generation is thrown away**, and it is played in its turn |
-| the conductor, before it starts players early (`no_room`) | two readings of 20 s, tried once | the next generation has no early play |
+| the conductor, before it starts players early (`no_room`) | two readings of 20 s, tried three times (once until 2026-12-26) | after the third time the next generation has no early play |
 | the collect's note of the card's memory | 30 s | it asks torch instead |
 
 Nothing wrong can be sealed by any of them; they cost time. In 886 job logs of the line there is not one failed reading [measured], because its gate asks while nothing plays. The conductor's looks come **while players work**, and there
-the fifth launch of the card-sharing test had gaps of more than 10 s for 36% of its time, with two of 50 s [measured]; the four before it for 0 to 3%. So this test also shows how often early play is lost that way.
+the fifth launch of the card-sharing test had gaps of more than 10 s for 36% of its time, with two of 50 s [measured]; the four before it for 0 to 3%. It does not take two crews: on the same morning eleven readings
+ran out of their 20 s while one net trained alone (run FV). So this test also shows how often early play is lost that way.
+
+### What is written down beside the time
+
+- **Each crew:** when its players were ready, when all had moved, when its turn came and when they had played, in seconds after the seal of the generation before. A crew that begins early starts within a second of that seal.
+- **Each training:** how long it waited for batches (`batch_prefetch_wait_s`, which the program always prints) and how long the older rows took to read. The switch that splits that wait in three
+  (`prefetch_split_timing`) stays off: the program fixes it in its code, and a test that turned it on would not run the line's program.
+- **The machine, every five seconds:** the processors in use by the test and by everybody else, who took the most of the rest, what the disk read and wrote, and for which share of the time some process waited for a processor
+  or for the disk. Programs outside this Linux system are not seen.
+
+**When the gain is gone.** A crew that has its first moves a second later ends its play a second later, and so does the generation [calculated: the most that it can cost]. Beside a learn step the first moves came 24 and 26 s after
+the start of the crew (`L0`, `L1`), and in the line they come 111 s after the seal before [both measured]. With 262 s today and 207 for a later generation of the new setting, blocks of four fall below the mark when the
+first moves come later than 48 s after the seal, and have no gain at all from 80 s on; blocks of 12 at 54 and 80 s. The second crew that needed 126 to 138 s on the morning of 2026-12-26 loaded beside a crew at play, not
+beside a learn step. The reading works these limits out again from its own times.
 
 ## Time and disk
 

@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import signal
+import statistics
 import subprocess
 import sys
 import time
@@ -195,9 +196,11 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     sealed = t.runs["new"] / "A/loop/forward-cache/triton/kernel/__grp__a.json"
     assert read(sealed) == {"child_paths": {"a.so": str(sealed.with_name("a.so"))}}
     write_over(t.reads, {"memory.used": 9000, "utilization.gpu": 90, "slow_s": 6})
+    t.file.write_text(json.dumps({**read(t.file), "meets": {str(t.base + 1): "hangs"}}))  # the first generation does not learn before that: its end is the second one's turn
     driver = t.begins()
     t.until(lambda: t.met(f"{t.base + 2}-plays").exists(), driver)
     bt.shows(t.card, hangs=1)
+    t.met("hangs").touch()
     t.until(lambda: "the block is over after 1 of" in (t.out / "new.txt").read_text(), driver)
     time.sleep(2)
     bt.shows(t.card)
@@ -219,6 +222,15 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     assert d["verdict"] in ("LEARNER BESIDE PLAY", "LOAD AHEAD ALONE")
     assert d["card"]["slow"] == d["card"]["readings"] >= 2
     assert d["card"]["longest_s"] >= 6
+    for c in d["cells"]:
+        assert c["machine"]["own processors"] > 0.3, c["machine"]
+        assert 0 <= c["machine"]["waits for a processor"] <= 1
+    early = d["generations"]["new"][3]["since_the_seal"]
+    assert 0 < early["players ready"] <= early["first moves"] < early["played"], early
+    assert d["generations"]["today"][1]["since_the_seal"]["turn"] < d["generations"]["today"][1]["since_the_seal"]["first moves"]
+    assert d["generations"]["today"][1]["trained_s"] > 0
+    assert d["generations"]["today"][1]["waited_for_batches_s"] >= 0
+    assert set(d["loading"]["too_late"]) == {"blocks of 2", "blocks of 12"}
     assert "SLOW READING" in (t.at / "driver.txt").read_text()
     nets = {k: x["net_of"] for k, x in d["data"]["played"].items()}
     assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in range(1, 5)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
@@ -562,6 +574,45 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
     assert [c["seconds"] for c in d["cells"]] == [222.0, 262.0, 262.0, 222.0]
     assert d["ratio"] == round(262 / 222, 4)
     assert d["generations"]["today"][0]["refused"] == 1
+
+
+def test_from_which_loading_time_on_the_gain_is_gone(bp):
+    """Today a generation takes 262 s; in the new setting the first of a cell too, and the later ones 207, with their first moves 25 s after the seal before."""
+    def row(first_moves: float, early: float | None) -> dict:
+        return {"early_s": early, "since_the_seal": {"first moves": first_moves}}
+
+    rows: dict[str, list[dict | None]] = {"today": [row(114, None), None], "new": [row(114, None), row(24, 80.0), row(26, 80.0)]}
+    cells = [{"side": "today", "each": [262.0] * 4}, {"side": "new", "each": [262.0, 207.0, 207.0, 207.0]}]
+    d = bp.loading(rows, cells, 4)
+    assert d["first_moves"] == {"today": 114, "new": 25}
+    assert d["slowest"] == {"today": 114, "new": 26}
+    assert d["too_late"] == {"blocks of 4": {"1.10": 48.2, "1.00": 80.0}, "blocks of 12": {"1.10": 54.0, "1.00": 80.0}}
+    # with first moves so late the ratio is the one named
+    assert statistics.mean([262, *[207 + 48.2 - 25] * 3]) == pytest.approx(262 / 1.1, abs=0.1)
+    assert bp.loading({"today": rows["today"], "new": [row(114, None)]}, cells, 4) is None
+
+
+def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
+    notes: list[str] = []
+    m = bp.Machine(tmp_path / "machine.csv", notes.append)
+    spins = "import os, time\nend = time.monotonic() + 1\nwhile time.monotonic() < end: pass\n"
+    subprocess.run([sys.executable, "-c", spins], env=gpu_free_env({}), check=True)
+    child = subprocess.Popen([sys.executable, "-c", spins + "print('spun', flush=True)\ntime.sleep(600)"], env=gpu_free_env({}), stdout=subprocess.PIPE)
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        m.look()
+    finally:
+        child.kill()
+        child.communicate()
+    at, own, other, *_ = bp.written(tmp_path / "machine.csv")[0].split(",")
+    assert float(own) > 0.2
+    assert float(other) >= 0
+    cells: list[dict] = [{"begin": float(at) - 1, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
+    bp.busy(tmp_path / "machine.csv", cells)
+    assert cells[0]["machine"]["own processors"] == float(own)
+    assert "machine" not in cells[1]
+    assert not notes
 
 
 def test_what_does_not_end_is_named_and_nothing_is_given_back(bp, tmp_path, monkeypatch, capsys):
