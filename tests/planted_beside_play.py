@@ -71,7 +71,8 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
     "others": [
         ("the time does not end it", TOOL, "if time.monotonic() > self.until:", "if False:", [KILLED]),
         ("a folder is used twice", TOOL, '(out / "began").open("x")', '(out / "began").open("w")', [KILLED]),
-        ("what a killed driver leaves goes on", TOOL, "                (run_ / \"PAUSE\").touch()\n                say(", "                say(", [KILLED]),
+        ("what a killed driver leaves goes on", TOOL, "            (run_ / \"PAUSE\").touch()\n            say(", "            say(", [KILLED]),
+        ("a supervisor without a job is not found", TOOL, 'names = [], (str(side["run"]).encode(), str(side["permit"]).encode())', 'names = [], (str(side["run"]).encode(),)', [KILLED]),
         ("the lock is not asked for", LAUNCH, "flock -n 9 ||", "true ||", [KIT]),
         ("DRY launches", LAUNCH, 'if [ "$DRY" = 1 ]; then say "DRY: launches nothing.', 'if [ "$DRY" = 2 ]; then say "DRY: launches nothing.', [KIT]),
         ("a second pair is made", PREPARE, 'if [ -e "$B/run-$last/plan.json" ]', 'if false && [ -e "$B/run-$last/plan.json" ]', [KIT]),
