@@ -232,6 +232,8 @@ Of 26 faults planted in a copy of the driver the tests saw 25. The last one was 
 
 **No further launch.** The question goes to a timing test of the real program, the [learner beside play](2026-12-26-learner-beside-play.md) ([#2219](https://github.com/jjoshua2/DeepFin/pull/2219)), on copies of the line. That test needs a record of its own. Until it has a word, today's order stays. Two lanes stay unmeasured but for the 11 s in which two crews played together in run-3.
 
+**Evidence.** [`decision.json`](source/2026-12-24-share-card/run-5/decision.json) is the reading as the driver wrote it. [`readings.json`](source/2026-12-24-share-card/run-5/readings.json) holds the four tries: their seconds, the first and last moves of every player, the digests of the finished collects beside the line's, the long gaps in the card's answers, and the hashes of the files that all this was read from. The files themselves are in the bank `SHARE-CARD-20261226`, outside the repository. The sha256 of `readings.json` is `aa3dbf8d8746c4a43913f55599754ed4c17a3f8bfd75d01b352decdba4a8e5f6`.
+
 ## Files
 
 [`sharecard.py.txt`](source/2026-12-24-share-card/sharecard.py.txt) is the driver, its children and the rule, [`turnlog.py.txt`](source/2026-12-24-share-card/turnlog.py.txt) the log of the turns. The looks at the card and the machine come from the harness of the [eight-player test](2026-12-24-player-count.md), unchanged. `tests/test_share_card_record.py` works the example by hand, holds the seconds of two lanes against a block worked through in small steps, and plays the driver with stand-in children.

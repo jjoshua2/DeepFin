@@ -22,7 +22,7 @@ Read by [the rule](#price-bar-and-rule-fixed-before-any-game), which was not cha
 
 ### What the word means
 
-- **Neither net jumped far enough in 32 windows to pay for its time by A-2175.** That is all it says.
+- **Neither net was seen to jump far enough in 32 windows to pay for its time by A-2175.** That is all it says.
 - **It does not say that fast moves teach nothing.** A faster rate cannot be seen here: 25% more from every generation would show as about +3. To break even a generation has to teach 4.4% more with H and, by the sealed clock, 43.0% more with A.
 - **It does not rule H out.** The interval of H reaches above its bar. The rule stops here only because H is more than 12 below it.
 - **The intervals hold the games only.** The luck of one training is not in them.
@@ -40,7 +40,7 @@ A's updates counted 115.6 s against 32.6 for the control. Expected were 14.1 s m
 | A, all 32 windows of its training: median [least, most] | 49.9 [44.0, 99.0] | 10.5 [6.8, 60.3] | 38.1 [36.5, 42.8] |
 
 - **It is not the larger batch on the card.** 1,280 rows in place of 512 cost about 9 s of the card's work in each window, slow or quick.
-- **It is not another net or job on the card.** The cells ran one after the other, the GPU gate found no other job before any of them, and the driver saw none beside them. A had the card for itself in its training too.
+- **It is not another net or job on the card.** The card's work took 38.2, 38.1 and 38.2 s, however long the window took; somebody else on the card would have stretched it. The cells also ran one after the other, and A had the card for itself in its training too. The GPU gate and the driver saw no other job, but while a cell runs the driver cannot see a program of Windows.
 - **It is not the card's memory.** A held 16.5 GiB, H 8.9 and C 4.5; calculated were 10.4, 6.5 and 4.6. But window 934 held as much when it took 53 s as when it took 128.
 - **The cause stays open.** The wait holds three things: one thread puts the batch together, its memory is pinned, and the copy to the card is started. The trainer can time them apart, but that switch was off. The run did not write down how busy the processor was. With batches of the same size one window waited 7 s and another 60, so the size alone does not explain it.
 
@@ -56,9 +56,13 @@ On 10,000 games of generations 966 to 975, which no net here has seen, loss minu
 | H | −0.00132 (0.00018) | −0.00064 (0.00021) | +0.00004 (0.00027) |
 | A | −0.00161 (0.00026) | −0.00027 (0.00029) | +0.00057 (0.00027) |
 
-- **The value did learn something from the fast moves,** about 0.2% of its loss, and it shows more on the fast moves than on the stored ones. All fast moves taught hardly more than one for each stored row.
-- **No net learned its games by heart.** Held-out minus training value loss: C +0.0475, H +0.0440, A +0.0436.
+- **The errors hold the games only, not the luck of a training.** Five replays of one recipe scattered by 0.0005 a net in value loss after 12 windows [M, from the stored losses of the five nets O in [run HS](2026-12-22-hard-starts-replay.md)]. That is about 0.0007 for the difference of two nets [C]. Those replays had different orders of the rows and these nets share one, so the scatter here may be smaller. Nobody has measured it.
+- **In this one training the value loss was lower with the fast moves,** by about 0.2%. Over all moves the differences are about twice that scatter; on the stored moves alone they lie below it. So this is a sign and no proof that the value learned from them.
+- **Whether all fast moves teach more than one for each stored row cannot be said.** Over all moves A and H differ by 0.0003, less than that scatter.
+- **No net learned its games by heart more than the control.** Held-out minus training value loss, as logged: C +0.0475, H +0.0440, A +0.0436. These are not alike: the training loss of H and A holds fast moves too, the held-out loss only stored ones, and fast moves are harder (0.807 against 0.800 for the control on the unseen games). On like rows H and A would stand at about +0.046 and +0.048 [C], so all three are about equal.
 - Losses do not rank nets of different recipes, so none of this is a verdict.
+
+**Evidence.** [`decision.json`](source/2026-12-26-fast-value/decision.json) is the reading as the tool wrote it, with the sealed clock. [`identity.json`](source/2026-12-26-fast-value/identity.json) holds the hashes of what it rests on, among them the three nets that played and the PGN files, the results of all 400 pairs of each match, and the seconds of every cell and every training window, split into waiting and work on the card. The files themselves are in the bank `FAST-VALUE-20261226`, outside the repository. The sha256 of `identity.json` is `9ff00100d6bf70c12f115823adf63e5981ae6555f06be152580f97681f8aa117`.
 
 Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed, **[R]** read in another record. "Direct" Elo is from matches between our own nets; Elo against Stockfish is about half of that.
 

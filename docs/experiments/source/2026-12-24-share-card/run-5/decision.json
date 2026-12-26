@@ -1,0 +1,29 @@
+{
+ "no_room": [],
+ "other_games": [],
+ "other_nets": [],
+ "problems": [
+  "T0 did not finish: the card's memory could not be read for 20 s",
+  "L0 was not played",
+  "L1 was not played",
+  "T1 was not played",
+  "S1 was not played"
+ ],
+ "the_card_repeats_a_training": false,
+ "numbers_of_a_net_that_are_not_the_lines": [
+  "S0: 0"
+ ],
+ "each_half": [],
+ "halves": [],
+ "verdict": "UNREAD",
+ "first_tries_that_do_not_count": [
+  "S0 did not finish: the card's memory could not be read for 20 s",
+  "T0 did not finish: the card's memory could not be read for 20 s"
+ ],
+ "silent": [],
+ "earlier_launches": [],
+ "made_by": {
+  "scripts": "e7086fd3255d473ee4fc0a8f641000789ed8f7ed95849704c90712ec6aba1687",
+  "code": "3310818330521e50d005aabddea33c6558f02d54"
+ }
+}

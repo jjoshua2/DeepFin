@@ -1,0 +1,152 @@
+{
+ "above_bar_with_one_seed": {
+  "A": -77.38104321799509,
+  "H": -17.054315137550308
+ },
+ "begun_anew": [],
+ "clock": {
+  "arms": {
+   "A": {
+    "a_generation_must_teach_more_by": 0.43008990126811586,
+    "bar": 70.86586242010546,
+    "extra_seconds": 98.92067729166666,
+    "of_it_loading": 12.031043437500001,
+    "of_it_making": 3.8696338541666666,
+    "price": 68.58232802513182,
+    "price_for_ever": 135.22470329920841,
+    "ratio": 1.4300899012681159
+   },
+   "H": {
+    "a_generation_must_teach_more_by": 0.0441301017210145,
+    "bar": 23.135058677467676,
+    "extra_seconds": 10.149923395833339,
+    "of_it_loading": 4.0063358437500005,
+    "of_it_making": 1.2885875520833332,
+    "price": 8.918823346834591,
+    "price_for_ever": 16.323589876705565,
+    "ratio": 1.0441301017210145
+   }
+  },
+  "fast_sha256": "3602e14a1f75edd5f0dce0ac5109f5a54649dc2e9fea30d8e066ada815717960",
+  "plan_sha256": "febddbc2de61bf09f8c1f2b816c0bee18668135c738f4d5719d0e61e79b4c464",
+  "problems": [],
+  "reserved_mib": {
+   "A": 16866,
+   "C": 4594,
+   "H": 9108,
+   "K": 9108
+  },
+  "updates_seconds": {
+   "A": 115.6,
+   "C": 32.58,
+   "H": 37.435
+  },
+  "updates_seconds_by_cell": {
+   "A": [
+    128.37,
+    101.52,
+    115.6
+   ],
+   "C": [
+    32.83,
+    32.33
+   ],
+   "H": [
+    37.3,
+    37.57
+   ]
+  }
+ },
+ "faults_of_games": {},
+ "leads": {
+  "A1": {
+   "elo": -6.515180797889627,
+   "elo_se": 10.729724084970409,
+   "high": 14.515078408652371,
+   "low": -27.545440004431626,
+   "pairs": 400,
+   "score": 0.490625,
+   "wins_draws_losses": [
+    292,
+    201,
+    307
+   ]
+  },
+  "H1": {
+   "elo": 6.080743539917367,
+   "elo_se": 10.325514380500612,
+   "high": 26.31875172569857,
+   "low": -14.157264645863833,
+   "pairs": 400,
+   "score": 0.50875,
+   "wins_draws_losses": [
+    309,
+    196,
+    295
+   ]
+  }
+ },
+ "learns_by_heart": {
+  "A1": {
+   "heldout": 0.8148045763373375,
+   "heldout_minus_training": 0.043642823875855274,
+   "training": 0.7711617524614822
+  },
+  "C1": {
+   "heldout": 0.8146651834249496,
+   "heldout_minus_training": 0.047531881821319955,
+   "training": 0.7671333016036297
+  },
+  "H1": {
+   "heldout": 0.8138649463653564,
+   "heldout_minus_training": 0.043985183365361724,
+   "training": 0.7698797629999947
+  }
+ },
+ "losses": {
+  "A1": {
+   "policy, stored moves": {
+    "control": 1.2418263948537729,
+    "minus_control": 0.0005744017880724395,
+    "rows": 194223,
+    "standard_error": 0.00027391257586341085
+   },
+   "value, all moves": {
+    "control": 0.8051366968573122,
+    "minus_control": -0.0016085367211079167,
+    "rows": 777586,
+    "standard_error": 0.00026219785058370935
+   },
+   "value, stored moves": {
+    "control": 0.7997941112051344,
+    "minus_control": -0.0002740552949114061,
+    "rows": 194223,
+    "standard_error": 0.0002850366632697756
+   }
+  },
+  "H1": {
+   "policy, stored moves": {
+    "control": 1.2418263948537729,
+    "minus_control": 3.7390919800116104e-05,
+    "rows": 194223,
+    "standard_error": 0.00027085224090123074
+   },
+   "value, all moves": {
+    "control": 0.8051366968573122,
+    "minus_control": -0.0013218671751026798,
+    "rows": 777586,
+    "standard_error": 0.00017985812638232135
+   },
+   "value, stored moves": {
+    "control": 0.7997941112051344,
+    "minus_control": -0.0006374201536152677,
+    "rows": 194223,
+    "standard_error": 0.0002051983648971572
+   }
+  }
+ },
+ "next": null,
+ "problems": [],
+ "registered_plan": true,
+ "word": "NO LARGE JUMP SEEN, RATE UNREAD"
+}

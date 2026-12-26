@@ -1,0 +1,121 @@
+{
+ "about": "Run SC, run-5: its four tries, in seconds from the start of each. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "bank": "SHARE-CARD-20261226",
+ "code": "3310818330521e50d005aabddea33c6558f02d54",
+ "files_sha256": {
+  "run-5/decision.json": "ebcad542fa76fa3d41e8c25c771068114381370dc5a85ca1780247f5d0b4069d",
+  "run-5/card.csv": "51c298c3d07949d966214146e4d5a5cebfe689c82fee5e11e5329ea3504e279b",
+  "run-5/S0.first/cell.json": "a71d71ef99fb54d412fb66ba389bafd6f80cf08f0508f6a426d441a4706c8da2",
+  "run-5/S0/cell.json": "c9a757813fec7d14c627c39d78ffd295478826a15dc26b15d62075b965a53903",
+  "run-5/T0.first/cell.json": "2ebe29cf22b720076c75bfbc708702b87dee57cc15623fe5f4e7f4809d2092ed",
+  "run-5/T0/cell.json": "57d4a350133d8d73615283807721976c410c8b59809b475a1c6df7bd2f3fcc12",
+  "inputs/generations.json": "8b597e63035836586a79dda945eb61be0b762cb173659fc8ca3818e239025b5b",
+  "scripts/sharecard.py": "3dabb90c827d2a0c7d6a8f9e257066bd360998d5c869afb244188557e018690e"
+ },
+ "the_lines_generation_642": {
+  "games": 3840,
+  "rows": 74025,
+  "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+  "games_sha256": "5f80bb6dff43856cb9b70f963b764436e10a1bf6fa4c7ba55374c76b0fbb43e5"
+ },
+ "looks_at_the_card": {
+  "answered": 373,
+  "median_seconds_apart": 1.1,
+  "six_longest": [22.3, 22.9, 23.6, 33.7, 50.4, 50.4]
+ },
+ "tries": {
+  "S0.first": {
+   "seconds": 51.7,
+   "finished": false,
+   "why": "the card's memory could not be read for 20 s",
+   "crews": {
+    "a": {
+     "started": 0.0,
+     "first_moves": [21.7, 25.0, 25.5, 25.7, 26.8, 35.8],
+     "last_turns": [45.0, 45.0, 44.7, 44.8, 44.7, 44.8],
+     "rows": null,
+     "digest": null,
+     "the_lines_games": null
+    }
+   },
+   "looks_more_than_20_s_apart": [
+    [24.9, 47.8]
+   ]
+  },
+  "S0": {
+   "seconds": 255.2,
+   "finished": true,
+   "why": "",
+   "crews": {
+    "a": {
+     "started": 0.0,
+     "first_moves": [26.2, 26.5, 26.5, 26.7, 27.0, 27.6],
+     "last_turns": [164.4, 167.7, 162.3, 165.0, 168.7, 164.2],
+     "rows": 74025,
+     "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+     "the_lines_games": true
+    }
+   },
+   "learn_step": {
+    "values": 2439,
+    "different_from_the_lines_net": 0
+   },
+   "looks_more_than_20_s_apart": []
+  },
+  "T0.first": {
+   "seconds": 237.1,
+   "finished": false,
+   "why": "the card's memory could not be read for 20 s",
+   "crews": {
+    "a": {
+     "started": 0.0,
+     "first_moves": [22.1, 27.7, 28.1, 28.2, 28.6, 29.0],
+     "last_turns": [168.4, 167.4, 164.5, 171.4, 172.7, 167.3],
+     "rows": 74025,
+     "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+     "the_lines_games": true
+    },
+    "b": {
+     "started": 45.0,
+     "first_moves": [179.5, 179.5, 182.3, 183.2, 183.3, 183.3],
+     "last_turns": [215.9, 216.1, 216.0, 215.9, 216.1, 216.2],
+     "rows": null,
+     "digest": null,
+     "the_lines_games": null
+    }
+   },
+   "looks_more_than_20_s_apart": [
+    [46.7, 97.1],
+    [196.2, 219.8]
+   ]
+  },
+  "T0": {
+   "seconds": 310.7,
+   "finished": false,
+   "why": "the card's memory could not be read for 20 s",
+   "crews": {
+    "a": {
+     "started": 0.0,
+     "first_moves": [20.6, 20.9, 21.2, 21.3, 21.3, 21.4],
+     "last_turns": [161.6, 165.7, 157.9, 163.1, 167.4, 162.3],
+     "rows": 74025,
+     "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+     "the_lines_games": true
+    },
+    "b": {
+     "started": 45.0,
+     "first_moves": [170.9, 171.2, 171.3, 171.7, 171.7, 172.2],
+     "last_turns": [291.0, 291.0, 291.1, 291.0, 291.0, 291.2],
+     "rows": null,
+     "digest": null,
+     "the_lines_games": null
+    }
+   },
+   "looks_more_than_20_s_apart": [
+    [48.2, 81.9],
+    [95.5, 145.9],
+    [271.1, 293.4]
+   ]
+  }
+ }
+}
