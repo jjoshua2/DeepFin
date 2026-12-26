@@ -308,12 +308,17 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     t.file.write_text(json.dumps({**read(t.file), "foreign": None}))
     assert t.ends(t.begins()) == 1  # a launch is not begun twice in one folder
     assert "FileExistsError" in t.words()
-    (t.out / "began").unlink()
+
+    def anew() -> None:
+        """As no real launch does: the same two links once more."""
+        (t.out / "began").unlink()
+        for run in t.runs.values():
+            (run / "PAUSE").unlink(missing_ok=True)
+
+    anew()
     assert t.ends(t.begins(minutes=0.05)) == 1
     assert "0.05 minutes are over" in read(t.out / "stopped.json")["why"]
-    (t.out / "began").unlink()
-    for run in t.runs.values():
-        (run / "PAUSE").unlink(missing_ok=True)
+    anew()
     driver = t.begins()
     new = read(t.out / "plan.json")["sides"]["new"]
     t.until(lambda: bool(bp.works_in(new)), driver)
