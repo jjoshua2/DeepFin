@@ -638,12 +638,13 @@ def _stamped(w: bt.World, k: int, phase: str) -> int:
 
 
 def test_players_that_wait_for_the_trainer_beside_them_make_the_same_bits(vp, control, tmp_path):
+    """The trainer is held after its last update until one of their games has ended, so they play beside it whatever the machine does."""
     w = _made(_older(vp, tmp_path / "w", 3, trainer_first=True), [0])
     assert _loaded_ahead(w) == [0, 2, 2]
     assert _early(w) == [False, True, True]
     assert w.bits() == control
     for k in (1, 2):
-        assert _stamped(w, k - 1, "first_update") < _stamped(w, k, "collect_first_move") < _stamped(w, k - 1, "last_update")
+        assert _stamped(w, k - 1, "first_update") < _stamped(w, k, "collect_first_move") < _stamped(w, k - 1, "receipt_written")
 
 
 def test_players_that_never_hear_of_the_trainer_play_in_their_jobs_turn(vp, control, tmp_path):

@@ -153,7 +153,9 @@ is first needed, in the middle of play. If the update does not come before the t
 | the next crew has loaded | 25 to 27 s [measured] |
 | what the crew waits | 0 to 3 s of the 52 to 60 that early play saves [calculated] |
 
-It does not help against a driver that answers late when the players leave, or when the learn step's process ends beside play.
+It does not help against a driver that answers late when the players leave, or when the learn step's process ends beside play. **And neither of the two does anything for a line without early play:** there the trainer is made when nobody
+plays, and every look at the card stays as it is. What such a line loses at the end of its plays is another matter
+([players without torch's compile helpers](https://github.com/jjoshua2/DeepFin/pull/2225)).
 
 ## The proof on the processor
 

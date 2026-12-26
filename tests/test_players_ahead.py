@@ -164,7 +164,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
             stats, ahead = _next(before, at, crew=crew)
         assert not any(c.is_alive() for c in crew.children)
     assert ahead == now
-    assert asks == [{}, {"loaded": True}]  # the card's memory: what these players hold is not asked for again
+    assert asks == [{}, {"loaded": True, "playing": False}]  # the card's memory: what these players hold is not asked for again
     assert said["players"] == stats["loaded_ahead"] == 2
     records = [p["loaded_ahead"] for p in stats["procs"]]
     assert [r["net_sha256"] for r in records] == [sha256_file(before.nets[0])] * 2
