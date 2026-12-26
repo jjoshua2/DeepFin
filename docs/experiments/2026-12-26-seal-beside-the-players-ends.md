@@ -31,17 +31,20 @@ So it is worth about 2 s of a generation on a quiet machine, and 20 to 26 s in s
     after its checks, and waits at the latest before the trainer. On a quiet machine the players are gone when the seal is written, so the next ones start no later than today;
   - a job that is killed in between leaves a generation without a receipt, which a resume moves aside whole, as every other one.
 - **The audit demands the file:** in a run that asks for this, each generation needs exit code 0 of every player. So a recount sees it too.
-- The job's log says how long the players took to end after their last record, and how much of that the job waited for.
+- The job's log says how long the players took to end after their last record, and how much of that the job waited for. While it waits it names each minute the players that are still there. There is no limit, as today.
+- **Two numbers change their meaning with the setting on.** The stamp `collect_played` and the end of the collect's `wall_seconds` come at the players' last records and not at their ends. So "last game to `collect_played`", by which the table above
+  was measured, reads about 0 then, and that is no gain. **The loss that is left is `waited_seconds` in `players_ended.json`;** `seconds` beside it is when all ends had been seen.
 - **Why it needs players without helpers:** a player that waits for its helper is still a whole process with all its rows in memory, beside those of the learn step. One that ends gives its memory back before the driver is asked for
   anything [read in the kernel's order of a process's end, not measured here].
 
-Refused are collects with a shared evaluator and those with games against Stockfish, whose processes are started again for every block of games.
+Refused are a single player with the loaded net, which plays in the job's own process, so that nobody ends (by the table), and collects with a shared evaluator and those with games against Stockfish, whose processes are started again for every block of games.
 
 ## Tests
 
 In every test run, on the processor. Two players whose ends are held: the collect is sealed while both still run, and its content is that of a collect that waits. One of them ends with an error: the seal is taken back, also when the caller does
-not ask, and without the setting the same error seals nothing. A caller that fails leaves no process. The learn step asks after its rows are ready and before the trainer or a file. A tiny line of three generations in a block, whose
-players load ahead, loses a job between the seal and the trainer, is resumed, and has the bits of single jobs; the audit refuses a generation without the file, or with another exit code in it.
+not ask or another player still ends, and without the setting the same error seals nothing. A caller that fails leaves no process. The learn step asks after its rows are ready and before the trainer or a file. A tiny line of three generations in a block, whose
+players load ahead, loses a job between the seal and the trainer, is resumed, and has the bits of single jobs. Another one, whose players play beside the learn step and begin after the trainer, has those of its control. With the setting the
+conductor is given the file of the ends to wait for, and not the manifest. The audit refuses a generation without the file, or with another exit code in it.
 
 ## Not checked
 

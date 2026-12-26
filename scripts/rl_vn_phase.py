@@ -186,7 +186,7 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         _controls(phase.run, label)
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                          prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,
-                         resume_files=phase.resume_files, **waits)
+                         resume_files=phase.resume_files, previous_first=run_block.trainer_first(phase.start), **waits)
     try:
         result = phase.train_check(games)  # includes vn_checks.lever_live: the levers must have acted
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay

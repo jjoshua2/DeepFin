@@ -3385,8 +3385,12 @@ class FirstUpdateStamp:
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
                      replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
-                     resume_files: bool = True, before_trainer: Callable[[], None] | None = None) -> dict[str, Any]:
+                     resume_files: bool = True, previous_first: bool = False, before_trainer: Callable[[], None] | None = None) -> dict[str, Any]:
     """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way.
+
+    ``previous_first``: the net before, which the snapshots and the end compare with, is loaded before the first update
+    and not when it is first needed, for a caller that lets others compute on the card from that update on. It changes
+    no update, weight or metric either.
 
     ``before_trainer`` is called when the rows are ready and nothing has been made on the card or written yet, for a caller
     that still waits for somebody to leave the card (``collect.Leaving``). What it raises ends the phase.
@@ -3628,6 +3632,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         if prev_model is None:
             prev_model = load_model_from_checkpoint(init_checkpoint, device=settings.device)
         return prev_model
+
+    if previous_first:  # as in write_snapshot: a new model draws random weights before it gets its own
+        with torch.random.fork_rng(devices=[torch.cuda.current_device()] if str(trainer.device).startswith("cuda") else []):
+            previous_model()
 
     chunks: list[dict[str, Any]] = []
     snapshot_records: list[dict[str, Any]] = []

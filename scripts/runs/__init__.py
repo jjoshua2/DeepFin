@@ -37,6 +37,9 @@ last generation fails.
       older_net         may be left out, as false. true: generation g is played by the net of g - 2, and not by that of g - 1; the first two of a
                         link by its parent's. The players that have loaded ahead then play at once, beside the learn step of g - 1. Refused
                         without players_ahead. This changes the recipe, and not only the speed: the run's record must say so
+      trainer_first     may be left out, as false. true: those players begin when the learn step beside them has made its first update, and with
+                        their job if that is not heard of before its turn; the log and the end record say so then. Refused without older_net.
+                        It changes no bit
     seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
                         last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
                         generation as without it. With a compiled net it needs run_change.forward_helpers false

@@ -863,17 +863,19 @@ def check(
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
 
 
-def still_alone(seams: Seams | None = None, own_mib: int = 0) -> tuple[str | None, int | None]:
+def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True) -> tuple[str | None, int | None]:
     """For a launch that passed with ``OK``, holds the device and starts its children one after the other, before each further one:
     (why the card is no longer its own, or None; the memory in use in MiB).
 
     The memory clause and the process clause once more, the second without the owner's leave to share: a foreign job that has come
     since is a reason too. The utilisation, whose samples take four seconds, is not read. The memory of a child that has just ended
     may take a moment to come back, so a reading above the ceiling is taken again, a second later, up to ``SETTLE_READINGS`` times.
-    ``own_mib``: the most that a child which already runs holds on the card (one that loads ahead of its turn)."""
+    ``own_mib``: the most that a child which already runs holds on the card (one that loads ahead of its turn).
+    ``asks`` False: the process clause alone, which reads /proc, for a caller whose own children compute on the card. An
+    answer about the memory may come only when they have ended (WSL, 2026-12-26: after up to 203 s)."""
     seams = seams or Seams()
     home, left = seams.home if seams.home is not None else Path.home(), SETTLE_READINGS
-    why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib)
+    why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib) if asks else (None, "")
     while why is not None and (left := left - 1) > 0:
         seams.sleep(1.0)
         why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib)

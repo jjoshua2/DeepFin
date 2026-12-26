@@ -415,7 +415,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     """still_alone: the memory and the holders of the device, not the utilisation. A foreign job counts whatever the owner's leave to share."""
     slept: list[float] = []
 
-    def looks(*memory: int, own_mib: int = 0, **kw: Any) -> tuple[str | None, int | None]:
+    def looks(*memory: int, own_mib: int = 0, asks: bool = True, **kw: Any) -> tuple[str | None, int | None]:
         slept.clear()
         world.smi.calls, left = 0, list(memory)
 
@@ -423,7 +423,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
             world.smi.memory = (left.pop(0) if len(left) > 1 else left[0],)
             return world.smi(args)
 
-        return g.still_alone(world.seams(nvidia_smi=smi, sleep=slept.append, **kw), own_mib)
+        return g.still_alone(world.seams(nvidia_smi=smi, sleep=slept.append, **kw), own_mib, asks)
 
     ceiling = g.DEFAULT_MEMORY_CEILING_MIB
     world.smi.util = (99,)
@@ -440,6 +440,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     assert "6384 of this launch's own" in why
     world.smi.fail = "memory"
     assert str(looks(0)[0]).startswith("memory probe failed")
+    assert (looks(0, asks=False), world.smi.calls) == ((None, None), 0)  # its children compute, and a card at work may not answer
     world.smi.fail = None
     world.proc.add(501, SELF, ["python3", "child.py"], gpu_fd=True)  # its own
     assert looks(3_000)[0] is None
@@ -448,6 +449,7 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     policy.parent.mkdir(parents=True)
     policy.write_text("2026-12-21\nforeign=/\n")
     assert looks(3_000)[0] == "a process holds the GPU device: pid 900 via fd 3: python3 a gpu_gate: x: OK"
+    assert looks(3_000, asks=False) == ("a process holds the GPU device: pid 900 via fd 3: python3 a gpu_gate: x: OK", None)
     world.proc.add(900, 1, ["python3", "scripts/match_checkpoints.py"])
     (world.proc.root / "900/fd/3").unlink()
     assert "GPU work is running: pid 900" in str(looks(3_000)[0])

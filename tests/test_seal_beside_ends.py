@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace
@@ -95,6 +96,27 @@ def test_an_error_after_the_last_record_takes_the_seal_back(late, asks):
     assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
 
 
+def test_an_error_is_told_while_another_process_still_ends(late):
+    """As ``_run_procs`` does: whoever is left is stopped."""
+    leaving = collect_mod.Leaving()
+    _collect(late.at, "late", 2, leaving=leaving)
+    leaving.children[1].kill()
+    with pytest.raises(RuntimeError, match=r"\(proc, exit code\): \[\(1, -9\)\], after their last record"):
+        leaving.gone()
+    assert leaving.children[0].exitcode is not None
+    assert not stage_done(late.gen)
+
+
+def test_it_names_whom_it_still_waits_for(late, monkeypatch, capsys):
+    monkeypatch.setattr(collect_mod, "SAYS_EVERY_S", 0.2)
+    with collect_mod.Leaving() as leaving:
+        _collect(late.at, "late", 2, leaving=leaving)
+        threading.Timer(1.0, late.ends).start()
+        leaving.gone()
+    said = [x for x in capsys.readouterr().out.splitlines() if "still waits for the end of player(s) [0, 1]" in x]
+    assert 1 <= len(said) <= 6
+
+
 def test_the_same_error_without_it_seals_nothing(late):
     """Today's order, which is the default."""
     (late.at / "late").mkdir()
@@ -137,6 +159,13 @@ def test_other_collects_are_refused(tmp_path, monkeypatch, change):
     settings = collect_mod.CollectSettings(**values)
     with pytest.raises(ValueError, match="only processes with their own evaluators"):
         _collect(tmp_path, "x", 2, settings, leaving=collect_mod.Leaving())
+    assert not (tmp_path / "x").exists()
+
+
+def test_a_single_player_with_the_loaded_net_is_refused_before_any_work(tmp_path):
+    """It plays in the driver's own process, so nobody would ever write that the players have ended."""
+    with pytest.raises(ValueError, match="a single process with the loaded net is this one"):
+        _collect(tmp_path, "x", 1, leaving=collect_mod.Leaving())
     assert not (tmp_path / "x").exists()
 
 
@@ -198,19 +227,24 @@ def test_the_job_waits_between_its_checks_and_the_trainer(tmp_path, monkeypatch,
     assert did == ([("collect", True), "looks", "check", "looks", "learn", "gone", "gone"] if asked else [("collect", False), "check", "learn"])  # the end of the block asks once more
 
 
-def test_a_table_asks_for_it_only_without_helpers(vp):
-    def table(**more: Any) -> run_table.Table:
-        return run_table.Table({**rt.a_chain(vp.probe, n=2), "name": "TB", **more})
+def test_a_table_asks_for_it_only_without_helpers_and_for_players_that_end(monkeypatch):
+    monkeypatch.setattr(run_table, "N_MIN", 1)
 
-    compiled = {"forward_form": "lean16_compiled"}
-    for more, says in (({}, False), ({"seal_beside_ends": False}, False), ({"seal_beside_ends": True}, True),
-                       ({"seal_beside_ends": True, "run_change": {**compiled, "forward_helpers": False}}, True)):
-        assert table(**more).seal_beside_ends is says
+    def table(players: int, change: dict[str, Any], **more: Any) -> run_table.Table:
+        made = {**rt.a_chain(), "run_change": {"collect_procs": players, **change}, **more}
+        return run_table.Table(rt.changed(made, ("lines", "A", "limits", "measured_at", "line", "collect_procs"), players))
+
+    compiled, asks = {"forward_form": "lean16_compiled"}, {"seal_beside_ends": True}
+    alone = {**compiled, "forward_helpers": False}
+    for change, more, says in (({}, {}, False), ({}, {"seal_beside_ends": False}, False), ({}, asks, True), (alone, asks, True)):
+        assert table(2, change, **more).seal_beside_ends is says
     for change in (compiled, {**compiled, "forward_helpers": True}):
         with pytest.raises(ValueError, match=r"seal_beside_ends needs run_change\.forward_helpers false"):
-            table(seal_beside_ends=True, run_change=change)
+            table(2, change, **asks)
     with pytest.raises((ValueError, TypeError), match="seal_beside_ends"):
-        table(seal_beside_ends=1)
+        table(2, {}, seal_beside_ends=1)
+    with pytest.raises(ValueError, match="a single player with the loaded net plays in its job's own process"):
+        run_table.Table({**rt.a_chain(), **asks})  # after a line with one
     assert run_block.PLAYERS_ENDED == collect_mod.PLAYERS_ENDED
 
 

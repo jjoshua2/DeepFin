@@ -16,6 +16,7 @@ import torch
 
 from chess_anti_engine.simple_rl import collect as collect_mod
 from chess_anti_engine.simple_rl import learn
+from chess_anti_engine.uci import model_loader
 from scripts import rl_vn_phase
 from scripts import tied_phase_checks as tpc
 from tests.test_simple_rl_sibling import Killed, _fresh_run, _kill_after, _settings
@@ -79,6 +80,34 @@ def test_the_phase_without_resume_files_writes_none_and_trains_the_same(
     assert {key: ref["sha256"] for key, ref in mk["outputs"].items()} == \
         {key: ref["sha256"] for key, ref in ms["outputs"].items()}
     assert mk["config"] == ms["config"]
+
+
+def test_the_net_before_can_be_loaded_before_the_first_update(run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
+    """``previous_first``, for a learn step beside which others begin to compute then: the same training from the same random state, only the order is another."""
+    loads, stamps, told, made = model_loader.load_model_from_checkpoint, learn.stamp, [], {}
+
+    def load(*a: Any, **kw: Any) -> Any:
+        told.append("loaded")
+        return loads(*a, **kw)
+
+    def stamp(phase: str, **kw: Any) -> None:
+        told.append(phase)
+        if phase == "updates_started":
+            told.append(torch.random.get_rng_state().numpy().tobytes())
+        stamps(phase, **kw)
+
+    monkeypatch.setattr(model_loader, "load_model_from_checkpoint", load)
+    monkeypatch.setattr(learn, "stamp", stamp)
+    for name, first in (("needed", False), ("first", True)):
+        told.clear()
+        d = _fresh_run(run, name)
+        learn.train_generation(run_dir=d, generation=1, init_checkpoint=run["ckpt"], prev_trainer_checkpoint=None,
+                               settings=_settings(run, snapshot_updates=(3,), mirror_prob=0.5, weight_average="ema"), previous_first=first)
+        assert told.count("loaded") == 2  # and the net that comes out, at the end
+        assert (told.index("loaded") < told.index("updates_started")) is first
+        manifest = json.loads((d / "gen_0001/train/manifest.json").read_text())
+        made[first] = (told[told.index("updates_started") + 1], manifest["config"], {k: ref["sha256"] for k, ref in manifest["outputs"].items()})
+    assert made[True] == made[False]
 
 
 def test_a_killed_phase_without_resume_files_starts_over(run: dict[str, Path], monkeypatch: pytest.MonkeyPatch) -> None:
