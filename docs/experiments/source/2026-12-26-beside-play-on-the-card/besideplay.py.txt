@@ -6,6 +6,7 @@ docs/experiments/2026-12-26-beside-play-on-the-card.md. Runs with the Python tha
     besideplay.py run --out O --since NS --minutes M        the driver: four cells, one after the other. It ends with the card free, whatever happens
     besideplay.py ended --out O --driver PID --since NS     waits for the driver's end, then says how the card goes back, reads, and says the word
     besideplay.py read --out O                              reads a launch again
+    besideplay.py lineage --pin W --parent P --out FILE     lists what every start of a link looks for in the parent's folder, for ``check``
 
 **What plays is the program itself**: ``run_control.py resume`` with its conductor, jobs and players, as the line starts it. Only the claim of the two links is made by this
 file (``opens``), because of one rule of the claim that is right for the line and wrong for a test: a link is refused where another one already goes on from the same parent.
@@ -37,7 +38,7 @@ NAMES = {"today": "TD", "new": "BP"}
 PER_CELL = 4  # generations; the new setting's blocks are as long
 MARK = 1.10
 CARD_LIMIT_MIB = 24 * 1024
-MOST_MINUTES = 90
+MOST_MINUTES = 100
 SLOW_S = 5.0  # an answer of the card that took so long is written down
 FEW_READINGS = 60  # of the card in the cells of the new setting: with fewer nobody has seen what it holds there
 ENDS_S = 90.0  # what a supervisor may take to end after a PAUSE; it needs a quarter of a second and what its processes take
@@ -46,6 +47,8 @@ GATES = ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED", "CAE_GPU_GATE_TEST", "CUDA
 SLOW = re.compile(r"TimeoutExpired|timed out|probe failed|does not answer")
 NO_ROOM = re.compile(r"MiB are in use|of the machine's memory are|memory\.used \d+ MiB > ceiling")
 ANOTHER_JOB = re.compile(r"GPU work is running|holds the GPU device|a foreign process|another launch began")
+HOLDER = re.compile(r"holds the GPU device(?:: pid \d+)? via fd \w+: (\S+)")  # the gate's words for a process that has the card open, and the program of that one
+NOBODY = "the gate passed beside a foreign job"  # the conductor's words for every ``OK shared``. One that names somebody has ended the launch before
 ODD_REFUSALS = 4  # of one job, for another reason than a job of somebody else or a late answer; the program asks again after 20 s
 ANOTHER_PLAN = "it was played by another plan"
 BEGINS = "it begins a block"
@@ -75,6 +78,22 @@ def tree(folder: Path) -> str:
     for p in sorted(x for x in folder.rglob("*") if x.is_file()):
         h.update(f"{p.relative_to(folder)}\0{sha(p)}\n".encode())
     return h.hexdigest()
+
+
+def only_looks(words: str) -> bool:
+    """Whether the process that the gate names is a bare nvidia-smi: it looks at the card and is gone. The line's own driver leaves it out, too."""
+    holder = HOLDER.search(words)
+    return holder is not None and holder[1].rpartition("/")[2] == "nvidia-smi"
+
+
+def another_job(words: str) -> bool:
+    return ANOTHER_JOB.search(words) is not None and not only_looks(words)
+
+
+def beside(gpu: dict) -> list[str]:
+    """Who was on the card when the gate let a job in, by the job's record. ``OK shared`` alone says only that the card was in use: also when a busy desktop was all there was."""
+    named = [x for x in gpu.get("foreign") or [] if not only_looks(x)]
+    return named or ([] if gpu.get("status") in ("OK", "OK shared") else [f"the gate said {gpu.get('status')}"])
 
 
 def say(text: str) -> None:
@@ -411,20 +430,22 @@ class Drive:
     def hears(self, side: Side, line: str) -> None:
         """One line of a supervisor. What it says of the card's answers ends nothing; another job on the card does."""
         self.event(side=side.name, line=line)
-        if line.startswith("the block is over") and ANOTHER_JOB.search(line):
+        if line.startswith("the block is over") and another_job(line):
             raise Stopped(f"another job is on the card: {line[:300]}")
         if line.startswith(("validated ", "SILENT PLAYERS", "the block is over", "paused", "stopped", "end seal")) or "thrown away" in line or "writes again" in line:
             say(f"{side.name}: {line[:300]}")
 
     def refused(self, side: Side) -> None:
-        """What the gate said to the jobs that have begun since the last look. That the card did not answer it in time ends nothing: the program asks again, as in the line."""
+        """What the gate said to the jobs that have begun since the last look. That the card did not answer it in time ends nothing: the program asks again, as in the line. Nor does
+        a card in use when the gate can name nobody: ten per cent of load from the desktop are enough for that."""
         for log in sorted(side.run.glob("jobs/*.log")):
             new = [x for x in whole_lines(log, side.read) if x.startswith("gpu_gate: ")]
             why = [x for x in new if ": REFUSED: " in x]
-            if theirs := [x for x in why if ANOTHER_JOB.search(x)]:
-                raise Stopped(f"another job is on the card: {theirs[0][:300]}")
-            if any(": OK shared" in x for x in new):
-                raise Stopped(f"another job is on the card: {log.stem} was let in beside it")
+            if theirs := [x for x in new if (x in why or ": note: shared with: " in x) and another_job(x)]:
+                raise Stopped(f"another job is on the card: {log.stem}: {theirs[0][:300]}")
+            if any(x.endswith(": OK shared") for x in new):
+                load_ = next((x for x in new if "by whom cannot be told" in x or "the card is idle now" in x), "")
+                self.note(f"IN USE BY NOBODY: {side.name}: {log.stem} was let in, and the gate names no other job. Nothing is stopped for that. {load_[:400]}")
             if odd := [x for x in why if not SLOW.search(x)]:
                 side.odd.append(log.stem.rpartition("_a")[0])
                 self.note(f"{side.name}: {log.stem} was refused: {odd[0][:300]}")
@@ -565,7 +586,7 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
             "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
             "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "clock": clock,
             "loading_s": ahead.get("loading_seconds"), "trained_s": round(sum(x[0] for x in waited), 1), "waited_for_batches_s": round(sum(x[1] for x in waited), 1), "read_rows_s": reads, "rows": stats["rows"], "games": stats["games"],
-            "shared": (record.get("gpu") or {}).get("status") != "OK"}
+            "beside": beside(record.get("gpu") or {})}
 
 
 def since_the_seal(rows: list[dict | None], n: int) -> None:
@@ -693,7 +714,7 @@ def word(f: dict) -> dict:
     seconds = {side: statistics.mean(mine) for side in NAMES if (mine := [c["seconds"] for c in cells if c["side"] == side])}
     ratio = seconds["today"] / seconds["new"] if len(seconds) == len(NAMES) else None
     out = {"ratio": None if ratio is None else round(ratio, 4), "seconds": seconds, "mark": MARK}
-    odd = [x for x in f["lost"] if not (SLOW.search(x["why"]) or NO_ROOM.search(x["why"]) or ANOTHER_PLAN in x["why"])]
+    odd = [x for x in f["lost"] if not (SLOW.search(x["why"]) or NOBODY in x["why"] or only_looks(x["why"]) or NO_ROOM.search(x["why"]) or ANOTHER_PLAN in x["why"])]
     other = [*f["data"]["wrong"], *(f"generation {x['generation']}: {x['why']}" for x in f["lost"] if ANOTHER_PLAN in x["why"])]
     if other:
         return {**out, "verdict": "NOT THE SAME DATA", "because": other}
@@ -739,11 +760,12 @@ def read(a: argparse.Namespace) -> dict:
                 continue
             if name == "new" and k % n and row["early_s"] is None:
                 lost.append({"generation": row["generation"], "why": why_not_early(row, heard[name]), "seconds": row["lost_s"]})
-            if row["other_tries"] or row["shared"]:
-                trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else "another job was on the card"))
+            if row["other_tries"] or row["beside"]:
+                trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else f"another job was on the card: {row['beside'][0]}"))
     found = data(plan, rows) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
     slow = [e.get("event") or e["line"] for e in events if SLOW.search(e.get("line", "")) or e.get("event", "").startswith("SLOW")]
-    facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow, "loading": loading(rows, cells, n)}
+    facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow, "loading": loading(rows, cells, n),
+             "in_use_by_nobody": [e["event"] for e in events if e.get("event", "").startswith("IN USE BY NOBODY")]}
     decision = {**word(facts), **facts}
     write(out / "decision.json", decision)
     keeps(plan, out / "evidence")
@@ -792,6 +814,7 @@ def table(d: dict, n: int) -> list[str]:
             out.append(f"        after the seal before: {', '.join(f'{k} {x:.0f} s' for k, x in r.get('since_the_seal', {}).items()) or 'the first of its cell'}; the trainer waited "
                        f"{r['waited_for_batches_s']} of its {r['trained_s']} s for batches; older rows read in {r['read_rows_s']} s")
     out += [f"  note: {x}" for x in d["data"]["notes"]]
+    out += [f"  {x}" for x in d["in_use_by_nobody"]]
     out += [f"  early play lost: generation {x['generation']}: {x['why']}" for x in d["lost"]]
     out.append(f"the card gave {d['card']['readings']} readings, {d['card']['slow']} of them after {SLOW_S:.0f} s or more, the slowest after {d['card']['longest_s']:.0f} s; "
                f"the program itself had {len([x for x in d['slow_answers'] if not x.startswith('SLOW READING')])} answers that came too late for it")
@@ -865,6 +888,13 @@ def check(a: argparse.Namespace) -> int:
         waits.append("HOLD lies in the bank")
     if shutil.disk_usage(bank).free < 60 << 30:
         wrong.append("less than 60 GiB are free on the disk")
+    listed, parent = bank / "inputs/parent-files.txt", Path(env["PARENT"])
+    due = [x.split(" ", 1) for x in listed.read_text().splitlines()] if listed.exists() else []
+    if not due:
+        wrong.append(f"{listed.name} does not say what a start looks for in the parent's folder: make it with besideplay.py lineage")
+    if gone := [name for size, name in due if not same_size(parent / name, int(size))]:
+        wrong.append(f"{len(gone)} of the {len(due)} files that every start looks for in {parent.name} are gone or others, first {gone[0]}: once the line's next link is sealed and "
+                     "verified, the packer deletes them. This parent serves no launch any more")
     if a.launch:
         ready = newest(bank)
         if ready is None:
@@ -884,6 +914,28 @@ def check(a: argparse.Namespace) -> int:
     return 1 if wrong else 3 if waits else 0
 
 
+def same_size(path: Path, size: int) -> bool:
+    try:
+        return path.stat().st_size == size
+    except OSError:
+        return False
+
+
+def lineage(a: argparse.Namespace) -> int:
+    """What the program itself takes over from the parent, by its own list: every start of a link reads all of it again in the parent's folder (``vn_checks.verify_prepared``)."""
+    sys.path.insert(0, str(a.pin))
+    from scripts import vn_checks
+
+    names = []
+    for line, made in load(a.parent / "end.json")["generations"].items():
+        loop, last = a.parent / line / "loop", max(x["generation"] for x in made)
+        carried = vn_checks.diagnostics(load(loop / f"gen_{last:04d}/collect/manifest.json"))
+        names += [f"{line}/loop/{x}" for x in (*vn_checks.inventory(loop, last), f"gen_{last:04d}/phase.json", *carried)]
+    a.out.write_text("".join(f"{(a.parent / x).stat().st_size} {x}\n" for x in sorted(names)))
+    say(f"{len(names)} files of {a.parent.name}")
+    return 0
+
+
 def newest(bank: Path) -> Path | None:
     """The newest prepared folder, if no launch has begun with it."""
     found = sorted((p for p in bank.glob("run-*") if p.name[4:].isdigit()), key=lambda p: int(p.name[4:]))
@@ -900,6 +952,9 @@ def main(argv: list[str] | None = None) -> int:
         o.add_argument(f"--{name}", required=True)
     o.add_argument("--line", default="", help="the line's folder with its own sealed generations after that parent")
     o.add_argument("--dry", action="store_true", help="the claim's checks only, but for the size of the card: nothing is claimed or copied")
+    g = sub.add_parser("lineage")
+    for name in ("pin", "parent", "out"):
+        g.add_argument(f"--{name}", type=Path, required=True)
     c = sub.add_parser("check")
     c.add_argument("--bank", type=Path, required=True)
     c.add_argument("--launch", action="store_true")
@@ -914,7 +969,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.action == "run" and not 0 < a.minutes <= MOST_MINUTES:
         raise SystemExit(f"--minutes is at most {MOST_MINUTES}, as registered")
-    done = {"opens": opens, "check": check, "run": run, "ended": ended, "read": read}[a.action](a)
+    done = {"opens": opens, "lineage": lineage, "check": check, "run": run, "ended": ended, "read": read}[a.action](a)
     return done if isinstance(done, int) else 0
 
 
