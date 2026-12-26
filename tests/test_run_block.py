@@ -784,6 +784,10 @@ def test_the_supervisor_names_the_job_after_this_one_and_what_forbids_it(sealed)
         assert (folder / "phase.json").exists()
         assert walk.next_job(f"A-{g}") == {"label": f"A-{g + 1}", "argv": asked["argv"], "after": str(folder / "collect/manifest.json"), "unless": str(w.run.parent / "TB-HOLD")}
     assert walk.next_job("A-14") is None  # the last
+    walk.si = {**walk.si, "seal_beside_ends": True}  # then the seal is there while those players still end, and two crews must not meet on the card
+    after = walk.next_job("A-12")
+    assert after is not None
+    assert after["after"] == str(w.run / "A/loop/gen_0012/collect/players_ended.json")
 
 
 def test_a_line_without_blocks_knows_nothing_of_them(tmp_path, capfd):

@@ -1192,6 +1192,8 @@ ROW_STATS = "row_stats.json"
 PLAYERS_ENDED = "players_ended.json"
 #: The manifest of such a collect, when a process ended with an error after all: it is no seal any more, and nothing asks for it to be put back.
 PLAYERS_FAILED = "manifest.players_failed.json"
+#: How often a job that waits for its players' ends names those that it still waits for.
+SAYS_EVERY_S = 60.0
 # The unfinished games a collect process leaves (carry_games), and where the seal links them: CARRIED/<process>.npz.
 CARRIED_GAMES = "carried.npz"
 CARRIED = "carried"
@@ -3156,8 +3158,8 @@ class Leaving:
 
     The end of a process that holds the card can take as long as the driver likes (half a minute a generation on 2026-12-26), and what comes next needs
     neither the card nor the process. So the caller goes on: the seal, its checks, the rows. **Before anything is made on the card, or of the collect by
-    somebody else, ``gone`` has to return.** It waits for every process, without a limit as ``_run_procs`` does, and treats an exit code other than 0 as that does:
-    it raises, and takes the seal back. An end of the block without ``gone`` calls it, and an exception in the block stops the processes."""
+    somebody else, ``gone`` has to return.** It waits for every process, without a limit as ``_run_procs`` does, but names each minute whom it waits for. An exit code other
+    than 0 is treated as there: the others are stopped, and it raises. It also takes the seal back. An end of the block without ``gone`` calls it, and an exception in the block stops the processes."""
 
     def __init__(self) -> None:
         self.children: list[Any] = []
@@ -3176,13 +3178,25 @@ class Leaving:
     def gone(self) -> None:
         if self.since is None:
             return
+        from multiprocessing.connection import wait
+
         since, asked, gen_dir = self.since, time.monotonic(), self.specs[0].proc_dir.parents[1]
-        for c in self.children:
-            c.join()
+        while True:
+            codes = {str(s.proc): c.exitcode for s, c in zip(self.specs, self.children, strict=True)}
+            late = [c for c, code in zip(self.children, codes.values(), strict=True) if code is None]
+            if any(codes.values()) or not late:
+                break
+            if wait([c.sentinel for c in late], timeout=SAYS_EVERY_S):
+                time.sleep(0.01)  # as in _run_procs
+            else:
+                print(f"[simple_rl] generation {self.specs[0].generation}: still waits for the end of player(s) {[int(p) for p, code in codes.items() if code is None]}, "
+                      f"{time.monotonic() - since:.0f} s after their last record", flush=True)
         now = time.monotonic()
+        bad = [(int(p), code) for p, code in codes.items() if code]
+        if bad:
+            _stop_children(self.children)
         self._over()
-        codes = {str(s.proc): c.exitcode for s, c in zip(self.specs, self.children, strict=True)}
-        if bad := [(int(p), code) for p, code in codes.items() if code != 0]:
+        if bad:
             if (gen_dir / "manifest.json").is_file():
                 os.replace(gen_dir / "manifest.json", gen_dir / PLAYERS_FAILED)
             raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}, after their last record. The seal of this collect is taken back "
@@ -3843,6 +3857,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     if leaving is not None and (settings.sf_opponent_one_in or settings.collect_evaluator == "shared"):
         raise ValueError("leaving: only processes with their own evaluators, that play one block of games, are left to their ends")
+    if leaving is not None and crew is None and settings.forward_form == compiled_forward.MODULE and int(settings.collect_procs) == 1:
+        raise ValueError("leaving: a single process with the loaded net is this one (_run_procs), and its end cannot be waited for")
     shared = settings.collect_evaluator == "shared"
     if shared:  # the owner's environment knobs, refused here instead of in a spawned process
         from chess_anti_engine.simple_rl.shared_evaluator import owner_timeout_s, owner_transport

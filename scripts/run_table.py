@@ -205,6 +205,8 @@ class Table:
         self.lines: dict[str, Line] = {}
         for x in names:
             self.lines[x] = self._line(r, x)
+        check(not self.seal_beside_ends or self.run_change.get("forward_form", "module") != "module" or all(x.settings["collect_procs"] > 1 for x in self.lines.values()),
+              "seal_beside_ends: a single player with the loaded net plays in its job's own process, so there is no end to wait for")
         self.arms = tuple(names[1:])
         if self.chain is not None:
             each = self.lines[self.control].n  # a reading is held at the first end of a link that is far enough

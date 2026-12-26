@@ -254,20 +254,28 @@ def exact_answers(model: Any, planes: np.ndarray, device: str, chunk: int = 64) 
     return np.concatenate([p for p, _ in parts]), np.concatenate([w for _, w in parts])
 
 
-def _kernels(folder: Path) -> set[str]:
-    try:
-        return set(os.listdir(folder / "triton"))
-    except FileNotFoundError:
-        return set()
+def _kernels(folder: Path) -> set[tuple[str, int, int]]:
+    """Every file below triton's folder, with what changes when it is written anew. triton writes none when it finds a kernel. When a kernel's description or the
+    list of its files is missing, or the list names another folder, it makes the kernel anew inside the folder that is there, and puts files in the place of those with the same names."""
+    found = set()
+    for root, _, names in os.walk(folder / "triton"):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                at = os.lstat(path)
+            except FileNotFoundError:  # another process has just put it in its place
+                continue
+            found.add((path, at.st_ino, at.st_mtime_ns))
+    return found
 
 
-def _demand_from_disk(folder: Path, had: set[str], rows: int) -> None:
-    """The forward of ``rows`` rows that has just run found its program in ``folder``, and its kernels, of which there were ``had`` before."""
+def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -> None:
+    """The forward of ``rows`` rows that has just run found its program in ``folder``, and its kernels, whose files were ``had`` before."""
     got, new = programs(), _kernels(folder) - had
     if got["from_disk"] >= got["programs"] and not new:
         return
     (folder / FILLED).unlink(missing_ok=True)
-    raise NotCompiled(f"the program for {rows} rows was not whole in {folder} ({got['from_disk']} of {got['programs']} programs found, {len(new)} new kernels), and a "
+    raise NotCompiled(f"the program for {rows} rows was not whole in {folder} ({got['from_disk']} of {got['programs']} programs found, {len(new)} files of kernels written), and a "
                       f"process without compile helpers makes none itself. {FILLED} is removed: the next collect makes them all anew before it plays")
 
 

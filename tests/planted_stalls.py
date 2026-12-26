@@ -28,7 +28,11 @@ BEFORE = f"{C}::test_helpers_are_looked_for_before_the_first_game_too"
 SEALED, BACK = f"{S}::test_the_collect_is_sealed_before_its_processes_have_ended", f"{S}::test_an_error_after_the_last_record_takes_the_seal_back"
 LEAVES, WRITTEN = f"{S}::test_an_exception_of_the_caller_leaves_no_process", f"{S}::test_a_process_is_left_only_when_it_has_written_everything"
 ORDER, LEARNS = f"{S}::test_the_job_waits_between_its_checks_and_the_trainer", f"{S}::test_the_learn_step_asks_before_it_makes_anything"
-LINE, ASKED, OTHERS = (f"{S}::{x}" for x in ("test_a_line_that_seals_beside_the_ends_makes_the_same_bits", "test_a_table_asks_for_it_only_without_helpers", "test_other_collects_are_refused"))
+LINE, ASKED, OTHERS = (f"{S}::{x}" for x in ("test_a_line_that_seals_beside_the_ends_makes_the_same_bits", "test_a_table_asks_for_it_only_without_helpers_and_for_players_that_end", "test_other_collects_are_refused"))
+STOPS, NAMES = f"{S}::test_an_error_is_told_while_another_process_still_ends", f"{S}::test_it_names_whom_it_still_waits_for"
+SINGLE, NEXT = f"{S}::test_a_single_player_with_the_loaded_net_is_refused_before_any_work", f"{B}::test_the_supervisor_names_the_job_after_this_one_and_what_forbids_it"
+CREW = "tests/test_players_ahead.py::test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_anew"
+BOTH = f"{O}::test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
@@ -53,7 +57,8 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
     "programs": [
         ("a missing graph passes", FORWARD, 'if got["from_disk"] >= got["programs"] and not new:', "if not new:", [MISSING, AGAIN]),
         ("a missing kernel passes", FORWARD, 'if got["from_disk"] >= got["programs"] and not new:', 'if got["from_disk"] >= got["programs"]:', [MISSING]),
-        ("the folder still counts as filled", FORWARD, "    (folder / FILLED).unlink(missing_ok=True)\n", "", [MISSING, AGAIN]),
+        ("only the names of the kernels' files are compared", FORWARD, "found.add((path, at.st_ino, at.st_mtime_ns))", "found.add((path, 0, 0))", [MISSING]),
+        ("the folder still counts as filled", FORWARD, "    (folder / FILLED).unlink(missing_ok=True)\n", "", [MISSING, AGAIN, CREW]),
         ("the filling process may make none either", COLLECT, "not (fills or settings.forward_helpers)", "not settings.forward_helpers", [AGAIN, BEFORE]),
         ("players with helpers are refused too", COLLECT, "not (fills or settings.forward_helpers)", "not fills", [f"{C}::test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs"]),
         ("players without helpers make what is missing", COLLECT, "exact, folder if alone else None)", "exact, None)", [AGAIN, BEFORE]),
@@ -63,7 +68,11 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the players' ends are waited for before the seal", COLLECT, "if leaving is not None and all(code == 0 or", "if False and all(code == 0 or", [SEALED]),
         ("a player without its last record is left", COLLECT, "return (spec.proc_dir / PROC_DONE).is_file() and (spec.proc_dir / ROW_STATS).is_file()", "return (spec.proc_dir / ROW_STATS).is_file()", [WRITTEN]),
         ("a player without its statistics is left", COLLECT, "return (spec.proc_dir / PROC_DONE).is_file() and (spec.proc_dir / ROW_STATS).is_file()", "return (spec.proc_dir / PROC_DONE).is_file()", [WRITTEN]),
-        ("an exit code other than 0 passes", COLLECT, "for p, code in codes.items() if code != 0]:", "for p, code in codes.items() if False]:", [BACK]),
+        ("an exit code other than 0 passes", COLLECT, "bad = [(int(p), code) for p, code in codes.items() if code]", "bad = []", [BACK]),
+        ("a bad end is told only after the last one", COLLECT, "if any(codes.values()) or not late:", "if not late:", [STOPS]),
+        ("the others are left when one ends badly", COLLECT, "        if bad:\n            _stop_children(self.children)\n", "", [STOPS]),
+        ("nobody hears who is waited for", COLLECT, "if wait([c.sentinel for c in late], timeout=SAYS_EVERY_S):", "if wait([c.sentinel for c in late]):", [NAMES]),
+        ("a single player with the loaded net is let in", COLLECT, "if leaving is not None and crew is None and settings.forward_form == compiled_forward.MODULE", "if False and settings.forward_form == compiled_forward.MODULE", [SINGLE]),
         ("the seal stays after such an end", COLLECT, '                os.replace(gen_dir / "manifest.json", gen_dir / PLAYERS_FAILED)\n', "                pass\n", [BACK]),
         ("nobody asks when the caller forgets", COLLECT, "        if kind is None:\n            self.gone()\n        elif", "        if kind is None:\n            pass\n        elif", [BACK]),
         ("a caller that fails leaves its players", COLLECT, "        elif self.since is not None:\n            _stop_children(self.children)\n", "        elif self.since is not None:\n", [LEAVES]),
@@ -79,7 +88,10 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the audit does not want the players' ends", CHECKS, "if run_block.seals_beside_ends(self.start):", "if False:", [LINE]),
         ("a player is missing from the ends", CHECKS, "require(codes == {str(p): 0 for p in range(self.PROCS)},", "require(not any(codes.values()),", [LINE]),
         ("the table's word does not reach the run", CONTROL, "        if checks.t.seal_beside_ends:\n", "        if False:\n", [LINE]),
-        ("helpers and the overlap together", TABLE, "check(not self.seal_beside_ends or", "check(True or", [ASKED]),
+        ("helpers and the overlap together", TABLE, "check(not self.seal_beside_ends or self.run_change.get(\"forward_form\", \"module\") == ", "check(True or self.run_change.get(\"forward_form\", \"module\") == ", [ASKED]),
+        ("a table with a single player and the overlap", TABLE, "check(not self.seal_beside_ends or self.run_change.get(\"forward_form\", \"module\") != ", "check(True or self.run_change.get(\"forward_form\", \"module\") != ", [ASKED]),
+        ("the next crew may load at the seal", CONTROL, "run_block.PLAYERS_ENDED if run_block.seals_beside_ends(", "run_block.PLAYERS_ENDED if False and run_block.seals_beside_ends(", [NEXT]),
+        ("the ended players do not pass on what is due", COLLECT, "None if crew is None else crew.passes_on)", "None)", [BOTH]),
         ("the trainer's crew never waits", CONDUCTOR, "run_block.trainer_first(start)  # whether", "False  # whether", [WAITS]),
     ],
 }
