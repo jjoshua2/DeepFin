@@ -90,7 +90,8 @@ The collect compares a second time before it seals. A difference there is a faul
 | PAUSE (`play.sh`) | the whole process group is stopped, both jobs with it |
 
 **Early play that lost its job is never continued.** It is moved aside whole and never deleted, once nothing is left that could still write there: by the conductor before it starts the job anew (`early/`), by a
-resume (`aside/`), or by a close. If a process of the lost job does not end within two seconds, the block is over, and with it every process of it. The replay has the same net, cursor, seeds and settings, so it gives the
+resume (`aside/`), or by a close. If a process of the lost job does not end within two seconds, the block is over, and with it every process of it. That is looked at just before
+the move, also when the job is lost while the conductor asks for the card's memory, which can last for two minutes. The replay has the same net, cursor, seeds and settings, so it gives the
 same games and rows.
 
 **The time of thrown-away play is in the accounts.** The end record has a list `thrown_away`: the generation, the attempt, the seconds, and whether its job had already had its turn. A recount works it out again from what
@@ -98,11 +99,25 @@ lies there, and `verify` shows the sum. The line's log says it at the end of the
 generation before. So the job times still add up to the time of the line, and generations a day come from them as before. A collect's own `wall_seconds` begin with the play, also before the turn; `played_ahead`
 beside it says how much of that was early.
 
-## Memory on the card
+**So `early/` and `aside/` of a run must stay as they are, for as long as anybody may want to `verify` it.** The end record's seconds are worked out from the times of the files there, to a tenth of a second. If a folder is
+deleted or thinned, or comes back from an archive with whole seconds, the recount finds other numbers and refuses the whole run [read; a deleted folder tried]. An archive must keep the full file times. The
+line's packer names neither [read].
+
+## Memory on the card and in the machine
 
 A crew and the learn step together read 13.8 to 14.2 GiB in `L0` and `L1`, the idle card included, and a crew alone 9.0 [measured]. The claim of `players_ahead` already charges players at play beside a learn step, and the
-conductor's look at a turn already allows for them: 6,384 MiB above the idle ceiling, where 6,140 were read. Two crews never meet. The machine's memory was not measured for this setting; the conductor wants the
-same 45 GiB free as for players that only wait, a figure that was made for six players at play and the learn step.
+conductor's look at a turn already allows for them: 6,384 MiB above the idle ceiling, where 6,140 were read. Two crews never meet.
+
+**The machine's memory** is from the same runs of the card-sharing test, as what was free at a cell's start, or at most in it, less the least that was free. A crew fills it while it plays, because the players keep their rows until the seal:
+
+| cell | taken since the start [measured] | against the most that was free |
+| --- | --- | --- |
+| a crew alone, then the learn step (`S0`), launches 1, 3 and 4 | 26.8, 29.7 and 29.3 GiB, at or near the end of the play | 27.7, 29.8 and 29.4 |
+| a crew and a learn step side by side (`L0`, `L1`), launch 3 | 23.6 and 23.3 GiB | 25.6 and 25.9 |
+
+Before players start early the conductor wanted 45 GiB free: the supervisor's floor of 20, and 25 for six players and a learn step. The 25 are too few for a play to its end. Nothing would have broken: the floor is looked at
+only before a job starts and while one waits or plays early, and those cells began with 90 to 94 GiB free. But with just 45 free at the start some 15 would have been left at the end of the play. **With `older_net` it is now 51 GiB**
+(`EARLY_PLAY_HOST_GIB` in `scripts/run_checks.py`), so that the floor stays free to the seal [calculated]. Players that only wait still need 45.
 
 ## Why no second request is needed
 
@@ -140,6 +155,11 @@ starts in its turn, because the machine seems to have too little memory free for
 
 All of it ran on GitHub's machines: the slow part and the faults in run 51951273042, on a side branch that differs from this one only in the script that plants them and in its workflow.
 
+**After the review** ([its findings](https://github.com/jjoshua2/DeepFin/pull/2219#issuecomment-8096363376)): the conductor looks again who is left when a job is lost during the look at the card. A job that is killed
+while it makes its folder leaves a hidden `.gen_NNNN.new` with nothing played in it; it now goes when its generation is played, also in its turn. Four faults that the reviewer planted had passed every test. Each has a test
+now: early play of a generation that a resume recovered is not lost; the log says that a job goes on before the mark goes; a recount takes nothing but early play for an empty folder; and the audit refuses early play in a run
+without the flag.
+
 ## Not checked
 
 - **Nothing of this has run on the card.** What a generation takes there comes from one half of one launch of the card-sharing test, whose crews and learn steps were the line's but whose order was the test's own.
@@ -148,4 +168,4 @@ All of it ran on GitHub's machines: the slow part and the faults in run 51951273
 - The price of the older net. Only a line that runs with it, read against its past growth, can show it.
 - The compiled programs are made anew now and then. The generation that does so has no early play, as it has no players that load ahead today.
 - Whether a crew can hang beside a learn step for hours on end.
-- The disk: thrown-away play stays where it was moved to, at most one generation's unsealed files each time.
+- The disk: thrown-away play stays where it was moved to, and has to (see above): at most one generation's unsealed files each time.

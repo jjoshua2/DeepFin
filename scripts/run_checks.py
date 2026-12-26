@@ -32,6 +32,9 @@ LEARN_STEP_MIB = 5020
 # Of the machine's memory: a player of the line in play, which is more than one that waits takes (six were read at 18), and a job in its learn step (up to 6.6).
 PLAYER_HOST_GIB = 3
 LEARN_STEP_HOST_GIB = 7
+# Players that begin early play to their end, with their rows in memory until the seal. There six of them alone took up to 29.8 GiB, where the two lines above allow 25
+# (docs/experiments/2026-12-26-learner-beside-play.md).
+EARLY_PLAY_HOST_GIB = 6
 
 
 def card_mib() -> int:
@@ -345,17 +348,18 @@ class Checks:
         """For players that load while the generation before theirs learns (scripts/rl_run_block.py), of a chain's one line. ``held_mib``: what they hold
         on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players.
         ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory that must be free before they start, so that the
-        supervisor's own floor is still free beside them and the learn step."""
+        supervisor's own floor is still free beside them and the learn step, and with an older net until these players have played."""
         from chess_anti_engine.simple_rl import collect, players_ahead
         from scripts.vn_control import MEMORY_KIB
 
         (own, plays), = self.players(parent, table).values()
         check(collect.compiled_players(own, plays), "block.players_ahead: the memory of these players, or of this net's learn step beside them, was never measured")
-        check(not run_block.older_net({"block": self.t.block}) or players_ahead.can_begin_early(own),
+        older = run_block.older_net({"block": self.t.block})
+        check(not older or players_ahead.can_begin_early(own),
               "block.older_net: only games that start at the book's openings, against itself, can begin before their job's turn, and the older net would be for nothing")
         c, k = collect.players_charge(own, plays), int(own.collect_procs)
         return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + LEARN_STEP_MIB)),
-                "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB}
+                "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB + older * EARLY_PLAY_HOST_GIB}
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
         """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
