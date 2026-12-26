@@ -175,12 +175,17 @@ def older_net(start: dict) -> bool:
     return bool((start.get("block") or {}).get("older_net"))
 
 
+def _unmade(folder: Path) -> Path:
+    """The place where a generation's folder gets its mark. One that was killed there left it, and nothing was played in it: it goes."""
+    new = folder.with_name(f".{folder.name}.new")
+    shutil.rmtree(new, ignore_errors=True)
+    return new
+
+
 def begins_early(folder: Path) -> None:
     """The folder of a generation whose job plays before its turn. There is none yet, and it is there only with its file: a resume knows it by that."""
     check(not os.path.lexists(folder), f"{folder.name} is there already")
-    new = folder.with_name(f".{folder.name}.new")
-    if new.is_dir():  # one that was killed here left it, and nothing was played in it
-        shutil.rmtree(new)
+    new = _unmade(folder)
     new.mkdir()
     write(new / EARLY, {"begun_ns": time.time_ns(), "pid": os.getpid()})
     os.rename(new, folder)
@@ -207,6 +212,7 @@ def early_folders(run: Path) -> list[Path]:
 def puts_away(run: Path, folder: Path, log: str) -> dict | None:
     """Moves what early play left in a generation's folder aside, whole. Nothing may still write there. ``log``: of the job that plays the generation anew, whose
     label and attempt name the new place. None: there is nothing. Else what is lost, for that log."""
+    _unmade(folder)
     if not os.path.lexists(folder):
         return None
     check(only_early(folder), f"{folder.name} holds more than early play")
