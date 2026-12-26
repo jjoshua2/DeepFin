@@ -303,6 +303,13 @@ def test_the_card_is_free_at_once(opened, does, why):
     assert ("back.sh" in done) is (does is _takes_the_card)
 
 
+def _said(cmdline: Path) -> bytes:
+    try:
+        return cmdline.read_bytes()
+    except OSError:
+        return b""
+
+
 def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     """The driver is killed before its supervisor has given a job: that one names no run on its command line, and nobody else would ever end it."""
     t = opened
@@ -331,14 +338,20 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     anew()
     driver = t.begins()
     new = read(t.out / "plan.json")["sides"]["new"]
-    t.until(lambda: bool(bp.works_in(new)), driver)
+
+    def supervisor() -> bool:
+        return any(new["permit"].encode() in _said(p) for p in Path("/proc").glob("[0-9]*/cmdline"))
+
+    t.until(supervisor, driver)
     driver.kill()
     driver.wait()
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
                           env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
     assert "the driver left processes of BP-01-" in done
+    assert "did not end after" not in done
     assert "NOT FREE" not in done
     assert "run-1 == UNREAD" in done
+    assert not supervisor()
     assert not bp.works_in(new)
 
 
