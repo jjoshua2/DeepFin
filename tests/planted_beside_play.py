@@ -14,6 +14,7 @@ T = "tests/test_beside_play_tool.py"
 FOLDER = "docs/experiments/source/2026-12-26-beside-play-on-the-card"
 TOOL, LAUNCH, PREPARE = f"{FOLDER}/besideplay.py.txt", f"{FOLDER}/launch.sh.txt", f"{FOLDER}/prepare.sh.txt"
 WORD, GATE, WAY = f"{T}::test_the_rule_of_the_word", f"{T}::test_what_the_gate_says_ends_a_launch_only_for_another_job", f"{T}::test_what_is_in_the_way_of_a_launch"
+OWN, LEFT = f"{T}::test_each_run_is_timed_by_its_own_words", f"{T}::test_what_does_not_end_is_named_and_nothing_is_given_back"
 WHOLE, FREE = f"{T}::test_four_cells_and_a_card_that_answers_late", f"{T}::test_the_card_is_free_at_once"
 KILLED, KIT = f"{T}::test_another_job_the_time_and_a_driver_that_is_killed", f"{T}::test_the_banks_own_commands"
 TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
@@ -52,13 +53,19 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("any nice", TOOL, "        if os.nice(0):\n", "        if False:\n", [WAY]),
         ("today's setting has a block", "scripts/runs/td.py", 'card-today.md")', 'card-today.md", block={"generations": 4, "lanes": 1})', [TABLES]),
         ("the new setting lacks the older net", "scripts/runs/bp.py", ', "older_net": True', "", [f"{T}::test_the_two_settings_differ_in_the_block_only"]),
+        ("a resume's second word counts", TOOL, '"validated": seen[0]', '"validated": seen[-1]', [OWN]),
+        ("the other run's words count", TOOL, 'if e.get("side") == name]', "if True]", [OWN]),
+        ("a refusal before the first job is free", TOOL, 'asked = min(r["begin"] for _, r in records) / 1e9', "asked = begin", [OWN]),
+        ("git cannot fail", TOOL, "        if done.returncode:\n            wrong", "        if False:\n            wrong", [WAY]),
+        ("the card is given back too early", TOOL, "    if left:\n        back = [", "    if False:\n        back = [", [LEFT]),
+        ("no kill", TOOL, "for stop in (None, signal.SIGTERM, signal.SIGKILL):", "for stop in (None, signal.SIGTERM):", [LEFT]),
     ],
     "walk": [
-        ("a resume's second word counts", TOOL, '"validated": seen[0]', '"validated": seen[-1]', [WHOLE]),
         ("no HOLD at the end of a cell", TOOL, "                side.hold.touch()  # no further job of the run begins from now on\n", "                pass\n", [WHOLE]),
         ("the programs keep the line's paths", TOOL, "str(listing.with_name(name)) for name in", 'load(listing)["child_paths"][name] for name in', [WHOLE]),
         ("a slow reading ends the launch", TOOL, "        if now - before >= SLOW_S:\n", "        if now - before >= SLOW_S:\n            os.kill(os.getpid(), signal.SIGTERM)\n", [WHOLE]),
-        ("other games in the first generation", TOOL, "        if one != two:\n", "        if False:\n", [WHOLE]),
+        ("other games in the first generation", TOOL, '(content_digest(games(x, first))["content_sha256"], sha(games(x, first) / "games.jsonl")) for x', 'content_digest(games(x, first))["content_sha256"] for x', [WHOLE]),
+        ("other rows in the first generation", TOOL, '(content_digest(games(x, first))["content_sha256"], sha(games(x, first) / "games.jsonl")) for x', 'sha(games(x, first) / "games.jsonl") for x', [WHOLE]),
         ("the line's games are not compared", TOOL, "        if first in other:\n", "        if False:\n", [WHOLE]),
     ],
     "stops": [
@@ -71,7 +78,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
     "others": [
         ("the time does not end it", TOOL, "if time.monotonic() > self.until:", "if False:", [KILLED]),
         ("a folder is used twice", TOOL, '(out / "began").open("x")', '(out / "began").open("w")', [KILLED]),
-        ("what a killed driver leaves goes on", TOOL, "            (run_ / \"PAUSE\").touch()\n            say(", "            say(", [KILLED]),
+        ("what a killed driver leaves goes on", TOOL, "    (Path(side[\"run\"]) / \"PAUSE\").touch()\n    left = works_in(side)\n", "    left = works_in(side)\n", [KILLED]),
         ("a supervisor without a job is not found", TOOL, 'names = [], (str(side["run"]).encode(), str(side["permit"]).encode())', 'names = [], (str(side["run"]).encode(),)', [KILLED]),
         ("the lock is not asked for", LAUNCH, "flock -n 9 ||", "true ||", [KIT]),
         ("DRY launches", LAUNCH, 'if [ "$DRY" = 1 ]; then say "DRY: launches nothing.', 'if [ "$DRY" = 2 ]; then say "DRY: launches nothing.', [KIT]),
