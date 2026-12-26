@@ -1,5 +1,5 @@
 {
- "about": "Run WC, run-1: what decision.json rests on. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "about": "Run WC, run-1: what decision.json rests on. All files lie in the bank named here, outside the repository; the paths are relative to it. other_programs_processors: the processors that programs other than this test used on average, all together and by name.",
  "bank": "WIDTH-COST-20261225",
  "code": "c099c98137f765f1dff3eb21a4ca25b15074c2f5",
  "files_sha256": {
@@ -22,56 +22,117 @@
    "took_s": 225.1,
    "card_peak_mib_play": 9868,
    "card_peak_mib_learn": 10492,
-   "trainer_reserved_mib": 6810
+   "trainer_reserved_mib": 6810,
+   "other_programs_processors": {
+    "all": 3.43,
+    "largest": {
+     "python3": 3.35,
+     "codex": 0.07
+    }
+   }
   },
   "384x6-1": {
    "began_s": 225.4,
    "took_s": 196.5,
    "card_peak_mib_play": 9760,
    "card_peak_mib_learn": 8860,
-   "trainer_reserved_mib": 5292
+   "trainer_reserved_mib": 5292,
+   "other_programs_processors": {
+    "all": 3.22,
+    "largest": {
+     "python3": 3.14,
+     "codex": 0.07
+    }
+   }
   },
   "384x5-1": {
    "began_s": 422.1,
    "took_s": 183.2,
    "card_peak_mib_play": 9520,
    "card_peak_mib_learn": 8284,
-   "trainer_reserved_mib": 4602
+   "trainer_reserved_mib": 4602,
+   "other_programs_processors": {
+    "all": 3.33,
+    "largest": {
+     "python3": 3.25,
+     "codex": 0.08
+    }
+   }
   },
   "256x8-1": {
    "began_s": 605.6,
    "took_s": 191.6,
    "card_peak_mib_play": 9184,
    "card_peak_mib_learn": 8258,
-   "trainer_reserved_mib": 4576
+   "trainer_reserved_mib": 4576,
+   "other_programs_processors": {
+    "all": 3.74,
+    "largest": {
+     "python3": 3.63,
+     "codex": 0.08,
+     "claude": 0.02
+    }
+   }
   },
   "256x8-2": {
    "began_s": 797.4,
    "took_s": 187.7,
    "card_peak_mib_play": 9176,
    "card_peak_mib_learn": 8168,
-   "trainer_reserved_mib": 4576
+   "trainer_reserved_mib": 4576,
+   "other_programs_processors": {
+    "all": 3.54,
+    "largest": {
+     "python3": 3.4,
+     "codex": 0.08,
+     "claude": 0.05
+    }
+   }
   },
   "384x5-2": {
    "began_s": 985.3,
    "took_s": 191.5,
    "card_peak_mib_play": 9512,
    "card_peak_mib_learn": 8284,
-   "trainer_reserved_mib": 4602
+   "trainer_reserved_mib": 4602,
+   "other_programs_processors": {
+    "all": 2.27,
+    "largest": {
+     "python3": 2.15,
+     "codex": 0.1,
+     "claude": 0.02
+    }
+   }
   },
   "384x6-2": {
    "began_s": 1177.1,
    "took_s": 192.3,
    "card_peak_mib_play": 9753,
    "card_peak_mib_learn": 8861,
-   "trainer_reserved_mib": 5292
+   "trainer_reserved_mib": 5292,
+   "other_programs_processors": {
+    "all": 3.44,
+    "largest": {
+     "python3": 3.3,
+     "codex": 0.11,
+     "claude": 0.02
+    }
+   }
   },
   "384x8-2": {
    "began_s": 1369.7,
    "took_s": 232.2,
    "card_peak_mib_play": 9861,
    "card_peak_mib_learn": 10271,
-   "trainer_reserved_mib": 6810
+   "trainer_reserved_mib": 6810,
+   "other_programs_processors": {
+    "all": 2.18,
+    "largest": {
+     "python3": 2.05,
+     "codex": 0.11,
+     "claude": 0.02
+    }
+   }
   }
  }
 }

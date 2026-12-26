@@ -281,7 +281,7 @@ Open. The first of the two readings lets the line go on.
 **What it does not say**
 
 - **A pass is no confirmation of the logarithm.** LL's record fixed that beforehand.
-- **It is no independent second sign.** The nets 612–615 [read high](2026-12-24-unit-link.md#nets-612615-minus-492495) over the same four nets of the fork. If these four are weak for their age, both readings are too high for that reason.
+- **It is no independent second sign.** The nets 612–615 [read high](2026-12-24-unit-link.md#nets-612615-minus-492495) over the same four nets of the fork. If these four are weak for their age, both readings are too high for that reason. LL's record [expected the opposite](2026-12-23-rl-scratch-long-line.md#confounds): these four had read high over line F, and then the reading here is about 5 too small. Which of the two holds is not known.
 - **If 972–975 are lucky nets, the next reading pays for it,** because it counts from them.
 
 **What follows:** link 2 was claimed at 02:03, after the tests of that night. The next reading is due at A-1455, with the limit +30 over the nets 972–975. The larger net of [run CU](2026-12-24-catch-up-larger-net.md#verdict) is not due, because the reading is above +70.

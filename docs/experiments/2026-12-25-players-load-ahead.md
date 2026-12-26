@@ -1,6 +1,6 @@
 # The next generation's players load while the trainer works
 
-**BUILT, OFF. Its clock test (LA) says LOAD AHEAD (2026-12-26): 1.044 times today's generations a day, where 1.04 was asked.** The next table of a line may ask for it. [The margin is thin](#how-thin-the-margin-is).
+**BUILT, OFF. Its clock test (LA) says LOAD AHEAD (2026-12-26): 1.044 times today's generations a day, where 1.04 was asked.** The next table of a line may ask for it. [The margin is thin](#how-thin-the-margin-is), and [other programs ran beside it](#what-else-ran-on-the-machine).
 
 The rule of the test was [changed](#changed-on-2026-12-25-before-the-first-reading) before anything was read. In a line made
 in [blocks](2026-12-24-generations-in-blocks.md) the players of the next generation can now start while the generation before it still learns. They load everything that does not depend on
@@ -37,20 +37,33 @@ here is measured unless it says otherwise.
   of the first two cells are replaced, the mean is 1.044 again [calculated].
 - **Plans should count on 1.03 to 1.06,** not on the 1.07 to 1.09 above.
 
-### A search of our own beside two cells
+### What else ran on the machine
 
-The machine was to be quiet. All the same one of our agents searched a whole folder of run files, by its own note from 01:30:48 to about 01:32:52. These are the last 95 s of `A1` and the first 28 s of `T2`. The test did not stop, because it looks for other jobs on the card only.
+The machine was to be quiet, and it was not. The driver stops only for other jobs on the card. **The load of other programs** is one of the registered readings, in processors, on average over each cell:
 
-- **In `A1` it cannot have made the word.** A slower cell with players ahead makes the gain smaller. There is no trace of it either: `A1` took 221.4 s, and `A3` took 221.5 for the same work.
-- **In `T2` it works for the word,** because a slower cell of today's order makes the gain larger. The word would fall if the search had cost `T2` at least 3.2 s [calculated]. What can be seen is less: the first 125 updates of `T2`, which end at its 28th second, took 16.1 s,
-  and those of the other three cells of today's order 14.6 to 15.2. That is 1.5 s at the most, and without them the mean is still 1.042. After the search `T2` was not slow: its play took 143 s, that of `A2` and `T0` 145 and 150 with the same games.
-- **Without the two pairs that it touched the mean is 1.048,** and without the pair of `T2` alone 1.043 [calculated].
-- **Some small jobs of the same agent,** about 20 s of one thread in all by its note, ran in `A0`, `T0` and `A1`, most of them in `T0`, where they too would work for the word. They took a few seconds each, and `T0` was slow through its whole play, not only then. So they explain a small part of its 7 s
-  at most. How large a part cannot be read from the logs.
+| | `A0` | `T0` | `T1` | `A1` | `T2` | `A2` | `A3` | `T3` |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| all other programs | 3.2 | 2.7 | 1.1 | 0.3 | 3.0 | 3.4 | 3.8 | 3.3 |
+| of it `python3` | 3.0 | 2.6 | 0.7 | – | 2.7 | 3.1 | 3.7 | 3.2 |
 
-**So the search did not make the word.** The larger doubt is the ordinary scatter of single cells.
+- **About 3 processors were busy in six of the eight cells.** Nearly all of that ran under the name `python3`. Whose it was the files do not say.
+- **The pair with the least of it has the lowest gain:** `T1` `A1` gives 1.031, the other three 1.048 in the mean. One pair proves nothing. But it may be that loading ahead gains less on a quieter machine, and then the gain there may lie below the mark.
+- **In `T1` a `git` ran too,** 0.36 processors or about 86 s of processor time. It made a cell of today's order slower, if anything, and so works for the word.
+- **A search of our own ran from 01:30:48 to about 01:32:52,** by the note of the agent that started it: over the whole folder of run files, with up to two minutes of one processor and heavy reading from the disk. These are the last 95 s of `A1` and the first 28 s of `T2`. A process
+  of the agent's program shows in these two cells only, with about 31 and 7 s of processor time; that is probably the search.
+  - **In `A1` it cannot have made the word.** A slower cell with players ahead makes the gain smaller. There is no trace of it either: `A1` took 221.4 s, and `A3` took 221.5 for the same work.
+  - **In `T2` it works for the word.** What can be seen is small: the first 125 updates of `T2`, which end at its 28th second, took 16.1 s, and those of the other three cells of today's order 14.6 to 15.2. That is 1.5 s at the most, and without them the mean is still 1.042. After the
+    search `T2` was not slow: its play took 143 s, that of `A2` and `T0` 145 and 150 with the same games.
+  - **Without the two pairs that it touched the mean is 1.048,** and without the pair of `T2` alone 1.043 [calculated].
+- **Some small jobs of the same agent,** about 20 s of one thread in all by its note, ran in `A0`, `T0` and `A1`, most of them in `T0`, where they too work for the word. They took a few seconds each, and `T0` was slow through its whole play, not only then.
 
-**Evidence.** [`decision.json`](source/2026-12-25-players-load-ahead/decision.json) is the reading as the program wrote it. [`identity.json`](source/2026-12-25-players-load-ahead/identity.json) holds when each part of a cell began and ended, the seconds of its updates, and the hashes of its logs. The files themselves are in the bank `PLAYERS-AHEAD-20261225`, outside the repository. The sha256 of `identity.json` is `9c17756b4e3a346a335ee1226377195bb12acd647d494cf2a963317ab378c295`.
+**How much of this the word can bear: about 3.2 s, for all four cells of today's order together** [calculated]. If other programs made these four slower by that much in all, and the cells with players ahead not at all, the mean without them is 1.04. The search, the small jobs, the `git` and the
+`python3` all draw on this one sum. What slowed the cells with players ahead counts the other way, and in three of the four pairs these had slightly more load beside them. How large the sum is cannot be read from the logs.
+
+**So the word stands by the rule, and its margin is thin.** The search alone did not make it. That everything else together did not, nobody can show.
+
+**Evidence.** [`decision.json`](source/2026-12-25-players-load-ahead/decision.json) is the reading as the program wrote it. [`identity.json`](source/2026-12-25-players-load-ahead/identity.json) holds when each part of a cell began and ended, the seconds of its updates, the other programs beside it, and the hashes of its logs. The files themselves are in the bank `PLAYERS-AHEAD-20261225`, outside the repository. The sha256 of `identity.json` is `13d6455268cb3c75da15dfc113a644bab1f989c49f4d9578fc7bbdc3e367ae15`.
+
 ## What it is
 
 One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true}`. A table without it runs as before and keeps its digest.

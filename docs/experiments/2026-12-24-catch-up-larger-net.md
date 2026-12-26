@@ -369,7 +369,7 @@ Jobs of another project now take nearly all of the card's memory for some minute
 
 ## The costs, read
 
-**Not read (2026-12-26).** The cost cell was not played before the reading, and since the test is NOT DUE nothing waits for it. Run WC reads 1.23 [1.18, 1.28] for 384 × 8 on a quiet machine; by the decision below that does not count here.
+**Not read (2026-12-26).** The cost cell was not played before the reading, and since the test is NOT DUE nothing waits for it. Run WC reads 1.23 [1.18, 1.28] for 384 × 8; by the decision below that does not count here.
 
 *Before the panel stood here:* Open. If the cost cell is not played before the panel, the cost is 1.16 and the line of the match **+25**, as the amendment says. *Decided on 2026-12-25, before the panel:* the ratio of run WC, below, does not count here.
 

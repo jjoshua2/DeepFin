@@ -1,5 +1,5 @@
 {
- "about": "Run LA, run-1: when each part of a cell began and ended, in seconds from the beginning of the cell, and what decision.json rests on. began_s counts from the first cell. updates: how many, and their seconds. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "about": "Run LA, run-1: when each part of a cell began and ended, in seconds from the beginning of the cell, and what decision.json rests on. began_s counts from the first cell. updates: how many, and their seconds. All files lie in the bank named here, outside the repository; the paths are relative to it. other_programs_processors: the processors that programs other than this test used on average, all together and by name. load_average_ours_included: the machine's load average, with the test's own programs in it.",
  "bank": "PLAYERS-AHEAD-20261225",
  "code": "866bc3f56ecb0fb5f35c92789eeeb58dfe47131c",
  "files_sha256": {
@@ -46,7 +46,15 @@
    "collect_began_s": 59.2,
    "first_moves_mean_s": 69.9,
    "last_player_done_s": 215.8,
-   "other_programs_processors": 7.6
+   "load_average_ours_included": 7.6,
+   "other_programs_processors": {
+    "all": 3.16,
+    "largest": {
+     "python3": 3.02,
+     "codex": 0.1,
+     "claude": 0.02
+    }
+   }
   },
   "T0": {
    "generation_played": 642,
@@ -61,7 +69,15 @@
    "collect_began_s": 56.9,
    "first_moves_mean_s": 96.7,
    "last_player_done_s": 246.8,
-   "other_programs_processors": 8.0
+   "load_average_ours_included": 8.0,
+   "other_programs_processors": {
+    "all": 2.71,
+    "largest": {
+     "python3": 2.56,
+     "codex": 0.11,
+     "claude": 0.02
+    }
+   }
   },
   "T1": {
    "generation_played": 643,
@@ -76,7 +92,16 @@
    "collect_began_s": 56.6,
    "first_moves_mean_s": 82.0,
    "last_player_done_s": 220.8,
-   "other_programs_processors": 6.6
+   "load_average_ours_included": 6.6,
+   "other_programs_processors": {
+    "all": 1.15,
+    "largest": {
+     "python3": 0.69,
+     "git": 0.36,
+     "codex": 0.08,
+     "claude": 0.01
+    }
+   }
   },
   "A1": {
    "generation_played": 643,
@@ -91,7 +116,15 @@
    "collect_began_s": 58.0,
    "first_moves_mean_s": 66.8,
    "last_player_done_s": 207.6,
-   "other_programs_processors": 5.9
+   "load_average_ours_included": 5.9,
+   "other_programs_processors": {
+    "all": 0.31,
+    "largest": {
+     "codex": 0.15,
+     "2.1.357": 0.14,
+     "claude": 0.02
+    }
+   }
   },
   "T2": {
    "generation_played": 642,
@@ -106,7 +139,16 @@
    "collect_began_s": 56.7,
    "first_moves_mean_s": 83.0,
    "last_player_done_s": 226.2,
-   "other_programs_processors": 7.0
+   "load_average_ours_included": 7.0,
+   "other_programs_processors": {
+    "all": 2.98,
+    "largest": {
+     "python3": 2.74,
+     "codex": 0.18,
+     "2.1.357": 0.03,
+     "claude": 0.02
+    }
+   }
   },
   "A2": {
    "generation_played": 642,
@@ -121,7 +163,15 @@
    "collect_began_s": 56.9,
    "first_moves_mean_s": 63.2,
    "last_player_done_s": 208.5,
-   "other_programs_processors": 9.4
+   "load_average_ours_included": 9.4,
+   "other_programs_processors": {
+    "all": 3.35,
+    "largest": {
+     "python3": 3.11,
+     "codex": 0.19,
+     "claude": 0.04
+    }
+   }
   },
   "A3": {
    "generation_played": 643,
@@ -136,7 +186,15 @@
    "collect_began_s": 57.9,
    "first_moves_mean_s": 65.5,
    "last_player_done_s": 207.7,
-   "other_programs_processors": 9.1
+   "load_average_ours_included": 9.1,
+   "other_programs_processors": {
+    "all": 3.82,
+    "largest": {
+     "python3": 3.67,
+     "codex": 0.12,
+     "claude": 0.02
+    }
+   }
   },
   "T3": {
    "generation_played": 643,
@@ -151,7 +209,15 @@
    "collect_began_s": 55.6,
    "first_moves_mean_s": 84.3,
    "last_player_done_s": 228.8,
-   "other_programs_processors": 8.2
+   "load_average_ours_included": 8.2,
+   "other_programs_processors": {
+    "all": 3.31,
+    "largest": {
+     "python3": 3.2,
+     "codex": 0.09,
+     "claude": 0.02
+    }
+   }
   }
  }
 }
