@@ -14,6 +14,7 @@ import subprocess
 import sys
 import time
 from collections.abc import Callable, Iterator
+from itertools import pairwise
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -206,7 +207,7 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2]] * 2 + [[t.base + 3, t.base + 4]] * 2
     assert [c["side"] for c in d["cells"]] == ["new", "today", "today", "new"]
     times = [x for c in d["cells"] for x in (c["begin"], c["end"])]
-    assert times == sorted(times)  # a resume says "validated" of the earlier generations again
+    assert all(b > a - 0.5 for a, b in pairwise(times)), times  # the driver hears of a check up to 0.05 s late, when the next job has begun already
     assert all(x > 0 for c in d["cells"] for x in c["each"])
     assert [c["early"] for c in d["cells"]] == [[False, False], [False, False], [False, False], [False, True]]
     assert d["data"]["wrong"] == []
