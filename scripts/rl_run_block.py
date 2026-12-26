@@ -226,9 +226,14 @@ def alone_again(after: Ahead | None = None) -> bool:
     return True
 
 
-def cleared(job: dict, now: Ahead | None) -> bool:
+def its_own(job: dict, now: Ahead | None) -> Ahead | None:
+    """What was started ahead for this job, if it still runs."""
+    return now if now is not None and now.is_for(job) else None
+
+
+def cleared(job: dict, waited: Ahead | None) -> bool:
     """Whether this job can begin: it was started ahead and goes on, or there is no early play of its generation, or nobody is left who could still write to it."""
-    return (now is not None and now.is_for(job)) or not os.path.lexists(job["folder"]) or alone_again()
+    return waited is not None or "folder" not in job or not os.path.lexists(job["folder"]) or alone_again()
 
 
 def main() -> int:
@@ -249,10 +254,13 @@ def main() -> int:
         for made, line in enumerate(sys.stdin.buffer):
             job = json.loads(line)
             now, after = after, None
-            left = "folder" in job and not cleared(job, now)
+            waited = its_own(job, now)
+            left = not cleared(job, waited)
             require(made > 0 or not left, "processes are left that may still write into the generation's folder")
             if made:
-                over, seen = looks(start, made, passed.status, now is not None and now.runs())
+                over, seen = looks(start, made, passed.status, waited is not None)
+                if waited is not None and (waited := its_own(job, now)) is None:  # lost during that look, which can last for two minutes
+                    left = not cleared(job, None)
                 over = over or ("what was started ahead has not ended" if left else None)
                 says(over=over)
                 if over:
@@ -261,7 +269,6 @@ def main() -> int:
             writes_to(job["log"])
             place = {"first": first, "index": made, "conductor": os.getpid()}
             words = f"RUN_BLOCK {json.dumps(place, sort_keys=True)}\nRUN_GPU {json.dumps(seen, sort_keys=True)}\n".encode()
-            waited = now if now is not None and now.is_for(job) else None
             if "next" in job:
                 if waited is None:
                     why = now.why if now is not None else "it begins a block" if not made else "nobody named it before its turn"

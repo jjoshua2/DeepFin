@@ -754,7 +754,7 @@ def check(a: argparse.Namespace) -> int:
         if os.nice(0):
             wrong.append(f"this shell runs at nice {os.nice(0)}, and the players would too: start it at 0, as the line does")
         if free_mib() < 60 * 1024:
-            waits.append(f"only {free_mib() >> 10} GiB of the machine's memory are free, and players that start ahead want 45 beside a crew that plays")
+            waits.append(f"only {free_mib() >> 10} GiB of the machine's memory are free, and players that begin early want 51 beside a crew that plays")
         others = subprocess.run(["/usr/bin/python3", "-I", "-B", str(bank / "scripts/machine.py"), *a.skip], capture_output=True, text=True, check=False)
         if others.returncode:
             waits += others.stdout.splitlines() or ["machine.py failed"]

@@ -75,7 +75,7 @@ work ran on the processor [calculated from measured times]. On a quiet machine L
 
 **The card is read inside the driver's own process, once a second, by the driver's library (NVML).** `nvidia-smi` is a process that holds the card's device, and the program would take it for another job. An answer that takes
 5 s or more is written down. **No reading ends anything,** however long it takes, and none at all is written down too. What protects the machine are the program's own limits: each player's cap on the card, the room that it wants before
-it starts players early, and the free memory below which its supervisor pauses.
+it starts players early (51 GiB of the machine's memory), and the free memory below which its supervisor pauses.
 
 A launch ends early for these reasons only: another job on the card (the gate names one, or lets a job in beside one); four refusals of one job for a reason that names nobody; a supervisor that ends by itself; the owner's `play.sh`
 or the end of the gap; a HOLD in the bank; a signal; 90 minutes. Then the run is paused, which ends its players at once. **After any break everything begins anew,** with two new links. Nothing of a broken launch counts.

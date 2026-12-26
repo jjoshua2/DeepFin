@@ -354,6 +354,8 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     assert "run-1 == UNREAD" in done
     assert not supervisor()
     assert not bp.works_in(new)
+    assert (t.runs["new"] / "PAUSE").exists()
+    assert not (t.runs["new"] / "end.json").exists()  # it did not simply play to its end
 
 
 def test_the_banks_own_commands(tmp_path, vp):
