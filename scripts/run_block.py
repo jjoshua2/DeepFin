@@ -173,6 +173,9 @@ class Job:
 # ── Early play ─────────────────────────────────────────────────────────────
 
 
+NOT_EARLY = "not_early"  # in a job's ``*_AHEAD`` line and in the end record: why its players had loaded and not begun before its turn
+
+
 def older_net(start: dict) -> bool:
     """Whether this run's generations are played by the net of the one before the last, by its start record or its table."""
     return bool((start.get("block") or {}).get("older_net"))
@@ -310,6 +313,14 @@ def ahead(log: str, tag: str) -> int | None:
 def early_s(log: str, tag: str) -> float | None:
     """For how many seconds these players had played before their job's turn; None: they had not."""
     return (_line(log, f"{tag}_AHEAD") or {}).get("played_seconds")
+
+
+def not_early(log: str, tag: str) -> str | None:
+    """Why no player of this generation had begun before its job's turn. Empty: the log does not say it. None: one had, or the generation begins its block, where none can."""
+    said = _line(log, f"{tag}_AHEAD") or {}
+    if (place(log, tag) or {"index": 0})["index"] == 0 or "played_seconds" in said or said.get("thrown_away"):
+        return None
+    return said.get("why") or said.get(NOT_EARLY) or ""
 
 
 def not_used(log: str, tag: str) -> dict | None:

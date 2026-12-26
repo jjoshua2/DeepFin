@@ -495,6 +495,24 @@ def test_the_log_and_the_sealed_collect_must_agree_on_the_early_play(tmp_path):
             recorded(said, sealed)
 
 
+def test_a_generation_without_early_play_must_say_why(tmp_path):
+    """The line pays for the older net in every generation, and the audit counts where it got nothing for it."""
+    walk, d, at = _walk(tmp_path), tmp_path / "A/loop/gen_0007/collect", {"first": "A-6", "index": 1, "conductor": 7}
+    d.mkdir(parents=True)
+    (d / "stats.json").write_text(json.dumps({"loaded_ahead": 2}))
+
+    def recorded(**said: Any) -> dict:
+        before = {"name": "A-6_a00_0", "attempt": 0, "code": 0, "gpu": {"status": "OK"}, "block": {"first": "A-6", "index": 0, "conductor": 7}}
+        walk.trace = [before, {"name": "A-7_a00_0", "attempt": 0, "code": 0, "gpu": {"status": "OK"}}]
+        log = f"RUN_BLOCK {json.dumps(at)}\nRUN_AHEAD {json.dumps({'players': 2, **said})}"
+        walk.in_its_place({"kind": "generation", "label": "A-7", "generation": 7}, {"block": at}, log, True)
+        return walk.trace[-1]
+
+    assert recorded(not_early="its turn came first")["not_early"] == "its turn came first"
+    with pytest.raises(ValueError, match="no player had begun before the turn of A-7, and its log does not say why"):
+        recorded()
+
+
 def test_early_play_that_came_to_a_generation_after_all_is_not_lost(tmp_path, monkeypatch):
     """A job that made its generation and lost its supervisor has no exit code: a resume recovers it from its output."""
     walk = _walk(tmp_path)
@@ -504,7 +522,7 @@ def test_early_play_that_came_to_a_generation_after_all_is_not_lost(tmp_path, mo
     for r in walk.trace:
         (tmp_path / f"jobs/{r['name']}.log").write_text('RUN_AHEAD {"loading_seconds": 9.0, "played_seconds": 41.5, "players": 2}\n')
     monkeypatch.setattr(run_control.vp_control.Run, "finish", lambda _: {})
-    assert walk.finish() == {"thrown_away": [{"label": "A-7", "attempt": 0, "seconds": 41.5, "turn": True}]}
+    assert walk.finish() == {"not_early": [], "thrown_away": [{"label": "A-7", "attempt": 0, "seconds": 41.5, "turn": True}]}
 
 
 def test_a_recount_takes_only_early_play_for_nothing(tmp_path, monkeypatch):
@@ -655,6 +673,13 @@ def test_players_that_never_hear_of_the_trainer_play_in_their_jobs_turn(vp, cont
     assert _early(w) == [False] * 3
     assert _lost(w) == []
     assert w.bits() == control
+    late, jobs = "its turn came before the first update of the trainer beside it was heard of", w.jobs()
+    assert read(w.run / "end.json")["not_early"] == [{"name": j["name"], "why": late} for j in jobs[1:]]
+    assert w.verified()["not_early"] == {"times": 2, "why": {late: 2}}
+    for j in jobs[1:]:
+        gpu, = (json.loads(x.partition(" ")[2]) for x in (w.run / f"jobs/{j['name']}.log").read_text().splitlines() if x.startswith("RUN_GPU "))
+        assert "not_asked" not in gpu  # nobody played yet, so the card was asked
+        assert gpu["memory_used_mib"] > 0
 
 
 def test_two_words_of_the_conductor_that_come_together_are_two():
@@ -663,6 +688,30 @@ def test_two_words_of_the_conductor_that_come_together_are_two():
         ours.sendall(b'{"begin": true}\n{"log": "/its/log"}\n')
         assert rl_run_phase._hears(theirs) == {"begin": True}
         assert rl_run_phase.its_turn(theirs) == "/its/log"
+
+
+def test_a_job_without_players_passes_over_the_word_to_begin():
+    """The conductor says it to every job that it has started ahead."""
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        ours.sendall(b'{"begin": true}\n{"log": "/its/log"}\n')
+        assert rl_run_phase.its_turn(theirs) == "/its/log"
+        ours.sendall(b'{"begin": true}\n')
+        ours.shutdown(socket.SHUT_WR)
+        with pytest.raises(SystemExit, match="the conductor has ended the block"):
+            rl_run_phase.its_turn(theirs)
+
+
+def test_a_player_that_is_lost_while_it_loads_costs_only_the_early_play(vp, control, tmp_path):
+    """With ``trainer_first``. The job hears that it may begin, has nobody who could, and goes on in its turn as a job that was started then."""
+    w = _made(_older(vp, tmp_path / "w", 3, (("loading", 2, "player"),), ahead={1: "waits"}, trainer_first=True), [0])
+    assert _early(w) == [False, False, True]
+    assert _loaded_ahead(w)[1] == 0
+    assert w.bits() == control
+    said, = read(w.run / "end.json")["not_early"]
+    assert said["name"] == w.jobs()[1]["name"]
+    assert "ended while it loaded" in said["why"]
+    assert w.jobs()[1]["code"] == 0
 
 
 def test_every_shard_is_asked_which_net_played_it(whole, tmp_path):

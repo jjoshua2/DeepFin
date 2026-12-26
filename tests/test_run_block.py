@@ -1165,13 +1165,33 @@ def test_a_conductor_looks_again_only_while_it_may_go_on(monkeypatch):
 
 
 def test_a_conductor_does_not_ask_the_card_while_its_players_play(monkeypatch):
-    """Only with an older net does a job that waits for its turn have players at play. Its look at the processes stays."""
+    """Only then. One that waits for its turn may have players that have not begun, and those hold their memory and are no reason not to ask. The look at the processes stays."""
     looked: list[dict[str, Any]] = []
     monkeypatch.setattr(gpu_gate, "still_alone", lambda **how: looked.append(how) or ("somebody", None))
     start = {"block": {"generations": 3, "lanes": 1, "players_ahead": True}, "players_ahead": {"held_mib": 6384}}
-    older = {**start, "block": {**start["block"], "older_net": True}}
     seen = {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": []}
-    assert rl_run_block.looks(older, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384, "not_asked": "its players play already"})
-    assert rl_run_block.looks(older, 1, "OK") == ("somebody", seen)
-    assert rl_run_block.looks(start, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384})
+    assert rl_run_block.looks(start, 1, "OK", waits=True, playing=True) == ("somebody", {**seen, "own_mib": 6384, "not_asked": "its players play already"})
+    assert rl_run_block.looks(start, 1, "OK") == ("somebody", seen)
+    older = {**start, "block": {**start["block"], "older_net": True, "trainer_first": True}}
+    assert rl_run_block.looks(older, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384})
     assert looked == [{"asks": False}, {}, {"own_mib": 6384}]
+
+
+def test_players_play_already_when_their_mark_lies_in_their_folder(tmp_path):
+    job = {"label": "A-7", "folder": str(tmp_path / "gen_0007")}
+    assert not rl_run_block.plays_already({"label": "A-7"})  # a line without early play
+    assert not rl_run_block.plays_already(job)
+    run_block.begins_early(tmp_path / "gen_0007")
+    assert rl_run_block.plays_already(job)
+    (tmp_path / "gen_0007" / run_block.EARLY).unlink()
+    assert not rl_run_block.plays_already(job)
+
+
+def test_why_no_player_had_begun_before_a_turn():
+    def log(index: int, **said: Any) -> str:
+        return f"RUN_BLOCK {json.dumps({'first': 'A-5', 'index': index, 'conductor': 1})}\nRUN_AHEAD {json.dumps(said)}\n"
+
+    late = "its turn came before the first update of the trainer beside it was heard of"
+    for said, why in ((log(1, players=2, not_early=late), late), (log(2, why="a player was lost"), "a player was lost"), (log(1, players=2), ""), (log(0, why="it begins a block"), None),
+                      (log(1, players=2, played_seconds=4.0), None), (log(1, why="another plan", thrown_away={"seconds": 3.0, "to": "x"}), None), ("", None)):
+        assert run_block.not_early(said, "RUN") == why

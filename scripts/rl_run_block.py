@@ -203,16 +203,22 @@ class Ahead:
 # ── The jobs ───────────────────────────────────────────────────────────────
 
 
-def looks(start: dict, made: int, status: str, waits: bool = False) -> tuple[str | None, dict]:
-    """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. With an older net
-    they play already. Then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
-    their play away. A foreign job on the card is still seen by its process."""
+def plays_already(job: dict) -> bool:
+    """Whether the players of this job have begun: they make their generation's folder first, with their mark in it (rl_run_phase._plays_early). A job that was started
+    ahead may have none that play: they still load or wait for the trainer beside them, or one was lost."""
+    return "folder" in job and run_block.only_early(Path(job["folder"]))
+
+
+def looks(start: dict, made: int, status: str, waits: bool = False, playing: bool = False) -> tuple[str | None, dict]:
+    """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. ``playing``: they play
+    already. Only then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
+    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all."""
     if made >= start["block"]["generations"]:
         return f"it has made its {made} generations", {}
     if status != "OK":
         return "the gate passed beside a foreign job, and each generation asks it anew", {}
     own = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}
-    if waits and run_block.older_net(start):
+    if playing:
         return gpu_gate.still_alone(asks=False)[0], {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": [], **own, "not_asked": "its players play already"}
     why, used = gpu_gate.still_alone(**own)
     return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own}
@@ -287,7 +293,7 @@ def main() -> int:
             left = not cleared(job, waited)
             require(made > 0 or not left, "processes are left that may still write into the generation's folder")
             if made:
-                over, seen = looks(start, made, passed.status, waited is not None)
+                over, seen = looks(start, made, passed.status, waited is not None, waited is not None and plays_already(job))
                 if waited is not None and (waited := its_own(job, now)) is None:  # lost during that look, which can last for two minutes
                     left = not cleared(job, None)
                 over = over or ("what was started ahead has not ended" if left else None)

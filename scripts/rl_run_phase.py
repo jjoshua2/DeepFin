@@ -91,8 +91,11 @@ def _hears(link: socket.socket, crew: Crew | None = None) -> dict[str, Any]:
 
 
 def its_turn(link: socket.socket, crew: Crew | None = None) -> str:
-    """The log in which a job that was started ahead goes on, when its conductor says so."""
-    return _hears(link, crew)["log"]
+    """The log in which a job that was started ahead goes on, when its conductor says so. The conductor says ``begin`` to every job, also to one that has no players who
+    could: it cannot know, and that is not the turn."""
+    while (log := _hears(link, crew).get("log")) is None:
+        pass
+    return log
 
 
 def _part(phase: Any, folder: Path, g: int, settings: Any, net: Path) -> Part:
@@ -188,10 +191,12 @@ def goes_ahead(run: Path, checks: run_checks.Checks, fd: int) -> Generator[Crew 
     with crew or contextlib.nullcontext():
         for name in ("learn", "read_ahead"):  # what the job itself will need
             importlib.import_module(f"chess_anti_engine.simple_rl.{name}")
-        words = log = None
+        words = log = late = None
         if early and crew is not None and crew.lost() is None:
             if run_block.trainer_first(start):
-                log = _hears(link).get("log")  # its turn, before the trainer beside it was heard of: these players have loaded, and play with their job
+                log = _hears(link).get("log")
+                if log is not None:
+                    late = "its turn came before the first update of the trainer beside it was heard of"  # these players have loaded, and play with their job
             if log is None and crew.lost() is None:
                 words = _Words(link)
                 _plays_early(before, crew, g, settings, net)
@@ -220,7 +225,8 @@ def goes_ahead(run: Path, checks: run_checks.Checks, fd: int) -> Generator[Crew 
         sys.stdout.flush()
         said = os.pread(1, 1 << 20, 0)  # what it and its players said before its turn, in the conductor's file
         writes_to(log)
-        os.write(1, said + f"RUN_AHEAD {json.dumps({'why': why} if crew is None else crew.says(log), sort_keys=True)}\n".encode())  # all or none
+        has = {"why": why} if crew is None else {**crew.says(log), **({} if late is None else {run_block.NOT_EARLY: late})}
+        os.write(1, said + f"RUN_AHEAD {json.dumps(has, sort_keys=True)}\n".encode())  # all or none
         yield crew
 
 
