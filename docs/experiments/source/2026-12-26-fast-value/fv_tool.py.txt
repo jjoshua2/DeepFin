@@ -2,7 +2,7 @@
 
 Nets go on from the long line's A-933 and are trained again on its stored generations 934 to 965, with the line's own training phase and settings. They differ in what stands
 beside the 512 stored rows of an update: nothing (C, 25 % of the positions), one fast move for each stored row (H, 50 %), every fast move (A, 100 %). A fast move brings only the
-game's result: no policy. H and A then play C. K, only after PAYS, has H's number of extra rows, but takes them from its own stored rows.
+game's result: no policy. H and A then play C. K, only when H has paid, has H's number of extra rows, but takes them from its own stored rows.
 
     <python> -IBu fv_tool.py plan   --pin P --inputs I --links L --names LM,LO --book B --panel S     # CPU, once: the start, the rows' places, openings, plan.json
     <python> -IBu fv_tool.py store  --pin P --inputs I [--minutes 14]     # CPU: the fast moves of each generation as rows; exit 9: time is up, more to do
@@ -56,6 +56,8 @@ REGISTERED: dict[str, Any] = {
         "direct": 2.0,                      # direct Elo for one against Stockfish
         "generation_s": 230.0,              # a generation of the line's next table
         "making_s": 0.11e-3 / 6,            # what self-play pays for each fast move that becomes a row: encoding, spread over six players
+        "loading_s": 57e-6,                 # what the learn step pays to load a row from a store that holds only the rows it shows, as a live form would
+        "twins_within": 1.05,               # the longer of a net's two cells over the shorter: up to here their mean counts, beyond it a third cell decides
         "from": 975, "until": 2175,         # the next net's final: every setting is opened again there
         "smallest": 20.0,                   # direct Elo: the smallest net gain that matters
         "shown": 0.8,                       # the share of the long effect that 32 windows show
@@ -65,6 +67,7 @@ REGISTERED: dict[str, Any] = {
 SCOPE = {"C": "none", "H": "one a stored row", "A": "all", "K": "stored again"}
 #: The proofs and the clock, in this order, each alone on the card. L has the line's own seed.
 CELLS = {"L": "C", "C1a": "C", "H1a": "H", "A1a": "A", "A1b": "A", "H1b": "H", "C1b": "C"}
+THIRD = {"C1c": "C", "H1c": "H", "A1c": "A"}        # only for a net whose two cells took updates of unlike length: the middle of the three counts
 SOURCES = {"model.pt": "model", "model_avg.pt": "model_avg", "weight_average_state.pt": "weight_average_state", "presented.npz": "presented", "manifest.json": "", "metrics.json": ""}
 NETS = ("model.pt", "weight_average_state.pt", "model_avg.pt")
 NOT_STORED = ("search_wdl", "has_search_wdl")       # the shard writer leaves out a pair whose flag is zero everywhere; a fast move has no such value
@@ -842,7 +845,7 @@ def ready(a: argparse.Namespace) -> tuple[Path, Path, dict[str, Any]]:
 def cmd_cell(a: argparse.Namespace) -> int:
     """One window alone. The nets go when their numbers are written down."""
     inputs, run, plan = ready(a)
-    folder, arm = run / "cells" / a.cell, CELLS[a.cell]
+    folder, arm = run / "cells" / a.cell, {**CELLS, **THIRD}[a.cell]
     if (run / "cells" / f"{a.cell}.json").exists():
         say(stage="cell", cell=a.cell, already=True)
         return 0
@@ -1090,25 +1093,40 @@ def record_faults(plan: dict[str, Any], fast: dict[str, Any], name: str, r: dict
     return bad
 
 
+def third_cells(run: Path, plan: dict[str, Any]) -> list[str]:
+    """The nets' third cells that the clock needs: where the updates of the first two are further apart than the plan accepts."""
+    out = []
+    for cell, arm in THIRD.items():
+        a, b = (json.loads((run / "cells" / f"{arm}1{x}.json").read_text())["seconds"]["updates"] for x in "ab")
+        if max(a, b) > plan["rule"]["twins_within"] * min(a, b):
+            out.append(cell)
+    return out
+
+
 def reckon(inputs: Path, run: Path, plan: dict[str, Any], fast: dict[str, Any]) -> dict[str, Any]:
-    """Proofs, price, bars and memory from the cells. The extra seconds are the updates' and those that the extra rows take to load, two windows each."""
-    cell = {n: json.loads((run / "cells" / f"{n}.json").read_text()) for n in CELLS}
+    """Proofs, price, bars and memory from the cells. Only the updates are timed there. Loading is charged by a fixed number a row, as encoding is: this test's store holds every
+    fast move, so a window of H reads six rows for each that it shows, which a live form would not do."""
+    cell = {n: json.loads((run / "cells" / f"{n}.json").read_text()) for n in (*CELLS, *third_cells(run, plan))}
     line, bad, rule = json.loads((inputs / "line_next.json").read_text())["values"], [], plan["rule"]
     if other := [k for k in {**line, **cell["L"]["values"]} if line.get(k) != cell["L"]["values"].get(k)]:
         bad.append(f"without extra rows and with the line's seed, {len(other)} of {len(line)} values of generation {plan['start'] + 1} are not the line's own, such as {other[0]}")
     for n, r in cell.items():
         bad += record_faults(plan, fast, f"cell {n}", r, r if n == "L" else cell["C1a"], first=n != "L")
-        if n.endswith("b") and r["values"] != cell[n[:-1] + "a"]["values"]:
+        if n[-1] in "bc" and r["values"] != cell[n[:-1] + "a"]["values"]:
             bad.append(f"cell {n}: another net than its twin")
-    s = {arm: float(np.mean([cell[f"{arm}1{x}"]["seconds"]["updates"] + cell[f"{arm}1{x}"]["seconds"]["extra"] for x in "ab"])) for arm in "CHA"}
-    out: dict[str, Any] = {"plan_sha256": sha(inputs / "plan.json"), "fast_sha256": sha(inputs / "fast.json"), "problems": bad, "seconds": s, "arms": {}, "reserved_mib": {arm: max(cell[f"{arm}1{x}"].get("reserved_mib") or 0 for x in "ab") for arm in "CHA"}}
+    of = {arm: [r for n, r in cell.items() if n[0] == arm] for arm in "CHA"}
+    took = {arm: [r["seconds"]["updates"] for r in x] for arm, x in of.items()}
+    s = {arm: float(np.median(x)) for arm, x in took.items()}   # of two cells their mean, of three the middle one
+    out: dict[str, Any] = {"plan_sha256": sha(inputs / "plan.json"), "fast_sha256": sha(inputs / "fast.json"), "problems": bad, "updates_seconds_by_cell": took, "updates_seconds": s, "arms": {},
+                           "reserved_mib": {arm: max(r.get("reserved_mib") or 0 for r in x) for arm, x in of.items()}}
     out["reserved_mib"]["K"] = out["reserved_mib"]["H"]
     for arm in "HA":
-        making = rule["making_s"] * float(np.mean([w["rows"] for w in fast["windows"][arm].values()]))
-        more = max(0.0, s[arm] - s["C"]) + making
+        rows = float(np.mean([w["rows"] for w in fast["windows"][arm].values()]))
+        making, loading = rule["making_s"] * rows, rule["loading_s"] * rows
+        more = max(0.0, s[arm] - s["C"]) + loading + making
         ratio = 1 + more / rule["generation_s"]
         p = price(ratio, rule)
-        out["arms"][arm] = {"extra_seconds": more, "of_it_making": making, "ratio": ratio, "price": p, "bar": rule["shown"] * (rule["smallest"] + p),
+        out["arms"][arm] = {"extra_seconds": more, "of_it_making": making, "of_it_loading": loading, "ratio": ratio, "price": p, "bar": rule["shown"] * (rule["smallest"] + p),
                             "a_generation_must_teach_more_by": ratio - 1, "price_for_ever": rule["direct"] * rule["growth"] * math.log(ratio)}
     return out
 
@@ -1120,7 +1138,7 @@ def cmd_clock(a: argparse.Namespace) -> int:
         return 0
     got = reckon(inputs, run, load(inputs, whole=False), json.loads((inputs / "fast.json").read_text()))
     write_json(run / "clock.json", got)
-    say(stage="clock", problems=got["problems"], seconds=got["seconds"], bars={k: round(x["bar"], 1) for k, x in got["arms"].items()}, reserved_mib=got["reserved_mib"])
+    say(stage="clock", problems=got["problems"], updates_seconds=got["updates_seconds_by_cell"], bars={k: round(x["bar"], 1) for k, x in got["arms"].items()}, reserved_mib=got["reserved_mib"])
     return 0
 
 
@@ -1156,8 +1174,11 @@ def state(inputs: Path, run: Path) -> dict[str, Any]:
     def invalid(why: list[str]) -> dict[str, Any]:              # no number is shown
         return {"registered_plan": out["registered_plan"], "begun_anew": out["begun_anew"], "next": None, "word": "INVALID", "problems": why}
 
-    if missing := [c for c in CELLS if not (run / "cells" / f"{c}.json").exists()]:
-        return due(f"cell {missing[0]}")
+    def missing(cells: Sequence[str]) -> list[str]:
+        return [c for c in cells if not (run / "cells" / f"{c}.json").exists()]
+
+    if left := missing(list(CELLS)) or missing(third_cells(run, plan)):
+        return due(f"cell {left[0]}")
     if not (run / "clock.json").exists():
         return due("clock")
     clock = json.loads((run / "clock.json").read_text())
@@ -1216,7 +1237,7 @@ def state(inputs: Path, run: Path) -> dict[str, Any]:
     if mean < clock["arms"][arm]["bar"]:
         return {**out, "word": "NO LARGE JUMP SEEN, RATE UNREAD"}
     out["word"] = "PAYS"
-    if not (run / "K-ASKED").exists():                          # its own hour of the card, asked for by hand
+    if arm != "H" or not (run / "K-ASKED").exists():            # K has H's number of extra rows and says nothing about A; it is its own hour of the card, asked for by hand
         return out
     out["word"] = None
     if not trained(["K1"]):
@@ -1252,6 +1273,9 @@ def cmd_read(a: argparse.Namespace) -> int:
     got = state(Path(a.inputs).resolve(), Path(a.run).resolve())
     write_json(Path(a.out), got)
     print(sentence(got))
+    if "clock" in got:
+        print("  seconds of the updates, cell by cell: " + "; ".join(f"{arm} {', '.join(f'{s:.1f}' for s in x)}" for arm, x in got["clock"]["updates_seconds_by_cell"].items())
+              + ". Of two the mean counts, of three the middle one")
     for arm, x in got.get("clock", {}).get("arms", {}).items():
         print(f"  {arm}: {x['extra_seconds']:.1f} s more a generation; price {x['price']:.1f} direct Elo, bar {x['bar']:+.1f}. As a rate, which this test cannot see: a generation must "
               f"teach {x['a_generation_must_teach_more_by']:.1%} more")

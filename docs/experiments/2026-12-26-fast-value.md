@@ -17,7 +17,7 @@ Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed, **[R]
 
 ## The nets
 
-| | C, the control | H | A | K, only after PAYS |
+| | C, the control | H | A | K, only after H PAYS |
 |---|---|---|---|---|
 | Positions that teach | 25%, as today | 50% | 100% | 25% |
 | Rows an update | 512 stored | 512 stored + about 256 fast | 512 stored + about 760 fast | 512 stored + about 256 of the stored ones once more |
@@ -39,16 +39,23 @@ Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed, **[R]
 
 - **189 Elo against Stockfish** for each factor e of generations comes from the line's reading at A-975: +128.3 [107.4, 149.2] at 256 searches over A-495 [M]. Earlier readings gave 153 to 167. The higher number makes the bars higher.
 - **A generation takes 230 s:** the line's 239.8 s [M] with players that [load ahead](2026-12-25-players-load-ahead.md).
-- **The added seconds are measured** before the first game: window 934 of C, H and A, each alone on the card, in the order C H A A H C. The seconds in which play would encode the fast moves are added, 0.11 ms a move over six players [C].
+- **The added seconds of the updates are measured** before the first game: window 934 of C, H and A, each alone on the card, in the order C H A A H C.
+- **The other seconds are fixed numbers a row,** because this run's store holds every fast move and is read whole, which a live form would not do:
+  - *Loading:* 57 µs for each row shown, measured on a busy processor with only the shown rows in the store. On a quieter one it was 35 µs, or 52 µs of processor time [M]; the line loads its own rows in 30 µs each, half of them read ahead [M]. The highest number is taken. It makes the bars higher by about 1 (H) and 3 (A) than 35 µs would.
+  - *Encoding during play:* 0.11 ms a move over six players [C].
+- **Two cells of the same net may be up to 5% apart** in the seconds of their updates; then their mean counts. If they are further apart, that net gets a third cell, and the middle one of the three counts counts. In an earlier timed run on this card such twins were 1, 2, 12 and 14% apart [M]. One second of the clock moves a bar by about 0.7 Elo.
+- **A cell beside which another job was seen on the card does not count,** even if it ended well. It is laid aside and done again; after the fifth time in one launch the run stops and says so.
 
 **The bar is 0.8 × (20 + P) direct Elo:** a gain of 20 after the price, of which 32 windows show about four fifths [C]. With the seconds expected now [C]:
 
 | | Added seconds a generation | P | Bar |
 |---|---:|---:|---:|
-| H | 9.6 s | 8.4 | +22.8 |
-| A | 28.6 s | 23.8 | +35.0 |
+| H | 10.0 s | 8.8 | +23.0 |
+| A | 30.0 s | 24.9 | +35.9 |
 
-As a rate, which this run cannot see, a generation has to teach 4.2% more with H and 12.4% more with A to break even.
+Of the seconds, 4.7 (H) and 14.1 (A) are updates, 4.0 and 12.0 loading, 1.3 and 3.9 encoding. As a rate, which this run cannot see, a generation has to teach 4.3% more with H and 13.0% more with A to break even.
+
+All nets get equal updates, not equal time on the card. The extra time is charged in the bar instead.
 
 **Deciding yardstick: the mean raw lead over the control of two seeds, in direct Elo,** from 400 pairs each at 256 searches.
 
@@ -61,7 +68,7 @@ python -IBu fv_tool.py read --inputs I --run R --out R/decision.json
 
 | Word | When | What follows |
 |---|---|---|
-| **PAYS** | the mean of both seeds reaches the bar | K trains and plays the first seed's net, about an hour of the card. If that net leads K by at least half of its mean lead: the new positions matter, and a form for the live line gets a record of its own. If not, a larger value batch of stored rows is enough, and play needs no new rows |
+| **PAYS** | the mean of both seeds reaches the bar | **If H pays,** K trains and plays H1, about an hour of the card. If H1 leads K by at least half of H's mean lead: the new positions matter, and a form for the live line gets a record of its own. If not, a larger value batch of stored rows is enough, and play needs no new rows. **If A pays,** K is not trained: it answers for H only, see the limits |
 | **NO LARGE JUMP SEEN, RATE UNREAD** | anything else | Nothing is closed. The leads and their intervals are printed |
 | **INVALID** | a check failed, or a match failed twice by itself | No number is shown. Find the fault, repeat |
 
@@ -71,15 +78,15 @@ python -IBu fv_tool.py read --inputs I --run R --out R/decision.json
 
 | True raw lead of H / A | 0 / 0 | 8 / 8 | 16 / 16 | 28 / 16 | 28 / 28 | 38 / 53 |
 |---|---:|---:|---:|---:|---:|---:|
-| H PAYS | 2% | 9% | 24% | 61% | 53% | 43% |
-| A PAYS | 0% | 1% | 3% | 2% | 13% | 54% |
+| H PAYS | 2% | 9% | 23% | 60% | 53% | 44% |
+| A PAYS | 0% | 1% | 3% | 2% | 12% | 52% |
 
 **My expectation [G]:** H leads by +12, somewhere from +4 to +40, and pays in about one case of five; A pays in one of twenty.
 
 ## The run
 
 - **Data:** the line's stored generations 933 to 975, read only. Training seeds 2026122601 and 2026122602.
-- **Openings:** BN's book (sha256 `5a4e168fce22727153ec7ee8ade6876e91057e4355123988b0fd54fe7ed08588`), lines 1 to 400 for seed 1 and lines 2,001 to 2,400 for seed 2. No training has seen them, and no net here was chosen on them. Lines 401 to 2,000 stay free for the next net's final.
+- **Openings:** BN's book (sha256 `5a4e168fce22727153ec7ee8ade6876e91057e4355123988b0fd54fe7ed08588`), lines 1 to 400 for seed 1 and lines 2,001 to 2,400 for seed 2. **Both sets have been played once by other matches:** lines 1 to 400 by [run BN](2026-12-23-bigger-net-stage1.md), lines 2,001 to 2,400 by [run RM](2026-12-25-route-match.md). That harms nothing here: no training has seen them, no net or setting of this run was chosen on them, and each net and its control play the same ones. Lines 401 to 2,000 stay free for the next net's final.
 - **The matches** have run BN's command, settings and reader: 256 searches, no noise, tablebases, 400 pairs with both colours, 128 games at once.
 - **Before the card:** the stored rows of 43 generations are copied (8 GB, because the line lets go of its old ones), and their fast moves become rows, about an hour of one processor thread and 5 GB.
 - **On the card [C]:** 1.5 to 2.0 hours with the first seed, 0.9 to 1.3 more with the second, about 1 for K.
@@ -100,7 +107,7 @@ python -IBu fv_tool.py read --inputs I --run R --out R/decision.json
 ## Confounds and limits
 
 - **The nets do not play their own training games.** All windows are games of the line's net, so a net's own mistakes never come back to it.
-- **The value's batch grows with its rows.** Only K separates that from the new positions.
+- **The value's batch grows with its rows.** Only K separates that from the new positions, and **K answers for H only:** it has H's number of added rows, about a third of A's. For A's number it would have to show each stored row about three times more, which would also test learning by heart. If A pays, that question stays open and needs a record of its own.
 - **The mean label moves:** for the side to move it is +0.027 over the stored rows and lower over the fast ones [M]. It is part of what the fast moves bring, but another thing than more information.
 - **One start and one net.** A younger or larger net may gain more or less.
 - **The clock runs with the card alone,** the line does not.

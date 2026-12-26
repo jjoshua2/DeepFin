@@ -239,6 +239,8 @@ def _all_the_way(fv: Any, root: Path) -> Bank:
             break
         more = {"cell": ("--cell", which), "train": ("--nets", which), "score": ("--seed", which), "clock": ()}[what]
         assert bank.give(what, *more) == 0
+        if what == "cell":                                      # the seconds of this machine would ask for third cells now and then
+            _edit(bank.run / f"cells/{which}.json", lambda r: r["seconds"].update(updates=40.0))
     assert steps == [*(f"cell {c}" for c in ("L", "C1a", "H1a", "A1a", "A1b", "H1b", "C1b")), "clock", "train C1,H1,A1", "score 1", "games H1"]
     return bank
 
@@ -552,19 +554,27 @@ def test_a_training_that_breaks_off_goes_on_to_the_same_net(bank: Bank, monkeypa
 # ---------------------------------------------------------------- price, bars and memory
 
 def _clock(bank: Bank, h: float, a: float) -> dict[str, Any]:
-    """The bank with another clock: so many more seconds a window for H and A."""
+    """The bank with another clock: the updates of H and A take so many more seconds. What loading took in the cells must not count."""
     for arm, more in (("C", 0.0), ("H", h), ("A", a)):
         for x in "ab":
-            _edit(bank.run / f"cells/{arm}1{x}.json", lambda r, more=more: r["seconds"].update(updates=40.0 + more, extra=0.0))
+            _edit(bank.run / f"cells/{arm}1{x}.json", lambda r, more=more: r["seconds"].update(updates=40.0 + more, extra=1000.0))
     (bank.run / "clock.json").unlink()
     assert bank.give("clock") == 0
     return json.loads((bank.run / "clock.json").read_text())
 
 
 def test_price_and_bar_by_hand(bank: Bank) -> None:
-    """A generation of 230 s that takes 9.2 s longer is a ratio of 1.04. At A-2175 the line has then played 1,200 / 1.04 generations in place of 1,200."""
-    x = _clock(bank, 9.2, 27.4)["arms"]["H"]
-    assert x["extra_seconds"] - x["of_it_making"] == pytest.approx(9.2)
+    """A generation of 230 s that takes 9.2 s longer is a ratio of 1.04. At A-2175 the line has then played 1,200 / 1.04 generations in place of 1,200. Of the cells only the
+    updates count; a row that is shown costs 57 microseconds to load, whatever else the store holds, and 0.11 ms / 6 to encode."""
+    clock = _clock(bank, 9.2, 27.4)
+    windows = json.loads((bank.inputs / "fast.json").read_text())["windows"]
+    for arm, more in (("H", 9.2), ("A", 27.4)):
+        x, rows = clock["arms"][arm], np.mean([w["rows"] for w in windows[arm].values()])
+        assert rows > 0
+        assert x["of_it_loading"] == pytest.approx(57e-6 * rows)
+        assert x["of_it_making"] == pytest.approx(0.11e-3 / 6 * rows)
+        assert x["extra_seconds"] == pytest.approx(more + (57e-6 + 0.11e-3 / 6) * rows)
+    x = clock["arms"]["H"]
     ratio = 1 + x["extra_seconds"] / 230
     want = 2 * 189 * math.log(2175 / (975 + 1200 / ratio))
     assert x["price"] == pytest.approx(want)
@@ -575,8 +585,35 @@ def test_price_and_bar_by_hand(bank: Bank) -> None:
 
 def test_a_net_that_costs_nothing_measurable_still_pays_for_its_rows(bank: Bank) -> None:
     x = _clock(bank, -3.0, -3.0)["arms"]
-    assert x["H"]["extra_seconds"] == x["H"]["of_it_making"] > 0
+    assert x["H"]["extra_seconds"] == x["H"]["of_it_making"] + x["H"]["of_it_loading"] > x["H"]["of_it_loading"] > 0
     assert x["A"]["bar"] > x["H"]["bar"] > 16
+
+
+def test_twins_that_are_more_than_five_percent_apart_get_a_third_cell(bank: Bank, capsys: pytest.CaptureFixture[str]) -> None:
+    """Up to 5 % the mean of the two counts. Beyond it that net alone gets one more cell, and the middle of the three counts, however far apart they are."""
+    def seconds(cell: str, s: float) -> None:
+        _edit(bank.run / f"cells/{cell}.json", lambda r: r["seconds"].update(updates=s))
+
+    (bank.run / "clock.json").unlink()
+    seconds("H1b", 41.9)
+    assert bank.read()["next"] == "clock"
+    assert bank.give("clock") == 0
+    clock = json.loads((bank.run / "clock.json").read_text())
+    assert (clock["updates_seconds_by_cell"]["H"], clock["updates_seconds"]["H"]) == ([40.0, 41.9], pytest.approx(40.95))
+    capsys.readouterr()
+    bank.read()
+    assert "seconds of the updates, cell by cell: C 40.0, 40.0; H 40.0, 41.9; A 40.0, 40.0" in capsys.readouterr().out
+    (bank.run / "clock.json").unlink()
+    seconds("H1b", 42.1)
+    assert bank.read()["next"] == "cell H1c"
+    assert bank.give("cell", "--cell", "H1c") == 0
+    seconds("H1c", 55.0)
+    assert bank.read()["next"] == "clock"
+    assert bank.give("clock") == 0
+    clock = json.loads((bank.run / "clock.json").read_text())
+    assert (clock["updates_seconds_by_cell"]["H"], clock["updates_seconds"]) == ([40.0, 42.1, 55.0], {"C": 40.0, "H": 42.1, "A": 40.0})
+    assert clock["problems"] == []
+    assert bank.read()["next"] == "games H1"
 
 
 def test_a_training_that_is_through_is_not_begun_again(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -684,6 +721,19 @@ def test_k_is_trained_only_when_asked_for_and_tells_new_positions_from_a_larger_
     assert (other.read()["word"], other.read()["k"]) == ("PAYS", "THE LARGER VALUE BATCH IS ENOUGH")
 
 
+def test_k_says_nothing_about_a(bank: Bank) -> None:
+    """K has H's number of extra rows. When A has paid, it is not trained, asked for or not."""
+    _clock(bank, 9.2, 27.4)
+    bank.play("H1", 0)
+    bank.play("A1", 6)
+    _second(bank, "A")
+    bank.play("A2", 6)
+    (bank.run / "K-ASKED").touch()
+    got = bank.read()
+    assert (got["word"], got["arm"], got["next"]) == ("PAYS", "A", None)
+    assert "k" not in got
+
+
 def _cell(name: str, **change: Any) -> Callable[[Bank], None]:
     return lambda b: _edit(b.run / f"cells/{name}.json", lambda r: r.update(change))
 
@@ -696,6 +746,12 @@ def _row(name: str, **change: Any) -> Callable[[Bank], None]:
     return lambda b: _edit(b.run / f"games/{name}/try_01/match.jsonl", lambda r: r.update(change))
 
 
+def _other_third(b: Bank) -> None:
+    _edit(b.run / "cells/H1b.json", lambda r: r["seconds"].update(updates=50.0))
+    shutil.copyfile(b.run / "cells/H1a.json", b.run / "cells/H1c.json")
+    _edit(b.run / "cells/H1c.json", lambda r: r.update(values={}))
+
+
 def _again(b: Bank) -> None:
     (b.run / "clock.json").unlink()
     assert b.give("clock") == 0
@@ -704,6 +760,7 @@ def _again(b: Bank) -> None:
 FAULTS: dict[str, tuple[Callable[[Bank], None], bool, str]] = {        # planted where, the clock given anew, what the reading says
     "the line's own values do not come out": (_cell("L", values={}), True, "are not the line's own"),
     "a twin differs": (_cell("A1b", values={}), True, "cell A1b: another net than its twin"),
+    "a third cell differs": (_other_third, True, "cell H1c: another net than its twin"),
     "a policy loss 0.2 % apart": (lambda b: _edit(b.run / "cells/H1a.json", lambda r: r["first_update"].update(policy_loss=1.002 * r["first_update"]["policy_loss"])), True,
                                   "rows without a policy count for it"),
     "an edited clock": (lambda b: _edit(b.run / "clock.json", lambda r: r["arms"]["H"].update(bar=1.0)), False, "clock.json does not follow"),
@@ -833,7 +890,10 @@ def test_the_record_says_what_the_tool_does(fv: Any) -> None:
         assert says in text, says
     assert (rule["smallest"], rule["shown"], rule["second_seed_within"], rule["generation_s"], rule["growth"]) == (20, 0.8, 12, 230, 189)
     assert plan["lines"] == {"1": [1, 400], "2": [2001, 2400]}
-    for name, seconds in (("H", 9.6), ("A", 28.6)):             # the record's table: its clock is the design's estimate
+    assert (rule["loading_s"], rule["twins_within"]) == (57e-6, 1.05)
+    for says in ("57 µs for each row shown", "up to 5% apart", "the middle one of the three counts", "after the fifth time"):
+        assert says in text, says
+    for name, seconds in (("H", 10.0), ("A", 30.0)):            # the record's table: its clock is the design's estimate
         p = fv.price(1 + seconds / rule["generation_s"], rule)
         assert f"| {name} | {seconds} s | {p:.1f} | {rule['shown'] * (rule['smallest'] + p):+.1f} |" in text
     assert hashlib.sha256(FILES["bn_tool"].read_bytes()).hexdigest() == fv.BN_SHA256
