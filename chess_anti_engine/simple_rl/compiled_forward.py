@@ -10,7 +10,7 @@ exact network's; ``finish`` counts the programs again after the last one.
 the versions, not on the weights, so a new net finds them. The folder is filled by one process before any game is played
 and used only if that process finished (``FILLED`` is written last). It is thrown away whole and filled again when
 
-- the fill did not finish,
+- the fill did not finish, or a player without compile helpers did not find a program in it (``only_from``),
 - torch, its CUDA version, Python or the network's code is another one than at the fill,
 - it has grown over ``LIMIT_BYTES``.
 
@@ -87,7 +87,7 @@ def why_fill(folder: Path) -> str | None:
     try:
         was = json.loads((folder / FILLED).read_text())["key"]
     except FileNotFoundError:
-        return "the last fill did not finish"
+        return "the last fill did not finish, or a player missed a program"
     except (ValueError, KeyError, TypeError) as exc:
         return f"{FILLED} does not read ({type(exc).__name__})"
     now = cache_key()
@@ -115,8 +115,8 @@ def mark_filled(folder: Path, why: str, seconds: float) -> None:
 def use_cache(folder: Path, helpers: bool = True) -> None:
     """Point torch, triton and the CUDA driver at the folder. For a process that has not opened the card yet: the driver
     reads its variable once. ``helpers``: False keeps torch's compile helpers away from this process. It then loads its programs
-    itself, and compiles itself what is missing. Which programs run does not depend on it: torch leaves the number of helpers out
-    of the keys by which it finds them."""
+    itself, and is to end when one is missing (``start``'s ``only_from``). Which programs run does not depend on it: torch leaves the
+    number of helpers out of the keys by which it finds them."""
     os.environ.update(TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TRITON_CACHE_DIR=str(folder / "triton"),
                       CUDA_CACHE_PATH=str(folder / "cuda"), CUDA_CACHE_MAXSIZE=str(DRIVER_BYTES))
     if not helpers:
@@ -254,15 +254,43 @@ def exact_answers(model: Any, planes: np.ndarray, device: str, chunk: int = 64) 
     return np.concatenate([p for p, _ in parts]), np.concatenate([w for _, w in parts])
 
 
+def _kernels(folder: Path) -> set[tuple[str, int, int]]:
+    """Every file below triton's folder, with what changes when it is written anew. triton writes none when it finds a kernel. When a kernel's description or the
+    list of its files is missing, or the list names another folder, it makes the kernel anew inside the folder that is there, and puts files in the place of those with the same names."""
+    found = set()
+    for root, _, names in os.walk(folder / "triton"):
+        for name in names:
+            path = os.path.join(root, name)
+            try:
+                at = os.lstat(path)
+            except FileNotFoundError:  # another process has just put it in its place
+                continue
+            found.add((path, at.st_ino, at.st_mtime_ns))
+    return found
+
+
+def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -> None:
+    """The forward of ``rows`` rows that has just run found its program in ``folder``, and its kernels, whose files were ``had`` before."""
+    got, new = programs(), _kernels(folder) - had
+    if got["from_disk"] >= got["programs"] and not new:
+        return
+    (folder / FILLED).unlink(missing_ok=True)
+    raise NotCompiled(f"the program for {rows} rows was not whole in {folder} ({got['from_disk']} of {got['programs']} programs found, {len(new)} files of kernels written), and a "
+                      f"process without compile helpers makes none itself. {FILLED} is removed: the next collect makes them all anew before it plays")
+
+
 def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
-          exact: tuple[np.ndarray, np.ndarray]) -> dict[str, Any]:
+          exact: tuple[np.ndarray, np.ndarray], only_from: Path | None = None) -> dict[str, Any]:
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
-    Raises when a program is missing, a number is not finite or the answers are too far off."""
-    t0 = time.monotonic()
+    Raises when a program is missing, a number is not finite or the answers are too far off. ``only_from``: the folder of the programs, for a
+    process that is to make none itself. It ends at the first one that is not there, and the folder counts as not filled from then on."""
+    t0, had = time.monotonic(), set() if only_from is None else _kernels(only_from)
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
     for n in sizes:
         pol, wdl = evaluator.evaluate_encoded(planes[np.arange(n) % len(boards)])
+        if only_from is not None:
+            _demand_from_disk(only_from, had, n)
         m = min(n, len(boards))
         r, a = rows[rows < m], moves[rows < m]
         if not (np.isfinite(pol[r, a]).all() and np.isfinite(wdl).all()):

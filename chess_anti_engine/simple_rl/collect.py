@@ -2500,10 +2500,16 @@ def _start_positions(openings: Sequence[dict[str, Any]]) -> list[chess.Board]:
     return list(itertools.islice((b for b in boards if any(b.legal_moves)), compiled_forward.CHECK_POSITIONS))
 
 
-def _own_network(spec: ProcSpec, search: Any, running: Any = None) -> tuple[Any, Any, str, dict[str, Any] | None]:
+def _demand_no_helpers() -> None:
+    if compiled_forward.helpers_started():
+        raise compiled_forward.NotCompiled("torch has started compile helpers beside this process, against --no-forward-helpers")
+
+
+def _own_network(spec: ProcSpec, search: Any, running: Any = None, fills: bool = False) -> tuple[Any, Any, str, dict[str, Any] | None]:
     """(the net that is searched with, its evaluator, the device its weights are on, the compiled forward's record or
     None) of a process that runs its own evaluator. A compiled forward has run at every size when this returns.
-    ``running``: the evaluator of a process that has loaded ahead (players_ahead.py), whose compiled net takes this one's weights."""
+    ``running``: the evaluator of a process that has loaded ahead (players_ahead.py), whose compiled net takes this one's weights. ``fills``: this
+    process makes the compiled forward's programs. Every other one that has no compile helpers ends when a program is not on disk."""
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     settings = spec.settings
@@ -2520,12 +2526,15 @@ def _own_network(spec: ProcSpec, search: Any, running: Any = None) -> tuple[Any,
     boards = _start_positions(spec.openings)
     planes = encode_positions_batch_for_model(model, boards)
     exact = compiled_forward.exact_answers(model, planes, settings.device)
+    folder, alone = Path(spec.run_dir) / compiled_forward.CACHE, not (fills or settings.forward_helpers)
     if running is None:
-        evaluator = _evaluator(compiled_forward.compiled(model, Path(spec.run_dir) / compiled_forward.CACHE), settings)
+        evaluator = _evaluator(compiled_forward.compiled(model, folder), settings)
     else:
         compiled_forward.takes(running, model)
         evaluator = running
-    record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact)
+    record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, folder if alone else None)
+    if alone:
+        _demand_no_helpers()
     return evaluator.model, evaluator, model_device, record
 
 
@@ -2861,8 +2870,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
         raise ValueError(f"the collect process ran the forward {form!r}, --forward-form is {settings.forward_form!r}")
     if compiled_record is not None:
         compiled_forward.finish(evaluator, compiled_record["sizes"])
-        if not settings.forward_helpers and compiled_forward.helpers_started():
-            raise compiled_forward.NotCompiled("torch has started compile helpers beside this process, against --no-forward-helpers")
+        if not settings.forward_helpers:
+            _demand_no_helpers()
     if heads_only is not settings.search_heads_only:
         raise ValueError("collect model disagrees with --search-heads-only")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
@@ -3047,7 +3056,7 @@ def _fill_main(spec: ProcSpec) -> None:
     """Entry point of the process that makes the compiled forward's programs, so that the collect processes find them.
     It starts the network exactly as they do, plays nothing and writes nothing else."""
     _enter_proc(spec, fills=True)
-    _own_network(spec, build_configs(spec.settings, _arch(Path(spec.checkpoint)), Path(spec.starts_path))["search"])
+    _own_network(spec, build_configs(spec.settings, _arch(Path(spec.checkpoint)), Path(spec.starts_path))["search"], fills=True)
     from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
 
     exit_after_durable_outputs(0)  # every program has run, so its files are written: no teardown, as _proc_main

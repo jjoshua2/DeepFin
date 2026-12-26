@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 from collections.abc import Iterator
@@ -280,7 +281,7 @@ def test_when_the_programs_are_made_anew(tmp_path: Path, monkeypatch: pytest.Mon
     (folder / cf.FILLED).write_text("{")
     assert "does not read" in str(cf.why_fill(folder))
     (folder / cf.FILLED).unlink()
-    assert cf.why_fill(folder) == "the last fill did not finish"
+    assert cf.why_fill(folder) == "the last fill did not finish, or a player missed a program"
     cf.empty_cache(folder)
     assert not list(folder.iterdir())
 
@@ -320,14 +321,14 @@ class _Answers:
         return inference._policy_output_full(out).float().numpy(), out["wdl"].float().numpy()
 
 
-def _start(net: Any, monkeypatch: pytest.MonkeyPatch, *, programs: int = 2, breaks: int = 0) -> dict[str, Any]:
+def _start(net: Any, monkeypatch: pytest.MonkeyPatch, *, programs: int = 2, breaks: int = 0, from_disk: int = 0, only_from: Path | None = None) -> dict[str, Any]:
     from chess_anti_engine.encoding.model_inputs import encode_positions_batch_for_model
 
-    monkeypatch.setattr(cf, "programs", lambda: {"programs": programs, "breaks": breaks, "from_disk": 0})
+    monkeypatch.setattr(cf, "programs", lambda: {"programs": programs, "breaks": breaks, "from_disk": from_disk})
     exact, boards = _net(), collect_mod._start_positions([{"line": x} for x in LINES])
     assert len(boards) == len(LINES)
     planes = encode_positions_batch_for_model(exact, boards)
-    return cf.start(_Answers(net), (4, 8), boards, planes, cf.exact_answers(exact, planes, "cpu", chunk=4))
+    return cf.start(_Answers(net), (4, 8), boards, planes, cf.exact_answers(exact, planes, "cpu", chunk=4), only_from)
 
 
 def _changed(name: str, by: float) -> Any:
@@ -351,9 +352,58 @@ def test_the_start_check_passes_the_same_net_and_stops_another(monkeypatch: pyte
 
 
 @pytest.mark.parametrize("counted", [{"programs": 0}, {"programs": 3}, {"breaks": 1}])
-def test_a_forward_that_does_not_run_as_planned_stops(monkeypatch: pytest.MonkeyPatch, counted: dict[str, int]) -> None:
+def test_a_forward_that_does_not_run_as_planned_stops(monkeypatch: pytest.MonkeyPatch, counted: dict[str, Any]) -> None:
     with pytest.raises(cf.NotCompiled, match="does not run as compiled"):
         _start(FastForward(_net()), monkeypatch, **counted)
+
+
+KERNEL = ("k.json", "k.cubin", "__grp__k.json")  # the last one names the others by their whole paths
+
+
+def _kernel(place: Path) -> int:
+    """A stand-in for triton's look at a kernel's folder, by the rules of its ``runtime/cache.py``: the kernel is found if the group's file and the first one that it
+    names are there, and else made anew, each file in the place of the one that was there. How many were written."""
+    names, group, _ = KERNEL[:2], place / KERNEL[2], place.mkdir(parents=True, exist_ok=True)
+    if group.exists() and Path(json.loads(group.read_text())["child_paths"][names[0]]).exists():
+        return 0
+    for name, said in (*((n, "made") for n in names), (group.name, json.dumps({"child_paths": {n: str(place / n) for n in names}}))):
+        new = place / f"tmp.{name}"
+        new.write_text(said)
+        new.replace(place / name)
+    return len(KERNEL)
+
+
+@pytest.mark.parametrize(("from_disk", "damage", "ends"), [
+    (2, None, False), (1, None, True), (0, None, True), (2, "the folder", True), (2, "k.json", True), (2, "__grp__k.json", True), (2, "another place", True)])
+def test_a_process_without_helpers_ends_when_a_program_is_not_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, from_disk: int, damage: str | None, ends: bool) -> None:
+    """Its graph or one of its kernels, which torch keeps apart. A kernel's folder may be there without one of its files, or with a list that names the files of a folder
+    that is gone, as after a copy: then no name is new. The folder is no filled one after that, so a new try does not find the same."""
+    folder, wrote = _filled(tmp_path), []
+    place = folder / "triton/HASH"
+    assert _kernel(place) == len(KERNEL)
+    if damage == "the folder":
+        shutil.rmtree(place)
+    elif damage == "another place":
+        (place / KERNEL[2]).write_text(json.dumps({"child_paths": {n: str(tmp_path / "gone" / n) for n in KERNEL[:2]}}))
+    elif damage is not None:
+        (place / damage).unlink()
+
+    class Net(FastForward):
+        def forward(self, x: Any) -> Any:
+            wrote.append(_kernel(place))
+            return super().forward(x)
+
+    assert cf.why_fill(folder) is None
+    with pytest.raises(cf.NotCompiled, match="the program for 4 rows was not whole") if ends else contextlib.nullcontext():
+        _start(Net(_net()), monkeypatch, from_disk=from_disk, only_from=folder)
+    assert wrote[0] == (0 if damage is None else len(KERNEL))
+    assert cf.why_fill(folder) == ("the last fill did not finish, or a player missed a program" if ends else None)
+
+
+def test_every_other_process_may_make_what_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = _filled(tmp_path)
+    assert _start(FastForward(_net()), monkeypatch, from_disk=0)["from_disk"] == 0
+    assert cf.why_fill(folder) is None
 
 
 def test_the_last_count(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -423,7 +473,7 @@ def test_only_the_process_that_fills_the_folder_has_helpers(tmp_path: Path, monk
     did: list[Any] = []
     monkeypatch.setattr(uci, "_child_reap_guard", lambda _: None)
     monkeypatch.setattr(cf, "use_cache", lambda folder, helpers: did.append((folder, helpers)))
-    monkeypatch.setattr(collect_mod, "_own_network", lambda *_: did.append("the net"))
+    monkeypatch.setattr(collect_mod, "_own_network", lambda *_, fills=False: did.append(("the net", fills)))
     monkeypatch.setattr(collect_mod, "_play_proc", lambda _: did.append("plays"))
     monkeypatch.setattr(collect_mod, "build_configs", lambda *_: {"search": None})
     monkeypatch.setattr(collect_mod, "_arch", lambda _: {})
@@ -435,7 +485,7 @@ def test_only_the_process_that_fills_the_folder_has_helpers(tmp_path: Path, monk
         collect_mod._fill_main(spec)
         collect_mod._proc_main(spec)
     folder = tmp_path / cf.CACHE
-    assert did == [(folder, True), "the net", (folder, True), "plays", (folder, True), "the net", (folder, False), "plays"]
+    assert did == [(folder, True), ("the net", True), (folder, True), "plays", (folder, True), ("the net", True), (folder, False), "plays"]
 
 
 def test_players_without_helpers_play_the_same_games(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -450,6 +500,43 @@ def test_players_without_helpers_play_the_same_games(tmp_path: Path, monkeypatch
         made.append({k: x for k, x in content_digest(gen).items() if k != "collect_dir"})
     assert made[0] == made[1]
     assert {"content_sha256", "rows"} <= set(made[0])
+
+
+def test_a_collect_without_its_programs_stops_and_the_next_try_makes_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    """The real thing on the processor, with torch's own files taken away after the first generation."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    folder, settings = tmp_path / "run" / cf.CACHE, _settings(eval_chunk_rows=96, collect_procs=1, games=2, forward_helpers=False)
+    stats, _ = _collect(tmp_path, settings, 1)
+    assert stats["forward_fill"]["why"] == "there was none"  # the process that fills it finds nothing there, and goes on
+    shutil.rmtree(folder / "inductor")
+    assert cf.why_fill(folder) is None  # nobody has seen it yet
+    with pytest.raises(RuntimeError, match=r"collect process\(es\) failed"):
+        _collect(tmp_path, settings, 2)
+    assert "the program for 64 rows was not whole" in capfd.readouterr().err
+    assert not (tmp_path / "run/gen_0002/collect/manifest.json").exists()
+    assert not (folder / cf.FILLED).exists()
+    stats, _ = _collect(tmp_path, settings, 2)
+    assert stats["forward_fill"]["why"] == "the last fill did not finish, or a player missed a program"
+    assert stats["games"] == 2
+    assert [p["compiled_forward"]["from_disk"] for p in stats["procs"]] == [2]
+
+
+@pytest.mark.parametrize("alone", [True, False])
+def test_helpers_are_looked_for_before_the_first_game_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alone: bool) -> None:
+    """A whole generation earlier than after the last one."""
+    from torch._inductor import async_compile
+
+    monkeypatch.setattr(async_compile, "_pool_set", {"a pool"})
+    monkeypatch.setattr(cf, "compiled", lambda net, _: net)
+    monkeypatch.setattr(collect_mod, "_evaluator", lambda net, _: SimpleNamespace(model=net))
+    monkeypatch.setattr(cf, "exact_answers", lambda *_: None)
+    got: list[Any] = []
+    monkeypatch.setattr(cf, "start", lambda *a: got.append(a[-1]) or {})
+    spec: Any = SimpleNamespace(settings=_settings(eval_chunk_rows=96, forward_helpers=False), checkpoint=str(_checkpoint(tmp_path / "net.pt", 1)), run_dir=str(tmp_path),
+                                openings=tuple({"line": x} for x in LINES))
+    with pytest.raises(cf.NotCompiled, match="against --no-forward-helpers") if alone else contextlib.nullcontext():
+        collect_mod._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0), fills=not alone)
+    assert got == [tmp_path / cf.CACHE if alone else None]
 
 
 @pytest.mark.parametrize(("asked", "started", "stops"), [(True, True, False), (True, False, False), (False, False, False), (False, True, True)])
@@ -616,7 +703,7 @@ def test_a_collect_whose_compiler_is_switched_off_plays_nothing(tmp_path: Path, 
     gen = tmp_path / "run/gen_0001/collect"
     assert not (gen / "manifest.json").exists()
     assert not (gen / collect_mod.PROCS_DIR).exists()
-    assert cf.why_fill(tmp_path / "run" / cf.CACHE) == "the last fill did not finish"
+    assert cf.why_fill(tmp_path / "run" / cf.CACHE) == "the last fill did not finish, or a player missed a program"
 
 
 def test_a_pause_holds_the_filling_and_is_recorded(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
