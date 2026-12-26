@@ -1,8 +1,27 @@
 # 2026-12-25 · RM · Does a net raised on stored games come near the long line's own net?
 
-**REGISTERED, not launched.** One match of about 25 minutes on the card, in a gap of the [long line](2026-12-24-rl-long-line-newer-pin.md). Both nets exist, and nothing is trained. Its word decides whether a larger net for the line may be raised on stored games at all, before any hours go into that.
+**LONGER (2026-12-26): `ours_1` is 188.5 direct Elo [163.6, 213.5] weaker than the line's own net.** The road stays open, but a final on it needs 600 stored generations, not 400. [Verdict](#verdict).
+
+One match of about 25 minutes on the card, in a gap of the [long line](2026-12-24-rl-long-line-newer-pin.md). Both nets exist, and nothing is trained. Its word decides whether a larger net for the line may be raised on stored games at all, before any hours go into that.
 
 Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed. "Direct" Elo is from matches between our own nets; Elo against Stockfish is about half of that.
+
+## Verdict
+
+Read by [the rule](#the-rule-fixed-before-any-game), which was not changed after the start.
+
+| 256 searches, 400 opening pairs | Won / drawn / lost | Score | D, direct Elo [M] | Word |
+|---|---:|---:|---:|---|
+| `ours_1` against `A-495` | 141 / 122 / 537 | 0.2525 | **−188.5 [−213.5, −163.6]** | **LONGER** |
+
+- **All checks passed.** The match ran through at its first try, in 14 minutes. Counted a second time from the PGN file, the numbers are the same.
+- **It lies near the limit of −200,** which is inside the interval. By the error of the match alone the true D is below that limit, ROUTE TOO SHORT, with about one chance in five; with the luck of one training [G], which the interval does not hold, it is one in four [C]. The point decides, as fixed. NEAR ENOUGH lies far outside.
+- **How far behind that is:** by the first of the two rough models `ours_1` plays like the line's net of about generation 275, although it learned from rows up to 495 [C from G].
+- **What it promises for a final:** after 600 windows such a net should stand 0 to 26 Elo behind the line, on Stockfish's scale [C from G, the table below for D from −125 to −200].
+
+**What follows:** a final with 600 stored generations is worth its training and may be registered. This word starts nothing, and it is no claim of strength. [Run CU](2026-12-24-catch-up-larger-net.md#verdict), which was to go the same road, is not due.
+
+**Evidence.** [`decision.json`](source/2026-12-25-route-match/decision.json) is the reading as the program wrote it. [`identity.json`](source/2026-12-25-route-match/identity.json) holds the results of all 400 pairs and the hashes of both nets, the openings, the games and the settings. The files themselves are in the bank `ROUTE-MATCH-20261225`, outside the repository. The sha256 of `identity.json` is `0cdcee03fbd8d9a540fc55a424a9d2190368370b2c149bb0aeb65dc6a88a1e9c`.
 
 ## Why
 

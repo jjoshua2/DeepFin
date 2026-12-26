@@ -1,0 +1,1909 @@
+{
+ "no_room": [],
+ "other_games": [],
+ "other_nets": [],
+ "problems": [],
+ "the_card_repeats_a_training": true,
+ "numbers_of_a_net_that_are_not_the_lines": {
+  "A0": 0,
+  "T0": 0,
+  "T1": 0,
+  "A1": 0,
+  "T2": 0,
+  "A2": 0,
+  "A3": 0,
+  "T3": 0
+ },
+ "times_todays_generations": {
+  "0": 1.0443436828052441,
+  "1": 1.0313448759707406,
+  "2": 1.0464899856002008,
+  "3": 1.0520938169678602
+ },
+ "seconds_of_slow_starts_that_do_not_count": {
+  "T0": 20.724,
+  "T1": 6.322,
+  "T2": 7.322,
+  "T3": 9.715
+ },
+ "mean": 1.0435680903360116,
+ "verdict": "LOAD AHEAD",
+ "cells": {
+  "A0": {
+   "cell": "A0",
+   "finished": true,
+   "learn": {
+    "asked": 545558.540930382,
+    "ended": 545632.109922859
+   },
+   "collect": {
+    "asked": 545632.110107208,
+    "ended": 545792.103352293
+   },
+   "took_s": 233.5719010939356,
+   "card": {
+    "card_peak_mib": 14209,
+    "card_before_mib": 3040,
+    "looks": 194,
+    "load": 7.598762886597936
+   },
+   "least_free_mib": 69734,
+   "made": {
+    "generation": 642,
+    "net": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001217,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.083,
+      "value_mean": 0.000466
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001374,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.092,
+      "value_mean": 0.000464
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001382,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.097,
+      "value_mean": 0.00049
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001337,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.095,
+      "value_mean": 0.000453
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001304,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.095,
+      "value_mean": 0.000469
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001522,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.112,
+      "value_mean": 0.000485
+     }
+    ],
+    "ahead": [
+     {
+      "loading_seconds": 33.745,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 23.716
+     },
+     {
+      "loading_seconds": 34.1,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 23.242
+     },
+     {
+      "loading_seconds": 32.98,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 24.241
+     },
+     {
+      "loading_seconds": 33.703,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 23.395
+     },
+     {
+      "loading_seconds": 34.334,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 22.64
+     },
+     {
+      "loading_seconds": 33.482,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 23.369
+     }
+    ],
+    "rows": 74025,
+    "games": 3840,
+    "wall_seconds": 156.59419066400733,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 22.6474609375,
+     "total_gib": 31.8427734375,
+     "usable_gib": 17.234189453124998,
+     "need_gib": 3.1171875000000004,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 9.1953125,
+     "loaded": true
+    },
+    "loaded_ahead": 6
+   },
+   "learner": {
+    "generation": 641,
+    "updates": 274,
+    "rows_ahead": [
+     640
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+    "games_sha256": "5f80bb6dff43856cb9b70f963b764436e10a1bf6fa4c7ba55374c76b0fbb43e5",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     60.630925452,
+     60.76308964,
+     60.767001265,
+     60.767184607,
+     60.767523947,
+     60.784931048
+    ],
+    "first": [
+     68.020209923,
+     68.356497324,
+     68.445634263,
+     68.596835589,
+     68.647379205,
+     77.570154988
+    ],
+    "updating": 12.353723553,
+    "updated": 51.912791617,
+    "started": 59.185278694,
+    "played": 215.779493068,
+    "sealed": 217.65879746,
+    "learned": 57.524810397,
+    "RUN_AHEAD": {
+     "loading_seconds": 34.334,
+     "players": 6
+    },
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 9000,
+     "own_mib": 6384,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "T0": {
+   "cell": "T0",
+   "finished": true,
+   "learn": {
+    "asked": 545792.113730188,
+    "ended": 545862.988581825
+   },
+   "collect": {
+    "asked": 545862.988737134,
+    "ended": 546057.648202216
+   },
+   "took_s": 265.54258825303987,
+   "card": {
+    "card_peak_mib": 9188,
+    "card_before_mib": 3040,
+    "looks": 224,
+    "load": 7.962008928571426
+   },
+   "least_free_mib": 70068,
+   "made": {
+    "generation": 642,
+    "net": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001217,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 24.015,
+      "value_mean": 0.000466
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001374,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 20.676,
+      "value_mean": 0.000464
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001382,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 24.038,
+      "value_mean": 0.00049
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001337,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 23.898,
+      "value_mean": 0.000453
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001304,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 23.889,
+      "value_mean": 0.000469
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001522,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 24.035,
+      "value_mean": 0.000485
+     }
+    ],
+    "ahead": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rows": 74025,
+    "games": 3840,
+    "wall_seconds": 189.82098111801315,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 28.4677734375,
+     "total_gib": 31.8427734375,
+     "usable_gib": 23.054501953124998,
+     "need_gib": 9.3515625,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 3.375
+    }
+   },
+   "learner": {
+    "generation": 641,
+    "updates": 274,
+    "rows_ahead": [
+     640
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+    "games_sha256": "5f80bb6dff43856cb9b70f963b764436e10a1bf6fa4c7ba55374c76b0fbb43e5",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     87.933641569,
+     87.988905846,
+     88.020431421,
+     88.098851252,
+     88.356288161,
+     88.608803779
+    ],
+    "first": [
+     93.541223718,
+     93.562109468,
+     96.560194292,
+     96.598631326,
+     99.262554451,
+     100.487043501
+    ],
+    "updating": 12.367143607,
+    "updated": 48.264276514,
+    "started": 56.944685084,
+    "played": 246.765709772,
+    "sealed": 248.56665537,
+    "learned": 53.746100067,
+    "RUN_AHEAD": null,
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 3040,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "T1": {
+   "cell": "T1",
+   "finished": true,
+   "learn": {
+    "asked": 546057.659111975,
+    "ended": 546128.972813467
+   },
+   "collect": {
+    "asked": 546128.972966205,
+    "ended": 546297.96136132
+   },
+   "took_s": 240.30943945003673,
+   "card": {
+    "card_peak_mib": 9191,
+    "card_before_mib": 3040,
+    "looks": 207,
+    "load": 6.593574879227047
+   },
+   "least_free_mib": 69409,
+   "made": {
+    "generation": 643,
+    "net": "fa01a49c63b95bd28c0e2fc03da78bda65cba920d41d748b067d6aa73a353d05",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001224,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.789,
+      "value_mean": 0.00035
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001256,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.645,
+      "value_mean": 0.000356
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001198,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.715,
+      "value_mean": 0.000399
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001327,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.5,
+      "value_mean": 0.000309
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001252,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.723,
+      "value_mean": 0.000307
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001189,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.584,
+      "value_mean": 0.000342
+     }
+    ],
+    "ahead": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rows": 72848,
+    "games": 3840,
+    "wall_seconds": 164.13061750296038,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 28.4677734375,
+     "total_gib": 31.8427734375,
+     "usable_gib": 23.054501953124998,
+     "need_gib": 9.3515625,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 3.375
+    }
+   },
+   "learner": {
+    "generation": 642,
+    "updates": 276,
+    "rows_ahead": [
+     641
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "1d74f8ac4a33399a5672a599a5f7c0e0a4a5bf143f87509ca07b1fa2dbe730b1",
+    "games_sha256": "513571ff89cdfea304be3ac0a0a36e0630b2af8a99fbdded80c831bb055d2a59",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     73.595068345,
+     73.917096197,
+     73.995068775,
+     74.00547992,
+     74.153125512,
+     75.368877705
+    ],
+    "first": [
+     81.22932041,
+     81.240111122,
+     81.7632909,
+     82.251277622,
+     82.568350919,
+     82.758178989
+    ],
+    "updating": 11.68787644,
+    "updated": 48.687012256,
+    "started": 56.646440401,
+    "played": 220.777158204,
+    "sealed": 222.700975004,
+    "learned": 53.589814129,
+    "RUN_AHEAD": null,
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 3040,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "A1": {
+   "cell": "A1",
+   "finished": true,
+   "learn": {
+    "asked": 546297.97119312,
+    "ended": 546370.404218277
+   },
+   "collect": {
+    "asked": 546370.404387045,
+    "ended": 546523.263823022
+   },
+   "took_s": 225.29960757202934,
+   "card": {
+    "card_peak_mib": 14244,
+    "card_before_mib": 3043,
+    "looks": 183,
+    "load": 5.917213114754098
+   },
+   "least_free_mib": 68923,
+   "made": {
+    "generation": 643,
+    "net": "fa01a49c63b95bd28c0e2fc03da78bda65cba920d41d748b067d6aa73a353d05",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001224,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.087,
+      "value_mean": 0.00035
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001256,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.075,
+      "value_mean": 0.000356
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001198,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.081,
+      "value_mean": 0.000399
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001327,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.077,
+      "value_mean": 0.000309
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001252,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.076,
+      "value_mean": 0.000307
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001189,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.079,
+      "value_mean": 0.000342
+     }
+    ],
+    "ahead": [
+     {
+      "loading_seconds": 17.676,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 38.757
+     },
+     {
+      "loading_seconds": 17.53,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 38.792
+     },
+     {
+      "loading_seconds": 17.147,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 39.059
+     },
+     {
+      "loading_seconds": 19.555,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 36.539
+     },
+     {
+      "loading_seconds": 17.518,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 38.457
+     },
+     {
+      "loading_seconds": 17.858,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 37.978
+     }
+    ],
+    "rows": 72848,
+    "games": 3840,
+    "wall_seconds": 149.63762981595937,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 22.6455078125,
+     "total_gib": 31.8427734375,
+     "usable_gib": 17.232236328124998,
+     "need_gib": 3.1171875000000004,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 9.197265625,
+     "loaded": true
+    },
+    "loaded_ahead": 6
+   },
+   "learner": {
+    "generation": 642,
+    "updates": 276,
+    "rows_ahead": [
+     641
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "1d74f8ac4a33399a5672a599a5f7c0e0a4a5bf143f87509ca07b1fa2dbe730b1",
+    "games_sha256": "513571ff89cdfea304be3ac0a0a36e0630b2af8a99fbdded80c831bb055d2a59",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     61.013035879,
+     61.046558744,
+     61.145953571,
+     61.159615174,
+     61.161413429,
+     61.435804889
+    ],
+    "first": [
+     65.230686235,
+     66.596559296,
+     67.069896408,
+     67.237000862,
+     67.239942345,
+     67.269542974
+    ],
+    "updating": 12.49737125,
+    "updated": 51.294594579,
+    "started": 57.993271585,
+    "played": 207.630927051,
+    "sealed": 209.438045668,
+    "learned": 56.470806942,
+    "RUN_AHEAD": {
+     "loading_seconds": 19.555,
+     "players": 6
+    },
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 9002,
+     "own_mib": 6384,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "T2": {
+   "cell": "T2",
+   "finished": true,
+   "learn": {
+    "asked": 546523.278802454,
+    "ended": 546593.285633575
+   },
+   "collect": {
+    "asked": 546593.285784814,
+    "ended": 546767.631259172
+   },
+   "took_s": 244.3596142430324,
+   "card": {
+    "card_peak_mib": 9190,
+    "card_before_mib": 3043,
+    "looks": 185,
+    "load": 7.005675675675672
+   },
+   "least_free_mib": 71714,
+   "made": {
+    "generation": 642,
+    "net": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001217,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.221,
+      "value_mean": 0.000466
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001374,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.228,
+      "value_mean": 0.000464
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001382,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.213,
+      "value_mean": 0.00049
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001337,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.131,
+      "value_mean": 0.000453
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001304,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.012,
+      "value_mean": 0.000469
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001522,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 10.981,
+      "value_mean": 0.000485
+     }
+    ],
+    "ahead": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rows": 74025,
+    "games": 3840,
+    "wall_seconds": 169.54675622505601,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 28.46484375,
+     "total_gib": 31.8427734375,
+     "usable_gib": 23.051572265624998,
+     "need_gib": 9.3515625,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 3.3779296875
+    }
+   },
+   "learner": {
+    "generation": 641,
+    "updates": 274,
+    "rows_ahead": [
+     640
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+    "games_sha256": "5f80bb6dff43856cb9b70f963b764436e10a1bf6fa4c7ba55374c76b0fbb43e5",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     74.182048959,
+     74.241988076,
+     74.310556334,
+     74.465723128,
+     74.596138145,
+     75.327965637
+    ],
+    "first": [
+     75.632784809,
+     80.732148391,
+     83.262342177,
+     84.363919984,
+     86.339821793,
+     87.647197543
+    ],
+    "updating": 11.395904329,
+    "updated": 48.223762523,
+    "started": 56.674861684,
+    "played": 226.221654988,
+    "sealed": 227.972868264,
+    "learned": 53.468982329,
+    "RUN_AHEAD": null,
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 3043,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "A2": {
+   "cell": "A2",
+   "finished": true,
+   "learn": {
+    "asked": 546767.641553914,
+    "ended": 546839.383761921
+   },
+   "collect": {
+    "asked": 546839.38390532,
+    "ended": 546994.329519933
+   },
+   "took_s": 226.69495588599239,
+   "card": {
+    "card_peak_mib": 14211,
+    "card_before_mib": 3043,
+    "looks": 161,
+    "load": 9.426956521739136
+   },
+   "least_free_mib": 69753,
+   "made": {
+    "generation": 642,
+    "net": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001217,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.094,
+      "value_mean": 0.000466
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001374,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.091,
+      "value_mean": 0.000464
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001382,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.1,
+      "value_mean": 0.00049
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001337,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.107,
+      "value_mean": 0.000453
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001304,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.107,
+      "value_mean": 0.000469
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001522,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.101,
+      "value_mean": 0.000485
+     }
+    ],
+    "ahead": [
+     {
+      "loading_seconds": 19.28,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 35.974
+     },
+     {
+      "loading_seconds": 19.013,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 36.121
+     },
+     {
+      "loading_seconds": 19.036,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 35.979
+     },
+     {
+      "loading_seconds": 18.967,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 35.924
+     },
+     {
+      "loading_seconds": 18.784,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 35.974
+     },
+     {
+      "loading_seconds": 18.534,
+      "net_sha256": "0e263ac5058e78e6289159c275bb92f468e35fd0fcd50968b568ab3b298a335d",
+      "waited_seconds": 36.095
+     }
+    ],
+    "rows": 74025,
+    "games": 3840,
+    "wall_seconds": 151.64342829200905,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 22.6455078125,
+     "total_gib": 31.8427734375,
+     "usable_gib": 17.232236328124998,
+     "need_gib": 3.1171875000000004,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 9.197265625,
+     "loaded": true
+    },
+    "loaded_ahead": 6
+   },
+   "learner": {
+    "generation": 641,
+    "updates": 274,
+    "rows_ahead": [
+     640
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "59c74e31f89be42cc546b183fea418f2b85b55a02c9ca4c1074a6bf12ad6f813",
+    "games_sha256": "5f80bb6dff43856cb9b70f963b764436e10a1bf6fa4c7ba55374c76b0fbb43e5",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     58.406307135,
+     58.406593941,
+     58.42222389,
+     58.423513247,
+     58.436745498,
+     58.443915493
+    ],
+    "first": [
+     62.239448262,
+     62.263517585,
+     62.821757565,
+     62.844923197,
+     64.378280342,
+     64.632416041
+    ],
+    "updating": 13.106527137,
+    "updated": 49.986538961,
+    "started": 56.86644316,
+    "played": 208.509915722,
+    "sealed": 210.315897938,
+    "learned": 55.261101287,
+    "RUN_AHEAD": {
+     "loading_seconds": 19.28,
+     "players": 6
+    },
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 9002,
+     "own_mib": 6384,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "A3": {
+   "cell": "A3",
+   "finished": true,
+   "learn": {
+    "asked": 546994.340107508,
+    "ended": 547068.052867458
+   },
+   "collect": {
+    "asked": 547068.053073237,
+    "ended": 547221.168512632
+   },
+   "took_s": 226.8356085200794,
+   "card": {
+    "card_peak_mib": 14244,
+    "card_before_mib": 3043,
+    "looks": 180,
+    "load": 9.088388888888883
+   },
+   "least_free_mib": 69109,
+   "made": {
+    "generation": 643,
+    "net": "fa01a49c63b95bd28c0e2fc03da78bda65cba920d41d748b067d6aa73a353d05",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001224,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.1,
+      "value_mean": 0.00035
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001256,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.09,
+      "value_mean": 0.000356
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001198,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.073,
+      "value_mean": 0.000399
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001327,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.095,
+      "value_mean": 0.000309
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001252,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.091,
+      "value_mean": 0.000307
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001189,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 0.104,
+      "value_mean": 0.000342
+     }
+    ],
+    "ahead": [
+     {
+      "loading_seconds": 19.254,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 36.931
+     },
+     {
+      "loading_seconds": 18.875,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 37.193
+     },
+     {
+      "loading_seconds": 19.043,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 36.893
+     },
+     {
+      "loading_seconds": 18.776,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 37.015
+     },
+     {
+      "loading_seconds": 19.104,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 36.562
+     },
+     {
+      "loading_seconds": 18.891,
+      "net_sha256": "f4a0a9bd7198980e9973281bfdfda89900de03585d2a47c5da5f2b5c98d06c26",
+      "waited_seconds": 36.648
+     }
+    ],
+    "rows": 72848,
+    "games": 3840,
+    "wall_seconds": 149.74457822798286,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 22.6455078125,
+     "total_gib": 31.8427734375,
+     "usable_gib": 17.232236328124998,
+     "need_gib": 3.1171875000000004,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 9.197265625,
+     "loaded": true
+    },
+    "loaded_ahead": 6
+   },
+   "learner": {
+    "generation": 642,
+    "updates": 276,
+    "rows_ahead": [
+     641
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "1d74f8ac4a33399a5672a599a5f7c0e0a4a5bf143f87509ca07b1fa2dbe730b1",
+    "games_sha256": "513571ff89cdfea304be3ac0a0a36e0630b2af8a99fbdded80c831bb055d2a59",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     59.27893044,
+     59.409224723,
+     59.41167223,
+     59.419892975,
+     59.420982496,
+     59.433769492
+    ],
+    "first": [
+     64.15382965,
+     64.859093887,
+     64.966927894,
+     65.00144801,
+     66.372540269,
+     67.604760842
+    ],
+    "updating": 14.065887866,
+    "updated": 51.053911437,
+    "started": 57.905568854,
+    "played": 207.650193521,
+    "sealed": 209.513372453,
+    "learned": 56.26130012,
+    "RUN_AHEAD": {
+     "loading_seconds": 19.254,
+     "players": 6
+    },
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 9002,
+     "own_mib": 6384,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  },
+  "T3": {
+   "cell": "T3",
+   "finished": true,
+   "learn": {
+    "asked": 547221.178838898,
+    "ended": 547291.299084289
+   },
+   "collect": {
+    "asked": 547291.299245138,
+    "ended": 547469.522511741
+   },
+   "took_s": 248.35053154302295,
+   "card": {
+    "card_peak_mib": 9191,
+    "card_before_mib": 3043,
+    "looks": 187,
+    "load": 8.17721925133689
+   },
+   "least_free_mib": 68639,
+   "made": {
+    "generation": 643,
+    "net": "fa01a49c63b95bd28c0e2fc03da78bda65cba920d41d748b067d6aa73a353d05",
+    "compiled_forward": [
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001224,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.813,
+      "value_mean": 0.00035
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001256,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.716,
+      "value_mean": 0.000356
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001198,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.532,
+      "value_mean": 0.000399
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001327,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.503,
+      "value_mean": 0.000309
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001252,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.422,
+      "value_mean": 0.000307
+     },
+     {
+      "breaks": 0,
+      "from_disk": 7,
+      "positions": 512,
+      "prior_mean": 0.001189,
+      "programs": 7,
+      "sizes": [
+       64,
+       96,
+       128,
+       170,
+       256,
+       340,
+       512
+      ],
+      "start_s": 11.875,
+      "value_mean": 0.000342
+     }
+    ],
+    "ahead": [
+     null,
+     null,
+     null,
+     null,
+     null,
+     null
+    ],
+    "rows": 72848,
+    "games": 3840,
+    "wall_seconds": 173.19439789711032,
+    "paused_seconds": 0.0,
+    "timing_independent": true,
+    "forward_form_realised": "lean16_compiled",
+    "buffer_full_flushes": 0,
+    "collect_procs": 6,
+    "gpu_memory_check": {
+     "free_gib": 28.46484375,
+     "total_gib": 31.8427734375,
+     "usable_gib": 23.051572265624998,
+     "need_gib": 9.3515625,
+     "collect_procs": 6,
+     "source": "nvidia-smi",
+     "extrapolated": false,
+     "extrapolated_because": [],
+     "knot_mib": 2684.0,
+     "line_mib": 9346.560000000001,
+     "line_ratio": 1.2268145161290325,
+     "line_floor_applied": false,
+     "forward_rows": 512,
+     "leaf_rows": 4096,
+     "reserved_row_mib": 0.0,
+     "per_proc_mib": 1064.0,
+     "safety": 1.5,
+     "charge": "compiled_players",
+     "used_gib": 3.3779296875
+    }
+   },
+   "learner": {
+    "generation": 642,
+    "updates": 276,
+    "rows_ahead": [
+     641
+    ],
+    "ledger_ahead": true
+   },
+   "found": {
+    "digest": "1d74f8ac4a33399a5672a599a5f7c0e0a4a5bf143f87509ca07b1fa2dbe730b1",
+    "games_sha256": "513571ff89cdfea304be3ac0a0a36e0630b2af8a99fbdded80c831bb055d2a59",
+    "net": {
+     "values": 2439,
+     "different": 0,
+     "some": []
+    }
+   },
+   "at": {
+    "ready": [
+     73.512854488,
+     73.517916063,
+     73.533972016,
+     73.660702034,
+     73.663164773,
+     75.379569163
+    ],
+    "first": [
+     81.520000176,
+     81.525724326,
+     84.669992376,
+     84.942303523,
+     86.642080128,
+     86.688251612
+    ],
+    "updating": 11.602125343,
+    "updated": 47.311224651,
+    "started": 55.616328209,
+    "played": 228.810792466,
+    "sealed": 230.767913348,
+    "learned": 52.448087141,
+    "RUN_AHEAD": null,
+    "RUN_GPU": {
+     "foreign": [],
+     "memory_used_mib": 3043,
+     "status": "OK",
+     "utilisation_pct": null
+    }
+   }
+  }
+ },
+ "made_by": {
+  "driver": "e1ebc7cd7d71c5576fa70f09096771046e4ef01640df86e66fc2b82a963433bd",
+  "code": "866bc3f56ecb0fb5f35c92789eeeb58dfe47131c"
+ }
+}

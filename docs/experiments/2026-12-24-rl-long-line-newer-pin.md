@@ -4,6 +4,8 @@
 
 **Note of 2026-12-25: LO runs since 12:19.** It was claimed from the end seal of LM's link 2 at A-855, with the values below and six players. [What the change took, the first generations and the first resume](#the-start-on-2026-12-25) stand at the end. No reading of strength is due before A-975.
 
+**Note of 2026-12-26: the reading at A-975 is made, and the line goes on.** The nets 972–975 are 128.3 Elo [107.4, 149.2] stronger than the fork's 492–495 at 256 searches; the limit was +40. [The reading](#the-reading-at-a-975) stands at the end.
+
 **What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md), and LM's record allows no change on the way. Faster code that plays the very same games could therefore not come in without a new table each time. LO is that table once, and it says how later code comes in without another one.
 
 - **The recipe stays.** No change of the seeds, the searches, the openings, the window, the training or the net.
@@ -259,4 +261,29 @@ The coordinator ran the change of line. The pin is `c099c9813`: main after the m
 
 ## Verdict
 
-Open.
+Open. The first of the two readings lets the line go on.
+
+### The reading at A-975
+
+**+128.3 Elo [107.4, 149.2] at 256 searches: the line goes on (2026-12-26).** The nets 972–975 minus the fork's 492–495, on 1,600 openings with both colours, both sides against the same Stockfish. Read by [LL's rule](2026-12-23-rl-scratch-long-line.md#the-rule), which was not changed.
+
+| Searches | Stockfish's nodes | Score of 972–975 | Score of 492–495 | Gain in Elo | Limit |
+|---|---:|---:|---:|---:|---|
+| **256, decides** | 2,048 | 0.504 | 0.327 | **+128.3 [107.4, 149.2]** | +40, passed |
+| 100 | 768 | 0.600 | 0.440 | +113.1 [92.3, 133.8] | none |
+
+- **No cell is missing,** 64 cells with 12,800 games. Counted a second time from the games' own results, the scores and gains are the same.
+- **The four blocks** at 256 give +129, +136, +147 and +101, at 100 searches +95, +143, +116 and +99.
+- **The pilot** took 768 nodes at 100 searches (score 0.574). At 256 the 1,536 nodes were too weak (0.594, above the band), so it took 2,048 (0.466).
+- **That is 189 Elo ± 31 for each e-fold of generations** at 256 searches, and 166 ± 31 at 100 [calculated]. The fit before was 158 ± 34.
+- **Both hypotheses had [forecast](2026-12-23-rl-scratch-long-line.md#what-vps-verdict-adds) less:** the logarithm +108 [85, 131], a dying rate at its best fit +66 [52, 80]. The logarithm fits. The dying rate at its best fit does not, but a slower one does: of any length that fitted before, they gave +94 [29, 256].
+
+**What it does not say**
+
+- **A pass is no confirmation of the logarithm.** LL's record fixed that beforehand.
+- **It is no independent second sign.** The nets 612–615 [read high](2026-12-24-unit-link.md#nets-612615-minus-492495) over the same four nets of the fork. If these four are weak for their age, both readings are too high for that reason. LL's record [expected the opposite](2026-12-23-rl-scratch-long-line.md#confounds): these four had read high over line F, and then the reading here is about 5 too small. Which of the two holds is not known.
+- **If 972–975 are lucky nets, the next reading pays for it,** because it counts from them.
+
+**What follows:** link 2 was claimed at 02:03, after the tests of that night. The next reading is due at A-1455, with the limit +30 over the nets 972–975. The larger net of [run CU](2026-12-24-catch-up-larger-net.md#verdict) is not due, because the reading is above +70.
+
+**Evidence.** [`reading-a-975.json`](2026-12-24-rl-long-line-newer-pin/reading-a-975.json) holds the decision file, the result of every cell, the hashes of its games and the four blocks. The files themselves are in the bank `LONG-LINE-LO-20261224`, outside the repository. The sha256 of `reading-a-975.json` is `eb3082bcd13bf8c1077c1bd88b3dfa7f1540a253b04e6025d77a387354b2d8e6`.
