@@ -285,6 +285,32 @@ def test_only_games_from_the_book_against_itself_begin_early(tmp_path: Path) -> 
             Part.drawn(gen_dir=tmp_path / "collect", generation=2, checkpoint=tmp_path / "net.pt", train_jsonl=tmp_path / "train.jsonl", settings=replace(_settings(), **more))
 
 
+@pytest.mark.parametrize("before", [cf.LEAN16_COMPILED], indirect=True)
+def test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_anew(before: SimpleNamespace, tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+    """Without compile helpers. What the crew was to play is played in its turn by processes that start then, with the games of a crew that found everything."""
+    alone = replace(before.settings, forward_helpers=False)
+    whole, at = _copy(before, tmp_path / "whole"), _copy(before, tmp_path / "at")
+    with Crew.of(whole / "run/gen_0001/collect", 1, before.nets[0], alone) as crew:
+        assert crew.lost() is None  # a whole folder is not refused, and stays a filled one
+        stats, due = _next(before, whole, settings=alone, crew=crew)
+    assert stats["loaded_ahead"] == 2
+    assert "forward_fill" not in stats
+    folder = at / "run" / cf.CACHE
+    shutil.rmtree(folder / "inductor")
+    assert cf.why_fill(folder) is None
+    capfd.readouterr()
+    with Crew.of(at / "run/gen_0001/collect", 1, before.nets[0], alone) as crew:
+        assert re.fullmatch(r"collect process \d ended while it loaded \(exit code 1\)", str(crew.lost()))
+    assert not any(c.is_alive() for c in crew.children)  # nobody has the folder open when it is emptied
+    assert "the program for 64 rows was not whole" in capfd.readouterr().err
+    assert cf.why_fill(folder) == "the last fill did not finish, or a player missed a program"
+    stats, made = _next(before, at, settings=alone)
+    assert stats["forward_fill"]["why"] == "the last fill did not finish, or a player missed a program"
+    assert [(p["compiled_forward"]["programs"], p["compiled_forward"]["from_disk"]) for p in stats["procs"]] == [(2, 2)] * 2
+    assert "loaded_ahead" not in stats
+    assert made == due
+
+
 @loaded_net
 @pytest.mark.parametrize("loaded", [False, True])
 def test_a_crew_that_has_lost_a_process_says_which(before: SimpleNamespace, tmp_path: Path, loaded: bool) -> None:
