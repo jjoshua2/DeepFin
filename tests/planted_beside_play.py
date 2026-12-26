@@ -1,0 +1,121 @@
+"""Faults planted one at a time in the tool of the test on the card; the tests named beside each must fail. This branch only.
+
+    python -u tests/planted_beside_play.py <group>
+"""
+from __future__ import annotations
+
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+T = "tests/test_beside_play_tool.py"
+FOLDER = "docs/experiments/source/2026-12-26-beside-play-on-the-card"
+TOOL, LAUNCH, PREPARE = f"{FOLDER}/besideplay.py.txt", f"{FOLDER}/launch.sh.txt", f"{FOLDER}/prepare.sh.txt"
+WORD, GATE, WAY = f"{T}::test_the_rule_of_the_word", f"{T}::test_what_the_gate_says_ends_a_launch_only_for_another_job", f"{T}::test_what_is_in_the_way_of_a_launch"
+WHOLE, FREE = f"{T}::test_four_cells_and_a_card_that_answers_late", f"{T}::test_the_card_is_free_at_once"
+KILLED, KIT = f"{T}::test_another_job_the_time_and_a_driver_that_is_killed", f"{T}::test_the_banks_own_commands"
+TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
+
+# name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
+FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
+    "rules": [
+        ("another mark", TOOL, "MARK = 1.10\n", "MARK = 1.09\n", [WORD]),
+        ("the ratio upside down", TOOL, 'seconds["today"] / seconds["new"]', 'seconds["new"] / seconds["today"]', [WORD]),
+        ("another limit of the card", TOOL, "CARD_LIMIT_MIB = 24 * 1024", "CARD_LIMIT_MIB = 25 * 1024", [WORD]),
+        ("a stopped launch has a word", TOOL, '*([f["stopped"]] if f["stopped"] else []), ', "", [WORD]),
+        ("cells may be missing", TOOL, "[] if len(cells) == len(ORDER) else", "[] if True else", [WORD]),
+        ("a failed job is no matter", TOOL, ', *f["trouble"],', ",", [WORD]),
+        ("a late answer makes it unread", TOOL, 'if not (SLOW.search(x["why"]) or NO_ROOM', "if not (NO_ROOM", [WORD]),
+        ("a lost player is no matter", TOOL, "    if unread:\n", "    if unread and not odd:\n", [WORD]),
+        ("another net is only unread", TOOL, "    if other:\n", "    if other and not f['stopped']:\n", [WORD]),
+        ("few readings are not named", TOOL, "< FEW_READINGS", "< 0", [f"{T}::test_a_memory_that_was_hardly_read_is_named"]),
+        ("a late answer ends the launch", TOOL, "if odd := [x for x in why if not SLOW.search(x)]:", "if odd := why:", [GATE]),
+        ("another job ends nothing", TOOL, "if theirs := [x for x in why if ANOTHER_JOB.search(x)]:", "if theirs := []:", [GATE]),
+        ("a shared card ends nothing", TOOL, 'if any(": OK shared" in x for x in new):', "if False:", [GATE]),
+        ("odd refusals go on for ever", TOOL, "ODD_REFUSALS = 4 ", "ODD_REFUSALS = 40 ", [GATE]),
+        ("half a line is read", TOOL, '    more = more[:more.rfind(b"\\n") + 1]\n', "", [GATE]),
+        ("a card without an answer ends the thread", TOOL, "        except Exception as exc:\n            self.failed += 1", "        except ValueError as exc:\n            self.failed += 1",
+         [f"{T}::test_a_card_that_never_answers_is_written_down_and_stops_nothing"]),
+        ("the cells in another order", TOOL, 'ORDER = ("new", "today", "today", "new")', 'ORDER = ("today", "new", "new", "today")', [f"{T}::test_the_order_of_the_cells"]),
+        ("a job with a record still works", TOOL, ' if not p.with_suffix(".json").exists())', ")", [f"{T}::test_a_retry_after_a_late_answer_gives_the_hold_away_again"]),
+        ("a refused job has begun", TOOL, '"\\nRUN_ADMITTED\\n" in p.read_text', '"" in p.read_text', [f"{T}::test_a_retry_after_a_late_answer_gives_the_hold_away_again"]),
+        ("why a block broke is not looked up", TOOL, 'if row["not_early"] == BEGINS:', "if False:", [f"{T}::test_where_a_broken_block_says_why"]),
+        ("half a line of the card's file", TOOL, 'rpartition("\\n")[0].splitlines()', "splitlines()", [f"{T}::test_half_a_line_of_a_killed_driver_is_left_out"]),
+        ("a pin with other code", TOOL, "    if code:\n", "    if False:\n", [WAY]),
+        ("a pin with changes", TOOL, ' or git("status", "--porcelain"):', ":", [WAY]),
+        ("a changed file of the bank", TOOL, "capture_output=True).returncode:\n        wrong", "capture_output=True).returncode < 0:\n        wrong", [WAY]),
+        ("HOLD is not looked at", TOOL, 'if (bank / "HOLD").exists():', "if False:", [WAY]),
+        ("a pair is used twice", TOOL, ' and not (found[-1] / "began").exists()', "", [WAY]),
+        ("another job of ours", TOOL, "if others.returncode:", "if False:", [WAY]),
+        ("any nice", TOOL, "        if os.nice(0):\n", "        if False:\n", [WAY]),
+        ("today's setting has a block", "scripts/runs/td.py", 'card-today.md")', 'card-today.md", block={"generations": 4, "lanes": 1})', [TABLES]),
+        ("the new setting lacks the older net", "scripts/runs/bp.py", ', "older_net": True', "", [f"{T}::test_the_two_settings_differ_in_the_block_only"]),
+    ],
+    "walk": [
+        ("a resume's second word counts", TOOL, '"validated": seen[0]', '"validated": seen[-1]', [WHOLE]),
+        ("no HOLD at the end of a cell", TOOL, "                side.hold.touch()  # no further job of the run begins from now on\n", "                pass\n", [WHOLE]),
+        ("the programs keep the line's paths", TOOL, "str(listing.with_name(name)) for name in", 'load(listing)["child_paths"][name] for name in', [WHOLE]),
+        ("a slow reading ends the launch", TOOL, "        if now - before >= SLOW_S:\n", "        if now - before >= SLOW_S:\n            os.kill(os.getpid(), signal.SIGTERM)\n", [WHOLE]),
+        ("other games in the first generation", TOOL, "        if one != two:\n", "        if False:\n", [WHOLE]),
+        ("the line's games are not compared", TOOL, "        if first in other:\n", "        if False:\n", [WHOLE]),
+    ],
+    "stops": [
+        ("play.sh is not seen", TOOL, "        if touched > self.since:\n", "        if False:\n", [FREE + "[_takes_the_card-play.sh]"]),
+        ("the end of the gap is not seen", TOOL, '            raise Stopped(f"{hold.name} is gone: the line has the card back") from None\n', "            return\n",
+         [FREE + "[_gives_it_back-the line has the card back]"]),
+        ("HOLD in the bank is not seen", TOOL, 'if os.path.lexists(self.plan["bank_hold"]):', "if False:", [FREE + "[_holds_the_bank-HOLD was laid]"]),
+        ("the driver leaves its supervisor", TOOL, "        finally:\n            self.ends()\n", "        finally:\n", [FREE + "[_takes_the_card-play.sh]"]),
+    ],
+    "others": [
+        ("the time does not end it", TOOL, "if time.monotonic() > self.until:", "if False:", [KILLED]),
+        ("a folder is used twice", TOOL, '(out / "began").open("x")', '(out / "began").open("w")', [KILLED]),
+        ("what a killed driver leaves goes on", TOOL, "                (run_ / \"PAUSE\").touch()\n                say(", "                say(", [KILLED]),
+        ("the lock is not asked for", LAUNCH, "flock -n 9 ||", "true ||", [KIT]),
+        ("DRY launches", LAUNCH, 'if [ "$DRY" = 1 ]; then say "DRY: launches nothing.', 'if [ "$DRY" = 2 ]; then say "DRY: launches nothing.', [KIT]),
+        ("a second pair is made", PREPARE, 'if [ -e "$B/run-$last/plan.json" ]', 'if false && [ -e "$B/run-$last/plan.json" ]', [KIT]),
+    ],
+}
+
+
+def fails(test: str) -> tuple[bool, str]:
+    """Whether the test fails. A test that is not found, or cannot be collected, is an error of this file or a fault too coarse to say anything."""
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "-m", "", test], cwd=ROOT, capture_output=True, text=True, check=False)
+    if r.returncode not in (0, 1) or " error in " in r.stdout or "\nERROR " in r.stdout:
+        return "PLANTED" in r.stdout, r.stdout[-1500:]
+    return r.returncode == 1, r.stdout[-1500:]
+
+
+def main() -> int:
+    chosen, bad = FAULTS[sys.argv[1]], []
+    for test in sorted({t for *_, tests in chosen for t in tests}):
+        failed, said = fails(test)
+        print(f"without a fault: {'FAILS' if failed or '100%' not in said else 'passes'}  {test}", flush=True)
+        if failed or "100%" not in said:
+            print(said)
+            return 2
+    for name, file, there, fault, tests in chosen:
+        path, begun = ROOT / file, time.monotonic()
+        text = path.read_text()
+        if text.count(there) != 1:
+            print(f"NOT PLANTED ({text.count(there)} places): {name}")
+            bad.append(name)
+            continue
+        path.write_text(text.replace(there, fault))
+        try:
+            for test in tests:
+                failed, said = fails(test)
+                last = next((x for x in reversed(said.splitlines()) if x.startswith(("FAILED", "ERROR"))), "")[:230]
+                print(f"{'seen' if failed else 'NOT SEEN'}: {name}: {test.rpartition('::')[2]} ({time.monotonic() - begun:.0f} s) {last}", flush=True)
+                if not failed:
+                    bad.append(f"{name}: {test}")
+                    print(said)
+        finally:
+            path.write_text(text)
+    print(f"{len(chosen)} faults, not seen or not planted: {bad}")
+    return int(bool(bad))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
