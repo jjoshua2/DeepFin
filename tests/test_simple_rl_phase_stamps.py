@@ -97,10 +97,9 @@ def test_the_table_is_a_partition_of_the_job() -> None:
 def test_players_that_began_before_the_jobs_turn_do_not_divide_it() -> None:
     """Only where the log says so (rl_run_phase.goes_ahead). They come from before the job's begin; one is slow and moves after the collect was asked for."""
     early = [(p, t - 9 if k == 1 else t - 4 if p == "collect_net_ready" else t, pid, k) for p, t, pid, k in STAMPS]  # process 1: 3 and 4 s, process 0: 10 and 12 s
-    begin = {"begin": 5 * S}
     said = 'RUN_AHEAD {"loading_seconds": 9.0, "played_seconds": 4.5, "players": 2}\n'
     log = said + _log(early)
-    (t,) = phase_tables(log.encode(), _record(log, **begin))
+    (t,) = phase_tables(log.encode(), _record(log, begin=5 * S))
     assert [(a, b, ns / S) for a, b, ns in t.rows][:5] == [
         ("job begin", "gate_passed", 1), ("gate_passed", "validation_passed", 2), ("validation_passed", "collect_started", 1),
         ("collect_started", "collect_played", 260), ("collect_played", "collect_sealed", 2)]

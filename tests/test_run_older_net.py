@@ -43,10 +43,10 @@ def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(mon
         assert run_block.older_net({"block": table.block}) is flags.get("older_net", False)
     assert "`block.older_net`" in run_table.block({**chain, "block": {**block, "players_ahead": True, "older_net": True}})
     for flags in ({"older_net": True}, {"older_net": True, "players_ahead": False}):
-        with pytest.raises(ValueError, match=r"block.older_net needs block.players_ahead"):
+        with pytest.raises(ValueError, match=r"block\.older_net needs block\.players_ahead"):
             run_table.Table({**chain, "block": {**block, **flags}})
     for value in (1, None, "yes"):
-        with pytest.raises((ValueError, TypeError), match="block.older_net"):
+        with pytest.raises((ValueError, TypeError), match=r"block\.older_net"):
             run_table.Table({**chain, "block": {**block, "players_ahead": True, "older_net": value}})
     assert not run_block.older_net({})
     assert not run_block.older_net({"block": None})
@@ -163,6 +163,13 @@ def test_a_player_that_writes_nothing_is_silent_until_it_has_played(tmp_path):
     assert run_block.silent(d, 3, now - 1000, now) == {}
 
 
+def _not_used(log: str) -> dict:
+    """What a log says of early play that its job did not go on with."""
+    said = run_block.not_used(log, "RUN")
+    assert said is not None
+    return said
+
+
 # ── The conductor ──────────────────────────────────────────────────────────
 
 # A job that plays before its turn, as its conductor sees it: it makes its generation's folder. At its turn it says how far it has brought its words into its log.
@@ -238,7 +245,7 @@ def test_early_play_without_its_job_lies_aside_before_the_generation_is_played(e
     capsys.readouterr()
     r = b.makes()
     assert (r.code, r.text.splitlines()[-1], r.place["index"]) == (0, "made False", int(how == "lost"))
-    said = run_block.not_used(r.text, "RUN")
+    said = _not_used(r.text)
     assert said == {"why": "it was started ahead and ended with -9" if how == "lost" else "it begins a block", "seconds": 0, "to": "early/A-2_a00"}
     assert run_block.early_s(r.text, "RUN") is None
     assert run_block.only_early(b.run / "early/A-2_a00")
@@ -253,7 +260,7 @@ def test_nothing_is_played_anew_while_somebody_can_still_write_there(early):
     assert (r.code, b.walk.block) == (0, None)  # the conductor did not go on: nothing of it is left
     assert b.alone()
     r = b.makes()
-    assert (r.code, r.place["index"], run_block.not_used(r.text, "RUN")["to"]) == (0, 0, "early/A-2_a00")
+    assert (r.code, r.place["index"], _not_used(r.text)["to"]) == (0, 0, "early/A-2_a00")
 
 
 @pytest.mark.parametrize("made", [0, 1])
@@ -285,14 +292,16 @@ def test_a_conductor_clears_the_place_only_of_a_job_that_has_ended(monkeypatch, 
 
     looks: list[bool] = []
     monkeypatch.setattr(rl_run_block, "alone_again", lambda: looks.append(True) or False)
-    job, goes = {"folder": str(tmp_path / "gen")}, SimpleNamespace(is_for=lambda _: True)
+    no: Any = SimpleNamespace(is_for=lambda _: False)
+    goes: Any = SimpleNamespace(is_for=lambda _: True)
+    job = {"folder": str(tmp_path / "gen")}
     assert rl_run_block.cleared(job, None)
-    assert rl_run_block.cleared(job, SimpleNamespace(is_for=lambda _: False))
+    assert rl_run_block.cleared(job, no)
     (tmp_path / "gen").mkdir()
     assert rl_run_block.cleared(job, goes)
     assert looks == []
     assert not rl_run_block.cleared(job, None)
-    assert not rl_run_block.cleared(job, SimpleNamespace(is_for=lambda _: False))
+    assert not rl_run_block.cleared(job, no)
 
 
 # ── The supervisor ─────────────────────────────────────────────────────────
@@ -468,7 +477,7 @@ def test_the_older_net_changes_the_games_from_the_second_generation_on(vp, contr
 def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
     """By the plan and by the players' own word, each for itself: of the first generation of the link, of the next, and of one after that; and the reverse, a run
     that did not ask for the older net."""
-    known = {"TB": read(whole.file)["tables"]["TB"]}
+    known, real = {"TB": read(whole.file)["tables"]["TB"]}, run_checks.read
     with patch.object(run_table, "load", known.get), patch.object(run_table, "check_record", lambda *a: None), patch.object(run_table, "N_MIN", 1), rt.around(vp):
         checks = run_checks.of_run(whole.run)
         nets = {g: whole.run / f"A/loop/gen_{g:04d}/train/model_avg.pt" for g in range(whole.base - 1, whole.base + 4)}
@@ -477,11 +486,11 @@ def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
             due = max(whole.base + g - 2, whole.base)
             phase.collect_check()
             assert phase.collected["net"] == {"generation": due, "sha256": sha(nets[due])}
-            real, manifest = run_checks.read, phase.d / "collect/manifest.json"
+            manifest = phase.d / "collect/manifest.json"
             for other in {whole.base - 1, whole.base, whole.base + g - 1, whole.base + g} - {due}:
                 planned = real(manifest)
                 planned["inputs"]["checkpoint"] = {"path": str(nets[other]), "sha256": sha(nets[other])}
-                with patch.object(run_checks, "read", lambda p, planned=planned: planned if Path(p) == manifest else real(p)), \
+                with patch.object(run_checks, "read", lambda p, planned=planned, manifest=manifest: planned if Path(p) == manifest else real(p)), \
                         pytest.raises(ValueError, match=f"generation {whole.base + g} was planned with the net .* and generation {due}'s is due"):
                     phase.collect_check()
                 for named in ([sha(nets[other])], sorted([sha(nets[due]), sha(nets[other])]), ["None"]):
@@ -489,9 +498,10 @@ def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
                             pytest.raises(ValueError, match=f"the players of generation {whole.base + g} say they played the net .* and generation {due}'s is due"):
                         phase.collect_check()
         phase = checks.phase(whole.run, "A", whole.base + 3)
-        phase.start = {**phase.start, "block": {**phase.start["block"], "older_net": False}}
+        asks: Any = phase.start["block"]
+        phase.start = {**phase.start, "block": {**asks, "older_net": False}}
         assert phase.actor() == {"path": str(nets[whole.base + 2]), "sha256": sha(nets[whole.base + 2])}
-        with pytest.raises(ValueError, match="had loaded ahead|had played before"):
+        with pytest.raises(ValueError, match=r"had loaded ahead|had played before"):
             phase.collect_check()
 
 
@@ -506,10 +516,10 @@ def test_a_player_that_is_lost_before_the_turn_is_noticed_and_its_generation_pla
     _nets(w)
     assert w.bits() == control
     second, third = ((w.run / f"jobs/{j['name']}.log").read_text() for j in w.jobs()[1:])
-    said = run_block.not_used(second, "RUN")
+    said = _not_used(second)
     assert (said["why"], said["to"]) == ("it was started ahead and ended with 1", f"early/A-{w.base + 2}_a00")
     assert "ahead: collect process(es) ended while they played (process, exit code): [(1, -9)]" in second
-    said = run_block.not_used(third, "RUN")
+    said = _not_used(third)
     assert said["why"] == "it was played by another plan than the one at its turn, which differs in plan.opening_cursor_before"
     assert f"A-{w.base + 3}: {said['seconds']} s of play before its turn are thrown away (it was played by another plan" in w.said
     assert w.verified()["thrown_away"]["times"] == 2
@@ -521,12 +531,13 @@ def test_a_player_that_is_lost_before_the_turn_is_noticed_and_its_generation_pla
 def test_a_player_that_is_lost_at_the_turn_costs_only_its_play(vp, tmp_path):
     """It hangs from the beginning and is killed when its job has just been told to go on: nothing is sealed of what the others played, and the job plays anew."""
     w = _older(vp, tmp_path / "w", 2, (("plays", 2, "player"), ("turn", 2, "player")), ahead={1: "plays"})
-    w.has(kills=[{**x, "hangs": x["stage"] == "plays"} for x in read(w.file)["kills"]])
+    world: dict[str, Any] = read(w.file)
+    w.has(kills=[{**x, "hangs": x["stage"] == "plays"} for x in world["kills"]])
     _made(w, [0])
     hung, killed = w.killed()
     assert hung == killed
     assert _lost(w) == [(2, 0, False)]
-    said = run_block.not_used((w.run / f"jobs/{w.jobs()[1]['name']}.log").read_text(), "RUN")
+    said = _not_used((w.run / f"jobs/{w.jobs()[1]['name']}.log").read_text())
     assert said["why"] == "collect process(es) ended while they played (process, exit code): [(1, -9)]"
     _nets(w)
 

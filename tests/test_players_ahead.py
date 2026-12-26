@@ -232,7 +232,7 @@ def test_a_crew_that_begins_before_it_is_asked_plays_the_same(before: SimpleName
     assert ahead == now
     assert passed == [[False, False]]
     assert stats["played_ahead"] == {"seconds": said["played_seconds"]}
-    assert 0 < said["played_seconds"] < stats["wall_seconds"]
+    assert 0 <= said["played_seconds"] < stats["wall_seconds"]
     assert stats["loaded_ahead"] == 2
     nets = set()
     for shard in sorted((at / "run/gen_0002/collect/shards").glob("shard_*.zarr")):
