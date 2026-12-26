@@ -1,0 +1,14 @@
+# parent.sh <sealed link of the line>: names the parent from which the next launch goes on, by its end seal and by the list of the files that every start of a copy looks for in it.
+# Half a minute of processor, more if the files are not in memory; no card. Give it again for a newer parent. The rest of this folder stays sealed by SHA256SUMS.
+set -u
+cd /tmp || exit 1
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+P=${1:?the sealed link}
+[ -f "$P/end.json" ] || { echo "$P has no end seal yet: nothing done"; exit 1; }
+exec 9>> "$B/run.lock"; flock -n 9 || { echo "a launch or prepare.sh is running: nothing done"; exit 1; }
+rm -f "$B/PARENT-SUMS"
+"$(val CPU)" -I -B "$B/scripts/besideplay.py" lineage --pin "$(val PIN)" --parent "$P" --out "$B/inputs/parent-files.txt" || { echo "NOT DONE: $P gave no list"; exit 1; }
+seal=$(sha256sum "$P/end.json") || exit 1
+printf 'PARENT=%s\nEND_SHA=%s\n' "$P" "${seal%% *}" > "$B/parent.env"
+cd "$B" && sha256sum parent.env inputs/parent-files.txt > PARENT-SUMS && echo "the parent is ${P##*/}"

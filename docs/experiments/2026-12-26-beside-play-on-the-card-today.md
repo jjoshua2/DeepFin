@@ -1,6 +1,6 @@
 # Today's side of the test of players that begin beside the learn step
 
-**REGISTERED (2026-12-26), not launched.** This file holds only the table of one of the two settings, because a record holds one table. The question, the rule and the reading are in
+**UNREAD (2026-12-26), as the test itself.** This file holds only the table of one of the two settings, because a record holds one table. The question, the rule and the reading are in
 [the test's record](2026-12-26-beside-play-on-the-card.md).
 
 The table is that of the long line, LO, for the eight generations after its first link, without a reading of its own. Like the line's it asks for no block.
