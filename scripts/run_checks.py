@@ -446,10 +446,11 @@ class RunPhase(VpPhase):
         want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}
         for x in (stats, *stats["procs"]):
             ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD}
-            require(ran == want, f"line {self.line}: the network ran as {ran}, not as {want}")
+            other = [k for k in FORWARD if ran[k] != want[k]]
+            require(not other, f"line {self.line}: the network ran as { {k: ran[k] for k in other} }, not as { {k: want[k] for k in other} }")
         if any(x != OFF[k] for k, x in want.items()):
             made = [p["compiled_forward"] for p in stats["procs"]]
             require(all(m["breaks"] == 0 and m["programs"] == len(m["sizes"]) for m in made), f"line {self.line}: compiled programs {made}")
-            self.collected["forward"] = {**want, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),
+            self.collected["forward"] = {**{k: x for k, x in want.items() if x != OFF[k]}, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),
                                          "from_disk": min(m["from_disk"] for m in made)}
         return games

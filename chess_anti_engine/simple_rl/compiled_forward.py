@@ -42,6 +42,10 @@ SIZES = (64, 96, 128, 170, 256, 340, 512)
 PRIOR_MEAN, VALUE_MEAN = 0.010, 0.006
 CHECK_POSITIONS = 512
 
+#: How many processes torch may compile with. Above 1 it starts one helper with that many workers (32 on a machine with as many processors) in
+#: every process that takes up its first compiled net, also when each program is found on disk.
+THREADS = "TORCHINDUCTOR_COMPILE_THREADS"
+
 CACHE, FILLED = "forward-cache", "filled.json"
 #: Of the folder. The driver's own part keeps itself below ``DRIVER_BYTES``; the test's was 0.6 GB for all its arms.
 LIMIT_BYTES, DRIVER_BYTES = 2 << 30, 1 << 30
@@ -108,11 +112,22 @@ def mark_filled(folder: Path, why: str, seconds: float) -> None:
                                         "mib": cache_bytes(folder) >> 20, "at": time.time()})
 
 
-def use_cache(folder: Path) -> None:
+def use_cache(folder: Path, helpers: bool = True) -> None:
     """Point torch, triton and the CUDA driver at the folder. For a process that has not opened the card yet: the driver
-    reads its variable once."""
+    reads its variable once. ``helpers``: False keeps torch's compile helpers away from this process. It then loads its programs
+    itself, and compiles itself what is missing. Which programs run does not depend on it: torch leaves the number of helpers out
+    of the keys by which it finds them."""
     os.environ.update(TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TRITON_CACHE_DIR=str(folder / "triton"),
                       CUDA_CACHE_PATH=str(folder / "cuda"), CUDA_CACHE_MAXSIZE=str(DRIVER_BYTES))
+    if not helpers:
+        os.environ[THREADS] = "1"
+
+
+def helpers_started() -> bool:
+    """Whether torch has started compile helpers beside this process: read off torch's own list of them."""
+    from torch._inductor import async_compile
+
+    return bool(async_compile._pool_set)
 
 
 # ---------------------------------------------------------------- compiling
@@ -128,6 +143,7 @@ def compiled(model: Any, folder: Path) -> Any:
     """``model`` (a loaded net, search heads only) rewritten and compiled; the programs are made at the first forwards."""
     import torch
     import torch._dynamo.config as config
+    import torch._inductor.config as inductor
 
     from chess_anti_engine.model.fast_forward import FastForward
 
@@ -139,6 +155,8 @@ def compiled(model: Any, folder: Path) -> Any:
     importlib.import_module("torch._inductor.cudagraph_trees")
     config.suppress_errors = False      # TORCHDYNAMO_SUPPRESS_ERRORS would run a net that does not compile as it is
     config.recompile_limit, config.fail_on_recompile_limit_hit = 64, True
+    if os.environ.get(THREADS) == "1":  # torch reads the variable when it is imported, which may have been before use_cache
+        inductor.compile_threads = 1
     return torch.compile(FastForward(model), dynamic=False, fullgraph=True)
 
 
