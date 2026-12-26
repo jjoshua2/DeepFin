@@ -199,9 +199,11 @@ With a usual start half 0 gives 253, 207 and 203 s [calculated]. That is LEARNER
 
 ### The rehearsal of this form
 
-`launch.sh`, every script beside it and the pin's GPU gate run in a sandbox without the card, in a gap that the line's own script opens. Stand-ins take the place of the crews and the learn step; they play by the clock with known speeds, which the driver has to find again. The scenes: a whole run in which `T1` breaks once and the card goes unread for 36 s, other games in `S0`, a job of the owner during a cell and at the start, a game while two crews play, a wrong copy, and a full card.
+`launch.sh`, every script beside it and the pin's GPU gate run in a sandbox without the card, in a gap that the line's own script opens. Stand-ins take the place of the crews and the learn step; they play by the clock with known speeds, which the driver has to find again. The scenes: a whole run in which `T1` breaks once and the card goes unread for 36 s, other games in `S0`, a job of the owner during a cell and at the start, a game while two crews play, a wrong copy, and a full card. Triton's own code looks for the 141 real kernels there too: it finds all of them in a launch's copy, and none in a plain one.
 
 The tiny line on the processor was not played again. What a crew and a learn step do has not changed since run-3 and run-4, where both ran on the card, except that no crew makes programs any more.
+
+Of 26 faults planted in a copy of the driver the tests saw 25. The last one was a game that comes between two cells; since then a test sees that too.
 
 ## Files
 
