@@ -27,7 +27,8 @@ last generation fails.
                         neither. It may say how its games are played on the machine, in all its links: collect_procs, the number of
                         players, and forward_form, how the network runs. That one is named whenever it, or the base line's, is not
                         "module", also when it stays as it is. forward_helpers: false keeps the helper processes that torch compiles with away
-                        from the players of a compiled net, whose programs are on disk. It is named beside forward_form, and also when it stays false
+                        from the players of a compiled net, whose programs are on disk: one that is missing there ends the job, and the next
+                        try makes them anew. It is named beside forward_form, and also when it stays false
     block               may be left out, and is for a chain only: its generations are made in blocks (scripts/run_block.py)
       generations       how many at most share one pass of the GPU gate, at least 2
       lanes             1: a generation begins when the one before it is sealed and checked, as without a block. 2 is refused: not built
