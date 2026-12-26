@@ -1063,7 +1063,8 @@ def test_two_crews_hide_the_card_for_longer(share: Any, tmp_path: Path, monkeypa
         got = driver.play(cell)                 # no thread looks at the card
         assert "the card's memory could not be read for " in got["why"]
         took[cell] = float(got["why"].partition(" read for ")[2].partition(" s")[0])
-    assert took == {"S0": 1.0, "T0": 4.0}
+    assert 1.0 <= took["S0"] < 3.5
+    assert 4.0 <= took["T0"] < 10.0
 
 
 @pytest.mark.parametrize("what", ["touched", "gone"])

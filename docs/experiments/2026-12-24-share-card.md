@@ -164,7 +164,7 @@ The differences reach 0.006 at most and lean to no side. But a search can turn o
 
 ### What changes
 
-1. **No launch makes programs.** Every cell uses a copy of those with which the line played both generations. A launch is refused if the copy is not the sealed one, or was made for another torch, Python or network code. With these programs one other game, row or number is NOT THE SAME DATA, as before. If `S0` gives other games again, the explanation above is wrong, and nothing shares the card until the right one is found.
+1. **No launch makes programs.** Every cell uses a copy of those with which the line played both generations. A launch is refused if the copy is not the sealed one, or was made for another torch, Python or network code. With these programs one other game, row or number is NOT THE SAME DATA, as before. If `S0` gives other games again, the explanation above is wrong or not the whole of it, and nothing shares the card until the rest is found.
 2. **A cell that writes among the programs does not count.** A crew counts the programs it finds on the disk, but not the kernels inside them. Triton keeps those in files that its lists name by their full path. In a copy these lists would lead back to the line's folder or, once that is gone, to a new compilation without a word. So each launch gets a copy whose lists name its own files.
 3. **The second crew starts 45 s after the first, not 120.** Beside a playing crew the second one needed 55 to 57 s to its first moves. After 120 s, both crews were at play together for 11 s in `T0` and never in `T1` [measured]. The table is worked out from the turns of run-3. For the old lag the same calculation gives 13 s and none.
 
