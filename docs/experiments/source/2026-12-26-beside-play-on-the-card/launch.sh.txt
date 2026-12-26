@@ -1,7 +1,7 @@
 # launch.sh: starts the test, detached, with the pair that prepare.sh has made. Record and rule: docs/experiments/2026-12-26-beside-play-on-the-card.md; the order of commands: README.md.
 # run.log ends with the word, whatever ended the driver, and with the commands that give the card back. Nothing here runs those.
 #   DRY=1          every check that touches no card, and the command; launches nothing
-#   MINUTES=<n>    time limit (default and most 90)
+#   MINUTES=<n>    time limit (default and most 100)
 #   SKIP="<bank>/<name>.lock ..."    locks of side jobs that do not use the card and may stay
 # To stop at once:  touch <bank>/HOLD   or the line's play.sh. The card is free some seconds later, and the launch has no word.
 set -u
@@ -9,10 +9,10 @@ SINCE=$(date +%s%N)             # play.sh touches the line's hold file: a touch 
 cd /tmp || exit 1
 B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
 val() { sed -n "s/^$1=//p" "$B/pin.env"; }
-DRY=${DRY:-}; MINUTES=${MINUTES:-90}; SKIP=${SKIP:-}
+DRY=${DRY:-}; MINUTES=${MINUTES:-100}; SKIP=${SKIP:-}
 case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac
 case $MINUTES in ""|*[!0-9]*) echo "MINUTES is a whole number, not '$MINUTES': nothing done"; exit 1;; esac
-[ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 90 ] || { echo "MINUTES is at most 90, as registered: nothing done"; exit 1; }
+[ "$MINUTES" -ge 1 ] && [ "$MINUTES" -le 100 ] || { echo "MINUTES is at most 100, as registered: nothing done"; exit 1; }
 unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
 CPU=$(val CPU) PIN=$(val PIN)
 say() { echo "$(date '+%F %T') $*"; }

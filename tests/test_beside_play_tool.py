@@ -23,7 +23,7 @@ from typing import Any
 import pytest
 
 from chess_anti_engine.utils import gpu_gate
-from scripts import run_ahead, run_table
+from scripts import rl_run_block, run_ahead, run_table
 from scripts.tied_prepare import read, sha, write
 from tests import block_tiny as bt
 from tests import run_tiny as rt
@@ -39,7 +39,7 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
 sys.path.insert(0, {root!r})
-if sys.argv[1] == "opens":
+if sys.argv[1] in ("opens", "lineage"):
     from tests import block_tiny
 
     block_tiny.stand_in()
@@ -110,6 +110,9 @@ class Test:
             names = {"PIN": "pin", "PIN_SHA": "revision", "LIKE": "like", "PARENT": "parent", "END_SHA": "end-sha", "DECISION": "decision", "PROGRAMS": "programs"}
             env = {**{k: given[x] for k, x in names.items()}, "CPU": sys.executable, "PYTHONS": "", "LINE": "", "LINE_HOLD": str(self.hold)}
             (self.kit / "pin.env").write_text("".join(f"{k}={x}\n" for k, x in env.items()))
+            (self.kit / "inputs").mkdir()
+            subprocess.run([sys.executable, "-B", str(self.kit / "scripts/besideplay.py"), "lineage", "--pin", str(ROOT), "--parent", str(vp.run), "--out",
+                            str(self.kit / "inputs/parent-files.txt")], env=gpu_free_env(self.env), check=True, timeout=MOST_S)
             command = ["bash", str(self.kit / "prepare.sh")]
         else:
             command = [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), *(y for k, x in given.items() for y in (f"--{k}", x)), "--hold", str(self.hold),
@@ -383,8 +386,13 @@ def test_the_banks_own_commands(tmp_path, vp):
     log = t.kit / "run.log"
     try:
         assert "run-1 is ready and unused" in gives("prepare.sh", 0)
+        listed = {x.split(" ", 1)[1] for x in (t.kit / "inputs/parent-files.txt").read_text().splitlines() if " A/" in x}  # this parent has other lines, too
+        for r in t.runs.values():
+            copied = {str(p.relative_to(r)) for p in (r / "A/loop").rglob("*") if p.is_file() and "forward-cache" not in p.parts}  # what a start compares with the parent
+            assert listed - copied == {f"A/loop/gen_{t.base:04d}/phase.json"}  # the claim reads it
+            assert copied <= listed
         assert f"run --out {t.out} --since " in gives("launch.sh", 0, DRY="1")
-        for wrong in ({"MINUTES": "91"}, {"MINUTES": "x"}, {"DRY": "yes"}):
+        for wrong in ({"MINUTES": "101"}, {"MINUTES": "x"}, {"DRY": "yes"}):
             assert "nothing done" in gives("launch.sh", 1, **wrong)
         assert not (t.out / "began").exists()
         assert not log.exists()
@@ -430,6 +438,15 @@ def _facts(today: float = 262.0, new: float = 222.0, **more: Any) -> dict:
 SMI = "it could not be started ahead: TimeoutExpired: Command '['nvidia-smi']' timed out after 20 seconds"
 FULL = "17000 of the card's 32607 MiB are in use, and the players and the learn step may take 15000"
 PLAN = "it was played by another plan"
+OVER, HOLDS = "the block is over after 1 of at most 4 generations:", "a process holds the GPU device: pid 7 via fd 3:"
+# What the gate said to two jobs of the line, A-859 and A-652: a desktop at 10%, and nobody who could be named. The third is made up from the gate's own form.
+SHARING = "gpu_gate: rl_run_phase: note: sharing is allowed by ~/chess-artifacts/operations/GPU_SHARING_ALLOWED of 2026-12-22\n"
+A_859 = SHARING + ("gpu_gate: rl_run_phase: note: memory.used 3624 MiB, ceiling 4608 MiB (~/chess-artifacts/operations/GPU_IDLE_BASELINE idle_mib=4096 + 512); utilisation 10 % at sample 4/5; "
+                   "process scan: 96 same-uid processes, no GPU job; free 28571 MiB, needs 15720 MiB; the card is in use now; by whom cannot be told\ngpu_gate: rl_run_phase: OK shared")
+A_652 = SHARING + ("gpu_gate: rl_run_phase: note: memory.used 3833 MiB, ceiling 4608 MiB (~/chess-artifacts/operations/GPU_IDLE_BASELINE idle_mib=4096 + 512); utilisation 10 % at sample 5/5; "
+                   "process scan: 124 same-uid processes, no GPU job; free 28357 MiB, needs 25828 MiB; the card is in use now; by whom cannot be told\ngpu_gate: rl_run_phase: OK shared")
+NAMED = "pid 7 holds the GPU device via fd 3: python3 train.py"
+WITH = A_859.replace("gpu_gate: rl_run_phase: note: memory", f"gpu_gate: rl_run_phase: note: shared with: {NAMED}\ngpu_gate: rl_run_phase: note: memory")
 
 
 @pytest.mark.parametrize(("facts", "word"), [
@@ -437,7 +454,10 @@ PLAN = "it was played by another plan"
     ({"lost": [{"generation": 978, "why": SMI}]}, "LEARNER BESIDE PLAY"), ({"lost": [{"generation": 978, "why": FULL}]}, "DOES NOT FIT"),
     ({"lost": [{"generation": 978, "why": PLAN}]}, "NOT THE SAME DATA"), ({"lost": [{"generation": 978, "why": "it was started ahead and ended with 1"}]}, "UNREAD"),
     ({"card": {"peak_mib": 24 * 1024}}, "LEARNER BESIDE PLAY"), ({"card": {"peak_mib": 24 * 1024 + 1}}, "DOES NOT FIT"), ({"card": {"peak_mib": None}}, "LEARNER BESIDE PLAY"),
-    ({"stopped": "the 90 minutes are over"}, "UNREAD"), ({"trouble": ["new 977: a job failed or was broken off"]}, "UNREAD"), ({"cells": []}, "UNREAD"),
+    ({"stopped": "the 100 minutes are over"}, "UNREAD"), ({"trouble": ["new 977: a job failed or was broken off"]}, "UNREAD"), ({"cells": []}, "UNREAD"),
+    ({"lost": [{"generation": 977, "why": f"{OVER} {rl_run_block.looks({'block': {'generations': 4}}, 1, 'OK shared')[0]}"}]}, "LEARNER BESIDE PLAY"),
+    ({"lost": [{"generation": 977, "why": f"{OVER} {HOLDS} nvidia-smi --query-gpu=memory.used"}]}, "LEARNER BESIDE PLAY"),
+    ({"lost": [{"generation": 977, "why": f"{OVER} {HOLDS} python3 train.py"}]}, "UNREAD"),
     ({"stopped": "signal 15", "data": {"wrong": ["another net"]}}, "NOT THE SAME DATA")])
 def test_the_rule_of_the_word(bp, facts, word):
     d = bp.word(_facts(**facts))
@@ -473,7 +493,11 @@ def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
     ("gpu_gate: rl_run_phase: REFUSED: memory probe failed: TimeoutExpired: Command 'nvidia-smi' timed out after 20 seconds", None),
     ("gpu_gate: rl_run_phase: REFUSED: a process holds the GPU device: pid 7 via fd 3: python train.py", "another job is on the card"),
     ("gpu_gate: rl_run_phase: REFUSED: GPU work is running: pid 7 (launcher): python", "another job is on the card"),
-    ("gpu_gate: rl_run_phase: OK shared", "was let in beside it"),
+    (WITH, "another job is on the card: A-976_a00_0: .*shared with: pid 7"),
+    (WITH.replace("python3 train.py", "/usr/lib/wsl/lib/nvidia-smi -q"), None),
+    (A_859, None), (A_652, None),
+    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} nvidia-smi", None),
+    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} /usr/bin/python3 /home/x/nvidia-smi", "another job is on the card"),
     ("gpu_gate: rl_run_phase: REFUSED: memory.used 9000 MiB > ceiling 4608 MiB", None)])
 def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, line, stops):
     drive = _drive(bp, tmp_path)
@@ -481,7 +505,8 @@ def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, lin
     jobs.mkdir(parents=True)
     log = jobs / "A-976_a00_0.log"
     log.write_text(line)
-    drive.refused(side)  # half a line
+    if "\n" not in line:
+        drive.refused(side)  # half a line
     log.write_text(line + "\n")
     if stops:
         with pytest.raises(bp.Stopped, match=stops):
@@ -489,16 +514,37 @@ def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, lin
         return
     drive.refused(side)
     drive.refused(side)
-    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 1
+    (said,) = (tmp_path / "events.jsonl").read_text().splitlines()
+    if "OK shared" in line:
+        assert "IN USE BY NOBODY: new: A-976_a00_0 was let in" in said
+        assert "utilisation 10 %" in said
     for k in (1, 2):
         (jobs / f"A-976_a00_{k}.log").write_text(line + "\n")
         drive.refused(side)
     (jobs / "A-976_a00_3.log").write_text(line + "\n")
-    if "ceiling" in line:
+    if "OK shared" not in line and "TimeoutExpired" not in line:
         with pytest.raises(bp.Stopped, match="refused A-976 4 times"):
             drive.refused(side)
     else:
         drive.refused(side)
+
+
+def test_a_block_that_broke_off_ends_a_launch_only_for_another_job(bp, tmp_path):
+    drive = _drive(bp, tmp_path)
+    drive.hears(drive.sides["new"], f"{OVER} {HOLDS} nvidia-smi")
+    drive.hears(drive.sides["new"], f"{OVER} {rl_run_block.looks({'block': {'generations': 4}}, 1, 'OK shared')[0]}")
+    with pytest.raises(bp.Stopped, match="another job is on the card"):
+        drive.hears(drive.sides["new"], f"{OVER} {HOLDS} python3 train.py")
+
+
+def test_a_generation_was_beside_another_job_only_if_somebody_is_named(bp):
+    """The records of the same two jobs."""
+    for used, free, need in ((3624, 28571, 15720), (3833, 28357, 25828)):
+        assert bp.beside({"card_idle": False, "foreign": [], "memory_free_mib": free, "memory_used_mib": used, "need_mib": need, "status": "OK shared", "utilisation_pct": 10}) == []
+    assert bp.beside({"status": "OK", "foreign": []}) == []
+    assert bp.beside({"status": "OK shared", "foreign": ["pid 8 holds the GPU device via fd 3: nvidia-smi", NAMED]}) == [NAMED]
+    assert bp.beside({"status": "OK allowed"}) == ["the gate said OK allowed"]
+    assert bp.beside({}) == ["the gate said None"]
 
 
 def _drive(bp: Any, at: Path) -> Any:
@@ -678,14 +724,41 @@ def bank(tmp_path) -> SimpleNamespace:
     (pin / "scripts/runs/bp.py").write_text("2\n")
     git("add", ".")
     git("commit", "-qm", "the table")
-    (bank / "pin.env").write_text(f"PIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nNOT_THE_PROGRAM=scripts/runs/bp.py scripts/runs/td.py\n")
+    parent = tmp_path / "LO-01"
+    for name in ("A/loop/gen_0975/train/model.pt", "A/loop/gen_0500/collect/manifest.json"):
+        (parent / name).parent.mkdir(parents=True)
+        (parent / name).write_text("four")
+    (bank / "inputs").mkdir()
+    (bank / "inputs/parent-files.txt").write_text("4 A/loop/gen_0975/train/model.pt\n4 A/loop/gen_0500/collect/manifest.json\n")
+    (bank / "pin.env").write_text(f"PARENT={parent}\nPIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nNOT_THE_PROGRAM=scripts/runs/bp.py scripts/runs/td.py\n")
     (bank / "scripts/machine.py").write_text("import sys\n")
 
     def seals() -> None:
         (bank / "SHA256SUMS").write_text("".join(f"{sha(bank / x)}  {x}\n" for x in ("pin.env", "scripts/machine.py")))
 
     seals()
-    return SimpleNamespace(at=bank, pin=pin, seals=seals, git=git)
+    return SimpleNamespace(at=bank, pin=pin, seals=seals, git=git, parent=parent)
+
+
+@pytest.mark.parametrize("name", ["A/loop/gen_0975/train/model.pt", "A/loop/gen_0500/collect/manifest.json"])
+def test_no_launch_from_a_parent_that_the_packer_has_thinned(bp, bank, capsys, monkeypatch, name):
+    """Its last generation or its copy of an earlier one: every start of a link reads both again."""
+    monkeypatch.setattr(bp.shutil, "disk_usage", lambda _: SimpleNamespace(free=100 << 30))
+
+    def says() -> tuple[int, str]:
+        return bp.main(["check", "--bank", str(bank.at)]), capsys.readouterr().out
+
+    assert says()[0] == 0
+    (bank.parent / name).write_text("thr")
+    assert says()[0] == 1
+    (bank.parent / name).unlink()
+    code, said = says()
+    assert code == 1
+    assert f"1 of the 2 files that every start looks for in LO-01 are gone or others, first {name}" in said
+    (bank.at / "inputs/parent-files.txt").unlink()
+    code, said = says()
+    assert code == 1
+    assert "besideplay.py lineage" in said
 
 
 def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):

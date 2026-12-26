@@ -51,12 +51,14 @@ therefore reach 1.084 to be level. At 1.10 it still pays with a price of 3.5%.
 | word | when | what follows |
 | --- | --- | --- |
 | **NOT THE SAME DATA** | another net played a generation than was due; or generation 976 has other games or rows in one setting than in the other or, in today's, than in the line; or early play was thrown away because the plan at the turn was another one | no line uses it until the difference is explained here |
-| **UNREAD** | the launch was stopped; a cell is not whole; a job failed; another job was on the card; early play was lost for a reason that is in no other row | all of it again, in new folders. First read why |
+| **UNREAD** | the launch was stopped; a cell is not whole; a job failed; another job was on the card, by name; early play was lost for a reason that is neither in another row nor in the next paragraph | all of it again, in new folders. First read why |
 | **DOES NOT FIT** | the card held more than 24 GiB in all, or players were not started early for want of memory | `older_net` stays off until its memory is measured anew |
 | **LEARNER BESIDE PLAY** | 1.10 or more | the next table may ask for blocks of 12 with both; its record must say that this changes the recipe |
 | **LOAD AHEAD ALONE** | below 1.10 | the next table may ask for blocks of 12 with `players_ahead`, as LA allowed; `older_net` stays off |
 
 The first row that holds decides. **Early play that is lost only because the card did not answer in time is no failure:** its time counts, it is named, and the cell goes on. The line would lose it in the same way.
+The same holds for two other losses that the line would have too: the gate let the first job of a block in on a card in use and could name nobody, after which the block ends with that job; or a bare `nvidia-smi` was at work at
+the moment of a look.
 
 **What to expect [calculated]:** 262 s against about 222 s in blocks of four, a ratio of 1.18. A block of 12 would save a little more, because only its first generation has no early play. That number is printed and does not decide.
 
@@ -77,8 +79,14 @@ work ran on the processor [calculated from measured times]. On a quiet machine L
 5 s or more is written down. **No reading ends anything,** however long it takes, and none at all is written down too. What protects the machine are the program's own limits: each player's cap on the card, the room that it wants before
 it starts players early (51 GiB of the machine's memory), and the free memory below which its supervisor pauses.
 
-A launch ends early for these reasons only: another job on the card (the gate names one, or lets a job in beside one); four refusals of one job for a reason that names nobody; a supervisor that ends by itself; the owner's `play.sh`
-or the end of the gap; a HOLD in the bank; a signal; 90 minutes. Then the run is paused, which ends its players at once. **After any break everything begins anew,** with two new links. Nothing of a broken launch counts.
+A launch ends early for these reasons only: another job on the card, by name (the gate refuses because of it, or lets a job in beside it); four refusals of one job for another reason than a late answer; a supervisor that ends
+by itself; the owner's `play.sh` or the end of the gap; a HOLD in the bank; a signal; 100 minutes. Then the run is paused, which ends its players at once. **After any break everything begins anew,** with two new links. Nothing of a broken launch counts.
+
+**`OK shared` alone names nobody.** The gate says it also when one sample shows 10% of load or more and no process accounts for it, as a busy desktop does. Nine jobs of the line passed like this from 2026-12-23 on [counted by the
+reviewer]. The launch goes on then, and the reading lists each case. It ends only where the gate names somebody (`shared with:`). A bare `nvidia-smi` does not count as another job; the line's own driver leaves it out as well.
+
+**The parent must still be there.** Every start of a link reads the whole lineage again in the parent's folder. When the line's next link is sealed and verified, its packer may delete those files. The check before a launch
+therefore looks for each of them, by a list that was made with the program's own inventory (`besideplay.py lineage`).
 
 ### Which checks of the program itself read the card, and what a slow answer does to them
 
@@ -108,8 +116,9 @@ beside a learn step. The reading works these limits out again from its own times
 
 ## Time and disk
 
-About 77 minutes of the card [calculated]: two identity checks 9, today's cells 35, the new ones 30, the checks at three starts 3. The limit is 90. Before it some 10 minutes without the card for the two claims and copies. They
-take 38 GB until they are deleted; the small files of both runs are kept.
+About 80 minutes of the card [calculated]: two identity checks 9, today's cells 35, the new ones 30, the starts 5 or 6. Without any gain it would be 85, and on a slower machine 90 or more. **The limit is 100.** It was 90 until
+the review of 2026-12-26, which would have cut off the bad answer first; it was raised before any number of this test was seen. Before it some 10 minutes without the card for the two claims and copies. They
+take 38 GB. They must be deleted before the line gets the card back, because its next claim needs the room; the small files of both runs are kept.
 
 ## Recovery
 
