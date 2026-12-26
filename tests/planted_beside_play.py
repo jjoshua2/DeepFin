@@ -15,7 +15,7 @@ FOLDER = "docs/experiments/source/2026-12-26-beside-play-on-the-card"
 TOOL, LAUNCH, PREPARE = f"{FOLDER}/besideplay.py.txt", f"{FOLDER}/launch.sh.txt", f"{FOLDER}/prepare.sh.txt"
 WORD, GATE, WAY = f"{T}::test_the_rule_of_the_word", f"{T}::test_what_the_gate_says_ends_a_launch_only_for_another_job", f"{T}::test_what_is_in_the_way_of_a_launch"
 OWN, LEFT = f"{T}::test_each_run_is_timed_by_its_own_words", f"{T}::test_what_does_not_end_is_named_and_nothing_is_given_back"
-WHOLE, FREE = f"{T}::test_four_cells_and_a_card_that_answers_late", f"{T}::test_the_card_is_free_at_once"
+WHOLE, FREE = f"{T}::test_two_pairs_and_a_card_that_answers_late", f"{T}::test_the_card_is_free_at_once"
 KILLED, KIT = f"{T}::test_another_job_the_time_and_a_driver_that_is_killed", f"{T}::test_the_banks_own_commands"
 O = "tests/test_run_older_net.py"
 CONDUCTOR, BLOCK, CHECKS, CONTROL, JOB = (f"scripts/{x}.py" for x in ("rl_run_block", "run_block", "run_checks", "run_control", "rl_run_phase"))
@@ -25,6 +25,10 @@ ASKED, ONCE = (f"tests/test_run_block.py::{x}" for x in ("test_a_card_that_does_
 GONE, WHO = f"{T}::test_from_which_loading_time_on_the_gain_is_gone", f"{T}::test_the_machine_is_watched_by_who_uses_it"
 BROKE, NAMES = f"{T}::test_a_block_that_broke_off_ends_a_launch_only_for_another_job", f"{T}::test_a_generation_was_beside_another_job_only_if_somebody_is_named"
 THINNED = f"{T}::test_no_launch_from_a_parent_that_the_packer_has_thinned"
+PARENT, OUT = f"{FOLDER}/parent.sh.txt", f"{T}::test_a_pair_without_memory_for_other_jobs_sake_is_left_out"
+NEAR, FULL, TWELVE = f"{T}::test_a_pair_is_judged_by_its_neighbours", f"{T}::test_a_card_that_was_full_once_is_named_and_twice_is_a_word", f"{T}::test_the_ratio_is_that_of_a_block_of_twelve"
+CLOCK, ADDS, THEIRS = f"{T}::test_the_plan_ends_when_it_can_no_longer_end_in_time", f"{T}::test_the_driver_stops_and_adds_pairs_by_that_clock", f"{T}::test_memory_in_other_jobs_hands_is_no_word_about_the_setting"
+SILENT = f"{T}::test_a_card_that_never_answers_is_written_down_and_stops_nothing"
 TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
@@ -65,22 +69,24 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("no room is asked again", CONDUCTOR, "                    self.tries = 0\n", "", [ONCE]),
         ("a silent card ends the early play for good", CONDUCTOR, "except subprocess.TimeoutExpired as exc:  # nobody", "except ZeroDivisionError as exc:  # nobody", [ASKED]),
         ("first moves of the first crew only", TOOL, "max(stamps[key]) for name, key", "stamps[key][0] - 1e6 for name, key", [WHOLE]),
-        ("the limit forgets the block's first", TOOL, "(m * today / ratio - first) / (m - 1) - later", "today / ratio - later", [GONE]),
-        ("the limit is counted from the seal", TOOL, "round(now + (m * today", "round((m * today", [GONE]),
-        ("crews that did not begin early count", TOOL, 'and (side == "today" or r["early_s"] is not None)]', "]", [GONE]),
-        ("our own work is everybody's", TOOL, "        ours, more = {os.getpid()}, True\n", "        ours, more = {os.getpid()}, False\n", [WHO]),
+        ("the limit forgets the block's first", TOOL, "round(now + share(r) * today - new, 1)", "round(now + today / r - new, 1)", [GONE]),
+        ("the limit is counted from the seal", TOOL, "round(now + share(r)", "round(share(r)", [GONE]),
+        ("crews that did not begin early count", TOOL, ' and r["early_s"] is not None]\n    if not moves', "]\n    if not moves", [GONE]),
+        ("our own work is everybody's", TOOL, "    ours, more = {os.getpid()}, True\n", "    ours, more = {os.getpid()}, False\n", [WHO]),
         ("cells without a reading have one", TOOL, "        if mine:\n            names", "        if True:\n            names", [WHO]),
         ("the machine is not watched", TOOL, "        self.machine.thread.start()\n", "", [WHOLE]),
     ],
     "rules": [
-        ("another mark", TOOL, "MARK = 1.10\n", "MARK = 1.09\n", [WORD]),
-        ("the ratio upside down", TOOL, 'seconds["today"] / seconds["new"]', 'seconds["new"] / seconds["today"]', [WORD]),
-        ("another limit of the card", TOOL, "CARD_LIMIT_MIB = 24 * 1024", "CARD_LIMIT_MIB = 25 * 1024", [WORD]),
-        ("a stopped launch has a word", TOOL, '*([f["stopped"]] if f["stopped"] else []), ', "", [WORD]),
-        ("cells may be missing", TOOL, "[] if len(cells) == len(ORDER) else", "[] if True else", [WORD]),
+        ("another mark", TOOL, "MARK, LEVEL = 1.10, 1.084", "MARK, LEVEL = 1.09, 1.084", [WORD]),
+        ("another level", TOOL, "MARK, LEVEL = 1.10, 1.084", "MARK, LEVEL = 1.10, 1.0", [WORD]),
+        ("a higher level", TOOL, "MARK, LEVEL = 1.10, 1.084", "MARK, LEVEL = 1.10, 1.0999", [WORD]),
+        ("another limit of the card", TOOL, "CARD_LIMIT_MIB = 24 * 1024", "CARD_LIMIT_MIB = 25 * 1024", [FULL]),
+        ("a stopped launch has a word", TOOL, '*([f["stopped"]] if f["stopped"] and not enough else []), ', "", [WORD]),
+        ("the clock takes three whole pairs away", TOOL, 'if f["stopped"] and not enough else', 'if f["stopped"] else', [WORD]),
+        ("pairs may be missing", TOOL, "    if len(pairs) < f[\"least\"]:\n", "    if False:\n", [WORD, OUT]),
         ("a failed job is no matter", TOOL, ', *f["trouble"],', ",", [WORD]),
         ("a late answer makes it unread", TOOL, 'if not (SLOW.search(x["why"]) or NOBODY', "if not (NOBODY", [WORD]),
-        ("a lost player is no matter", TOOL, "    if unread:\n", "    if unread and not odd:\n", [WORD]),
+        ("a lost player is no matter", TOOL, "    if unread or middle is None", "    if (unread and not odd) or middle is None", [WORD]),
         ("another net is only unread", TOOL, "    if other:\n", "    if other and not f['stopped']:\n", [WORD]),
         ("few readings are not named", TOOL, "< FEW_READINGS", "< 0", [f"{T}::test_a_memory_that_was_hardly_read_is_named"]),
         ("a late answer ends the launch", TOOL, "if odd := [x for x in why if not SLOW.search(x)]:", "if odd := why:", [GATE]),
@@ -89,26 +95,55 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("half a line is read", TOOL, '    more = more[:more.rfind(b"\\n") + 1]\n', "", [GATE]),
         ("a card without an answer ends the thread", TOOL, "        except Exception as exc:\n            self.failed += 1", "        except ValueError as exc:\n            self.failed += 1",
          [f"{T}::test_a_card_that_never_answers_is_written_down_and_stops_nothing"]),
-        ("the cells in another order", TOOL, 'ORDER = ("new", "today", "today", "new")', 'ORDER = ("today", "new", "new", "today")', [f"{T}::test_the_order_of_the_cells"]),
+        ("the cells in another order", TOOL, 'NAMES = {"new": "BR", "today": "TR"}', 'NAMES = {"today": "TR", "new": "BR"}', [f"{T}::test_the_order_of_the_cells"]),
         ("a job with a record still works", TOOL, ' if not p.with_suffix(".json").exists())', ")", [f"{T}::test_a_retry_after_a_late_answer_gives_the_hold_away_again"]),
         ("a refused job has begun", TOOL, '"\\nRUN_ADMITTED\\n" in p.read_text', '"" in p.read_text', [f"{T}::test_a_retry_after_a_late_answer_gives_the_hold_away_again"]),
         ("why a block broke is not looked up", TOOL, 'if row["not_early"] == BEGINS:', "if False:", [f"{T}::test_where_a_broken_block_says_why"]),
         ("half a line of the card's file", TOOL, 'rpartition("\\n")[0].splitlines()', "splitlines()", [f"{T}::test_half_a_line_of_a_killed_driver_is_left_out"]),
         ("a pin with other code", TOOL, "    if code:\n", "    if False:\n", [WAY]),
         ("a pin with changes", TOOL, ' or git("status", "--porcelain"):', ":", [WAY]),
-        ("a changed file of the bank", TOOL, "capture_output=True).returncode:\n        wrong", "capture_output=True).returncode < 0:\n        wrong", [WAY]),
+        ("a changed file of the bank", TOOL, 'check=False, capture_output=True).returncode]\n', 'check=False, capture_output=True).returncode < 0]\n', [WAY, THINNED]),
+        ("a parent without a seal", TOOL, '    if not (bank / "PARENT-SUMS").exists():\n', "    if False:\n", [THINNED]),
         ("HOLD is not looked at", TOOL, 'if (bank / "HOLD").exists():', "if False:", [WAY]),
         ("a pair is used twice", TOOL, ' and not (found[-1] / "began").exists()', "", [WAY]),
         ("another job of ours", TOOL, "if others.returncode:", "if False:", [WAY]),
         ("any nice", TOOL, "        if os.nice(0):\n", "        if False:\n", [WAY]),
-        ("today's setting has a block", "scripts/runs/td.py", 'card-today.md")', 'card-today.md", block={"generations": 4, "lanes": 1})', [TABLES]),
-        ("the new setting lacks the older net", "scripts/runs/bp.py", ', "older_net": True', "", [f"{T}::test_the_two_settings_differ_in_the_block_only"]),
+        ("today's setting has a block", "scripts/runs/tr.py", 'again-today.md")', 'again-today.md", block={"generations": 3, "lanes": 1})', [TABLES]),
+        ("the new setting lacks the older net", "scripts/runs/br.py", ', "older_net": True', "", [f"{T}::test_the_two_settings_differ_in_the_block_only"]),
         ("a resume's second word counts", TOOL, '"validated": seen[0]', '"validated": seen[-1]', [OWN]),
         ("the other run's words count", TOOL, 'if e.get("side") == name]', "if True]", [OWN]),
         ("a refusal before the first job is free", TOOL, 'asked = min(r["begin"] for _, r in records) / 1e9', "asked = begin", [OWN]),
         ("git cannot fail", TOOL, "        if done.returncode:\n            wrong", "        if False:\n            wrong", [WAY]),
         ("the card is given back too early", TOOL, "    if left:\n        back = [", "    if False:\n        back = [", [LEFT]),
         ("no kill", TOOL, "for stop in (None, signal.SIGTERM, signal.SIGKILL):", "for stop in (None, signal.SIGTERM):", [LEFT]),
+    ],
+    "pairs": [
+        ("the ratio is that of a block of three", TOOL, "BLOCK = 12  #", "BLOCK = 3  #", [TWELVE]),
+        ("the bounds are half as wide", TOOL, "3: 1.886, 4: 1.638}", "3: 0.943, 4: 0.819}", [TWELVE, WORD]),
+        ("the bounds change places", TOOL, "for x in (half, -half)]", "for x in (-half, half)]", [TWELVE]),
+        ("only the cell after it is a neighbour", TOOL, 'for k in ((i - 1, "today"), (i, "today")) if', 'for k in ((i, "today"),) if', [NEAR]),
+        ("a pair left out counts", TOOL, "for c in cells} - dropped):", "for c in cells}):", [NEAR, OUT]),
+        ("load is not told apart", TOOL, "beside_ > OTHERS_MOST}", "beside_ > 100}", [NEAR]),
+        ("one full cell is a word", TOOL, "or len(full) > 1)", "or len(full) > 0)", [FULL]),
+        ("today's full cells count", TOOL, 'if c["side"] == "new" and (c["card_peak_mib"]', 'if (c["card_peak_mib"]', [FULL]),
+        ("a full card is not named", TOOL, "                                                                     *full, *([", "                                                                     *([", [FULL]),
+        ("one refusal for room is a word", TOOL, 'len({x["pair"] for x in room}) > 1', "len(room) > 0", [WORD]),
+        ("others' memory counts against the setting", TOOL, "NO_ROOM.search(x[\"why\"]) and not of_the_machine(x)]", "NO_ROOM.search(x[\"why\"])]", [WORD]),
+        ("our own memory does not", TOOL, '(x["others_gib"] or 0) > OTHERS_GIB', "True", [THEIRS, WORD]),
+        ("the card's memory is the machine's", TOOL, 'MACHINE_FULL.search(x["why"]) is not None', "True", [THEIRS]),
+        ("the present step does not count", TOOL, 'slower = max(pace(plan["quiet"], done), since / now)', 'slower = pace(plan["quiet"], done)', [CLOCK, ADDS]),
+        ("the first steps count for ever", TOOL, "last = done[-2:]", "last = done", [CLOCK]),
+        ("a start costs nothing", TOOL, 'return quiet["start"] + quiet[kind]', "return quiet[kind]", [CLOCK]),
+        ("a hopeless plan goes on", TOOL, "if needs is not None and time.monotonic() + needs > self.until:", "if False:", [ADDS]),
+        ("a fourth pair is begun at any time", TOOL, 'if k >= self.plan["least"] and time.monotonic() + another > self.until:', "if False:", [ADDS]),
+        ("no fourth pair", TOOL, 'if k >= self.plan["least"] and time.monotonic() + another > self.until:', 'if k >= self.plan["least"]:', [ADDS, f"{T}::test_the_order_of_the_cells"]),
+        ("a cell's time is that of its first generation too", TOOL, 'if side == "new" else each', "if False else each", [WHOLE]),
+        ("others' processors are no matter", TOOL, 'if load_["others"] > OTHERS_MOST:', "if False:", [WAY]),
+        ("others' memory is no matter", TOOL, "if free_mib() < FREE_LEAST_GIB * 1024:", "if False:", [WAY]),
+        ("others' memory is ours", TOOL, "theirs += 0 if p in ours else pages", "theirs += 0", [WHO]),
+        ("a silent card is not summed up", TOOL, "if r[3] >= SLOW_S) / (c", "if r[3] < 0) / (c", [f"{T}::test_half_a_line_of_a_killed_driver_is_left_out"]),
+        ("the parent's list is not sealed", PARENT, "sha256sum parent.env inputs/parent-files.txt >", "sha256sum parent.env > /dev/null; echo >", [KIT]),
+        ("the copies are not named at the end", TOOL, "the copies must go: rm -r {out}/links", "the copies must go", [KIT]),
     ],
     "walk": [
         ("no HOLD at the end of a cell", TOOL, "                side.hold.touch()  # no further job of the run begins from now on\n", "                pass\n", [WHOLE]),
@@ -117,6 +152,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("other games in the first generation", TOOL, '(content_digest(games(x, first))["content_sha256"], sha(games(x, first) / "games.jsonl")) for x', 'content_digest(games(x, first))["content_sha256"] for x', [WHOLE]),
         ("other rows in the first generation", TOOL, '(content_digest(games(x, first))["content_sha256"], sha(games(x, first) / "games.jsonl")) for x', 'sha(games(x, first) / "games.jsonl") for x', [WHOLE]),
         ("the line's games are not compared", TOOL, "        if first in other:\n", "        if False:\n", [WHOLE]),
+        ("the identity checks are left out", TOOL, '            self.step(name, "I", 0)\n', "            pass\n", [WHOLE]),
     ],
     "stops": [
         ("play.sh is not seen", TOOL, "        if touched > self.since:\n", "        if False:\n", [FREE + "[_takes_the_card-play.sh]"]),
