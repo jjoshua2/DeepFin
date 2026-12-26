@@ -716,7 +716,9 @@ class _Run:
         self.share, self.tmp, self.launches = share, tmp, 0
         (tmp / "known.json").write_text(json.dumps({"halves": KNOWN, "programs": _programs(share, tmp / "programs"), "lag_s": 0.1, "players": 6}))
         half = {**_half(0), "D0": _cell("D0", {"a": _crew(0, 0.0, 27.0, _turns(27.0, (NEVER, 1.05)))})}
-        # here the second crew is started at once and not after two minutes: so it tells its times two minutes earlier, and the first crew does too
+        # here the second crew is started at once and not after two minutes: so it tells its times two minutes earlier, and the first crew does too. Some of them lie before
+        # the start, and on a machine that came up only now this clock, which begins at zero then, would not have them yet
+        time.sleep(max(0.0, 150.0 - time.monotonic()))
         crews = {f"{cell[0]}/{who}": {"first": c["first"][2] - early, "played": c["played"] - early, "sealed": c["sealed"] - early, "turns": [[t - early for t in x] for x in c["turns"]]}
                  for cell, early in (("S0", 0.0), ("T0", 120.0), ("L0", 0.0), ("D0", 0.0)) for who, c in half[cell]["crews"].items()}
         (tmp / "plan.json").write_text(json.dumps({"known": KNOWN, "faults": faults, "learn": {"S": 65, "L": 75}, "crews": crews}))
