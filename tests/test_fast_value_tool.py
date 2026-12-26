@@ -557,7 +557,7 @@ def _clock(bank: Bank, h: float, a: float) -> dict[str, Any]:
     """The bank with another clock: the updates of H and A take so many more seconds. What loading took in the cells must not count."""
     for arm, more in (("C", 0.0), ("H", h), ("A", a)):
         for x in "ab":
-            _edit(bank.run / f"cells/{arm}1{x}.json", lambda r, more=more: r["seconds"].update(updates=40.0 + more, extra=1000.0))
+            _edit(bank.run / f"cells/{arm}1{x}.json", lambda r, more=more: r["seconds"].update(updates=40.0 + more, extra=1000.0 + 100 * more))
     (bank.run / "clock.json").unlink()
     assert bank.give("clock") == 0
     return json.loads((bank.run / "clock.json").read_text())
