@@ -357,21 +357,46 @@ def test_a_forward_that_does_not_run_as_planned_stops(monkeypatch: pytest.Monkey
         _start(FastForward(_net()), monkeypatch, **counted)
 
 
-@pytest.mark.parametrize(("from_disk", "kernel", "ends"), [(2, None, False), (1, None, True), (2, "a kernel", True), (0, None, True)])
-def test_a_process_without_helpers_ends_when_a_program_is_not_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, from_disk: int, kernel: str | None, ends: bool) -> None:
-    """Its graph or one of its kernels, which torch keeps apart. The folder is then no filled one, so a new try does not find the same."""
-    folder = _filled(tmp_path)
-    (folder / "triton/was there").mkdir(parents=True)
+KERNEL = ("k.json", "k.cubin", "__grp__k.json")  # the last one names the others by their whole paths
+
+
+def _kernel(place: Path) -> int:
+    """A stand-in for triton's look at a kernel's folder, by the rules of its ``runtime/cache.py``: the kernel is found if the group's file and the first one that it
+    names are there, and else made anew, each file in the place of the one that was there. How many were written."""
+    names, group, _ = KERNEL[:2], place / KERNEL[2], place.mkdir(parents=True, exist_ok=True)
+    if group.exists() and Path(json.loads(group.read_text())["child_paths"][names[0]]).exists():
+        return 0
+    for name, said in (*((n, "made") for n in names), (group.name, json.dumps({"child_paths": {n: str(place / n) for n in names}}))):
+        new = place / f"tmp.{name}"
+        new.write_text(said)
+        new.replace(place / name)
+    return len(KERNEL)
+
+
+@pytest.mark.parametrize(("from_disk", "damage", "ends"), [
+    (2, None, False), (1, None, True), (0, None, True), (2, "the folder", True), (2, "k.json", True), (2, "__grp__k.json", True), (2, "another place", True)])
+def test_a_process_without_helpers_ends_when_a_program_is_not_on_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, from_disk: int, damage: str | None, ends: bool) -> None:
+    """Its graph or one of its kernels, which torch keeps apart. A kernel's folder may be there without one of its files, or with a list that names the files of a folder
+    that is gone, as after a copy: then no name is new. The folder is no filled one after that, so a new try does not find the same."""
+    folder, wrote = _filled(tmp_path), []
+    place = folder / "triton/HASH"
+    assert _kernel(place) == len(KERNEL)
+    if damage == "the folder":
+        shutil.rmtree(place)
+    elif damage == "another place":
+        (place / KERNEL[2]).write_text(json.dumps({"child_paths": {n: str(tmp_path / "gone" / n) for n in KERNEL[:2]}}))
+    elif damage is not None:
+        (place / damage).unlink()
 
     class Net(FastForward):
         def forward(self, x: Any) -> Any:
-            if kernel is not None:
-                (folder / "triton" / kernel).mkdir(exist_ok=True)
+            wrote.append(_kernel(place))
             return super().forward(x)
 
     assert cf.why_fill(folder) is None
     with pytest.raises(cf.NotCompiled, match="the program for 4 rows was not whole") if ends else contextlib.nullcontext():
         _start(Net(_net()), monkeypatch, from_disk=from_disk, only_from=folder)
+    assert wrote[0] == (0 if damage is None else len(KERNEL))
     assert cf.why_fill(folder) == ("the last fill did not finish, or a player missed a program" if ends else None)
 
 
