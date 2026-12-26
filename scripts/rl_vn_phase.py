@@ -174,12 +174,15 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=Path(phase.actor()["path"]),
                            train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
                            pause_markers=(Path(phase.start["pause"]),), crew=crew, **left)
+        looks = (lambda: None) if leaving is None else leaving.looks
+        looks()
         _controls(phase.run, label)
         try:
             games = phase.collect_check()
         except Exception as exc:  # any failure of the check itself is a rejection, never a replay
             reject(phase, "collect", exc)
             raise
+        looks()
         _controls(phase.run, label)
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                          prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,

@@ -3155,6 +3155,11 @@ class Leaving:
     def takes(self, children: list[Any], specs: list[ProcSpec], passes_on: Callable[[], None] | None) -> None:
         self.children, self.specs, self.passes_on, self.since = children, specs, passes_on, time.monotonic()
 
+    def looks(self) -> None:
+        """``gone``, if every process has ended already. Whoever waits for ``PLAYERS_ENDED`` to start the next processes then has not to wait for this job to need the card."""
+        if all(c.exitcode is not None for c in self.children):
+            self.gone()
+
     def gone(self) -> None:
         if self.since is None:
             return
@@ -3170,7 +3175,7 @@ class Leaving:
             raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}, after their last record. The seal of this collect is taken back "
                                f"({PLAYERS_FAILED})")
         write_json_atomic(gen_dir / PLAYERS_ENDED, {"exit_codes": codes, "seconds": round(now - since, 3), "waited_seconds": round(now - asked, 3)})
-        print(f"[simple_rl] generation {self.specs[0].generation}: its players were gone {now - since:.1f} s after their last record. The job waited {now - asked:.1f} s "
+        print(f"[simple_rl] generation {self.specs[0].generation}: its players were seen to be gone {now - since:.1f} s after their last record. The job waited {now - asked:.1f} s "
               "for that", flush=True)
 
     def _over(self) -> None:

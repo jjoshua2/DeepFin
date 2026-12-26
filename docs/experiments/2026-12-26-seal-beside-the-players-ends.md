@@ -27,7 +27,8 @@ So it is worth about 2 s of a generation on a quiet machine, and 20 to 26 s in s
 - **A player that ends with an error after its last record stops the generation, as today.** The words are today's, and the run stops for a resume. **One thing is different and has to be known:** the seal is there by then. The job
   takes it back (`manifest.json` becomes `manifest.players_failed.json`). In between nobody uses it:
   - the job itself only checks it and reads its rows;
-  - the conductor starts the next job's players when `collect/players_ended.json` is there, and no longer when the manifest is. The job writes that file when all have ended, with each exit code;
+  - the conductor starts the next job's players when `collect/players_ended.json` is there, and no longer when the manifest is. The job writes that file when it has seen all of them end, with each exit code. It looks after the seal and
+    after its checks, and waits at the latest before the trainer. On a quiet machine the players are gone when the seal is written, so the next ones start no later than today;
   - a job that is killed in between leaves a generation without a receipt, which a resume moves aside whole, as every other one.
 - **The audit demands the file:** in a run that asks for this, each generation needs exit code 0 of every player. So a recount sees it too.
 - The job's log says how long the players took to end after their last record, and how much of that the job waited for.

@@ -58,13 +58,16 @@ def test_the_collect_is_sealed_before_its_processes_have_ended(late, monkeypatch
         _collect(late.at, "late", 2, leaving=leaving)
         assert [c.exitcode for c in leaving.children] == [None, None]
         assert stage_done(late.gen)
+        leaving.looks()
         assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
         late.ends()
-        leaving.gone()
+        for c in leaving.children:
+            c.join()
+        leaving.looks()
         ended = read(late.gen / collect_mod.PLAYERS_ENDED)
         assert ended["exit_codes"] == {"0": 0, "1": 0}
         assert ended["seconds"] >= ended["waited_seconds"] >= 0
-        assert "generation 1: its players were gone " in capsys.readouterr().out
+        assert "generation 1: its players were seen to be gone " in capsys.readouterr().out
         leaving.gone()  # once is enough
     monkeypatch.undo()
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
@@ -172,6 +175,9 @@ def test_the_job_waits_between_its_checks_and_the_trainer(tmp_path, monkeypatch,
     did: list[Any] = []
 
     class Leaving(collect_mod.Leaving):
+        def looks(self) -> None:
+            did.append("looks")
+
         def gone(self) -> None:
             did.append("gone")
 
@@ -189,7 +195,7 @@ def test_the_job_waits_between_its_checks_and_the_trainer(tmp_path, monkeypatch,
     phase: Any = SimpleNamespace(run=tmp_path, loop=tmp_path, d=tmp_path / "gen_0005", prev=tmp_path / "gen_0004", g=5, line="M", start=start, resume_files=False,
                                  collect_check=lambda: did.append("check"), actor=lambda: {"path": "/n"}, train_check=lambda _: {"ok": 1}, receipt=lambda _: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}
-    assert did == ([("collect", True), "check", "learn", "gone", "gone"] if asked else [("collect", False), "check", "learn"])  # the end of the block asks once more
+    assert did == ([("collect", True), "looks", "check", "looks", "learn", "gone", "gone"] if asked else [("collect", False), "check", "learn"])  # the end of the block asks once more
 
 
 def test_a_table_asks_for_it_only_without_helpers(vp):
