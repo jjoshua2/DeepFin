@@ -62,6 +62,8 @@ moved aside, and the job plays the generation from the start. Its log then has, 
 
     RUN_AHEAD {"thrown_away": {"seconds": 84.2, "to": "early/A-1467_a00"}, "why": "it was played by another plan than the one at its turn, which differs in plan.opening_cursor_before"}
 
+What those players had said stands in that log too, each line with `ahead: ` before it, so nobody takes their first moves for the job's.
+
 The collect compares a second time before it seals. A difference there is a fault of the program: it fails and seals nothing.
 
 ### 3. What if players die or hang before the turn?
@@ -133,7 +135,10 @@ starts in its turn, because the machine seems to have too little memory free for
 - **A HOLD, a PAUSE and a player that hangs** (slow part): the HOLD ends the early job while the learn step beside it is held, and that generation comes to its end; the PAUSE ends both; the player that hangs is named while the learn step before it
   still runs, the line waits at its turn, and when the player is let go the line ends with the same nets and rows.
 - **Four generations with four players and the compiled net** (slow part): the same as its own control.
-- **Planted faults: FAULTS**
+- **Planted faults:** 61, one at a time, in the choice of the net and its audit, the accounts, the conductor, the players, the line and the turn. Each is seen by the test that was named for it beforehand. Two were not
+  seen at first (the collect's clock starting at the turn; a player that has played being called silent), and their tests were sharpened.
+
+All of it ran on GitHub's machines: the slow part and the faults in run 51951273042, on a side branch that differs from this one only in the script that plants them and in its workflow.
 
 ## Not checked
 
