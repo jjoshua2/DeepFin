@@ -1187,6 +1187,11 @@ PROC_DONE = "done.json"
 PAUSED_ACK = "PAUSED"
 # A finished process's statistics of its own shards (_bank_row_stats). Only a saved computation: never required.
 ROW_STATS = "row_stats.json"
+#: Beside the manifest of a collect that was sealed while its processes were still ending (``Leaving``): the exit code of each, 0 without exception. Until it is there the collect is
+#: not to be used by anybody else, and the processes may still hold the card.
+PLAYERS_ENDED = "players_ended.json"
+#: The manifest of such a collect, when a process ended with an error after all: it is no seal any more, and nothing asks for it to be put back.
+PLAYERS_FAILED = "manifest.players_failed.json"
 # The unfinished games a collect process leaves (carry_games), and where the seal links them: CARRIED/<process>.npz.
 CARRIED_GAMES = "carried.npz"
 CARRIED = "carried"
@@ -3132,14 +3137,72 @@ def _stop_children(children: list[Any], grace_s: float = 10.0) -> None:
             c.join()
 
 
-def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
+class Leaving:
+    """The processes of a collect that have written all that the seal reads, and may still be ending. ``with Leaving() as leaving:
+    collect_generation(..., leaving=leaving); ...; leaving.gone()``.
+
+    The end of a process that holds the card can take as long as the driver likes (half a minute a generation on 2026-12-26), and what comes next needs
+    neither the card nor the process. So the caller goes on: the seal, its checks, the rows. **Before anything is made on the card, or of the collect by
+    somebody else, ``gone`` has to return.** It waits for every process, without a limit as ``_run_procs`` does, and treats an exit code other than 0 as that does:
+    it raises, and takes the seal back. An end of the block without ``gone`` calls it, and an exception in the block stops the processes."""
+
+    def __init__(self) -> None:
+        self.children: list[Any] = []
+        self.specs: list[ProcSpec] = []
+        self.passes_on: Callable[[], None] | None = None  # what is due when they have ended (players_ahead.Crew)
+        self.since: float | None = None  # when they had written everything (time.monotonic); None: nobody is waited for
+
+    def takes(self, children: list[Any], specs: list[ProcSpec], passes_on: Callable[[], None] | None) -> None:
+        self.children, self.specs, self.passes_on, self.since = children, specs, passes_on, time.monotonic()
+
+    def gone(self) -> None:
+        if self.since is None:
+            return
+        since, asked, gen_dir = self.since, time.monotonic(), self.specs[0].proc_dir.parents[1]
+        for c in self.children:
+            c.join()
+        now = time.monotonic()
+        self._over()
+        codes = {str(s.proc): c.exitcode for s, c in zip(self.specs, self.children, strict=True)}
+        if bad := [(int(p), code) for p, code in codes.items() if code != 0]:
+            if (gen_dir / "manifest.json").is_file():
+                os.replace(gen_dir / "manifest.json", gen_dir / PLAYERS_FAILED)
+            raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}, after their last record. The seal of this collect is taken back "
+                               f"({PLAYERS_FAILED})")
+        write_json_atomic(gen_dir / PLAYERS_ENDED, {"exit_codes": codes, "seconds": round(now - since, 3), "waited_seconds": round(now - asked, 3)})
+        print(f"[simple_rl] generation {self.specs[0].generation}: its players were gone {now - since:.1f} s after their last record. The job waited {now - asked:.1f} s "
+              "for that", flush=True)
+
+    def _over(self) -> None:
+        self.since = None
+        if self.passes_on is not None:
+            self.passes_on()
+
+    def __enter__(self) -> Leaving:
+        return self
+
+    def __exit__(self, kind: type[BaseException] | None, *_: object) -> None:
+        if kind is None:
+            self.gone()
+        elif self.since is not None:
+            _stop_children(self.children)
+            self._over()
+
+
+def _all_written(spec: ProcSpec) -> bool:
+    """Whether this process has written all that the seal reads. A drained one, and one whose shard statistics were not saved, is waited for until it has ended."""
+    return (spec.proc_dir / PROC_DONE).is_file() and (spec.proc_dir / ROW_STATS).is_file()
+
+
+def _run_procs(specs: list[ProcSpec], crew: Any = None, leaving: Leaving | None = None) -> list[dict[str, Any]]:
     """Run the unfinished processes: in this process for one, spawned children for more.
 
     Children die with the driver: a ``finally`` stops them on any exception or
     Ctrl-C, and each child's parent-death signal covers a driver SIGKILL/SIGTERM.
     The compiled forward always runs in a spawned child: it sets torch's compiler
     up for the whole process, and the CUDA driver reads its cache folder once.
-    ``crew``: children that this process started earlier (players_ahead.Crew), which have loaded and wait for these specs."""
+    ``crew``: children that this process started earlier (players_ahead.Crew), which have loaded and wait for these specs.
+    ``leaving`` takes the children over when each has written everything, though some have not ended yet."""
     if (crew is None and specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
             and int(specs[0].settings.collect_procs) == 1):
         return [_play_proc(specs[0])]
@@ -3149,6 +3212,7 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
     ctx = mp.get_context("spawn")  # never fork a process that may hold CUDA or engine threads
     children = ([ctx.Process(target=_proc_main, args=(s,), name=f"simple_rl_collect_{s.proc:02d}") for s in specs]
                 if crew is None else crew.children)
+    left = False
     try:
         if crew is None:
             for c in children:
@@ -3162,16 +3226,21 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
                 _stop_children(children)
                 raise RuntimeError(f"collect process(es) failed (proc, exit code): {bad}; the finished ones are "
                                    "kept and the rest restart on the next attempt")
+            if leaving is not None and all(code == 0 or _all_written(s) for s, code in zip(specs, codes, strict=True)):
+                leaving.takes(children, specs, None if crew is None else crew.passes_on)
+                left = True
+                break
             if all(code == 0 for code in codes):
                 break
             # Only the children seen running ABOVE: asking for the exit codes again here could find the last one
             # ended in between, and waiting on an empty list sleeps the whole timeout.
-            if wait([c.sentinel for c, code in zip(children, codes, strict=True) if code is None], timeout=5.0):
+            if wait([c.sentinel for c, code in zip(children, codes, strict=True) if code is None], timeout=5.0 if leaving is None else 0.2):
                 time.sleep(0.01)  # a sentinel closes just before its process can be reaped: do not spin until then
     finally:
-        _stop_children(children)
-        if crew is not None and crew.passes_on is not None:
-            crew.passes_on()
+        if not left:
+            _stop_children(children)
+            if crew is not None and crew.passes_on is not None:
+                crew.passes_on()
     return _proc_records(specs)
 
 
@@ -3724,7 +3793,7 @@ def proc_specs(settings: CollectSettings, *, gen_dir: Path, generation: int, che
 def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path,
                        settings: CollectSettings, pause_markers: tuple[Path, ...] = (),
                        redo: bool = False, redo_command: str | None = None,
-                       owner_trace: Path | None = None, crew: Any = None) -> dict[str, Any]:
+                       owner_trace: Path | None = None, crew: Any = None, leaving: Leaving | None = None) -> dict[str, Any]:
     """Play one generation into ``gen_dir`` with ``settings.collect_procs`` processes.
 
     The opening list is drawn exactly as for one process (the cursor advances by
@@ -3749,8 +3818,13 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
 
     ``crew``: collect processes that the caller started before ``checkpoint`` existed (players_ahead.Crew). They play in place of
     processes started here, with the same specs. A crew that has lost a process or loaded for other settings is refused. One that
-    plays already (``Crew.begins``) goes on, if all that is drawn here is what it was given; else it is refused, and nothing is sealed."""
+    plays already (``Crew.begins``) goes on, if all that is drawn here is what it was given; else it is refused, and nothing is sealed.
+
+    ``leaving``: seal as soon as every process has written its last record, and leave the wait for their ends to the caller (``Leaving.gone``), who must not
+    use the card or let anybody else use this collect before."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
+    if leaving is not None and (settings.sf_opponent_one_in or settings.collect_evaluator == "shared"):
+        raise ValueError("leaving: only processes with their own evaluators, that play one block of games, are left to their ends")
     shared = settings.collect_evaluator == "shared"
     if shared:  # the owner's environment knobs, refused here instead of in a spawned process
         from chess_anti_engine.simple_rl.shared_evaluator import owner_timeout_s, owner_transport
@@ -3894,7 +3968,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
                         "served, so none of the attempt's rows can be kept: its process output was moved to "
                         f"{refused_to}, and a rerun plays the generation again whole ({exc})") from exc
             else:
-                ran = _run_procs(todo) if crew is None else _run_procs(todo, crew)
+                more: dict[str, Any] = {} if leaving is None else {"leaving": leaving}
+                ran = _run_procs(todo, **more) if crew is None else _run_procs(todo, crew, **more)
             for rec in ran:
                 done[int(rec["proc"])] = rec
         fresh = {s.proc for s in todo}

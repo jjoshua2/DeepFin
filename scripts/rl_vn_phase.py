@@ -12,6 +12,7 @@ the parent's records and re-hash its sealed files (``check_parent``), run before
 from __future__ import annotations
 
 import argparse
+import contextlib
 import functools
 import json
 import os
@@ -32,7 +33,7 @@ from chess_anti_engine.utils.gpu_gate import (
     ENV_TEST,
     require_gpu_idle,
 )
-from scripts import vn_checks
+from scripts import run_block, vn_checks
 from scripts.tied_phase_checks import expect, require, sha, skips_resume_files
 from scripts.vn_checks import (
     DEEP,
@@ -152,7 +153,7 @@ def _plays_already(crew: Any) -> bool:
 def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     """``phase.resume_files`` (False only from ``--skip-resume-files``): whether the learn step keeps its mid-phase
     resume files. ``crew``: the processes that play, when they were started before this job's turn (``main``)."""
-    from chess_anti_engine.simple_rl.collect import _make_durable, collect_generation
+    from chess_anti_engine.simple_rl.collect import Leaving, _make_durable, collect_generation
     from chess_anti_engine.simple_rl.learn import train_generation
     from chess_anti_engine.simple_rl.read_ahead import ReadAhead
 
@@ -163,13 +164,16 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
         reject(phase, "settings", exc)
         raise
+    beside = run_block.seals_beside_ends(phase.start)
     # The older half of the learn step's inputs is sealed already: read it while the games are played.
-    with ReadAhead(phase.loop, phase.g, t) as ahead:
+    with ReadAhead(phase.loop, phase.g, t) as ahead, Leaving() if beside else contextlib.nullcontext() as leaving:
+        left: dict[str, Any] = {} if leaving is None else {"leaving": leaving}
+        waits: dict[str, Any] = {} if leaving is None else {"before_trainer": leaving.gone}
         if int(c.collect_procs) > 1:  # one collect process plays in this one, which a second thread would slow
             ahead.start()
         collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=Path(phase.actor()["path"]),
                            train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
-                           pause_markers=(Path(phase.start["pause"]),), crew=crew)
+                           pause_markers=(Path(phase.start["pause"]),), crew=crew, **left)
         _controls(phase.run, label)
         try:
             games = phase.collect_check()
@@ -179,7 +183,7 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         _controls(phase.run, label)
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                          prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,
-                         resume_files=phase.resume_files)
+                         resume_files=phase.resume_files, **waits)
     try:
         result = phase.train_check(games)  # includes vn_checks.lever_live: the levers must have acted
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay

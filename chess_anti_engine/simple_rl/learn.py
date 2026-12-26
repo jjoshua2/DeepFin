@@ -3385,8 +3385,11 @@ class FirstUpdateStamp:
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
                      replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
-                     resume_files: bool = True) -> dict[str, Any]:
+                     resume_files: bool = True, before_trainer: Callable[[], None] | None = None) -> dict[str, Any]:
     """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way.
+
+    ``before_trainer`` is called when the rows are ready and nothing has been made on the card or written yet, for a caller
+    that still waits for somebody to leave the card (``collect.Leaving``). What it raises ends the phase.
 
     ``resume_files=False``: the snapshots keep no resume files (``write_snapshot``), for a caller whose supervisor
     never resumes a partial phase. Not a setting: it changes no update, weight, metric or manifest, only
@@ -3479,6 +3482,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     if settings.lr_schedule != "flat" and planned is None:
         raise ValueError(f"generation {generation}: lr_schedule {settings.lr_schedule} needs the phase's planned "
                          "updates, and a phase collect is not sealed")
+    if before_trainer is not None:
+        before_trainer()
     stamp("trainer_build_started", generation=generation)
     trainer = build_trainer(model_config, settings, log_dir=None,
                             phase_updates=planned if settings.lr_schedule != "flat" else None)

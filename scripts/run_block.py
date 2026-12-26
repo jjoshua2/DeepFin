@@ -175,6 +175,14 @@ def older_net(start: dict) -> bool:
     return bool((start.get("block") or {}).get("older_net"))
 
 
+PLAYERS_ENDED = "players_ended.json"  # collect.PLAYERS_ENDED: this module is read by programs that load no torch
+
+
+def seals_beside_ends(start: dict) -> bool:
+    """Whether a job of this run seals its collect while its players are still ending (collect.Leaving), by its start record or its table."""
+    return bool(start.get("seal_beside_ends"))
+
+
 def begins_early(folder: Path) -> None:
     """The folder of a generation whose job plays before its turn. There is none yet, and it is there only with its file: a resume knows it by that."""
     check(not os.path.lexists(folder), f"{folder.name} is there already")

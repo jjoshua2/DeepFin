@@ -384,7 +384,7 @@ class Checks:
 
     def registered(self, si: dict) -> bool:
         """The start record holds this table and its lines over the parent's boundary, and a link's holds the chain before it."""
-        return (si.get("definition") == self.definition and si.get("block") == self.t.block
+        return (si.get("definition") == self.definition and si.get("block") == self.t.block and si.get("seal_beside_ends", False) is self.t.seal_beside_ends
                 and ("players_ahead" in si) is bool((self.t.block or {}).get("players_ahead")) and ("chain" in si["parent"]) is (self.link is not None)
                 and Path(si["run"]).name.startswith(f"{self.RUN_PREFIX}-") and vp_checks.registered(si, self))
 
@@ -422,6 +422,13 @@ class RunPhase(VpPhase):
 
     def actor(self) -> dict:
         return player_net(self.start, self.loop, self.line, self.g) if run_block.older_net(self.start) else super().actor()
+
+    def train_check(self, games: dict) -> dict:
+        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals."""
+        if run_block.seals_beside_ends(self.start):
+            codes = read(self.d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"]
+            require(codes == {str(p): 0 for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g} ended with {codes}")
+        return super().train_check(games)
 
     def collect_check(self) -> dict:
         """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is. And that all of

@@ -335,10 +335,11 @@ class Run(vp_control.Run):
         return self.playing
 
     def next_job(self, label: str) -> dict | None:
-        """The generation after this one, for the conductor to start ahead (rl_run_block.Ahead); None: this one is the run's last."""
+        """The generation after this one, for the conductor to start ahead (rl_run_block.Ahead); None: this one is the run's last. ``after``: the file that says that the
+        players of this one have ended, so that two crews never meet on the card."""
         k = [j["label"] for j in self.plan].index(label)
         here, after = self.plan[k], next(iter(self.plan[k + 1:]), None)
-        return None if after is None else {"label": after["label"], "argv": self.argv(after), "after": str(self.dest(here) / "collect/manifest.json"),
+        return None if after is None else {"label": after["label"], "argv": self.argv(after), "after": str(self.dest(here) / "collect" / (run_block.PLAYERS_ENDED if run_block.seals_beside_ends(self.si) else "manifest.json")),
                                            "unless": str(self.marker)}
 
     def end_block(self, why: str) -> None:
@@ -436,6 +437,8 @@ class Command:
             more = {"line_permit": a["line_permit"]}
         with _hidden_card(self.offline):
             start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
+        if checks.t.seal_beside_ends:
+            more["seal_beside_ends"] = True
         if checks.t.block is not None:
             more["block"] = dict(checks.t.block)
             if checks.t.block.get("players_ahead"):
