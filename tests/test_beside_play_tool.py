@@ -497,7 +497,7 @@ def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
     (WITH.replace("python3 train.py", "/usr/lib/wsl/lib/nvidia-smi -q"), None),
     (A_859, None), (A_652, None),
     (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} nvidia-smi", None),
-    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} /usr/bin/python3 /home/x/nvidia-smi", "another job is on the card"),
+    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} /usr/bin/python3 /opt/x/nvidia-smi", "another job is on the card"),
     ("gpu_gate: rl_run_phase: REFUSED: memory.used 9000 MiB > ceiling 4608 MiB", None)])
 def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, line, stops):
     drive = _drive(bp, tmp_path)
