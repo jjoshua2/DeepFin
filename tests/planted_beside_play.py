@@ -23,6 +23,8 @@ LOOK, AUDIT = f"{O}::test_a_job_that_is_lost_while_the_conductor_looks_at_the_ca
 CLAIM, MADE = f"{O}::test_the_claim_refuses_games_that_could_not_begin_early", f"{O}::test_early_play_is_never_without_its_mark"
 ASKED, ONCE = (f"tests/test_run_block.py::{x}" for x in ("test_a_card_that_does_not_answer_is_asked_three_times", "test_the_room_is_looked_for_once_when_the_collect_is_sealed"))
 GONE, WHO = f"{T}::test_from_which_loading_time_on_the_gain_is_gone", f"{T}::test_the_machine_is_watched_by_who_uses_it"
+BROKE, NAMES = f"{T}::test_a_block_that_broke_off_ends_a_launch_only_for_another_job", f"{T}::test_a_generation_was_beside_another_job_only_if_somebody_is_named"
+THINNED = f"{T}::test_no_launch_from_a_parent_that_the_packer_has_thinned"
 TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
@@ -41,6 +43,21 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the hidden folder stays", BLOCK, "    _unmade(folder)\n    if not", "    if not", [MADE]),
         ("the old reserve", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", "}", [CLAIM]),
         ("the new reserve in every run", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", " + EARLY_PLAY_HOST_GIB}", [CLAIM]),
+    ],
+    "repair": [
+        ("nobody named ends the launch", TOOL, 'if (x in why or ": note: shared with: " in x) and another_job(x)]', 'if ": OK shared" in x or another_job(x)]', [GATE]),
+        ("somebody named ends nothing", TOOL, '(x in why or ": note: shared with: " in x)', "(x in why)", [GATE]),
+        ("nobody named is not written down", TOOL, 'if any(x.endswith(": OK shared") for x in new):', "if False:", [GATE]),
+        ("a bare nvidia-smi is another job", TOOL, 'return holder is not None and holder[1].rpartition("/")[2] == "nvidia-smi"', "return False", [GATE, BROKE, WORD, NAMES]),
+        ("any program with that word in it", TOOL, 'holder[1].rpartition("/")[2] == "nvidia-smi"', '"nvidia-smi" in words', [GATE]),
+        ("a block that broke off is not looked at", TOOL, 'if line.startswith("the block is over") and another_job(line):', "if False:", [BROKE]),
+        ("the block of one makes it unread", TOOL, 'NOBODY in x["why"] or ', "", [WORD]),
+        ("a record without a name is trouble", TOOL, 'if gpu.get("status") in ("OK", "OK shared") else', 'if gpu.get("status") == "OK" else', [NAMES]),
+        ("a record with a name is none", TOOL, "    return named or (", "    return (", [NAMES]),
+        ("the parent's files are not looked for", TOOL, "if gone := [name for size, name in due if not same_size(parent / name, int(size))]:", "if gone := []:", [THINNED]),
+        ("another size is the same file", TOOL, "return path.stat().st_size == size", "return path.stat().st_size >= 0", [THINNED]),
+        ("no list is no matter", TOOL, "    if not due:\n        wrong.append", "    if not due:\n        waits.append", [THINNED]),
+        ("the list forgets the earlier generations", TOOL, "(*vn_checks.inventory(loop, last), ", '(*(y for y in vn_checks.inventory(loop, last) if f"gen_{last:04d}" in y), ', [KIT]),
     ],
     "morning": [
         ("a silent card is asked once", CONDUCTOR, "NO_ANSWER_TRIES = 3 ", "NO_ANSWER_TRIES = 1 ", [ASKED]),
@@ -67,8 +84,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("another net is only unread", TOOL, "    if other:\n", "    if other and not f['stopped']:\n", [WORD]),
         ("few readings are not named", TOOL, "< FEW_READINGS", "< 0", [f"{T}::test_a_memory_that_was_hardly_read_is_named"]),
         ("a late answer ends the launch", TOOL, "if odd := [x for x in why if not SLOW.search(x)]:", "if odd := why:", [GATE]),
-        ("another job ends nothing", TOOL, "if theirs := [x for x in why if ANOTHER_JOB.search(x)]:", "if theirs := []:", [GATE]),
-        ("a shared card ends nothing", TOOL, 'if any(": OK shared" in x for x in new):', "if False:", [GATE]),
+        ("another job ends nothing", TOOL, 'if theirs := [x for x in new if (x in why or ": note: shared with: " in x) and another_job(x)]:', "if theirs := []:", [GATE]),
         ("odd refusals go on for ever", TOOL, "ODD_REFUSALS = 4 ", "ODD_REFUSALS = 40 ", [GATE]),
         ("half a line is read", TOOL, '    more = more[:more.rfind(b"\\n") + 1]\n', "", [GATE]),
         ("a card without an answer ends the thread", TOOL, "        except Exception as exc:\n            self.failed += 1", "        except ValueError as exc:\n            self.failed += 1",
