@@ -277,7 +277,7 @@ class Side:
 
 
 def below(pid: int) -> list[int]:
-    """A process and all that it started, whoever is their parent now as long as the chain holds."""
+    """A process and all that it started, as far as nobody between them has ended."""
     parents = {}
     for p in Path("/proc").glob("[0-9]*/stat"):
         with contextlib.suppress(OSError):
@@ -398,7 +398,6 @@ class Drive:
             process = side.process
             if process is None or process.poll() is not None:
                 continue
-            mine = below(process.pid)
             (side.run / "PAUSE").touch()
             for stop in (None, signal.SIGTERM):
                 if stop is not None:
@@ -408,7 +407,7 @@ class Drive:
                     break
             else:
                 self.note(f"the supervisor of {side.name} did not end after a PAUSE and a signal: it is killed, with all that it started")
-                for pid in mine:
+                for pid in {*below(process.pid), *works_in(side.given)}:
                     with contextlib.suppress(ProcessLookupError):
                         os.kill(pid, signal.SIGKILL)
                 process.wait()
@@ -675,13 +674,14 @@ def ended(a: argparse.Namespace) -> int:
     out, plan = a.out.absolute(), load(a.out / "plan.json")
     hold, ops = Path(plan["line_hold"]), Path(plan["line_hold"]).parent
     for side in plan["sides"].values():  # a driver that was killed leaves its supervisor
-        run_ = Path(side["run"])
-        until = time.monotonic() + 2 * ENDS_S
-        while any(_works_in(run_)) and time.monotonic() < until:
-            if not (run_ / "PAUSE").exists():
-                (run_ / "PAUSE").touch()
-                say(f"the driver left a supervisor of {run_.name}: it is paused")
+        run_, until = Path(side["run"]), time.monotonic() + 2 * ENDS_S
+        if works_in(side):
+            (run_ / "PAUSE").touch()
+            say(f"the driver left a supervisor of {run_.name}: it is paused")
+        while (left := works_in(side)) and time.monotonic() < until:
             time.sleep(0.5)
+        if left:
+            say(f"LOOK AT THIS FIRST: processes {left} of {run_.name} still live, and may hold the card")
     if not hold.exists():
         back = ["The line has the card back already. What is left to do:"]
     elif hold.stat().st_mtime_ns > a.since:
@@ -708,12 +708,13 @@ def alive(pid: int) -> bool:
         return False
 
 
-def _works_in(run_: Path) -> list[int]:
-    """The processes that name the run's folder on their command line."""
-    found = []
+def works_in(side: dict) -> list[int]:
+    """The program's processes that name the run or its permit on their command line: the supervisor names the permit only."""
+    found, names = [], (str(side["run"]).encode(), str(side["permit"]).encode())
     for p in Path("/proc").glob("[0-9]*/cmdline"):
         with contextlib.suppress(OSError):
-            if str(run_).encode() in p.read_bytes():
+            first, *more = p.read_bytes().split(b"\0")
+            if first.rpartition(b"/")[2].startswith(b"python") and any(x in names for x in more):
                 found.append(int(p.parent.name))
     return found
 

@@ -293,7 +293,8 @@ def test_the_card_is_free_at_once(opened, does, why):
     assert ("back.sh" in done) is (does is _takes_the_card)
 
 
-def test_another_job_the_time_and_a_driver_that_is_killed(opened):
+def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
+    """The driver is killed before its supervisor has given a job: that one names no run on its command line, and nobody else would ever end it."""
     t = opened
     with Path(bt.DEVICE).open("w") as device:
         other = subprocess.Popen(["sleep", "3600"], cwd=t.at, env={}, stdout=device)
@@ -307,22 +308,28 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened):
     t.file.write_text(json.dumps({**read(t.file), "foreign": None}))
     assert t.ends(t.begins()) == 1  # a launch is not begun twice in one folder
     assert "FileExistsError" in t.words()
-    (t.out / "began").unlink()
+
+    def anew() -> None:
+        """As no real launch does: the same two links once more."""
+        (t.out / "began").unlink()
+        for run in t.runs.values():
+            (run / "PAUSE").unlink(missing_ok=True)
+
+    anew()
     assert t.ends(t.begins(minutes=0.05)) == 1
     assert "0.05 minutes are over" in read(t.out / "stopped.json")["why"]
-    (t.out / "began").unlink()
-    for run in t.runs.values():
-        (run / "PAUSE").unlink(missing_ok=True)
+    anew()
     driver = t.begins()
-    run = t.runs["new"]
-    t.until(lambda: any(run.glob("jobs/*.log")) and bool(bt.left(run)), driver)
+    new = read(t.out / "plan.json")["sides"]["new"]
+    t.until(lambda: bool(bp.works_in(new)), driver)
     driver.kill()
     driver.wait()
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
                           env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
     assert "the driver left a supervisor of" in done
+    assert "LOOK AT THIS FIRST" not in done
     assert "run-1 == UNREAD" in done
-    assert not bt.left(run)
+    assert not bp.works_in(new)
 
 
 def test_the_banks_own_commands(tmp_path, vp):
