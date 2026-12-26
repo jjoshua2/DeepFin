@@ -62,6 +62,12 @@ class Loaded:
     record: dict[str, Any]
 
 
+def can_begin_early(settings: CollectSettings) -> bool:
+    """Whether a collect's games can begin before it is asked for: those that start at the book's openings, against itself. The others need what only the collect
+    itself works out."""
+    return not (settings.carry_games or settings.start_lines or settings.sf_opponent_one_in)
+
+
 @dataclass(frozen=True)
 class Part:
     """All that says which games a collect plays, how and with which net: its plan, its openings in their order, and what each process is told."""
@@ -73,7 +79,7 @@ class Part:
     @classmethod
     def drawn(cls, *, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path, settings: CollectSettings, pause_markers: Sequence[Path] = ()) -> Part:
         """As ``collect.collect_generation`` draws it with the same arguments. Reads only, and only what the generation before has sealed."""
-        if settings.carry_games or settings.start_lines or settings.sf_opponent_one_in:
+        if not can_begin_early(settings):
             raise ValueError("a crew plays before its collect is asked for only games that begin at the book's openings, against itself")
         collect.validate_settings(settings)
         openings, before, _, _ = collect.draw_openings(gen_dir, generation, train_jsonl, settings)

@@ -52,6 +52,24 @@ def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(mon
     assert not run_block.older_net({"block": None})
 
 
+def test_the_claim_refuses_games_that_could_not_begin_early(monkeypatch):
+    """The nets would be older, and no player would ever begin before its turn."""
+    from chess_anti_engine.simple_rl import collect
+
+    monkeypatch.setattr(collect, "compiled_players", lambda *_: True)
+    monkeypatch.setattr(collect, "players_charge", lambda *_: {"per_proc_mib": 1000, "safety": 1.5})
+    checks: Any = object.__new__(run_checks.Checks)
+    for older in (True, False):
+        checks.t = SimpleNamespace(block={"generations": 12, "lanes": 1, "players_ahead": True, "older_net": older})
+        for more in ({}, {"carry_games": True}, {"start_lines": "list.jsonl", "start_share": 0.5}, {"sf_opponent_one_in": 4}):
+            checks.players = lambda *_, more=more: {"A": (collect.CollectSettings(collect_procs=2, **more), Path("net"))}
+            if older and more:
+                with pytest.raises(ValueError, match=r"block\.older_net: only games that start at the book's openings"):
+                    checks.players_ahead({}, {})
+            else:
+                assert checks.players_ahead({}, {})["held_mib"] == 2000
+
+
 def test_the_generation_alone_says_which_net_plays_it():
     start: dict[str, Any] = {"bases": {"A": 40}, "block": {"generations": 12, "lanes": 1, "players_ahead": True, "older_net": True}}
     assert [run_checks.net_of(start, "A", g) for g in range(41, 46)] == [40, 40, 41, 42, 43]

@@ -346,11 +346,13 @@ class Checks:
         on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players.
         ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory that must be free before they start, so that the
         supervisor's own floor is still free beside them and the learn step."""
-        from chess_anti_engine.simple_rl import collect
+        from chess_anti_engine.simple_rl import collect, players_ahead
         from scripts.vn_control import MEMORY_KIB
 
         (own, plays), = self.players(parent, table).values()
         check(collect.compiled_players(own, plays), "block.players_ahead: the memory of these players, or of this net's learn step beside them, was never measured")
+        check(not run_block.older_net({"block": self.t.block}) or players_ahead.can_begin_early(own),
+              "block.older_net: only games that start at the book's openings, against itself, can begin before their job's turn, and the older net would be for nothing")
         c, k = collect.players_charge(own, plays), int(own.collect_procs)
         return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + LEARN_STEP_MIB)),
                 "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB}
