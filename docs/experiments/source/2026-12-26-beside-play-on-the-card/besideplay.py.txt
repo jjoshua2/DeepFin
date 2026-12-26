@@ -104,7 +104,8 @@ def opens(a: argparse.Namespace) -> int:
         parent already, and a test there would stand in the way of the line's own next claim. So these links lie in a folder of their own, where the older ones do not."""
 
         def only_a_claim(self, a: dict) -> None:
-            self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
+            if not dry:  # it asks nvidia-smi how large the card is
+                self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
             self.Run.CHECKS.say_hours(a["parent"])
 
     def copies(si: dict, kind: Any) -> int:
@@ -112,7 +113,9 @@ def opens(a: argparse.Namespace) -> int:
         kind(si, True).prepared()
         return vn_control.EXIT_PAUSED
 
-    vn_control.execute = copies
+    vn_control.execute, dry = copies, a.dry
+    if dry:
+        vn_control.open_run = lambda *_: vn_control.EXIT_PAUSED  # everything that a claim looks at comes before this
     out, like = a.out.absolute(), load(a.like)
     links, permits = out / "links", out / "permits"
     links.mkdir(parents=True)
@@ -130,11 +133,11 @@ def opens(a: argparse.Namespace) -> int:
                        "parent": {"run": str(a.parent), "end_sha256": a.end_sha, "decision": {"file": str(a.decision), "sha256": sha(a.decision)}}})
         began, this = time.monotonic(), Opens()
         asked = this.authorization(permit, sha(permit))
-        if a.dry:
+        code = this.claim(asked, this.canonical("run", str(permit), sha(permit)))
+        if dry and code == vn_control.EXIT_PAUSED:
             say(f"{name}: the claim's checks accept the permit after {time.monotonic() - began:.0f} s; generations {asked['n']} from {asked['bases']}, block {asked.get('block')}, "
                 f"players ahead {asked.get('players_ahead')}")
             continue
-        code = this.claim(asked, this.canonical("run", str(permit), sha(permit)))
         if code != vn_control.EXIT_PAUSED or not (run / "prepared.json").exists():
             raise SystemExit(f"{name} was not opened: {code}")
         bring(a.programs, run / table.control / "loop/forward-cache")
@@ -142,7 +145,7 @@ def opens(a: argparse.Namespace) -> int:
         sides[side] = {"run": str(run), "permit": str(permit), "command": [sys.executable, "-IB", str(run_control.CONTROL)], "hold": str(links / f"{name}-HOLD"), "env": {},
                        "line": table.control, "base": base}
         say(f"{name} is open after {time.monotonic() - began:.0f} s: {run.name}, from generation {base}")
-    if not a.dry:
+    if not dry:
         write(out / "plan.json", {"sides": sides, "per_cell": PER_CELL, "pin": str(a.pin), "sealed": a.line, "line_hold": str(a.hold), "bank_hold": str(a.bank_hold), "card": None})
     return 0
 
@@ -276,16 +279,34 @@ class Side:
         return any("\nRUN_ADMITTED\n" in p.read_text(errors="replace") for p in self.run.glob(f"jobs/{self.label(g)}_a*_*.log") if not p.with_suffix(".json").exists())
 
 
-def below(pid: int) -> list[int]:
-    """A process and all that it started, as far as nobody between them has ended."""
-    parents = {}
-    for p in Path("/proc").glob("[0-9]*/stat"):
+def works_in(side: dict) -> list[int]:
+    """The processes of a run: those of Python that name it or its permit on their command line, as the supervisor names only the permit, or that work in its folder, as the
+    players do. One that has ended and was not waited for has neither."""
+    found, names = [], (str(side["run"]).encode(), str(side["permit"]).encode())
+    for p in Path("/proc").glob("[0-9]*"):
         with contextlib.suppress(OSError):
-            parents[int(p.parent.name)] = int(p.read_text().rpartition(")")[2].split()[1])
-    out = [pid]
-    for x in out:
-        out += [p for p, parent in parents.items() if parent == x and p not in out]
-    return out
+            first, *more = (p / "cmdline").read_bytes().split(b"\0")
+            if first.rpartition(b"/")[2].startswith(b"python") and (any(x in names for x in more) or os.readlink(p / "cwd").encode() == names[0]):
+                found.append(int(p.name))
+    return found
+
+
+def leaves_the_card(side: dict, note: Callable[[str], None]) -> list[int]:
+    """Ends a run: by its PAUSE, then by a signal, then by a kill, each with time to work. -> what still lives after all that."""
+    (Path(side["run"]) / "PAUSE").touch()
+    left = works_in(side)
+    for stop in (None, signal.SIGTERM, signal.SIGKILL):
+        if stop is not None:
+            note(f"{Path(side['run']).name} did not end after {'a PAUSE' if stop == signal.SIGTERM else 'a signal'}: {stop.name} for {left}")
+            for pid in left:
+                with contextlib.suppress(ProcessLookupError):
+                    os.kill(pid, stop)
+        until = time.monotonic() + ENDS_S
+        while (left := works_in(side)) and time.monotonic() < until:
+            time.sleep(0.2)
+        if not left:
+            break
+    return left
 
 
 class Drive:
@@ -396,21 +417,10 @@ class Drive:
         """No supervisor of this launch lives after this, and nothing that it started."""
         for side in self.sides.values():
             process = side.process
-            if process is None or process.poll() is not None:
+            if process is None or (process.poll() is not None and not works_in(side.given)):
                 continue
-            (side.run / "PAUSE").touch()
-            for stop in (None, signal.SIGTERM):
-                if stop is not None:
-                    process.send_signal(stop)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    process.wait(ENDS_S)
-                    break
-            else:
-                self.note(f"the supervisor of {side.name} did not end after a PAUSE and a signal: it is killed, with all that it started")
-                for pid in {*below(process.pid), *works_in(side.given)}:
-                    with contextlib.suppress(ProcessLookupError):
-                        os.kill(pid, signal.SIGKILL)
-                process.wait()
+            if left := leaves_the_card(side.given, self.note):
+                self.note(f"processes {left} of {side.name} live on after a kill")
             for line in whole_lines(side.words, side.read):
                 self.event(side=side.name, line=line)
 
@@ -463,7 +473,7 @@ def said(log: str, word: str) -> dict:
 
 
 def generation(side: dict, g: int, events: list[dict]) -> dict | None:
-    """What the program's own records say of one generation. None: it is not sealed."""
+    """What the program's own records say of one generation. None: it is not sealed. ``events``: those of this side only, because both runs give their jobs the same names."""
     run_, label = Path(side["run"]), f"{side['line']}-{g}"
     folder = run_ / side["line"] / f"loop/gen_{g:04d}"
     records = [(p, load(p)) for p in sorted(run_.glob(f"jobs/{label}_a*_*.json"))]
@@ -477,10 +487,11 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     for name, at in STAMP.findall(log):
         stamps.setdefault(name, []).append(int(at) / 1e9)
     begin = record["begin"] / 1e9
+    asked = min(r["begin"] for _, r in records) / 1e9  # with what the gate refused before, which costs the line its time too
     parts = {name: round(stamps[key][i] - begin, 1) for name, key, i in (
         ("first move", "collect_first_move", 0), ("played", "collect_played", -1), ("sealed", "collect_sealed", -1), ("first update", "first_update", 0),
         ("last update", "last_update", -1), ("receipt", "receipt_written", -1)) if key in stamps}
-    return {"generation": g, "begin": begin, "validated": seen[0], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
+    return {"generation": g, "asked": asked, "begin": begin, "validated": seen[0], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
             "other_tries": sum(r["code"] not in (0, 8) for _, r in records), "index": said(log, "RUN_BLOCK").get("index"), "early_s": ahead.get("played_seconds"),
             "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
             "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "rows": stats["rows"], "games": stats["games"],
@@ -496,8 +507,8 @@ def why_not_early(row: dict, events: list[dict]) -> str:
     return row["not_early"] or "the log does not say it"
 
 
-def data(plan: dict, rows: dict[str, list[dict | None]], deep: bool) -> dict:
-    """The same data as far as the two settings allow. ``deep``: also the rows of the first generation, array by array."""
+def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
+    """The same data as far as the two settings allow. The first generation by its games and by its rows, array by array."""
     sys.path.insert(0, plan["pin"])
     from scripts import run_checks
     from scripts.simple_rl_collect_gates import content_digest
@@ -521,7 +532,7 @@ def data(plan: dict, rows: dict[str, list[dict | None]], deep: bool) -> dict:
 
     first = plan["sides"]["today"]["base"] + 1
     if rows["today"][0] and rows["new"][0]:
-        one, two = (content_digest(games(x, first))["content_sha256"] if deep else sha(games(x, first) / "games.jsonl") for x in ("today", "new"))
+        one, two = ((content_digest(games(x, first))["content_sha256"], sha(games(x, first) / "games.jsonl")) for x in ("today", "new"))
         if one != two:
             wrong.append(f"generation {first} is played by the same net in both settings, and has other games or rows")
     if plan["sealed"]:
@@ -562,9 +573,9 @@ def cells_of(plan: dict, rows: dict[str, list[dict | None]]) -> list[dict]:
         if len(mine) == n and all(mine):
             whole = [x for x in mine if x is not None]
             ends = [x["validated"] for x in whole]
-            each = [round(b - a, 1) for a, b in zip([whole[0]["begin"], *ends], ends, strict=False)]
-            out.append({"cell": i, "side": side, "generations": [x["generation"] for x in whole], "begin": whole[0]["begin"], "end": ends[-1],
-                        "seconds": round((ends[-1] - whole[0]["begin"]) / n, 2), "each": each, "early": [x["early_s"] is not None for x in whole]})
+            each = [round(b - a, 1) for a, b in zip([whole[0]["asked"], *ends], ends, strict=False)]
+            out.append({"cell": i, "side": side, "generations": [x["generation"] for x in whole], "begin": whole[0]["asked"], "end": ends[-1],
+                        "seconds": round((ends[-1] - whole[0]["asked"]) / n, 2), "each": each, "early": [x["early_s"] is not None for x in whole]})
     return out
 
 
@@ -606,7 +617,8 @@ def read(a: argparse.Namespace) -> dict:
     events = [json.loads(x) for x in written(out / "events.jsonl")]
     stopped = load(out / "stopped.json")["why"] if (out / "stopped.json").exists() else "the driver left no last word: it was killed"
     n = plan["per_cell"]
-    rows = {name: [generation(side, side["base"] + k, events) for k in range(1, ORDER.count(name) * n + 1)] for name, side in plan["sides"].items()}
+    heard = {name: [e for e in events if e.get("side") == name] for name in plan["sides"]}
+    rows = {name: [generation(side, side["base"] + k, heard[name]) for k in range(1, ORDER.count(name) * n + 1)] for name, side in plan["sides"].items()}
     cells = cells_of(plan, rows)
     card = held(out / "card.csv", cells)
     lost, trouble = [], []
@@ -615,10 +627,10 @@ def read(a: argparse.Namespace) -> dict:
             if row is None:
                 continue
             if name == "new" and k % n and row["early_s"] is None:
-                lost.append({"generation": row["generation"], "why": why_not_early(row, events), "seconds": row["lost_s"]})
+                lost.append({"generation": row["generation"], "why": why_not_early(row, heard[name]), "seconds": row["lost_s"]})
             if row["other_tries"] or row["shared"]:
                 trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else "another job was on the card"))
-    found = data(plan, rows, a.deep) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
+    found = data(plan, rows) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
     slow = [e.get("event") or e["line"] for e in events if SLOW.search(e.get("line", "")) or e.get("event", "").startswith("SLOW")]
     facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow}
     decision = {**word(facts), **facts}
@@ -673,27 +685,26 @@ def ended(a: argparse.Namespace) -> int:
         time.sleep(0.5)
     out, plan = a.out.absolute(), load(a.out / "plan.json")
     hold, ops = Path(plan["line_hold"]), Path(plan["line_hold"]).parent
+    left = []
     for side in plan["sides"].values():  # a driver that was killed leaves its supervisor
-        run_, until = Path(side["run"]), time.monotonic() + 2 * ENDS_S
         if works_in(side):
-            (run_ / "PAUSE").touch()
-            say(f"the driver left a supervisor of {run_.name}: it is paused")
-        while (left := works_in(side)) and time.monotonic() < until:
-            time.sleep(0.5)
-        if left:
-            say(f"LOOK AT THIS FIRST: processes {left} of {run_.name} still live, and may hold the card")
-    if not hold.exists():
+            say(f"the driver left processes of {Path(side['run']).name}: they are ended")
+            left += leaves_the_card(side, say)
+    if left:
+        back = [f"THE CARD IS NOT FREE: processes {left} of this test live on after a kill. Give nothing back before they have ended. Then see README.md"]
+    elif not hold.exists():
         back = ["The line has the card back already. What is left to do:"]
     elif hold.stat().st_mtime_ns > a.since:
         back = [f"Somebody took the card with the line's play.sh. When he has done with it he gives it back himself: bash {ops}/LONG-LINE-LO-20261224/back.sh",
                 "What is left to do for this test:"]
     else:
         back = ["The line is still held. To give the card back, run both:", f"    bash {ops}/LONG-LINE-LO-20261224/gap.sh close"]
-    back.append(f"    rm {ops}/CPU-QUIET")
-    say("THE DRIVER HAS ENDED, the card is free. The word follows in about a minute.")
+    if not left:
+        back.append(f"    rm {ops}/CPU-QUIET")
+    say(f"THE DRIVER HAS ENDED{'' if left else ', the card is free'}. The word follows in about a minute.")
     print("\n".join(back), flush=True)
     try:
-        verdict = read(argparse.Namespace(out=out, deep=True))["verdict"]
+        verdict = read(argparse.Namespace(out=out))["verdict"]
     except Exception as exc:
         verdict = f"none: the reading failed ({type(exc).__name__}: {exc}). Repair it and give: besideplay.py read --out {out}"
     say(f"{out.name} == {verdict}")
@@ -708,17 +719,6 @@ def alive(pid: int) -> bool:
         return False
 
 
-def works_in(side: dict) -> list[int]:
-    """The program's processes that name the run or its permit on their command line: the supervisor names the permit only."""
-    found, names = [], (str(side["run"]).encode(), str(side["permit"]).encode())
-    for p in Path("/proc").glob("[0-9]*/cmdline"):
-        with contextlib.suppress(OSError):
-            first, *more = p.read_bytes().split(b"\0")
-            if first.rpartition(b"/")[2].startswith(b"python") and any(x in names for x in more):
-                found.append(int(p.parent.name))
-    return found
-
-
 # ── Before a launch ────────────────────────────────────────────────────────
 
 
@@ -729,7 +729,10 @@ def check(a: argparse.Namespace) -> int:
     pin, ops = Path(env["PIN"]), bank.parent
 
     def git(*args: str) -> str:
-        return subprocess.run(["git", "--no-optional-locks", "-C", str(pin), *args], capture_output=True, text=True, check=False).stdout.strip()
+        done = subprocess.run(["git", "--no-optional-locks", "-C", str(pin), *args], capture_output=True, text=True, check=False)
+        if done.returncode:
+            wrong.append(f"git {args[0]} cannot tell what is in {pin}: {done.stderr.strip()[:200]}")
+        return done.stdout.strip()
 
     if subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=bank, check=False, capture_output=True).returncode:
         wrong.append("a file is not the sealed one (SHA256SUMS)")
@@ -776,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("end-sha", "revision"):
         o.add_argument(f"--{name}", required=True)
     o.add_argument("--line", default="", help="the line's folder with its own sealed generations after that parent")
-    o.add_argument("--dry", action="store_true", help="the claim's checks only: nothing is claimed or copied")
+    o.add_argument("--dry", action="store_true", help="the claim's checks only, but for the size of the card: nothing is claimed or copied")
     c = sub.add_parser("check")
     c.add_argument("--bank", type=Path, required=True)
     c.add_argument("--launch", action="store_true")
@@ -788,7 +791,6 @@ def main(argv: list[str] | None = None) -> int:
             x.add_argument("--since", type=int, required=True)
     sub.choices["run"].add_argument("--minutes", type=float, default=MOST_MINUTES)
     sub.choices["ended"].add_argument("--driver", type=int, required=True)
-    sub.choices["read"].add_argument("--deep", action="store_true")
     a = p.parse_args(argv)
     if a.action == "run" and not 0 < a.minutes <= MOST_MINUTES:
         raise SystemExit(f"--minutes is at most {MOST_MINUTES}, as registered")
