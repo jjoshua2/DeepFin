@@ -5,6 +5,8 @@ It is the program that the word LEARNER BESIDE PLAY of the [card-sharing test](2
 The [design of the second lane](2026-12-24-generations-in-blocks.md#the-second-lane-a-design-not-built) asks for a supervisor with two open requests. This setting does not need one: the job that is
 [started ahead](2026-12-25-players-load-ahead.md) today loads its players and waits, and here its players also play before its turn. It seals nothing before its turn.
 
+**The card-sharing test has since [ended without a word](2026-12-24-share-card.md#run-5-the-last-launch) (2026-12-26).** Its question goes to a timing test of this program on copies of the line.
+
 Every number here says whether it was measured, calculated or guessed.
 
 ## What it is

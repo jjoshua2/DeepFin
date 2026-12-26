@@ -1,8 +1,64 @@
 # 2026-12-26 · FV · Does the value learn more when the fast moves teach it the game's result?
 
-**REGISTERED, not launched.** In self-play every fourth move is searched 100 times and stored for training. The other three, searched 16 times, are thrown away. This run trains the [long line's](2026-12-24-rl-long-line-newer-pin.md) net again on 32 of its stored generations and lets the fast moves teach the value head the result of their game, and nothing else. Two nets with 50% and 100% of the positions each play a control with today's 25%.
+**NO LARGE JUMP SEEN, RATE UNREAD (2026-12-26).** After 32 windows the net with 50% of the positions leads its control by +6.1 direct Elo [−14.2, +26.3]; it needed +23.1. The net with 100% stands at −6.5 [−27.5, +14.5]; it needed +70.9. **This closes nothing about a faster rate of learning.** The line stays at 25%.
+
+In self-play every fourth move is searched 100 times and stored for training. The other three, searched 16 times, are thrown away. This run trains the [long line's](2026-12-24-rl-long-line-newer-pin.md) net again on 32 of its stored generations and lets the fast moves teach the value head the result of their game, and nothing else. Two nets with 50% and 100% of the positions each play a control with today's 25%.
 
 **It can show a jump, not a faster rate.** If every generation taught 25% more, these 32 windows would show about +3 Elo, which no match can see. So its likeliest word, NO LARGE JUMP SEEN, closes nothing.
+
+## Verdict
+
+Read by [the rule](#price-bar-and-rule-fixed-before-any-game), which was not changed after the start. The word comes from one seed.
+
+| Against the control, 256 searches | Won / drawn / lost | Lead, direct Elo | Bar | Below the bar by |
+|---|---:|---:|---:|---:|
+| H, 50% of the positions | 309 / 196 / 295 | **+6.1 [−14.2, +26.3]** | +23.1 | 17.1 |
+| A, 100% | 292 / 201 / 307 | **−6.5 [−27.5, +14.5]** | +70.9 | 77.4 |
+
+- **No second seed.** The rule gives one to a net that is at most 12 below its bar. K was not due either.
+- **All checks passed.** Without added rows the run gave the line's A-934 bit for bit. Window 934 gave each net bit for bit again, in every cell and in the training. No cell and no match was laid aside.
+- **Counted a second time** from the results in the games' PGN files: the same wins, draws, losses, leads and errors.
+- **The card was held for 2 h 41 min,** not 1.5 to 2.0 hours. The three nets did not fit together, so A trained by itself for an hour.
+
+### What the word means
+
+- **Neither net jumped far enough in 32 windows to pay for its time by A-2175.** That is all it says.
+- **It does not say that fast moves teach nothing.** A faster rate cannot be seen here: 25% more from every generation would show as about +3. To break even a generation has to teach 4.4% more with H and, by the sealed clock, 43.0% more with A.
+- **It does not rule H out.** The interval of H reaches above its bar. The rule stops here only because H is more than 12 below it.
+- **The intervals hold the games only.** The luck of one training is not in them.
+
+### What the clock measured, and why A looks so dear
+
+A's updates counted 115.6 s against 32.6 for the control. Expected were 14.1 s more, not 83. **Two thirds of the 115.6 s are no work of the card. The trainer was waiting for its next batch** [measured, from the trainer's own log]:
+
+| Seconds of the updates | Whole | Waiting for the next batch | Work on the card |
+|---|---:|---:|---:|
+| C, window 934, two cells | 32.8, 32.3 | 3.0, 3.0 | 29.3, 28.6 |
+| H, window 934, two cells | 37.3, 37.6 | 5.4, 5.3 | 31.5, 31.8 |
+| A, window 934, three cells | 128.4, 101.5, 115.6 | 89.6, 62.8, 76.8 | 38.2, 38.1, 38.2 |
+| A, window 934 again, an hour later in its training | 53.0 | 14.2 | 38.2 |
+| A, all 32 windows of its training: median [least, most] | 49.9 [44.0, 99.0] | 10.5 [6.8, 60.3] | 38.1 [36.5, 42.8] |
+
+- **It is not the larger batch on the card.** 1,280 rows in place of 512 cost about 9 s of the card's work in each window, slow or quick.
+- **It is not another net or job on the card.** The cells ran one after the other, the GPU gate found no other job before any of them, and the driver saw none beside them. A had the card for itself in its training too.
+- **It is not the card's memory.** A held 16.5 GiB, H 8.9 and C 4.5; calculated were 10.4, 6.5 and 4.6. But window 934 held as much when it took 53 s as when it took 128.
+- **The cause stays open.** The wait holds three things: one thread puts the batch together, its memory is pinned, and the copy to the card is started. The trainer can time them apart, but that switch was off. The run did not write down how busy the processor was. With batches of the same size one window waited 7 s and another 60, so the size alone does not explain it.
+
+**The bar of A is therefore too high, and the word does not hang on it.** With the seconds of A's own training, 49.9 at the median and 54.0 on average, the bar would be about +38 to +40 and the break-even 14.5 to 16.2% [calculated afterwards]. A stands far below that as well, and more than 12 below, so no second seed would have followed. The sealed bar stays the registered one. **Before anything trains with all fast moves, this wait has to be understood.** H's cells and windows waited 5 to 9 s throughout, so H's bar is not touched.
+
+### Reported, not deciding
+
+On 10,000 games of generations 966 to 975, which no net here has seen, loss minus the control's (one standard error):
+
+| | Value, all moves | Value, stored moves only | Policy, stored moves |
+|---|---:|---:|---:|
+| Control | 0.8051 | 0.7998 | 1.2418 |
+| H | −0.00132 (0.00018) | −0.00064 (0.00021) | +0.00004 (0.00027) |
+| A | −0.00161 (0.00026) | −0.00027 (0.00029) | +0.00057 (0.00027) |
+
+- **The value did learn something from the fast moves,** about 0.2% of its loss, and it shows more on the fast moves than on the stored ones. All fast moves taught hardly more than one for each stored row.
+- **No net learned its games by heart.** Held-out minus training value loss: C +0.0475, H +0.0440, A +0.0436.
+- Losses do not rank nets of different recipes, so none of this is a verdict.
 
 Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed, **[R]** read in another record. "Direct" Elo is from matches between our own nets; Elo against Stockfish is about half of that.
 
@@ -112,6 +168,6 @@ python -IBu fv_tool.py read --inputs I --run R --out R/decision.json
 - **One start and one net.** A younger or larger net may gain more or less.
 - **The clock runs with the card alone,** the line does not.
 - **Half of a generation's fast moves at each end** fall outside: A shows every fast move of 934 to 964, but only half of those of 933 and 965.
-- **Not checked, because no processor can:** the memory and the time of H and A, and the proof against A-934 on the card.
+- **Not checked, because no processor can:** the memory and the time of H and A, and the proof against A-934 on the card. *(The run has read all three: [verdict](#verdict).)*
 
 Tool: [`fv_tool.py.txt`](source/2026-12-26-fast-value/fv_tool.py.txt), beside [BN's](source/2026-12-23-bigger-net-stage1/bn_tool.py.txt) and [the grow run's](source/2026-12-21-grow-12-blocks-replay/gr_tool.py.txt), byte for byte. `tests/test_fast_value_tool.py` sends a small net through all of it and plants a fault for each check.

@@ -110,7 +110,7 @@ So a net that needs at most 25 is a good bet, and one that needs more than 38 is
 ## What it cannot show
 
 - **Strength, or how well a wide net learns.** That is for the design round.
-- **Two lanes.** The words hold for today's order, one crew at a time. If [run SC](2026-12-24-share-card.md) leads to two crews at once, the card has less idle time to hide a larger net in. The ratio then lies between the one here and that of the card's own time, and it has to be calculated with SC's formula before the design round uses it.
+- **Two lanes.** The words hold for today's order, one crew at a time. If [run SC](2026-12-24-share-card.md) leads to two crews at once, the card has less idle time to hide a larger net in. The ratio then lies between the one here and that of the card's own time, and it has to be calculated with SC's formula before the design round uses it. *(SC ended without a word on 2026-12-26.)*
 - **The line's usual load.** During this cell no side job of ours runs, while beside the line some often do. Slower players hide part of a larger net's cost, so the line's ratios are lower than these. *Added on 2026-12-25, before the start:* for 384 × 8 the difference is larger than this cell's error, ±1.3% at best, and it reaches across the limit for IN, 1.173:
 
   | A generation with 384 × 8, today's net = 1 [C] | Quiet machine, as in this cell | The line's usual load |
