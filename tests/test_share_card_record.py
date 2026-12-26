@@ -1074,9 +1074,11 @@ def test_two_crews_hide_the_card_for_longer(share: Any, tmp_path: Path, monkeypa
 
 
 @pytest.mark.parametrize("what", ["touched", "gone"])
-def test_a_game_ends_the_run_at_once(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], what: str) -> None:
+@pytest.mark.parametrize(("hangs", "cells"), [(["T0/a", "T0/b"], ["S0", "T0"]), (["S0/check"], ["S0"])], ids=["while two crews play", "while the games are looked at"])
+def test_a_game_ends_the_run_at_once(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], hangs: list[str], cells: list[str],
+                                     what: str) -> None:
     """The line's play.sh touches its hold file, which lies there since the gap was opened; its back.sh takes the file away."""
-    run, hold, made = _Run(share, tmp_path, monkeypatch, {"T0/a": ["hang"], "T0/b": ["hang"]}), tmp_path / "LO-HOLD", []
+    run, hold, made = _Run(share, tmp_path, monkeypatch, {x: ["hang"] for x in hangs}), tmp_path / "LO-HOLD", []
     known = tmp_path / "known.json"
     known.write_text(json.dumps({**share.pc.load(known), "players": 0}))        # nothing waits for the moves of these crews, because they never make one
     hold.touch()
@@ -1084,18 +1086,18 @@ def test_a_game_ends_the_run_at_once(share: Any, tmp_path: Path, monkeypatch: py
 
     def follow(self: Any, name: str, *a: Any, **k: Any) -> Any:
         made.append(kid(self, name, *a, **k))
-        if name == "b":
+        if name == hangs[-1].partition("/")[2]:
             threading.Timer(0.5, hold.touch if what == "touched" else hold.unlink).start()
         return made[-1]
     monkeypatch.setattr(share.Driver, "kid", follow)
     began, since = time.monotonic(), time.time_ns() + 10**7            # a file's clock may be some milliseconds behind
     with pytest.raises(SystemExit) as stopped:
         run.launch(hold=str(hold), since=since)
-    assert (stopped.value.code, run.played()) == (3, ["S0", "T0"])
+    assert (stopped.value.code, run.played()) == (3, cells)
     assert time.monotonic() - began < 30
     assert all(k.p.poll() is not None for k in made)
     got = share.pc.load(tmp_path / "bank/run-1/decision.json")
-    assert (got["verdict"], got["problems"][0]) == ("UNREAD", "T0 did not finish: the driver ended before it had judged it")
+    assert (got["verdict"], got["problems"][0]) == ("UNREAD", f"{cells[-1]} did not finish: the driver ended before it had judged it")
     printed = capsys.readouterr().out
     assert ("LO-HOLD was touched after the launch: somebody wants the card" if what == "touched" else "LO-HOLD is gone: the line has the card back") in printed
     assert " == UNREAD -> " in printed.splitlines()[-1]

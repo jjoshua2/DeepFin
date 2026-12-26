@@ -482,6 +482,7 @@ class Driver:
         k = self.kid("check", ["check", "--half", cell[1], "--cell", str(self.out / cell)], self.out / cell, {"CUDA_VISIBLE_DEVICES": ""})
         try:
             while not k.ended():
+                self.give_way()         # this process holds the card's device until it ends, though it uses nothing of the card
                 if time.monotonic() > end:
                     raise Stopped("the look at it took too long")
                 time.sleep(0.05)
