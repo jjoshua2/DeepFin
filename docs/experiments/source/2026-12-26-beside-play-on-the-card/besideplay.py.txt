@@ -257,7 +257,7 @@ class Side:
         self.name, self.given, self.run, self.hold = name, given, Path(given["run"]), Path(given["hold"])
         self.words = out / f"{name}.txt"
         self.process: subprocess.Popen | None = None
-        self.read: dict[str, int] = {}  # how far its words and the logs of its jobs were read
+        self.read = {p.name: p.stat().st_size for p in self.run.glob("jobs/*.log")}  # how far its words and the logs of its jobs were read
         self.odd: list[str] = []  # refusals that name nobody
         self.words.touch()
 
@@ -490,9 +490,9 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
 
 def why_not_early(row: dict, events: list[dict]) -> str:
     """Why the players of a generation that is not the first of its cell had not begun. A block that broke off says it in the supervisor's words, which come when that one
-    asks for this job: the conductor may have waited for the card's answer until then."""
+    asks for this job, or later: the conductor may have waited for the card's answer. After this job its own block may be over too, for another reason."""
     if row["not_early"] == BEGINS:
-        over = [e["line"] for e in events if e.get("line", "").startswith("the block is over after") and e["t"] <= row["validated"]]
+        over = [e["line"] for e in events if e.get("line", "").startswith("the block is over after") and e["t"] <= row["begin"] + row["job_s"]]
         return over[-1] if over else BEGINS
     return row["not_early"] or "the log does not say it"
 
@@ -734,7 +734,7 @@ def check(a: argparse.Namespace) -> int:
         wrong.append("a file is not the sealed one (SHA256SUMS)")
     if git("rev-parse", "HEAD") != env["PIN_SHA"] or git("status", "--porcelain"):
         wrong.append(f"{pin} is not at {env['PIN_SHA']} without changes")
-    code = [x for x in git("diff", "--name-only", env["PROGRAM_SHA"], env["PIN_SHA"], "--", "chess_anti_engine", "scripts").splitlines() if x not in env["TABLES"].split()]
+    code = [x for x in git("diff", "--name-only", env["PROGRAM_SHA"], env["PIN_SHA"], "--", "chess_anti_engine", "scripts").splitlines() if x not in env["NOT_THE_PROGRAM"].split()]
     if code:
         wrong.append(f"the pin has other code than the reviewed program: {code}")
     if (bank / "HOLD").exists():

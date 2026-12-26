@@ -84,6 +84,7 @@ MATCH_NO_CHESS_TESTS = (
 # docs/experiments and is missing here.
 RECORD_TESTS = (
     "tests/test_after_2175_record.py",
+    "tests/test_beside_play_tool.py",
     "tests/test_bigger_net_stage1_record.py",
     "tests/test_catch_up_record.py",
     "tests/test_catch_up_tool.py",
