@@ -487,7 +487,7 @@ def _lost(why: str, *pairs: int, gib: float = 3.0) -> dict:
     ((0.6, 0.9, 1.1), {}, "NOT DECIDED"), ((0.895, 0.9, 0.905), {}, GOOD), ((0.88, 0.9, 0.92), {}, "NOT DECIDED"), ((0.9, 0.9, 0.9), {}, GOOD), ((0.902, 0.902, 0.902), {}, BAD),
     ((0.8, 0.88, 0.96), {}, "NOT DECIDED"),
     ((), _lost(SMI), GOOD), ((0.95, 0.97, 0.96), _lost(SMI, 0, 1, 2), BAD), ((), _lost(FULL), GOOD), ((), _lost(FULL, 0, 2), "DOES NOT FIT"), ((), _lost(MEMORY, 0, 2), "DOES NOT FIT"), ((0.79, 0.77), _lost(FULL, 0, 1), "UNREAD"),
-    ((), _lost(MEMORY, 0, 2, gib=37.0), GOOD),  # those pairs are left out before (pairs_of), and here three others stand
+    ((), _lost(MEMORY, 3, 4, gib=37.0), GOOD),  # those pairs are left out before (pairs_of), and here three others stand
     ((), _lost(PLAN), "NOT THE SAME DATA"), ((), _lost("it was started ahead and ended with 1"), "UNREAD"),
     ((), {"stopped": "somebody took the card with the line's play.sh"}, GOOD), ((0.79, 0.77), {"stopped": "somebody took the card with the line's play.sh"}, "UNREAD"),
     ((), {"stopped": "HOLD was laid into the bank"}, "UNREAD"), ((), {"stopped": "the 100 minutes are over"}, GOOD), ((0.79, 0.77), {"stopped": "the 100 minutes are over"}, "UNREAD"),
@@ -517,6 +517,56 @@ def test_a_card_that_was_full_once_is_named_and_twice_is_a_word(bp):
     assert bp.word({**facts, **_lost(FULL, 1)})["verdict"] == "DOES NOT FIT"  # one pair lost its early play for want of room, and another was full
     facts["cells"][4]["card_full_mib"] = 24 * 1024 + 1
     assert bp.word(facts)["verdict"] == "DOES NOT FIT"
+
+
+def test_a_pair_that_is_left_out_has_no_say(bp):
+    """Pair 1 lost early play for the memory of other jobs. What the card held in it, and whatever else it lost, counts for nothing."""
+    foreign, room = _lost(MEMORY, 0, gib=37.0)["lost"], _lost(FULL, 0, 2)["lost"]
+    facts = _facts(0.79, 0.77, 0.81, 0.78, lost=foreign)
+    facts["pairs"] = facts["pairs"][1:]
+    new = [c for c in facts["cells"] if c["side"] == "new"]
+    new[0]["card_full_mib"] = new[2]["card_full_mib"] = 24 * 1024 + 1
+    d = bp.word(facts)
+    assert d["verdict"] == GOOD
+    assert "pair 3: the card held" in " ".join(d["because"])
+    assert "pair 1" not in " ".join(d["because"])
+    assert bp.word({**facts, "lost": []})["verdict"] == "DOES NOT FIT"  # the same readings, had the pair stood
+    assert bp.word({**facts, "lost": foreign + room})["verdict"] == GOOD  # pair 3 by both, and pair 1 has no say
+    assert bp.word({**facts, "lost": foreign + _lost(FULL, 3)["lost"]})["verdict"] == "DOES NOT FIT"
+    new[1]["card_full_mib"] = 24 * 1024 + 1
+    assert bp.word(facts)["verdict"] == "DOES NOT FIT"
+
+    slow = _facts(0.95, 0.97, 0.96, 0.95, lost=foreign + _lost(SMI, 0)["lost"])
+    slow["pairs"] = slow["pairs"][1:]
+    assert "early play was lost" not in " ".join(bp.word(slow)["because"])
+    assert "early play was lost 1 times" in " ".join(bp.word({**slow, "lost": slow["lost"] + _lost(SMI, 2)["lost"]})["because"])
+
+    few = _facts(0.79, 0.77, 0.81, lost=foreign)
+    few["pairs"] = few["pairs"][1:]
+    assert bp.word(few)["because"] == ["2 pairs are whole and count, and 3 are the least; left out for the memory of other jobs: [1]"]
+    few = _facts(0.79, 0.77, 0.81, 0.78, lost=foreign)
+    for c in few["cells"]:
+        c["readings"] = 800 if c["pair"] == 0 else 9
+    assert "HARDLY READ" in " ".join(bp.word(few)["because"])
+
+
+def test_memory_in_a_pair_that_was_broken_off_counts(bp):
+    """Three pairs are whole. The fourth has no quotient, and its players had no room either."""
+    ended = {"stopped": "the 100 minutes are over"}
+    assert bp.word(_facts(**ended, **_lost(FULL, 3)))["verdict"] == GOOD
+    assert bp.word(_facts(**ended, **_lost(FULL, 1, 3)))["verdict"] == "DOES NOT FIT"
+
+
+def test_a_load_that_rises_steadily_can_turn_the_word_near_the_mark(bp):
+    """As the record says it: by 5% in each pair's time, with the counted generation of today's 12 minutes after the new cycles."""
+    def reads(true: float, rise: float) -> str:
+        at = [(i * 1265.0, i * 1265.0 + 720) for i in range(3)]
+        cells = _cells(*((250 * bp.share(true) * (1 + rise) ** (a / 1265), 250 * (1 + rise) ** (b / 1265)) for a, b in at))
+        return bp.word({**_facts(), "pairs": bp.pairs_of(cells, set())})["verdict"]
+
+    assert (reads(1.09, 0.05), reads(1.09, 0.0)) == (GOOD, BAD)
+    assert (reads(1.108, -0.05), reads(1.108, 0.0)) == ("NOT DECIDED", GOOD)
+    assert GOOD not in {reads(1.062, x / 100) for x in range(16)}  # the ratio of loading ahead alone
 
 
 def test_the_ratio_is_that_of_a_block_of_twelve(bp):
@@ -814,7 +864,9 @@ def test_a_pair_without_memory_for_other_jobs_sake_is_left_out(bp, tmp_path):
         d = bp.read(SimpleNamespace(out=tmp_path))
     assert [p["pair"] for p in d["pairs"]] == [1, 2]
     assert d["verdict"] == "UNREAD"
-    assert "2 pairs are whole, and 3 are the least" in d["because"]
+    assert "2 pairs are whole and count, and 3 are the least; left out for the memory of other jobs: [1]" in d["because"]
+    lost = [x for x in bp.table(d) if "early play lost" in x]
+    assert [x.endswith("so pair 1 is left out") for x in lost] == [True] * 2 + [False] * 4
     shutil.rmtree(new["run"])  # as after the word
     with pytest.raises(FileNotFoundError, match="only they can be read again"):
         bp.read(SimpleNamespace(out=tmp_path))

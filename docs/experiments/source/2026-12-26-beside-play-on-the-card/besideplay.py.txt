@@ -803,7 +803,7 @@ def cells_of(plan: dict, rows: dict[str, list[dict | None]]) -> list[dict]:
 
 def pairs_of(cells: list[dict], dropped: set[int]) -> list[dict]:
     """Each whole cell of the new setting against its neighbours: the cell of today's that follows it and the one before, where there is one. So a load that grows steadily falls
-    out. ``dropped``: the pairs in which other jobs' memory kept players from beginning early."""
+    out, but for the first pair. ``dropped``: the pairs that are left out (``left_out``). Their cell of today's stays the neighbour of the next pair."""
     by, out = {(c["pair"], c["side"]): c for c in cells}, []
     for i in sorted({c["pair"] for c in cells} - dropped):
         if (i, "new") not in by or (i, "today") not in by:
@@ -835,10 +835,16 @@ def of_the_machine(x: dict) -> bool:
     return MACHINE_FULL.search(x["why"]) is not None and (x["others_gib"] or 0) > OTHERS_GIB
 
 
+def left_out(lost: list[dict]) -> set[int]:
+    """The pairs that have no say, because other jobs' memory kept players from beginning early: neither in the ratio nor in what the card and the machine held."""
+    return {x["pair"] for x in lost if of_the_machine(x)}
+
+
 def word(f: dict) -> dict:
     """The word, by the record's rule. ``f``: ``stopped``, ``least``, ``cells``, ``pairs``, ``data``, ``lost`` (why play was not early, for each generation that could have been),
     ``trouble``."""
-    pairs, lost = f["pairs"], f["lost"]
+    pairs, lost, without = f["pairs"], f["lost"], left_out(f["lost"])
+    kept, new = [x for x in lost if x["pair"] not in without], [c for c in f["cells"] if c["side"] == "new" and c["pair"] not in without]
     middle, bounds = together(pairs)
     out = {"ratio": middle, "bounds": bounds, "mark": MARK}
     other = [*f["data"]["wrong"], *(f"generation {x['generation']}: {x['why']}" for x in lost if ANOTHER_PLAN in x["why"])]
@@ -847,23 +853,23 @@ def word(f: dict) -> dict:
     odd = [x for x in lost if not (SLOW.search(x["why"]) or NOBODY in x["why"] or only_looks(x["why"]) or NO_ROOM.search(x["why"]))]
     enough = f["stopped"] and NO_FAULT.search(f["stopped"]) and len(pairs) >= f["least"]  # what was broken off is a pair more than the plan needs
     unread = [*([f["stopped"]] if f["stopped"] and not enough else []), *f["trouble"], *(f"generation {x['generation']} was not begun early: {x['why']}" for x in odd)]
-    room = [x for x in lost if NO_ROOM.search(x["why"]) and not of_the_machine(x)]
-    full = {c["pair"]: f"pair {c['pair'] + 1}: the card held {c['card_full_mib']} MiB in two readings in a row, and the limit is {CARD_LIMIT_MIB}" for c in f["cells"]
-            if c["side"] == "new" and (c["card_full_mib"] or 0) > CARD_LIMIT_MIB}
+    room = [x for x in kept if NO_ROOM.search(x["why"])]
+    full = {c["pair"]: f"pair {c['pair'] + 1}: the card held {c['card_full_mib']} MiB in two readings in a row, and the limit is {CARD_LIMIT_MIB}" for c in new
+            if (c["card_full_mib"] or 0) > CARD_LIMIT_MIB}
     if len(pairs) < f["least"]:
-        unread.append(f"{len(pairs)} pairs are whole, and {f['least']} are the least")
+        unread.append(f"{len(pairs)} pairs are whole and count, and {f['least']} are the least" + (f"; left out for the memory of other jobs: {sorted(i + 1 for i in without)}" if without else ""))
     if not unread and len({x["pair"] for x in room} | set(full)) > 1:
         return {**out, "verdict": "DOES NOT FIT", "because": [*(f"generation {x['generation']}: {x['why']}" for x in room), *full.values()]}
     if unread or middle is None or bounds is None:
         return {**out, "verdict": "UNREAD", "because": unread}
     says = f"{middle:.3f}, between {bounds[0]:.3f} and {bounds[1]:.3f}"
     if middle >= MARK and bounds[0] >= LEVEL:
-        few = sum(c["readings"] for c in f["cells"] if c["side"] == "new") < FEW_READINGS
+        few = sum(c["readings"] for c in new) < FEW_READINGS
         return {**out, "verdict": "LEARNER BESIDE PLAY", "because": [f"{says}: at least {MARK:.2f}, and the lower bound at least {LEVEL}",
                                                                      *full.values(), *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
     if bounds[1] < MARK:
         return {**out, "verdict": "LOAD AHEAD ALONE", "because": [f"{says}: all of it below {MARK:.2f}", *(
-            [f"early play was lost {len(lost)} times for want of an answer, a name or room: this closes nothing, and the test may be repeated"] if lost else [])]}
+            [f"early play was lost {len(kept)} times for want of an answer, a name or room: this closes nothing, and the test may be repeated"] if kept else [])]}
     return {**out, "verdict": "NOT DECIDED", "because": [f"{says}: the mark {MARK:.2f} or the level {LEVEL} lies between the bounds"]}
 
 
@@ -905,7 +911,7 @@ def read(a: argparse.Namespace) -> dict:
                 trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else f"another job was on the card: {row['beside'][0]}"))
     found = data(plan, rows) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
     slow = [e.get("event") or e["line"] for e in events if SLOW.search(e.get("line", "")) or e.get("event", "").startswith("SLOW")]
-    pairs = pairs_of(cells, {x["pair"] for x in lost if of_the_machine(x)})
+    pairs = pairs_of(cells, left_out(lost))
     facts = {"stopped": stopped, "least": plan["least"], "cells": cells, "pairs": pairs, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow, "loading": loading(rows["new"], pairs),
              "in_use_by_nobody": [e["event"] for e in events if e.get("event", "").startswith("IN USE BY NOBODY")]}
     decision = {**word(facts), **facts}
@@ -964,7 +970,8 @@ def table(d: dict) -> list[str]:
                        f"older rows read in {r['read_rows_s']} s")
     out += [f"  note: {x}" for x in d["data"]["notes"]]
     out += [f"  {x}" for x in d["in_use_by_nobody"]]
-    out += [f"  early play lost: generation {x['generation']}: {x['why']}" for x in d["lost"]]
+    out += [f"  early play lost: generation {x['generation']}: {x['why']}" + (f"; others held {x['others_gib']} GiB, so pair {x['pair'] + 1} is left out" if of_the_machine(x) else "")
+            for x in d["lost"]]
     out.append(f"the card gave {d['card']['readings']} readings, {d['card']['slow']} of them after {SLOW_S:.0f} s or more, the slowest after {d['card']['longest_s']:.0f} s; "
                f"the program itself had {len([x for x in d['slow_answers'] if not x.startswith('SLOW READING')])} answers that came too late for it")
     out.append(f"{d['verdict']}" + ("" if d["ratio"] is None else f" ({d['ratio']:.3f} in blocks of {BLOCK}, mark {MARK:.2f}, {len(d['pairs'])} pairs)") + ": " + "; ".join(d["because"]))

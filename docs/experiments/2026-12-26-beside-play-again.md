@@ -41,10 +41,11 @@ prints when each generation moved first, also those that are left out.
 - **A generation of today's:** the second of its cell, from check to check, as the line lives through it.
 - **A pair:** the mean cycle of a new cell, divided by the mean of its neighbours: today's cell after it and the one before. So a load that rises or falls steadily drops out. Only the first pair has one neighbour.
   Its counted generation of today's comes about 12 minutes after its new cycles. If the machine gets 10% slower in each pair's time, that alone makes a true 1.062 read as 1.083, and a true 1.10 as 1.122 [calculated, by the review]:
-  a load that rises counts for the new setting. No word turns on that alone, but it is read beside the hours' load.
+  a load that rises counts for the new setting. **Near the mark a word can turn on that alone:** with 5% in each pair's time and no other scatter, three pairs give LEARNER BESIDE PLAY at a true 1.09, and with a load that
+  falls as fast NOT DECIDED up to a true 1.11 [calculated]. At a true 1.062 a steady rise of up to 15% never gives it. So the word is read beside the times of today's cells, which the reading prints one by one.
 - **The ratio** is that of a block of twelve, the length that a line would use: `12 / (1 + 11 q)`, with `q` the pair's quotient. The first generation of a block has no early play and takes what it takes today.
 
-**The deciding number** is the ratio of the mean logarithm of `q` over the whole pairs, with bounds by how the pairs scatter (Student's t, as for eight of ten). **They hold the truth in about seven of ten tests, not in eight,**
+**The deciding number** is the ratio of the mean logarithm of `q` over the whole pairs that are not left out, with bounds by how the pairs scatter (Student's t, as for eight of ten). **They hold the truth in about seven of ten tests, not in eight,**
 because two neighbouring pairs share a cell of today's: in 70% of 20,000 made-up tests,
 in 66 to 69% of the windows of the line's own quiet hours, and in 83 to 90% of the loaded ones [calculated]. One command prints all of it and the word: `besideplay.py read --out <launch>`. It also prints today's time and the cycles beside the time of each whole new cell, so that a part of the cost that the cycles do not show would be seen.
 
@@ -63,11 +64,13 @@ The first row that holds decides. Four things are said beforehand:
 
 - **Early play that is lost through a late answer of the card, a gate that names nobody, or a bare `nvidia-smi` is no failure.** Its time counts and it is named. If the word is then LOAD AHEAD ALONE, it keeps `older_net` off for
   now and closes nothing. That rule was added before the first launch, and it holds here.
-- **Memory in other jobs' hands is no word about the setting.** When early play is refused because the machine's memory is short while others hold more than 10 GiB of it, that pair is left out. What the others hold is read for the
+- **Memory in other jobs' hands is no word about the setting.** When early play is refused because the machine's memory is short while others hold more than 10 GiB of it, that pair is left out: it has no quotient,
+  and neither its full card nor its lost play counts for DOES NOT FIT. The first two rows of the table still hold for it: other data, a failed job and another job on the card are faults in any pair. Its cell of today's setting stays the
+  neighbour of the next pair. What the others hold is read for the
   time in which the conductor can refuse: from the seal of the generation before for 61 s, or up to the generation's turn if it ended players that it had started already. The most in that time counts. With fewer than three others
   the word is UNREAD.
 - **One full pair is no word either,** nor is a single reading, or one between two jobs. In the first launch two readings, one second apart and between two jobs, showed 27.9 GiB, probably of another project's job [guessed]. A full
-  pair is named, and a second one would decide.
+  pair is named, and a second one would decide. A pair that was broken off counts here with what is known of it: play that was refused, and the card's memory if its cell of the new setting is whole.
 - **A fourth pair that is broken off does not spoil three whole ones,** if the limit of 100 minutes or the owner's `play.sh` ended the launch. Neither has to do with what was measured. Any other stop is UNREAD.
 
 ## How sure
