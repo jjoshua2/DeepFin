@@ -11,6 +11,7 @@ import random
 import re
 import shutil
 import sys
+import tarfile
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
@@ -107,6 +108,9 @@ def _generation(gen: Path, g: int, games: int = 10) -> None:
                 for k, v in (("game_id", game_id), ("ply_index", ply), ("opening_id", line_id(opening)), ("x_hash", x_hash(x[-1]))):
                     meta[k].append(v)
             board.push_uci(move)
+        if i == games - 2:                                      # a game that was cut at the ply cap: no result, no rows
+            lines.append({**lines[-1], "game_id": 1000 * g + 900, "result": "*", "rows": 0, "dole_index": games})
+            starts.append(opening)
     n, shards = len(x), collect / "shards"
     ones = np.ones(n, dtype=np.uint8)
     shards.mkdir(parents=True)
@@ -142,6 +146,12 @@ def _line(root: Path) -> Path:
         (loop / f"gen_{g:04d}/train").mkdir()
         shutil.copyfile(loop / f"gen_{START + 1:04d}/train/manifest.json", loop / f"gen_{g:04d}/train/manifest.json")
     shutil.copytree(loop.parents[1], root / "links/BB-01-y", ignore=shutil.ignore_patterns("*.zarr"))      # a later link's copy of the small files
+    (root / "archive/AA-01-x").mkdir(parents=True)
+    for g in (START, START + 1):                                # the line has let go of these nets; they lie in the archive
+        with tarfile.open(root / f"archive/AA-01-x/A-{g}.tar", "w") as tar:
+            for name in ("model.pt", "model_avg.pt", "weight_average_state.pt"):
+                tar.add(loop / f"gen_{g:04d}/train" / name, f"train/{name}")
+                (loop / f"gen_{g:04d}/train" / name).unlink()
     return root / "links"
 
 
@@ -217,7 +227,7 @@ def _all_the_way(fv: Any, root: Path) -> Bank:
     bank.run.mkdir(parents=True)
     (root / "core.json").write_text(json.dumps(_core(fv, links, _book(root / "book.jsonl", 50))))
     (root / "panel.json").write_text(json.dumps(PANEL))
-    assert bank.give("plan", "--links", links, "--names", "AA,BB", "--book", root / "book.jsonl", "--panel", root / "panel.json", "--plan-core", root / "core.json") == 0
+    assert bank.give("plan", "--links", links, "--names", "AA,BB", "--book", root / "book.jsonl", "--panel", root / "panel.json", "--plan-core", root / "core.json", "--archive", root / "archive") == 0
     assert bank.give("store") == 0
     assert bank.give("rows") == 0
     steps = []
@@ -265,6 +275,8 @@ def _expected(trained: Path, g: int, held_too: bool = False) -> dict[tuple[int, 
         plies = z["ply_index"]
     for i, line in enumerate(json.loads(x) for x in (_collect(trained, g) / "games.jsonl").read_text().splitlines()):
         stored, at = set(plies[at:at + line["rows"]].tolist()), at + line["rows"]
+        if line["result"] == "*":                               # nobody knows what its positions are worth
+            continue
         board = chess.Board()
         for ply, move in enumerate([*starts[i].split(" | ")[1].split(), *line["uci"]]):
             if ply >= line["start_ply"] and ply not in stored and board.legal_moves.count() > 1 and (held_too or not _held(line["game_id"])):
@@ -567,6 +579,22 @@ def test_a_net_that_costs_nothing_measurable_still_pays_for_its_rows(bank: Bank)
     assert x["A"]["bar"] > x["H"]["bar"] > 16
 
 
+def test_a_training_that_is_through_is_not_begun_again(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(bank.fv, "card_free", lambda: 20_000)
+    monkeypatch.setattr(bank.fv.subprocess, "run", lambda *_, **__: pytest.fail("something was started"))
+    assert bank.give("train", "--nets", "C1,H1,A1", "--device", "cuda") == 0
+
+
+def test_a_game_without_a_result_gives_no_rows(bank: Bank) -> None:
+    for g in range(START, START + WINDOWS + 1):
+        store = bank.inputs / f"fast/gen_{g:04d}"
+        assert json.loads((store / "store.json").read_text())["left_out_unresolved_games"] == 1
+        ids = np.concatenate([m["game_id"] for _, m in bank.fv.metas_of(store / "shards")])
+        assert 1000 * g + 900 not in ids
+    with pytest.raises(SystemExit, match="teaches no value"):
+        bank.fv.result_for_mover("*", True)
+
+
 def test_which_nets_train_at_once(fv: Any) -> None:
     """5 % over what each was seen to take, 1,024 MiB of context for each trainer and 2,048 MiB for the desktop must fit. If they do not, the largest net trains by itself."""
     peaks = {"C1": 4000, "H1": 6000, "A1": 10_000}
@@ -712,15 +740,16 @@ def test_tries_that_failed_count_and_those_laid_aside_do_not(bank: Bank, capsys:
     for name in ("aside_01", "aside_02", "aside_03"):
         (bank.run / "games/H1" / name).mkdir(parents=True)
         (bank.run / "games/H1" / name / "why.json").write_text(json.dumps({"why": "beside another job"}))
-    (bank.run / "games/H1/try_04").mkdir()
-    (bank.run / "games/H1/try_04/failed.json").write_text("{}")
+    bank.fv.bn.play_match = lambda *_: 1                        # it ends by itself, and the tool alone has to remember that
+    assert bank.give("games", "--syzygy", "tb", "--name", "H1") == 1
+    assert (bank.run / "games/H1/try_04/failed.json").exists()
     got = bank.read()
     assert (got["next"], got["begun_anew"]) == ("games H1", ["beside another job"] * 3)
     bank.fv.bn.play_match = lambda *_: 8                        # the gate refuses before a game: no try
     assert bank.give("games", "--syzygy", "tb", "--name", "H1") == 8
     assert bank.read()["next"] == "games H1"
-    (bank.run / "games/H1/try_06").mkdir()
-    (bank.run / "games/H1/try_06/failed.json").write_text("{}")
+    bank.fv.bn.play_match = lambda *_: 0                        # an end without a result is a failure too
+    assert bank.give("games", "--syzygy", "tb", "--name", "H1") == 1
     assert bank.read()["word"] == "INVALID"
     assert "2 failed by themselves" in capsys.readouterr().out
 
@@ -740,7 +769,8 @@ def test_the_plan_takes_the_lines_files_and_refuses_others(bank: Bank, trained: 
     fv, plan = bank.fv, bank.plan()
     assert fv.core(plan) == json.loads((trained / "core.json").read_text())
     sources = json.loads((bank.inputs / "sources.json").read_text())
-    assert {Path(x["collect"]).parts[-5] for x in sources.values()} == {"AA-01-x"}          # not the later link's copy of the small files
+    assert {x["played_in"] for x in sources.values()} == {"AA-01-x"}                         # not the later link's copy of the small files
+    assert all(Path(x["collect"]).is_relative_to(trained / "bank/inputs/line") for x in sources.values())       # copies: the line may let go of its rows
     assert sorted(map(int, sources)) == list(range(START, max(UNSEEN) + 1))
     book = [json.loads(x)["line"].split(" | ")[1] for x in (trained / "book.jsonl").read_text().splitlines()]
     for seed, first in (("1", 0), ("2", 30)):
@@ -753,8 +783,13 @@ def test_the_plan_takes_the_lines_files_and_refuses_others(bank: Bank, trained: 
     (tmp_path / "core.json").write_text(json.dumps({**core, "settings_sha256": "0"}))
     other = Bank(fv, tmp_path / "other")
     other.root.mkdir()
+    archive = shutil.copytree(trained / "archive", tmp_path / "archive")
+    given = ("--links", trained / "links", "--names", "AA,BB", "--book", trained / "book.jsonl", "--panel", trained / "panel.json", "--archive", archive, "--plan-core")
     with pytest.raises(SystemExit, match="settings are not the registered ones"):
-        other.give("plan", "--links", trained / "links", "--names", "AA,BB", "--book", trained / "book.jsonl", "--panel", trained / "panel.json", "--plan-core", tmp_path / "core.json")
+        other.give("plan", *given, tmp_path / "core.json")
+    shutil.copyfile(archive / f"AA-01-x/A-{START + 1}.tar", archive / f"AA-01-x/A-{START}.tar")
+    with pytest.raises(SystemExit, match=f"model.pt of generation {START} is not the file"):
+        other.give("plan", *given, trained / "core.json")
     assert not other.inputs.exists()
 
 

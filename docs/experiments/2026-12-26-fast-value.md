@@ -30,6 +30,7 @@ Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed, **[R]
 - **The policy learns what it learns in C.** It is averaged over the rows that have a policy. The loss is scaled so that each stored row keeps the weight that it has in C, also in the short last batch.
 - **The value is averaged over all rows,** each weighted by one over the square root of its game's rows, stored and added ones together. The push stays as large and becomes less noisy. The useful part of the value head's step may grow by up to 1.22 (H) and 1.58 (A) times [C]. By runs FILL (+0.4 [−10.5, +11.4] direct) and VHD (+11.4 [−4.3, +27.1] against Stockfish) that is worth at most about 3 and 8 direct Elo [C].
 - **The 5% of the games that are held out teach nothing,** their fast moves included.
+- **Games without a result teach nothing** either. The ply cap cuts about one game in 11,000, and the loop stores no move of it.
 - **The rows are rebuilt from the games' move lists.** At every stored move of every game the rebuilt planes, legal moves and result must be the stored row's, bit for bit, or no row of that generation is made.
 
 ## Price, bar and rule, fixed before any game
@@ -80,11 +81,11 @@ python -IBu fv_tool.py read --inputs I --run R --out R/decision.json
 - **Data:** the line's stored generations 933 to 975, read only. Training seeds 2026122601 and 2026122602.
 - **Openings:** BN's book (sha256 `5a4e168fce22727153ec7ee8ade6876e91057e4355123988b0fd54fe7ed08588`), lines 1 to 400 for seed 1 and lines 2,001 to 2,400 for seed 2. No training has seen them, and no net here was chosen on them. Lines 401 to 2,000 stay free for the next net's final.
 - **The matches** have run BN's command, settings and reader: 256 searches, no noise, tablebases, 400 pairs with both colours, 128 games at once.
-- **Before the card:** the fast moves of 43 generations become rows, about an hour of one processor thread and 5 GB.
+- **Before the card:** the stored rows of 43 generations are copied (8 GB, because the line lets go of its old ones), and their fast moves become rows, about an hour of one processor thread and 5 GB.
 - **On the card [C]:** 1.5 to 2.0 hours with the first seed, 0.9 to 1.3 more with the second, about 1 for K.
 - **Memory [C]:** 4.6 GiB for C [M], about 6.5 for H and 10.4 for A. The clock's cells measure all three. If they do not fit together with 5% to spare, A trains by itself, which changes no net.
 - **Jobs of another project:** every step waits for a free card. What breaks off beside such a job, or is stopped from outside, does not count: a window is trained again, and a match is laid aside unread and begun anew with the same openings and seed.
-- **Recovery:** nothing to put back. The run reads the line's rows and writes only into its own bank, `FAST-VALUE-20261226`. The same launch goes on after a stop.
+- **Recovery:** nothing to put back. The run reads copies of the line's rows and writes only into its own bank, `FAST-VALUE-20261226`. The same launch goes on after a stop.
 
 **Checks, each of which makes the run INVALID:**
 

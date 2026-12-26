@@ -30,11 +30,12 @@ import math
 import shutil
 import subprocess
 import sys
+import tarfile
 import tempfile
 import time
 from collections.abc import Iterator, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 
@@ -64,7 +65,7 @@ REGISTERED: dict[str, Any] = {
 SCOPE = {"C": "none", "H": "one a stored row", "A": "all", "K": "stored again"}
 #: The proofs and the clock, in this order, each alone on the card. L has the line's own seed.
 CELLS = {"L": "C", "C1a": "C", "H1a": "H", "A1a": "A", "A1b": "A", "H1b": "H", "C1b": "C"}
-SOURCES = ("model.pt", "model_avg.pt", "weight_average_state.pt", "manifest.json", "metrics.json", "presented.npz")
+SOURCES = {"model.pt": "model", "model_avg.pt": "model_avg", "weight_average_state.pt": "weight_average_state", "presented.npz": "presented", "manifest.json": "", "metrics.json": ""}
 NETS = ("model.pt", "weight_average_state.pt", "model_avg.pt")
 NOT_STORED = ("search_wdl", "has_search_wdl")       # the shard writer leaves out a pair whose flag is zero everywhere; a fast move has no such value
 STORE_ROWS = 12_000                         # rows a shard of the fast store, about as many as the line's own shards hold
@@ -180,8 +181,11 @@ def write_openings(book: Path, lines: Sequence[int], plies: int, out: Path) -> N
 
 
 def cmd_plan(a: argparse.Namespace) -> int:
-    """Everything but the fast moves. Written whole into a new folder first, so that a cut leaves nothing that looks finished."""
+    """Everything but the fast moves. The line thins out its old generations, so all that the test reads of them is copied: rows, games and the start. Written whole into a new
+    folder first, so that a cut leaves nothing that looks finished."""
     sys.path.insert(0, a.pin)
+    from chess_anti_engine.simple_rl.common import sha256_tree
+
     plan = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
     done, inputs = Path(a.inputs).resolve(), Path(a.inputs).resolve().with_name(Path(a.inputs).name + ".new")
     if (done / "plan.json").exists():
@@ -192,36 +196,50 @@ def cmd_plan(a: argparse.Namespace) -> int:
     (inputs / "start").mkdir(parents=True)
     links, names = Path(a.links), a.names.split(",")
     folders = {g: own_folder(links, names, g) for g in [plan["start"], *generations(plan), *plan["unseen"]["generations"]]}
-    first = folders[plan["start"]] / "train"
-    sealed = json.loads((first / "manifest.json").read_text())
-    for name in SOURCES:
-        shutil.copyfile(first / name, inputs / "start" / name)
-    for name, output in (("model.pt", "model"), ("model_avg.pt", "model_avg"), ("weight_average_state.pt", "weight_average_state"), ("presented.npz", "presented")):
-        if sha(inputs / "start" / name) != sealed["outputs"][output]["sha256"]:
-            raise SystemExit(f"{first / name} is not the file that its manifest sealed")
+
+    def trained(g: int, to: Path) -> dict[str, Any]:
+        """The files of a generation's training, from the line or, where it has let go of the nets, from the archive. Its sealed manifest in the line tells whether they are right."""
+        sealed = json.loads((folders[g] / "train/manifest.json").read_text())
+        to.mkdir(exist_ok=True)
+        for name, output in SOURCES.items():
+            here = folders[g] / "train" / name
+            if here.exists() or not a.archive:
+                shutil.copyfile(here, to / name)
+            else:
+                with tarfile.open(Path(a.archive) / folders[g].parents[2].name / f"A-{g}.tar") as tar, open(to / name, "wb") as f:
+                    shutil.copyfileobj(cast(Any, tar.extractfile(f"train/{name}")), f)
+            if output and sha(to / name) != sealed["outputs"][output]["sha256"]:
+                raise SystemExit(f"{name} of generation {g} is not the file that its manifest sealed")
+        return sealed
+
+    trained(plan["start"], inputs / "start")
     shutil.copyfile(folders[plan["start"]].parent / "probe.npz", inputs / "probe.npz")
-    trained = {g: json.loads((folders[g] / "train/manifest.json").read_text()) for g in generations(plan)}
-    settings = trained[plan["start"] + 1]["config"]["settings"]
-    if other := [g for g, m in trained.items() if m["config"]["settings"] != settings]:
+    manifests = {g: json.loads((folders[g] / "train/manifest.json").read_text()) for g in generations(plan)}
+    settings = manifests[plan["start"] + 1]["config"]["settings"]
+    if other := [g for g, m in manifests.items() if m["config"]["settings"] != settings]:
         raise SystemExit(f"the line trained generations {other} with other settings than generation {plan['start'] + 1}")
     if digest(settings) != plan["settings_sha256"]:
         raise SystemExit(f"the line's settings are not the registered ones: {digest(settings)}")
     write_json(inputs / "line_settings.json", settings)
-    following = folders[plan["start"] + 1] / "train"
-    m = trained[plan["start"] + 1]
-    if sha(following / "model.pt") != m["outputs"]["model"]["sha256"]:
-        raise SystemExit(f"{following} is not what its manifest sealed")
-    write_json(inputs / "line_next.json", {"generation": plan["start"] + 1, "values": values(following), "updates": m["summary"]["updates"]})
-    write_json(inputs / "sources.json", {str(g): {"collect": str(f / "collect"), "manifest_sha256": sha(f / "collect/manifest.json"), "shards_sha256": json.loads(
-        (f / "collect/manifest.json").read_text())["outputs"]["shards"]["sha256"]} for g, f in folders.items()})
+    with tempfile.TemporaryDirectory(dir=inputs) as t:
+        following = trained(plan["start"] + 1, Path(t))
+        write_json(inputs / "line_next.json", {"generation": plan["start"] + 1, "values": values(Path(t)), "updates": following["summary"]["updates"]})
+    sources = {}
+    for g, folder in folders.items():
+        to, sealed = inputs / f"line/gen_{g:04d}/collect", json.loads((folder / "collect/manifest.json").read_text())["outputs"]["shards"]["sha256"]
+        shutil.copytree(folder / "collect", to)
+        if sha256_tree(to / "shards") != sealed:
+            raise SystemExit(f"the rows of generation {g} are not those that its manifest sealed")
+        sources[str(g)] = {"collect": str(done / to.relative_to(inputs)), "manifest_sha256": sha(to / "manifest.json"), "shards_sha256": sealed, "played_in": folder.parents[2].name}
+    write_json(inputs / "sources.json", sources)
     for seed, lines in plan["lines"].items():
         (inputs / f"seed{seed}").mkdir()
         write_openings(Path(a.book), lines, plan["match"]["opening_plies"], inputs / f"seed{seed}/openings.pgn")
     shutil.copyfile(a.panel, inputs / "panel_settings.json")
-    files = sorted(str(p.relative_to(inputs)) for p in inputs.rglob("*") if p.is_file())
+    files = sorted(str(p.relative_to(inputs)) for p in inputs.rglob("*") if p.is_file() and "line" not in p.relative_to(inputs).parts)     # sources.json seals the rows
     write_json(inputs / "plan.json", {**plan, "files": {f: sha(inputs / f) for f in files}})
     inputs.rename(done)
-    say(stage="plan", start=plan["start"], windows=plan["windows"], files=len(files))
+    say(stage="plan", start=plan["start"], windows=plan["windows"], files=len(files), generations=len(sources))
     return 0
 
 
@@ -239,7 +257,9 @@ def order_in_game(game_id: int, plies: Sequence[int]) -> list[int]:
 
 
 def result_for_mover(result: str, white: bool) -> int:
-    """0 win, 1 draw, 2 loss."""
+    """0 win, 1 draw, 2 loss. A game without a result has none for anybody."""
+    if result not in ("1-0", "0-1", "1/2-1/2"):
+        raise SystemExit(f"a game with the result {result!r} teaches no value")
     return 1 if result == "1/2-1/2" else 0 if (result == "1-0") is white else 2
 
 
@@ -268,11 +288,13 @@ def build_store(source: dict[str, str], out: Path, *, holdout: float, games: int
     ids, plies, hashes = (np.concatenate([np.asarray(m[k]) for m in metas]) for k in ("game_id", "ply_index", "x_hash"))
     if len(keys) != len(lines) or not np.array_equal(np.repeat([int(x["game_id"]) for x in lines], [int(x["rows"]) for x in lines]), ids):
         raise SystemExit(f"{collect}: the rows do not follow the order of games.jsonl")
+    if odd := [int(x["game_id"]) for x in lines if x["result"] == "*" and int(x["rows"])]:
+        raise SystemExit(f"{collect}: the games {odd} ended without a result and have rows")
     chosen = None if games is None else {k for k, _ in sorted(((k, hashlib.sha256(f"unseen:{x['game_id']}:{i}".encode()).digest())
-                                                              for i, (k, x) in enumerate(zip(keys, lines, strict=True))), key=lambda p: p[1])[:games]}
+                                                              for i, (k, x) in enumerate(zip(keys, lines, strict=True)) if x["result"] != "*"), key=lambda p: p[1])[:games]}
     shutil.rmtree(out, ignore_errors=True)
     (out / "shards").mkdir(parents=True)
-    n = dict.fromkeys(("games", "plies", "stored", "fast", "one_move", "left_out_held_games", "left_out_held_rows", "rows"), 0)
+    n = dict.fromkeys(("games", "plies", "stored", "fast", "one_move", "left_out_held_games", "left_out_held_rows", "left_out_unresolved_games", "rows"), 0)
     kept: list[tuple[Any, ...]] = []
     fields: dict[str, Any] = {}
     marks: dict[str, Any] = {}
@@ -317,6 +339,9 @@ def build_store(source: dict[str, str], out: Path, *, holdout: float, games: int
     at, held_shard, rows = 0, 0, open_shard(0)
     for key, line in zip(keys, lines, strict=True):
         first, at = at, at + int(line["rows"])
+        if line["result"] == "*":                               # cut at the ply cap: the loop stores no row of it either
+            n["left_out_unresolved_games"] += 1
+            continue
         if chosen is not None and key not in chosen:
             continue
         here = {}
@@ -459,7 +484,7 @@ def cmd_rows(a: argparse.Namespace) -> int:
         ids = np.concatenate([m["game_id"] for _, m in metas_of(inputs / "fast" / name / "shards")])
         if name.startswith("gen_") and holdout_mask({"game_id": ids}, frac).any():
             raise SystemExit(f"the store {name} holds moves of held-out games")
-        out["stores"][name], out["rows"][name] = record["shards_sha256"], {k: record[k] for k in ("stored", "fast", "one_move", "plies", "left_out_held_rows", "rows")}
+        out["stores"][name], out["rows"][name] = record["shards_sha256"], {k: record[k] for k in ("stored", "fast", "one_move", "plies", "left_out_held_rows", "left_out_unresolved_games", "rows")}
     for arm in SCOPE:
         parts = {g: planned_rows(inputs, arm, g) for g in generations(plan)}
         gen, row = (np.concatenate([p[i] for p in parts.values()]) for i in (0, 1))
@@ -701,7 +726,7 @@ def beside(inputs: Path, arm: str, g: int, seed: int) -> Iterator[dict[str, Any]
 
 
 def lay_out(folder: Path, inputs: Path, plan: dict[str, Any], windows: int) -> None:
-    """A net's folder: the start's generation, and of each generation to learn its collect. Links to the plan's copies and to the line's rows, which are only read."""
+    """A net's folder: the start's generation, and of each generation to learn its collect. Links to the plan's copies, which are only read."""
     sources = json.loads((inputs / "sources.json").read_text())
     for g in range(plan["start"], plan["start"] + windows + 1):
         gen = folder / f"gen_{g:04d}"
@@ -871,6 +896,9 @@ def cmd_train(a: argparse.Namespace) -> int:
     plan, clock = load(inputs, whole=False), json.loads((run / "clock.json").read_text())
     last = generations(plan)[-1]
     todo = [x for x in a.nets.split(",") if not (run / "nets" / x / f"gen_{last:04d}/window.json").exists()]
+    if not todo:
+        say(stage="train", already_trained=a.nets)
+        return 0
     for limits in groups(todo, {x: clock["reserved_mib"][x[0]] or 100 for x in todo}, card_free() if a.device.startswith("cuda") else None):
         say(stage="train", limits_mib=limits)
         rc = subprocess.run([sys.executable, "-IBu", str(pin / "scripts/side_by_side.py"), "--device", a.device, *(x for n, mib in limits.items() for x in ("--net", f"{n}={mib}")), "--",
@@ -1007,7 +1035,10 @@ def cmd_games(a: argparse.Namespace) -> int:
     if rc == 8 and not (d / "games.jsonl").exists():
         d.rename(d.with_name(d.name.replace("try_", "refused_")))
         return 8
-    return 0 if rc == 0 else 1
+    if rc == 0 and (d / "match.jsonl").exists():
+        return 0
+    write_json(d / "failed.json", {"why": f"it ended by itself with {rc}, see match.log"})       # counts, unless a driver that knows of a cause from outside lays the try aside
+    return 1
 
 
 def recount(run: Path, inputs: Path, plan: dict[str, Any], name: str, d: Path, nets: tuple[str, str]) -> dict[str, Any]:
@@ -1249,6 +1280,7 @@ def main() -> int:
             s.add_argument(f"--{flag}", required=True)
         if name == "plan":
             s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+            s.add_argument("--archive", default="", help="the line's archive, with a folder for each link and in it A-<generation>.tar: for nets that the line does not hold any more")
         if name == "store":
             s.add_argument("--minutes", type=float, default=0.0, help="begin no generation that would end after so many minutes")
             s.add_argument("--quiet", default="", help="a file whose presence ends the command after the generation in progress")
