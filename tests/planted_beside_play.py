@@ -21,6 +21,8 @@ O = "tests/test_run_older_net.py"
 CONDUCTOR, BLOCK, CHECKS, CONTROL, JOB = (f"scripts/{x}.py" for x in ("rl_run_block", "run_block", "run_checks", "run_control", "rl_run_phase"))
 LOOK, AUDIT = f"{O}::test_a_job_that_is_lost_while_the_conductor_looks_at_the_card", f"{O}::test_the_audit_refuses_every_net_but_the_one_that_was_due"
 CLAIM, MADE = f"{O}::test_the_claim_refuses_games_that_could_not_begin_early", f"{O}::test_early_play_is_never_without_its_mark"
+ASKED, ONCE = (f"tests/test_run_block.py::{x}" for x in ("test_a_card_that_does_not_answer_is_asked_three_times", "test_the_room_is_looked_for_once_when_the_collect_is_sealed"))
+GONE, WHO = f"{T}::test_from_which_loading_time_on_the_gain_is_gone", f"{T}::test_the_machine_is_watched_by_who_uses_it"
 TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
@@ -39,6 +41,19 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the hidden folder stays", BLOCK, "    _unmade(folder)\n    if not", "    if not", [MADE]),
         ("the old reserve", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", "}", [CLAIM]),
         ("the new reserve in every run", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", " + EARLY_PLAY_HOST_GIB}", [CLAIM]),
+    ],
+    "morning": [
+        ("a silent card is asked once", CONDUCTOR, "NO_ANSWER_TRIES = 3 ", "NO_ANSWER_TRIES = 1 ", [ASKED]),
+        ("a silent card is asked for ever", CONDUCTOR, "                self.tries -= 1\n", "", [ASKED]),
+        ("no room is asked again", CONDUCTOR, "                    self.tries = 0\n", "", [ONCE]),
+        ("a silent card ends the early play for good", CONDUCTOR, "except subprocess.TimeoutExpired as exc:  # nobody", "except ZeroDivisionError as exc:  # nobody", [ASKED]),
+        ("first moves of the first crew only", TOOL, "max(stamps[key]) for name, key", "stamps[key][0] - 1e6 for name, key", [WHOLE]),
+        ("the limit forgets the block's first", TOOL, "(m * today / ratio - first) / (m - 1) - later", "today / ratio - later", [GONE]),
+        ("the limit is counted from the seal", TOOL, "round(now + (m * today", "round((m * today", [GONE]),
+        ("crews that did not begin early count", TOOL, 'and (side == "today" or r["early_s"] is not None)]', "]", [GONE]),
+        ("our own work is everybody's", TOOL, "        ours, more = {os.getpid()}, True\n", "        ours, more = {os.getpid()}, False\n", [WHO]),
+        ("cells without a reading have one", TOOL, "        if mine:\n            names", "        if True:\n            names", [WHO]),
+        ("the machine is not watched", TOOL, "        self.machine.thread.start()\n", "", [WHOLE]),
     ],
     "rules": [
         ("another mark", TOOL, "MARK = 1.10\n", "MARK = 1.09\n", [WORD]),
