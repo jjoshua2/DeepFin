@@ -1,0 +1,20 @@
+{
+ "begun_anew": [],
+ "match": {
+  "elo": -188.53992581671483,
+  "elo_se": 12.722937672783063,
+  "high": -163.60296797806004,
+  "low": -213.47688365536962,
+  "pairs": 400,
+  "problems": [],
+  "score": 0.2525,
+  "wins_draws_losses": [
+   141,
+   122,
+   537
+  ]
+ },
+ "problems": [],
+ "registered_plan": true,
+ "word": "LONGER"
+}
