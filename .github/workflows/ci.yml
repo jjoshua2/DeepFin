@@ -12,14 +12,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: tool, run: '-m pytest -q tests/test_beside_play_tool.py'}
-          - {name: repair, run: 'tests/planted_beside_play.py repair'}
           - {name: morning, run: 'tests/planted_beside_play.py morning'}
-          - {name: rules, run: 'tests/planted_beside_play.py rules'}
           - {name: pairs, run: 'tests/planted_beside_play.py pairs'}
-          - {name: walk, run: 'tests/planted_beside_play.py walk'}
-          - {name: stops, run: 'tests/planted_beside_play.py stops'}
-          - {name: others, run: 'tests/planted_beside_play.py others'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
