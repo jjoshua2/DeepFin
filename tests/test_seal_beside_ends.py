@@ -269,7 +269,7 @@ def test_a_line_that_seals_beside_the_ends_makes_the_same_bits(vp, tmp_path, mon
         with pytest.raises(ValueError, match="the players of generation"):
             phase.train_check({})
     ended[1].unlink()
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(ValueError, match=f"missing or linked .*{collect_mod.PLAYERS_ENDED}"):
         phase.train_check({})
     phase.start = {}
     assert phase.train_check({}) == {"passed": True}
