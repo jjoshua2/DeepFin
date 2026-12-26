@@ -47,6 +47,7 @@ import contextlib
 import json
 import os
 import select
+import shutil
 import socket
 import subprocess
 import time
@@ -175,9 +176,14 @@ def older_net(start: dict) -> bool:
 
 
 def begins_early(folder: Path) -> None:
-    """The folder of a generation whose job plays before its turn. There is none yet."""
-    folder.mkdir()
-    write(folder / EARLY, {"begun_ns": time.time_ns(), "pid": os.getpid()})
+    """The folder of a generation whose job plays before its turn. There is none yet, and it is there only with its file: a resume knows it by that."""
+    check(not os.path.lexists(folder), f"{folder.name} is there already")
+    new = folder.with_name(f".{folder.name}.new")
+    if new.is_dir():  # one that was killed here left it, and nothing was played in it
+        shutil.rmtree(new)
+    new.mkdir()
+    write(new / EARLY, {"begun_ns": time.time_ns(), "pid": os.getpid()})
+    os.rename(new, folder)
 
 
 def only_early(folder: Path) -> bool:

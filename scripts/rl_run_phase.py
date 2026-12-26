@@ -32,6 +32,7 @@ from typing import TYPE_CHECKING, Any
 if __name__ in ("__main__", "__mp_main__"):
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.simple_rl.phase_stamps import QUOTED
 from chess_anti_engine.utils.gpu_gate import (
     ENV_ALLOW,
     ENV_PASSED,
@@ -115,21 +116,38 @@ def _goes_on_with(phase: Any, crew: Crew) -> str | None:
 
 
 class _Words:
-    """What a job and its players write into the conductor's file before the job's turn, and the players that play already until their end. It goes into the job's log
-    as it stands there; the conductor hears how far, and brings the rest if the job cannot (rl_run_block.Ahead.rest)."""
+    """What a job and its players write into the conductor's file before the job's turn, and the players that play already until their end. It goes into the job's log;
+    the conductor hears how far, and brings the rest if the job cannot (rl_run_block.Ahead.rest). Made just before the players begin: what is there by then
+    belongs to the log in any case, and what they say from there on only if the job goes on with them. Else it is quoted, so that nobody takes their moves for the job's."""
 
     def __init__(self, link: socket.socket) -> None:
         sys.stdout.flush()
         sys.stderr.flush()
         self.link, self.file, self.at = link, os.dup(1), 0
+        self.before = os.fstat(self.file).st_size
+
+    def begins_the_log(self) -> None:
+        """What was said before the players began."""
+        os.write(1, os.pread(self.file, self.before, 0))
+        self._came_to(self.before)
 
     def passes_on(self, whole: bool = True) -> None:
-        """``whole``: also a last line that has no end yet. Its writers have ended then."""
+        """What they have said since then. ``whole``: also a last line that has no end yet. Its writers have ended then."""
         while more := os.pread(self.file, 1 << 20, self.at):
             if not whole and not (more := more[:more.rfind(b"\n") + 1]):
                 break
             os.write(1, more)
-            self.at += len(more)
+            self._came_to(self.at + len(more))
+
+    def quotes(self) -> None:
+        """The same, of players that have ended and that the job does not go on with."""
+        end = os.fstat(self.file).st_size
+        said = os.pread(self.file, end - self.at, self.at)
+        os.write(1, b"".join(QUOTED.encode() + x + b"\n" for x in said.splitlines()))
+        self._came_to(end)
+
+    def _came_to(self, at: int) -> None:
+        self.at = at
         with contextlib.suppress(OSError):
             self.link.sendall(json.dumps({"passed": self.at}).encode() + b"\n")
 
@@ -165,21 +183,21 @@ def goes_ahead(run: Path, checks: run_checks.Checks, fd: int) -> Generator[Crew 
     with crew or contextlib.nullcontext():
         for name in ("learn", "read_ahead"):  # what the job itself will need
             importlib.import_module(f"chess_anti_engine.simple_rl.{name}")
+        words = None
         if early and crew is not None and crew.lost() is None:
-            _plays_early(before, crew, g, settings, net)
-        else:
-            early = False
-        log = its_turn(link, crew if early else None)
-        if crew is not None and early:
             words = _Words(link)
+            _plays_early(before, crew, g, settings, net)
+        log = its_turn(link, None if words is None else crew)
+        if crew is not None and words is not None:
             writes_to(log)
-            words.passes_on(whole=False)
+            words.begins_the_log()
             phase, more = checks.phase(run, said["--line"], g), {}
             if (why := _goes_on_with(phase, crew)) is not None:
                 crew.end()
                 crew, more = None, {"thrown_away": run_block.puts_away(run, phase.d, log)}
-                words.passes_on()
+                words.quotes()
             else:
+                words.passes_on(whole=False)
                 crew.passes_on = words.passes_on
             print(f"RUN_AHEAD {json.dumps({'why': why, **more} if crew is None else crew.says(log), sort_keys=True)}", flush=True)
             if crew is not None:

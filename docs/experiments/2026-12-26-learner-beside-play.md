@@ -10,6 +10,7 @@ Every number here says whether it was measured, calculated or guessed.
 ## What it is
 
 One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true, "older_net": true}`. Without `players_ahead` it is refused, because it would only make the net older.
+So is a claim whose games could not begin early: those that go on from the generation before, start from a list of positions, or are played against Stockfish.
 
 **The record of a run whose table has it must say that this is a change of the recipe,** beside whatever else the run changes, and that its nets compare with the line's earlier ones only across that change.
 

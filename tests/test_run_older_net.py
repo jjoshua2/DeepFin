@@ -12,6 +12,8 @@ import json
 import os
 import shutil
 import signal
+import subprocess
+import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -59,10 +61,11 @@ def test_the_claim_refuses_games_that_could_not_begin_early(monkeypatch):
     monkeypatch.setattr(collect, "compiled_players", lambda *_: True)
     monkeypatch.setattr(collect, "players_charge", lambda *_: {"per_proc_mib": 1000, "safety": 1.5})
     checks: Any = object.__new__(run_checks.Checks)
+    kinds: list[dict[str, Any]] = [{}, {"carry_games": True}, {"start_lines": "list.jsonl", "start_share": 0.5}, {"sf_opponent_one_in": 4}]
     for older in (True, False):
         checks.t = SimpleNamespace(block={"generations": 12, "lanes": 1, "players_ahead": True, "older_net": older})
-        for more in ({}, {"carry_games": True}, {"start_lines": "list.jsonl", "start_share": 0.5}, {"sf_opponent_one_in": 4}):
-            checks.players = lambda *_, more=more: {"A": (collect.CollectSettings(collect_procs=2, **more), Path("net"))}
+        for more in kinds:
+            checks.players = lambda *_, more=more: {"A": (collect.CollectSettings(games=2, collect_procs=2, **more), Path("net"))}
             if older and more:
                 with pytest.raises(ValueError, match=r"block\.older_net: only games that start at the book's openings"):
                     checks.players_ahead({}, {})
@@ -139,6 +142,64 @@ def test_only_a_folder_with_nothing_but_early_play_is_put_away(tmp_path):
     _played(d)
     with pytest.raises(ValueError, match="A-7_a02 was put away before"):
         run_block.puts_away(tmp_path, d, log)
+
+
+def test_early_play_is_never_without_its_mark(tmp_path, monkeypatch):
+    """A job that is killed while it makes the folder leaves none, so a resume finds nothing that it does not know. The next one is not held up by what is there."""
+    class Killed(Exception):
+        pass
+
+    def half(path: Path, _data: dict) -> None:
+        path.write_text("{")
+        raise Killed
+
+    def never(*_: Any) -> None:
+        raise Killed
+
+    d = tmp_path / "A/loop/gen_0007"
+    d.parent.mkdir(parents=True)
+    for where, name, dies in ((run_block, "write", half), (os, "rename", never)):
+        with monkeypatch.context() as m:
+            m.setattr(where, name, dies)
+            with pytest.raises(Killed):
+                run_block.begins_early(d)
+        assert not list(d.parent.glob("gen_*"))
+    run_block.begins_early(d)
+    assert run_block.early_folders(tmp_path) == [d]
+    assert [p.name for p in d.parent.iterdir()] == ["gen_0007"]
+    with pytest.raises(ValueError, match="gen_0007 is there already"):
+        run_block.begins_early(d)
+
+
+SPEAKS = """
+import json, os, socket, sys
+from chess_anti_engine.simple_rl.players_ahead import writes_to
+from scripts.rl_run_phase import _Words
+ours, theirs = socket.socketpair()
+print("the job", flush=True)
+words, players = _Words(theirs), os.dup(1)
+os.write(players, b"one\\ntw")
+writes_to(sys.argv[1])
+words.begins_the_log()
+if sys.argv[2] == "used":
+    words.passes_on(whole=False)
+    print("the job again", flush=True)
+os.write(players, b"o")
+(words.passes_on if sys.argv[2] == "used" else words.quotes)()
+told = [json.loads(x)["passed"] for x in ours.recv(4096).splitlines()]
+assert told[-1] == os.fstat(players).st_size, told
+"""
+
+
+@pytest.mark.parametrize(("how", "log"), [("used", "the job\none\nthe job again\ntwo"), ("not used", "the job\nahead: one\nahead: two\n")])
+def test_the_players_words_are_the_jobs_only_if_it_goes_on_with_them(tmp_path, how, log):
+    """Whole lines while they play. And the conductor hears that all of it is in the log, so that it brings nothing twice."""
+    to = tmp_path / "log"
+    to.touch()
+    with (tmp_path / "said").open("w+b") as said:
+        root = Path(run_block.__file__).resolve().parents[1]
+        subprocess.run([sys.executable, "-c", SPEAKS, str(to), how], check=True, stdout=said, cwd=root, env={**os.environ, "PYTHONPATH": str(root)}, timeout=120)
+    assert to.read_text() == log
 
 
 def test_everything_that_was_thrown_away_is_counted_once(tmp_path):
@@ -546,6 +607,11 @@ def test_a_player_that_is_lost_before_the_turn_is_noticed_and_its_generation_pla
     assert "ahead: collect process(es) ended while they played (process, exit code): [(1, -9)]" in second
     said = _not_used(third)
     assert said["why"] == "it was played by another plan than the one at its turn, which differs in plan.opening_cursor_before"
+    for j in w.jobs():  # what the players said whose play was not used is only quoted: it is no stamp and no first move of the generation's
+        log = w.run / f"jobs/{j['name']}.log"
+        table, = phase_tables(log.read_bytes(), read(log.with_suffix(".json")))
+        assert (table.remainder_ns, min(first for _, first in table.procs) > 0) == (0, True)
+    assert "ahead: [simple_rl] stamp collect_first_move" in third
     assert f"A-{w.base + 3}: {said['seconds']} s of play before its turn are thrown away (it was played by another plan" in w.said
     assert w.verified()["thrown_away"]["times"] == 2
     moved = w.run / "early" / f"A-{w.base + 3}_a00"
@@ -553,7 +619,7 @@ def test_a_player_that_is_lost_before_the_turn_is_noticed_and_its_generation_pla
     assert w.does("verify", "--end-sha256", sha(w.run / "end.json")) != 0  # the accounts are made anew from what lies there
 
 
-def test_a_player_that_is_lost_at_the_turn_costs_only_its_play(vp, tmp_path):
+def test_a_player_that_is_lost_at_the_turn_costs_only_its_play(vp, control, tmp_path):
     """It hangs from the beginning and is killed when its job has just been told to go on: nothing is sealed of what the others played, and the job plays anew."""
     w = _older(vp, tmp_path / "w", 2, (("plays", 2, "player"), ("turn", 2, "player")), ahead={1: "plays"})
     world: dict[str, Any] = read(w.file)
@@ -565,6 +631,7 @@ def test_a_player_that_is_lost_at_the_turn_costs_only_its_play(vp, tmp_path):
     said = _not_used((w.run / f"jobs/{w.jobs()[1]['name']}.log").read_text())
     assert said["why"] == "collect process(es) ended while they played (process, exit code): [(1, -9)]"
     _nets(w)
+    assert w.bits() == {k: x for k, x in control.items() if not k.startswith(f"gen_{w.base + 3:04d}/")}
 
 
 # ── Broken off at every point ──────────────────────────────────────────────
