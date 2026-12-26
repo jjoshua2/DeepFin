@@ -549,6 +549,7 @@ class Run:
                     stop = stop_reason(self.si, self.att, 20)
                     if stop:
                         break
+                    self.meanwhile(request["label"])
                     if self.pending is not None and self.watch() is not None:
                         stop = "validation"  # the job before failed: this child is still waiting and has written nothing
                         break
@@ -570,6 +571,10 @@ class Run:
         active.unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": end, "done": done, "code": code,
                 "log": sha(log), "interrupted": stop, "attempt": request["attempt"]}
+
+    def meanwhile(self, label: str) -> None:
+        """Called four times a second while ``label`` runs. A later run looks after its players here."""
+        del label
 
     def puts_away(self, child: Any) -> None:
         """A job has ended, or must: nothing of it is left after this. A later run may know that already."""
@@ -622,7 +627,7 @@ class Run:
         first: int | None = None
         while True:
             self.hold(label, reserve)
-            check(not os.path.lexists(dest), "occupied output")
+            check(not self.occupied(dest), "occupied output")
             tc.source(self.si)
             check(sha(self.run / "start.json") == self.start_hash, "changed claim")
             name = f"{label}_a{k:02d}_{refusals.get(k, 0)}"
@@ -649,6 +654,10 @@ class Run:
                 raise Interrupted(f"{label}: GPU gate refused {n} times over 30 min; resume retries the job")
             self.waits(label, n, time.monotonic_ns() - first, log)
             time.sleep(pause)
+
+    def occupied(self, dest: Path) -> bool:
+        """Whether a job that starts now would find output in its place. A later run may know better what lies there."""
+        return os.path.lexists(dest)
 
     def hold(self, label: str, reserve: int) -> None:
         """Called before every launch: a later run may wait here, between two jobs, and go on without a new attempt."""

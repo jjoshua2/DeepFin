@@ -1,0 +1,151 @@
+# The next generation's players begin while the trainer works
+
+**BUILT, OFF; not run on the card (2026-12-26). It changes the recipe: every generation is played by an older net.** A table can ask for it, no table does, and one that does not is as before.
+It is the program that the word LEARNER BESIDE PLAY of the [card-sharing test](2026-12-24-share-card.md) would call for. That test has no word yet, so nothing here says that a line should use it.
+The [design of the second lane](2026-12-24-generations-in-blocks.md#the-second-lane-a-design-not-built) asks for a supervisor with two open requests. This setting does not need one: the job that is
+[started ahead](2026-12-25-players-load-ahead.md) today loads its players and waits, and here its players also play before its turn. It seals nothing before its turn.
+
+Every number here says whether it was measured, calculated or guessed.
+
+## What it is
+
+One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true, "older_net": true}`. Without `players_ahead` it is refused, because it would only make the net older.
+So is a claim whose games could not begin early: those that go on from the generation before, start from a list of positions, or are played against Stockfish.
+
+**The record of a run whose table has it must say that this is a change of the recipe,** beside whatever else the run changes, and that its nets compare with the line's earlier ones only across that change.
+
+### What plays when
+
+| time after the seal of collect g, about | job g, the one that was asked for | job g + 1, started ahead |
+| --- | --- | --- |
+| 0 s | checks its collect, then learns | starts, loads its players |
+| 25 s | learns | its players play, with the net of g − 1 |
+| 115 to 120 s | the learn step ends; receipt; the supervisor's check | play goes on |
+| 125 to 135 s | over | **its turn:** the supervisor asks for it, it draws its plan again and compares, makes all the checks of a job's start, among them the parent's nets, and reads the older rows |
+| 180 to 190 s | | the play ends, its collect is sealed, job g + 2 is started ahead |
+
+The learn step beside a crew ended 114 and 117 s after the crew's start, and the play 185 and 179 s after it (run 3 of that test, half 0, cells `L0` and `L1`) [measured]. The checks before and after are the line's
+medians. So the turn comes some 45 s before the play ends [calculated], and the order costs no waiting. By the test's own model a generation takes 207 s with this setting in half 0, against 253 with today's order.
+
+### Which net, which rows
+
+- **Generation g is played by the average of generation max(g − 2, b)**, where b is the last one before the link (`net_of` in `scripts/run_checks.py`, the only place that says so). The number of the generation
+  decides, and nothing that happened to the machine: it holds for the first job of a block, after a stop, and for a generation whose early play was lost. The first two of a link are played by its parent's net.
+- **That net is sealed and checked when it is used.** The supervisor asks for job g only after its check of g − 1, and only then can job g + 1 be started ahead.
+- **The learn step is unchanged.** Phase g starts from the raw net, the optimizer and the average of g − 1, and shows the rows of g − 1 and g.
+- **The opening cursor, the repeat sketch and the openings seen come from the sealed collect of g**, which is there before job g + 1 starts. Nothing is worked out in advance.
+- **Price:** the rows are one net older when they are learned, about 2% of the growth [calculated in the study behind the second lane, not measured].
+
+### What is sealed in which order
+
+Collect g, learn step g, receipt g, the supervisor's record and check of g, **then** the turn of g + 1, collect g + 1, and so on: today's order. Before its turn job g + 1 has written only `early.json` and its players'
+unsealed files, in its own folder. `early.json` says that all of this is early play; the job removes it when it goes on with it at its turn. A folder with that file and with nothing sealed, trained or rejected in it is the only one that the supervisor
+accepts in a job's place.
+
+## The three questions
+
+### 1. Which net really played a generation?
+
+Every player reads the net's file itself and writes the digest of what it has read into each of its shards. The sealed collect covers the shards. The audit works out which net was due, reads the digest of that
+net from the receipt and the manifest of its own generation, compares it with the file, and then asks for both:
+
+- the collect was **planned** with that file and that digest;
+- the **players** of all shards name that digest and no other.
+
+It is the same audit in the job, in the supervisor and in a recount. It refuses g − 1 where g − 2 was due, every other net of the neighbourhood too, and in a run that did not ask for the older net it wants g − 1 as before. The sealed row of
+the generation says which one it was (`net`).
+
+### 2. Can play by another plan get in?
+
+At its turn the job draws its openings, seeds, settings and net again from what is sealed by then, and compares all of it with what its players were given. If anything differs, the players are ended, their play is
+moved aside, and the job plays the generation from the start. Its log then has, for example:
+
+    RUN_AHEAD {"thrown_away": {"seconds": 84.2, "to": "early/A-1467_a00"}, "why": "it was played by another plan than the one at its turn, which differs in plan.opening_cursor_before"}
+
+What those players had said stands in that log too, each line with `ahead: ` before it, so nobody takes their first moves for the job's.
+
+The collect compares a second time before it seals. A difference there is a fault of the program: it fails and seals nothing.
+
+### 3. What if players die or hang before the turn?
+
+- **A player that dies** is noticed at once: its job ends the others and itself, and the conductor starts the job anew in its turn. One that dies at the very moment of the turn is found by the job, which then plays anew. Either way the
+  generation's log says which player it was and with which exit code, the line's log says at the end of that generation what was thrown away and why, and no failure is counted.
+- **A player that hangs** is waited for without a limit, as today. The generation before it is not held up; the line stands still from the turn on. The supervisor looks at the players' files every five seconds.
+  One at play writes at every turn of its network. When it has written nothing for two minutes, or for five while it loads, the line's log gets
+
+      SILENT PLAYERS: A-1467: player 3 has written nothing for 124 s. Nothing is stopped for that
+
+  again every ten minutes, and a line when it goes on. This is so before the turn and after it, but only in a run with `older_net`.
+
+## A break or a stop
+
+| when | what follows |
+| --- | --- |
+| a player or job g + 1 is lost before its turn | the rest of it is ended. In its turn it plays from the start, with the same net |
+| a player or job g + 1 is lost after its turn | as today: a counted failure if a first move had been played, and a resume plays g + 1 again |
+| job g fails or is rejected, or the supervisor refuses g | the block ends and job g + 1 with it. A resume plays both again; a refusal is final, as today |
+| the conductor or the supervisor is lost | both jobs end, as the waiting one does today. If g had its receipt it is sealed from its output |
+| HOLD (a gap; `play.sh soon`) before the turn of g + 1 | g + 1 is ended at the conductor's next look, a quarter of a second later, and g comes to its end. Up to about 130 s of the work of g + 1 are lost [calculated] |
+| HOLD after the turn of g + 1 | g + 1 comes to its end and nothing is started ahead |
+| PAUSE (`play.sh`) | the whole process group is stopped, both jobs with it |
+
+**Early play that lost its job is never continued.** It is moved aside whole and never deleted, once nothing is left that could still write there: by the conductor before it starts the job anew (`early/`), by a
+resume (`aside/`), or by a close. If a process of the lost job does not end within two seconds, the block is over, and with it every process of it. The replay has the same net, cursor, seeds and settings, so it gives the
+same games and rows.
+
+**The time of thrown-away play is in the accounts.** The end record has a list `thrown_away`: the generation, the attempt, the seconds, and whether its job had already had its turn. A recount works it out again from what
+lies there, and `verify` shows the sum. The line's log says it at the end of the generation that was played anew, or at a resume. The seconds are in no job's time, because they ran beside the job of the
+generation before. So the job times still add up to the time of the line, and generations a day come from them as before. A collect's own `wall_seconds` begin with the play, also before the turn; `played_ahead`
+beside it says how much of that was early.
+
+## Memory on the card
+
+A crew and the learn step together read 13.8 to 14.2 GiB in `L0` and `L1`, the idle card included, and a crew alone 9.0 [measured]. The claim of `players_ahead` already charges players at play beside a learn step, and the
+conductor's look at a turn already allows for them: 6,384 MiB above the idle ceiling, where 6,140 were read. Two crews never meet. The machine's memory was not measured for this setting; the conductor wants the
+same 45 GiB free as for players that only wait, a figure that was made for six players at play and the learn step.
+
+## Why no second request is needed
+
+| guard in the design of the second lane | here |
+| --- | --- |
+| seal g after g − 1 | follows from the turn |
+| cursor of a collect that is not sealed yet | does not arise |
+| check of the parent before the learn step | today's check, at the turn, and so before the seal |
+| older rows read before their seal | the reading starts at the turn |
+| one crew empties the other's compiled programs | never two collects at once |
+| two open requests, two jobs moved aside, overlapping times | one request, and job times that add up to the line's time |
+| when old rows may be packed | unchanged: the packer deletes nothing of a link that is not sealed and verified, and keeps its last two generations until the next link is verified too |
+
+It would give nothing away unless a learn step with its checks took longer than the play beside it. Two lanes need the big form; half 0 puts them at 1.02 times this setting.
+
+## The proof on the processor
+
+A tiny net, and the real supervisor, conductor, jobs and players as processes that find, stop and outlive each other (`tests/block_tiny.py`, as for the blocks and the players that load ahead). Not real are the card
+(numbers from a file), the identity collect, and the limits that a tiny net cannot meet; the audit of the collect that has the production sizes in it is one of these, and was only read. Compared is the content of every file
+of every generation: games, openings, rows, nets with the optimizer's state, what was presented, and the reports without their clocks. **The control** is the same line with the same older net, in which every job
+starts in its turn, because the machine seems to have too little memory free for players ahead. In every line the net of every generation is looked up in the manifest and in all shards.
+
+- **Three generations, undisturbed** (`tests/test_run_older_net.py`, in every test run): the same as the control. The second and the third had begun before their turn. Without the flag the first generation has the
+  same rows and the second has others, so the comparison can see the older net.
+- **Losses in every test run:** a player that is killed when it has just been told what to play; one that hangs from the start and is killed at its job's turn; and players that were given another plan than the one at the turn. Each time the play lies
+  aside, the log says why, the generation is played in its turn, and the nets and rows are the control's.
+- **Broken off at every point** (the slow part, which no default run holds): four lines of four generations lose a process fourteen times. While players load; when they have been told what to play; when their first game has ended;
+  at the turn; in play after the turn; when the job after its turn has passed the gate; when all is played; when the collect is sealed; at the receipt; and the learn step beside early play. Lost are the player, the job, the conductor, the supervisor, or
+  all of them. Every line ends with the control's nets and rows, a recount agrees, and the thrown-away play in the end record is exactly what the breaks must have left.
+- **A HOLD, a PAUSE and a player that hangs** (slow part): the HOLD ends the early job while the learn step beside it is held, and that generation comes to its end; the PAUSE ends both; the player that hangs is named while the learn step before it
+  still runs, the line waits at its turn, and when the player is let go the line ends with the same nets and rows.
+- **Four generations with four players and the compiled net** (slow part): the same as its own control.
+- **Planted faults:** 61, one at a time, in the choice of the net and its audit, the accounts, the conductor, the players, the line and the turn. Each is seen by the test that was named for it beforehand. Two were not
+  seen at first (the collect's clock starting at the turn; a player that has played being called silent), and their tests were sharpened.
+
+All of it ran on GitHub's machines: the slow part and the faults in run 51951273042, on a side branch that differs from this one only in the script that plants them and in its workflow.
+
+## Not checked
+
+- **Nothing of this has run on the card.** What a generation takes there comes from one half of one launch of the card-sharing test, whose crews and learn steps were the line's but whose order was the test's own.
+  Before a link asks for it, one block of four has to run on copies on the card, as the design of the second lane wanted for its own form.
+- Whether the older rows are read in time. The reading starts at the turn, with some 45 s of play left, where today it has the whole play. What is not read by then is waited for before the learn step.
+- The price of the older net. Only a line that runs with it, read against its past growth, can show it.
+- The compiled programs are made anew now and then. The generation that does so has no early play, as it has no players that load ahead today.
+- Whether a crew can hang beside a learn step for hours on end.
+- The disk: thrown-away play stays where it was moved to, at most one generation's unsealed files each time.

@@ -23,6 +23,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -101,7 +102,7 @@ def _at(stage: str, g: int, pids: dict[str, int], kill: Callable[[int], None] = 
             done.write_text(json.dumps(targets))
             for pid in targets:
                 with contextlib.suppress(ProcessLookupError):
-                    kill(pid)
+                    os.kill(pid, signal.SIGSTOP) if x.get("hangs") else kill(pid)
 
 
 def _met(name: str) -> Path:
@@ -180,6 +181,9 @@ def stand_in() -> None:
     run_control.CONTROL = run_control.Run.CONTROL = Path(w["programs"]["supervisor"])
     run_control.Run.PHASE, run_block.PROGRAM = Path(w["programs"]["job"]), Path(w["programs"]["conductor"])
     vn_control.shutil.disk_usage = lambda path: ROOM
+    run_control.LOOK_S = 0.5
+    if "silent_s" in w:
+        run_block.SILENT_S = run_block.LOADING_S = w["silent_s"]
     vn_control.VSC_NAME, vn_control.VSC_END = "VSC", w["vsc_end"]
     vn_control.tc.source = vn_control.tc.verify_actor = lambda *a: None
     vn_control.identity_compare = lambda si: {"same": True, "differences": []}
@@ -275,9 +279,12 @@ def makes() -> int:
 def plays() -> int:
     """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
     on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
-    ``turn``, it goes on. The world's ``meets`` holds a job at its first update until something has happened: {its generation: the name of ``_met``}."""
+    ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, and ``early game``, one of their games has ended. The world's
+    ``meets`` holds a job at its first update until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
+    are told to play by another plan than the job finds at its turn."""
     real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
     here = int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
+    begins, part = rl_run_phase._plays_early, rl_run_phase._part
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
@@ -307,13 +314,28 @@ def plays() -> int:
         _met(f"{here}-{stage}").write_text(json.dumps([os.getpid(), *(c.pid for c in crews[0].children)] if crews else [os.getpid()]))
         moment(stage, here)
 
-    def its_turn(link: Any) -> str:
+    def its_turn(link: Any, crew: Any = None) -> str:
         if crews:
             crews[0].lost()
         meets("waits")
-        log = turn(link)
+        log = turn(link, crew)
         moment("turn", here)
         return log
+
+    def plays_early(before: Any, crew: Any, g: int, *a: Any) -> None:
+        def first_game() -> None:
+            while not any(p.stat().st_size for p in (before.loop / f"gen_{g:04d}/collect/procs").glob("*/games.jsonl")):
+                time.sleep(0.002)
+            meets("early game")
+
+        def another(*a: Any) -> Any:
+            due = part(*a)
+            return replace(due, plan={**due.plan, "opening_cursor_before": "of another plan"})
+
+        with patch.object(rl_run_phase, "_part", another if _world().get("other_plan") == g else part):
+            begins(before, crew, g, *a)
+        meets("plays")
+        threading.Thread(target=first_game, daemon=True).start()
 
     def in_play(run: Path, line: str, g: int) -> None:
         games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
@@ -338,7 +360,7 @@ def plays() -> int:
 
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})  # for the command's check of its interpreter
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
-            patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), \
+            patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), patch.object(rl_run_phase, "_plays_early", plays_early), \
             patch.object(players_ahead.Crew, "of", started):
         return rl_run_phase.main()
 
@@ -395,8 +417,8 @@ class World:
         self.words.touch()
 
     def has(self, **more: Any) -> None:
-        """What its processes will find. ``kills``, what the run will lose: {stage, generation, who}, each once. ``meets``: ``plays``. ``memory_gib``: the free part
-        of the machine's."""
+        """What its processes will find. ``kills``, what the run will lose: {stage, generation, who}, each once; with ``hangs`` it is only stopped. ``meets``,
+        ``other_plan``: ``plays``. ``memory_gib``: the free part of the machine's. ``silent_s``: when a player is called silent."""
         self.file.write_text(json.dumps({**read(self.file), **more}))
 
     def met(self, name: str) -> Path:
@@ -503,9 +525,9 @@ class World:
 
 
 # Of a report: what a clock, a digest of a file, a path or the machine gives; and what says how a generation came to its compiled net and its players:
-# ``forward_fill``, when it compiled the net anew, and ``loaded_ahead``, when its players had loaded before its turn.
+# ``forward_fill``, when it compiled the net anew, and ``loaded_ahead`` and ``played_ahead``, when its players had loaded or begun before its turn.
 CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha|"
-                     r"forward_fill|loaded_ahead", re.I)
+                     r"forward_fill|loaded_ahead|played_ahead", re.I)
 
 
 def _report(p: Path) -> str:

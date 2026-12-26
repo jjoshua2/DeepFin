@@ -7,6 +7,8 @@ to 1.09 times as many a day.** No line may ask for it before the clock test belo
 
 Every number here says whether it was measured, calculated or guessed.
 
+With one word more in the table the players do not wait but [begin to play](2026-12-26-learner-beside-play.md), with an older net. That is another recipe; this one is not.
+
 ## What it is
 
 One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true}`. A table without it runs as before and keeps its digest.

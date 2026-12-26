@@ -171,7 +171,7 @@ def test_the_child_hands_its_phase_setting_to_the_learn_step(
     monkeypatch.setattr(learn, "train_generation", lambda **kw: got.append(kw["resume_files"]))
     d = tmp_path / "gen_0005"
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
-                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=resume_files,
+                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=resume_files, actor=lambda: {"path": "/n"},
                             train_check=lambda games: {"ok": 1}, receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
     assert got == [resume_files]

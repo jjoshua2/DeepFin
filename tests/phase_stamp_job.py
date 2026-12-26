@@ -37,6 +37,9 @@ class TinyPhase:
     def check_parent(self) -> None:
         pass
 
+    def actor(self) -> dict:
+        return {"path": str(self.prev / "train/model_avg.pt")}
+
     def collect_check(self) -> dict:
         return {}
 

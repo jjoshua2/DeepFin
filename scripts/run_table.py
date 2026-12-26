@@ -259,7 +259,10 @@ class Table:
         lanes = r.take("block", "lanes", of=lambda x: _whole(1)(x) and x <= 2)
         check(lanes == 1, "block.lanes: the second lane is not built. In one lane a generation begins when the one before it is sealed and checked")
         out = {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
-        return {**out, "players_ahead": r.take("block", "players_ahead", of=FLAG)} if "players_ahead" in r.group("block") else out
+        out |= {k: r.take("block", k, of=FLAG) for k in ("players_ahead", "older_net") if k in r.group("block")}
+        check(not out.get("older_net") or out.get("players_ahead", False),
+              "block.older_net needs block.players_ahead: only players that load ahead can play before their turn, and the older net is the price of that")
+        return out
 
     @staticmethod
     def _drift(r: Reader) -> SimpleNamespace | None:

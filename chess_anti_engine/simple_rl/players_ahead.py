@@ -17,7 +17,12 @@ What holds:
 - **It says so.** ``done.json`` and stats.json have ``loaded_ahead`` for a process that loaded ahead, and for no other.
 
 The processes hold memory on the card while they wait, beside whatever runs there: whoever starts a crew makes sure of the room
-(scripts/rl_run_block.py)."""
+(scripts/rl_run_block.py).
+
+A crew can also **begin to play before its collect is asked for** (``begins``), when the net that is to play is there already: in a line whose generations are
+played by the net of the one before the last. It gets a ``Part``: the plan of the collect, drawn from the files that are sealed by then. Whoever asks for
+the collect draws that anew and goes on with the crew only if both are the same in everything (``other``); ``collect_generation`` compares once more and raises.
+Until then nothing is sealed, and what such a crew has played is worth nothing without a collect that takes it."""
 from __future__ import annotations
 
 import contextlib
@@ -26,8 +31,8 @@ import multiprocessing
 import os
 import sys
 import time
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Callable, Sequence
+from dataclasses import dataclass, fields
 from multiprocessing import util
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -36,7 +41,7 @@ from typing import Any
 from chess_anti_engine import tablebase
 from chess_anti_engine.simple_rl import collect, compiled_forward
 from chess_anti_engine.simple_rl.collect import CollectSettings, ProcSpec
-from chess_anti_engine.simple_rl.common import exit_after_durable_outputs, sha256_file
+from chess_anti_engine.simple_rl.common import exit_after_durable_outputs, sha256_file, write_json_atomic
 
 #: What a process has in common with the spec that it gets: all that it has loaded by. The other fields are the generation's own.
 SAME = ("proc", "settings", "sf_factory", "torch_threads", "run_dir", "parent_pid", "block")
@@ -55,6 +60,39 @@ class Loaded:
 
     evaluator: Any
     record: dict[str, Any]
+
+
+def can_begin_early(settings: CollectSettings) -> bool:
+    """Whether a collect's games can begin before it is asked for: those that start at the book's openings, against itself. The others need what only the collect
+    itself works out."""
+    return not (settings.carry_games or settings.start_lines or settings.sf_opponent_one_in)
+
+
+@dataclass(frozen=True)
+class Part:
+    """All that says which games a collect plays, how and with which net: its plan, its openings in their order, and what each process is told."""
+
+    plan: dict[str, Any]
+    starts: str
+    specs: list[ProcSpec]
+
+    @classmethod
+    def drawn(cls, *, gen_dir: Path, generation: int, checkpoint: Path, train_jsonl: Path, settings: CollectSettings, pause_markers: Sequence[Path] = ()) -> Part:
+        """As ``collect.collect_generation`` draws it with the same arguments. Reads only, and only what the generation before has sealed."""
+        if not can_begin_early(settings):
+            raise ValueError("a crew plays before its collect is asked for only games that begin at the book's openings, against itself")
+        collect.validate_settings(settings)
+        openings, before, _, _ = collect.draw_openings(gen_dir, generation, train_jsonl, settings)
+        return cls(collect._plan(settings, generation, checkpoint, openings, before), "".join(row["line"] + "\n" for row in openings),
+                   collect.proc_specs(settings, gen_dir=gen_dir, generation=generation, checkpoint=checkpoint, openings=openings, pause_markers=pause_markers))
+
+    def other(self, than: Part) -> list[str]:
+        """The names of what is not the same in both."""
+        out = [f"plan.{k}" for k in sorted({*self.plan, *than.plan}) if self.plan.get(k) != than.plan.get(k)]
+        out += ["starts"] if self.starts != than.starts else []
+        if len(self.specs) != len(than.specs):
+            return [*out, "the number of processes"]
+        return out + [f"process.{f.name}" for f in fields(ProcSpec) if any(getattr(a, f.name) != getattr(b, f.name) for a, b in zip(self.specs, than.specs, strict=True))]
 
 
 def writes_to(path: str) -> None:
@@ -84,6 +122,10 @@ class Crew:
         self.reports: list[dict[str, Any]] = []  # of the processes that have loaded, in their order
         self.checkpoint_sha256 = ""  # of the net that they will play
         self.output: str | None = None  # where the processes write from their spec on; None: where they do
+        self.part: Part | None = None  # what they play already
+        self.began = 0.0  # when they got it (time.perf_counter)
+        self.played_seconds: float | None = None  # how long they had played by then when their collect was asked for
+        self.passes_on: Callable[[], None] | None = None  # called when they have ended: their words, which went elsewhere, into the caller's log
         util.Finalize(self, _close, (self.links,), exitpriority=0)  # before an exit joins its children: one that still waits would hold it up for ever
         try:
             for s in self.specs:
@@ -112,13 +154,39 @@ class Crew:
             except (EOFError, OSError):
                 child.join(5)
                 return f"collect process {spec.proc} ended while it loaded (exit code {child.exitcode})"
-        gone = [(spec.proc, child.exitcode) for child, spec in zip(self.children, self.specs, strict=True) if child.exitcode is not None]
-        return f"collect process(es) ended while they waited (process, exit code): {gone}" if gone else None
+        well = (None,) if self.part is None else (None, 0)  # one that has played its part has ended
+        gone = [(spec.proc, child.exitcode) for child, spec in zip(self.children, self.specs, strict=True) if child.exitcode not in well]
+        return f"collect process(es) ended while they {'waited' if self.part is None else 'played'} (process, exit code): {gone}" if gone else None
+
+    def begins(self, part: Part) -> None:
+        """They play ``part``, before their collect is asked for. Its folder must not be there: what is found in it later was played by them."""
+        self.fits(part.specs, part.plan["checkpoint_sha256"])
+        gen_dir = Path(part.specs[0].gen_dir)
+        gen_dir.mkdir()
+        write_json_atomic(gen_dir / collect.PLAN, part.plan)
+        Path(part.specs[0].starts_path).write_text(part.starts)
+        self.plays(part.specs)
+        self.part, self.began = part, time.perf_counter()
+
+    def at_play(self) -> list[int]:
+        """What becomes readable when one of the processes that still run ends (multiprocessing.connection.wait)."""
+        return [c.sentinel for c in self.children if c.exitcode is None]
+
+    def other(self, plan: dict[str, Any], starts: str, specs: list[ProcSpec]) -> str | None:
+        """Why what they play is not this, a ``Part``'s three, or None."""
+        if self.part is None:
+            return "they play nothing"
+        differs = self.part.other(Part(plan, starts, specs))
+        return f"it was played by another plan than the one at its turn, which differs in {', '.join(differs)}" if differs else None
 
     def says(self, output: str) -> dict[str, Any]:
-        """What the caller's log says of a crew that has loaded. From their specs on the processes write to the end of ``output`` too."""
+        """What the caller's log says of a crew that has loaded. From their specs on the processes write to the end of ``output`` too, but not those that
+        play already (``passes_on``)."""
         self.output = output
-        return {"players": len(self.children), "loading_seconds": max(r["loading_seconds"] for r in self.reports)}
+        out: dict[str, Any] = {"players": len(self.children), "loading_seconds": max(r["loading_seconds"] for r in self.reports)}
+        if self.part is not None:
+            self.played_seconds = out["played_seconds"] = round(time.perf_counter() - self.began, 3)
+        return out
 
     def fits(self, specs: Sequence[ProcSpec], checkpoint_sha256: str) -> None:
         """Raises unless every process has loaded what its spec asks for. ``checkpoint_sha256``: the digest that their net must have."""
@@ -175,8 +243,9 @@ def _main(spec: ProcSpec, link: Connection, begun: float) -> None:
         writes_to(output)
     if loaded_by(mine) != loaded_by(spec):
         raise RuntimeError(f"collect process {spec.proc} has loaded for other settings than those it is to play with")
-    if sha256_file(Path(mine.checkpoint)) != sha256:
+    own = sha256_file(Path(mine.checkpoint))  # its own reading: the one that its rows name (replay/shard.py's model_sha256)
+    if own != sha256:
         raise RuntimeError(f"{mine.checkpoint} is not the net that collect process {spec.proc} was told to play")
     record["waited_seconds"] = round(time.monotonic() - loaded, 3)
-    collect._play_proc(mine, checkpoint_sha256=sha256, ahead=Loaded(evaluator, record))
+    collect._play_proc(mine, checkpoint_sha256=own, ahead=Loaded(evaluator, record))
     exit_after_durable_outputs(0)  # as collect._proc_main

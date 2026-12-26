@@ -33,6 +33,9 @@ last generation fails.
       players_ahead     may be left out, as false. true: the players of the next generation start and load while the one before it learns, and
                         get their net when it is sealed and checked. The claim refuses players whose memory beside a learn step is not
                         measured, or does not fit
+      older_net         may be left out, as false. true: generation g is played by the net of g - 2, and not by that of g - 1; the first two of a
+                        link by its parent's. The players that have loaded ahead then play at once, beside the learn step of g - 1. Refused
+                        without players_ahead. This changes the recipe, and not only the speed: the run's record must say so
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
                         ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
                         recipe and panel.order is []

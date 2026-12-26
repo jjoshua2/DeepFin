@@ -3139,7 +3139,7 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
         if crew is None:
             for c in children:
                 c.start()
-        else:
+        elif crew.part is None:  # else they have theirs
             crew.plays(specs)
         while True:
             codes = [c.exitcode for c in children]
@@ -3156,6 +3156,8 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None) -> list[dict[str, Any]]:
                 time.sleep(0.01)  # a sentinel closes just before its process can be reaped: do not spin until then
     finally:
         _stop_children(children)
+        if crew is not None and crew.passes_on is not None:
+            crew.passes_on()
     return _proc_records(specs)
 
 
@@ -3733,7 +3735,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     after a first line with its pid and transport.
 
     ``crew``: collect processes that the caller started before ``checkpoint`` existed (players_ahead.Crew). They play in place of
-    processes started here, with the same specs. A crew that has lost a process or loaded for other settings is refused."""
+    processes started here, with the same specs. A crew that has lost a process or loaded for other settings is refused. One that
+    plays already (``Crew.begins``) goes on, if all that is drawn here is what it was given; else it is refused, and nothing is sealed."""
     validate_settings(settings)  # refuse before any work (incl. a leaf-dropping cap)
     shared = settings.collect_evaluator == "shared"
     if shared:  # the owner's environment knobs, refused here instead of in a spawned process
@@ -3748,6 +3751,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     gen_dir = Path(gen_dir)
     run_dir = gen_dir.parent.parent
     k_procs = int(settings.collect_procs)
+    early = crew if crew is not None and crew.part is not None else None
+    playing = early is not None  # then nothing below looks into the folder that it writes in, or writes there itself
     (openings, cursor_before, cursor_after, cycle_log), start_record, starts_used = _draw_starts(
         gen_dir, generation, train_jsonl, settings)
     for line in cycle_log:
@@ -3776,7 +3781,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         plan["stockfish_controller_start"] = pid.state_dict()
     moved: dict[str, Any] | None = None
     states: dict[Path, tuple[str, dict[str, Any] | None, str | None]] = {}  # each process verified once
-    if gen_dir.exists() and (damage := _unreplayable(gen_dir, states) or _seed_mismatch(gen_dir, states)) is not None:
+    if not playing and gen_dir.exists() and (damage := _unreplayable(gen_dir, states) or _seed_mismatch(gen_dir, states)) is not None:
         if not redo:
             raise CollectUnreplayable(
                 f"generation {generation}: {damage}. A resume cannot replay past it; nothing was moved or deleted. "
@@ -3786,7 +3791,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         moved = _move_aside(gen_dir, damage, "damaged")
         print(f"[simple_rl] WARNING generation {generation}: --redo: {damage}; moved the attempt aside to "
               f"{moved['moved_aside'][-1]['moved_to']} and collecting the generation whole", flush=True)
-    if gen_dir.exists():
+    if not playing and gen_dir.exists():
         old = json.loads((gen_dir / PLAN).read_text()) if (gen_dir / PLAN).is_file() else None
         if old is not None and not redo:
             refuse_draw_rule_change(old, settings)
@@ -3804,7 +3809,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
             moved = _move_aside(gen_dir, what, "replaced")  # only on --redo; never deleted
             print(f"[simple_rl] generation {generation}: --redo: moved the earlier attempt ({what}) aside to "
                   f"{moved['moved_aside'][-1]['moved_to']} and collecting it whole", flush=True)
-    if (refused_to := _set_changed_network_aside(gen_dir, generation)) is not None:
+    if not playing and (refused_to := _set_changed_network_aside(gen_dir, generation)) is not None:
         states.clear()
         print(f"[simple_rl] WARNING generation {generation}: the earlier attempt's shared evaluator owner recorded that "
               f"its network changed while it served; its process output was moved to {refused_to} (never deleted) and "
@@ -3818,9 +3823,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     gen_dir.mkdir(parents=True, exist_ok=True)
     if moved is not None:
         write_json_atomic(gen_dir / MOVED_ASIDE, moved["moved_aside"])  # before plan.json; the seal sweeps the rest
-    write_json_atomic(gen_dir / PLAN, plan)
-    starts_path = gen_dir / "starts.txt"
-    starts_path.write_text("".join(row["line"] + "\n" for row in openings))
+    starts_path, starts = gen_dir / "starts.txt", "".join(row["line"] + "\n" for row in openings)
+    if not playing:
+        write_json_atomic(gen_dir / PLAN, plan)
+        starts_path.write_text(starts)
     if start_record is not None:
         (gen_dir / STARTS_USED).write_text("".join(row + "\n" for row in starts_used))
     cfg = build_configs(settings, arch, starts_path)
@@ -3830,8 +3836,10 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
               flush=True)
     specs = proc_specs(settings, gen_dir=gen_dir, generation=generation, checkpoint=checkpoint, openings=openings,
                        pause_markers=pause_markers, carried_in=carried_in)
+    if early is not None and (why := early.other(plan, starts, specs)) is not None:
+        raise RuntimeError(f"generation {generation}: {why}")
     done: dict[int, dict[str, Any]] = {}
-    for s in specs:
+    for s in specs if not playing else ():
         state, record, damage = _spec_state(s, states.get(s.proc_dir))
         if state == "finished":
             assert record is not None
@@ -3850,7 +3858,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     fill = (_fill_forward_cache(specs[0])
             if crew is None and settings.forward_form != compiled_forward.MODULE and len(done) < len(specs) else None)
     stamp("collect_started", generation=generation)
-    t0 = time.perf_counter()
+    t0 = time.perf_counter() if early is None else early.began
     trajectory = []
     owner_record: dict[str, Any] | None = None
     if settings.sf_opponent_one_in:
@@ -3942,6 +3950,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         stats["forward_fill"] = fill        # before this collect's clock: no part of wall_seconds or paused_seconds
     if ahead := sum("loaded_ahead" in r for r in records):
         stats["loaded_ahead"] = ahead       # so many of the processes had loaded before the net existed
+    if early is not None:
+        stats["played_ahead"] = {"seconds": early.played_seconds}  # of wall_seconds: before this collect was asked for
     if slow := [r["proc"] for r in records if (c := r.get("compiled_forward")) and c["from_disk"] < c["programs"]]:
         print(f"[simple_rl] WARNING generation {generation}: collect process(es) {slow} did not find all programs of the "
               f"compiled forward in {run_dir / compiled_forward.CACHE} and compiled them anew: the games are right, their "

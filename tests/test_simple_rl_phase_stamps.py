@@ -94,6 +94,31 @@ def test_the_table_is_a_partition_of_the_job() -> None:
     assert [x.generation for x in phase_tables(two.encode())] == [1, 2]
 
 
+def test_players_that_began_before_the_jobs_turn_do_not_divide_it() -> None:
+    """Only where the log says so (rl_run_phase.goes_ahead). They come from before the job's begin; one is slow and moves after the collect was asked for."""
+    early = [(p, t - 9 if k == 1 else t - 4 if p == "collect_net_ready" else t, pid, k) for p, t, pid, k in STAMPS]  # process 1: 3 and 4 s, process 0: 10 and 12 s
+    said = 'RUN_AHEAD {"loading_seconds": 9.0, "played_seconds": 4.5, "players": 2}\n'
+    log = said + _log(early)
+    (t,) = phase_tables(log.encode(), _record(log, begin=5 * S))
+    assert [(a, b, ns / S) for a, b, ns in t.rows][:5] == [
+        ("job begin", "gate_passed", 1), ("gate_passed", "validation_passed", 2), ("validation_passed", "collect_started", 1),
+        ("collect_started", "collect_played", 260), ("collect_played", "collect_sealed", 2)]
+    assert (t.total_ns, t.remainder_ns, t.collect_ns) == (314 * S, 0, 260 * S)
+    assert t.procs == ((1 * S, 7 * S), (-6 * S, -5 * S))
+    assert "its players had begun before that" in phase_stamps.format_table(t)
+    assert "its players had begun before that" not in phase_stamps.format_table(phase_tables(_log(STAMPS).encode())[0])
+    for other in ("", 'RUN_AHEAD {"loading_seconds": 9.0, "players": 2}\n', 'RUN_AHEAD {"why": "it begins a block"}\n', "ahead: " + said):
+        with pytest.raises(StampError, match="collect_net_ready is stamped before collect_started"):
+            phase_tables((other + _log(early)).encode())
+    with pytest.raises(StampError, match="collect_played is stamped before collect_first_move"):
+        phase_tables((said + _log([(p, 270 if (p, k) == ("collect_first_move", 1) else t, pid, k) for p, t, pid, k in early])).encode())
+
+
+def test_a_stamp_that_a_log_only_quotes_is_no_stamp_of_it() -> None:
+    quoted = "".join(f"ahead: {x}\n" for x in _log(STAMPS).splitlines())
+    assert phase_tables((quoted + _log(STAMPS)).encode()) == phase_tables(_log(STAMPS).encode())
+
+
 def _without(*names: str) -> list[tuple[str, float, int, int | None]]:
     return [r for r in STAMPS if r[0] not in names]
 
@@ -264,7 +289,7 @@ def test_the_receipt_stamp_follows_the_synced_receipt(tmp_path: Path, monkeypatc
     monkeypatch.setattr(collect_mod, "collect_generation", lambda **kw: None)
     monkeypatch.setattr(learn, "train_generation", train)
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
-                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=True,
+                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, actor=lambda: {"path": "/n"}, resume_files=True,
                             train_check=lambda games: seen.append("checked") or {"ok": 1},
                             receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
@@ -358,6 +383,7 @@ def test_a_supervised_tiny_job_gives_a_table_that_adds_up(tmp_path: Path, monkey
                                                      "--generation", "1"]}
     log = run / "jobs/M-1_a00_0.log"
     supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None, outcome=lambda _why: None)
+    supervisor.meanwhile = lambda label: None
     supervisor.puts_away = lambda child: vn_control.Run.puts_away(supervisor, child)  # pyright: ignore[reportArgumentType]
     monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")  # numpy's default: the supervisor's word has to replace it
     rec = vn_control.Run.launch(supervisor, request, log, 0, 0)  # pyright: ignore[reportArgumentType]

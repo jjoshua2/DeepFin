@@ -295,6 +295,10 @@ class Phase:
             "opening seal",
         )
 
+    def actor(self) -> dict:
+        """The net that plays this generation: the average of the one before. A later run's table may name an older one (scripts/run_checks.py)."""
+        return {"path": str(self.prev / "train/model_avg.pt"), "sha256": self.parents["model_avg"]}
+
     def start_of(self, _generation: int) -> str:
         """The digest of the start record that this line's receipt of an earlier generation names."""
         return sha(self.run / "start.json")
@@ -340,10 +344,7 @@ class Phase:
         expect(c["config"], dataclasses=self.dataclasses)
         expect(
             c["inputs"],
-            checkpoint={
-                "path": str(self.prev / "train/model_avg.pt"),
-                "sha256": self.parents["model_avg"],
-            },
+            checkpoint=self.actor(),
             train_openings={
                 "path": self.start["train_jsonl"],
                 "sha256": self.start["train_sha256"],

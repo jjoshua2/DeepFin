@@ -19,6 +19,9 @@ No sealed file holds a stamp, and nothing in the loop reads one back: the table 
 The table is a partition of the job: consecutive intervals from the record's ``begin`` to its ``end``, so the rows add
 up to the job's total and the printed remainder is 0. The parser refuses (:class:`StampError`)
 rather than print a table that a repeated, missing, misplaced or out-of-order stamp would make wrong.
+
+Players may begin before their job's turn (scripts/run_block.py, ``older_net``). The log says so. Their stamps then do not divide the job, whose rows go
+from ``collect_started`` to ``collect_played``, and stand only in the list of the processes, before ``collect_started`` with a minus sign.
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ from pathlib import Path
 from typing import Any
 
 PREFIX = "[simple_rl] stamp "
+QUOTED = "ahead: "  # begins a line that a log only quotes: of a job that was started ahead and did not make the generation (scripts/rl_run_block.py)
+_EARLY = re.compile(r'^RUN_AHEAD \{.*"played_seconds": ', re.MULTILINE)  # the players had begun before the job's turn (scripts/rl_run_phase.py)
 # In the order a generation passes them. The two of COLLECT_PHASES come once per collect process.
 PHASES = (
     "gate_passed",            # the supervised job's fresh GPU gate admitted it (scripts/rl_vn_phase.py)
@@ -124,7 +129,7 @@ def stamp(phase: str, *, generation: int, proc: int | None = None, procs: int | 
 def parse_line(line: str) -> Stamp | None:
     """The stamp on this line, or None when it carries none. A stamp that does not start its line, or does not have
     the exact form, raises."""
-    if PREFIX not in line:
+    if PREFIX not in line or line.startswith(QUOTED):
         return None
     if not line.startswith(PREFIX):
         raise StampError(f"a stamp does not start its line: {line!r}")
@@ -168,7 +173,7 @@ class Table:
         return self.total_ns - self.collect_ns - self.updates_ns
 
 
-def _generation(g: int, stamps: Sequence[Stamp], supervised: bool, job: Mapping[str, Any] | None) -> Table:
+def _generation(g: int, stamps: Sequence[Stamp], supervised: bool, job: Mapping[str, Any] | None, early: bool = False) -> Table:
     single: dict[str, Stamp] = {}
     by_proc: dict[str, dict[int, Stamp]] = {p: {} for p in COLLECT_PHASES}
     for s in stamps:
@@ -199,10 +204,10 @@ def _generation(g: int, stamps: Sequence[Stamp], supervised: bool, job: Mapping[
         raise StampError(f"generation {g}: a collect process's two stamps come from two processes")
     # Every process between the collect's start and end; the one that moves first splits the interval between them.
     for p in procs:
-        _ordered(g, [single["collect_started"], ready[p], moved[p], single["collect_played"]])
+        _ordered(g, [*([] if early else [single["collect_started"]]), ready[p], moved[p], single["collect_played"]])
     lead = min(procs, key=lambda p: moved[p].mono_ns)
     chain = [ready[lead] if p == "collect_net_ready" else moved[lead] if p == "collect_first_move" else single[p]
-             for p in PHASES if p in COLLECT_PHASES or p in expected]
+             for p in PHASES if p in expected or (p in COLLECT_PHASES and not early)]
     _ordered(g, chain)
     points = [(s.phase, s.mono_ns) for s in chain]
     if job is not None:
@@ -252,7 +257,7 @@ def phase_tables(log: bytes, record: Mapping[str, Any] | None = None) -> list[Ta
     if job is not None and [f"{g}" for g in by_generation] != [job["label"].rpartition("-")[2]]:
         raise StampError(f"job {job['label']}: its log has stamps of generation(s) {sorted(by_generation)}")
     supervised = job is not None or _ADMITTED.search(text) is not None or any(s.phase in JOB_PHASES for s in stamps)
-    return [_generation(g, by_generation[g], supervised, job) for g in sorted(by_generation)]
+    return [_generation(g, by_generation[g], supervised, job, _EARLY.search(text) is not None) for g in sorted(by_generation)]
 
 
 def format_table(t: Table) -> str:
@@ -265,7 +270,8 @@ def format_table(t: Table) -> str:
     out += [line("total", t.total_ns, "job begin to job end" if t.job is not None else
                  "first stamp to last stamp; what the job did before and after them is NOT in it"),
             line("remainder", t.remainder_ns, "total minus the rows above"),
-            line("collect", t.collect_ns, "collect_started -> collect_played (stats.json wall_seconds)"),
+            line("collect", t.collect_ns, "collect_started -> collect_played (stats.json wall_seconds)" if min(b for _, b in t.procs) >= 0 else
+                 "collect_started -> collect_played; its players had begun before that (stats.json played_ahead)"),
             line("updates", t.updates_ns, "updates_started -> last_update (metrics.json wall_seconds)"),
             line("outside collect and updates", t.outside_ns, "total minus these two"),
             f"{'collect process':<16} {'net ready':>10} {'first move':>11} {'between':>9}  "
