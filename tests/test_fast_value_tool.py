@@ -568,14 +568,16 @@ def test_a_net_that_costs_nothing_measurable_still_pays_for_its_rows(bank: Bank)
 
 
 def test_which_nets_train_at_once(fv: Any) -> None:
-    """Limits, 1,024 MiB of context for each trainer and 2,048 MiB for the desktop must fit. If they do not, the largest net trains by itself."""
-    limits = {"C1": 4805, "H1": 6825, "A1": 10920}
-    need = sum(limits.values()) + 3 * 1024 + 2048
-    assert fv.groups(["C1", "H1", "A1"], limits, need) == [["C1", "H1", "A1"]]
-    assert fv.groups(["C1", "H1", "A1"], limits, need - 1) == [["C1", "H1"], ["A1"]]
-    assert fv.groups(["C1", "H1", "A1"], limits, 13_000) == [["C1"], ["H1"], ["A1"]]
-    assert fv.groups(["C1", "H1", "A1"], limits, None) == [["C1", "H1", "A1"]]
-    assert fv.groups(["A1"], limits, 5) == [["A1"]]
+    """5 % over what each was seen to take, 1,024 MiB of context for each trainer and 2,048 MiB for the desktop must fit. If they do not, the largest net trains by itself."""
+    peaks = {"C1": 4000, "H1": 6000, "A1": 10_000}
+    assert fv.groups(["C1", "H1", "A1"], peaks, 21_000 + 3 * 1024 + 2048) == [{"C1": 4200, "H1": 6300, "A1": 10_500}]
+    apart = fv.groups(["C1", "H1", "A1"], peaks, 20_999 + 3 * 1024 + 2048)
+    assert [list(x) for x in apart] == [["C1", "H1"], ["A1"]]
+    assert apart[1] == {"A1": 15_000}                           # what room there is, up to one and a half times
+    assert sum(apart[0].values()) + 2 * 1024 + 2048 <= 20_999 + 3 * 1024 + 2048
+    assert [list(x) for x in fv.groups(["C1", "H1", "A1"], peaks, 13_600)] == [["C1"], ["H1"], ["A1"]]
+    assert fv.groups(["C1", "H1", "A1"], peaks, None) == [{"C1": 6000, "H1": 9000, "A1": 15_000}]
+    assert fv.groups(["A1"], peaks, 5) == [{"A1": 10_500}]
 
 
 # ---------------------------------------------------------------- the words

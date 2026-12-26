@@ -22,6 +22,7 @@ from __future__ import annotations
 import argparse
 import contextlib
 import dataclasses
+import gc
 import hashlib
 import importlib.util
 import json
@@ -68,7 +69,7 @@ NETS = ("model.pt", "weight_average_state.pt", "model_avg.pt")
 NOT_STORED = ("search_wdl", "has_search_wdl")       # the shard writer leaves out a pair whose flag is zero everywhere; a fast move has no such value
 STORE_ROWS = 12_000                         # rows a shard of the fast store, about as many as the line's own shards hold
 CONTEXT_MIB, RESERVE_MIB = 1024, 2048       # as scripts/side_by_side.py counts them
-SLACK = 1.05                                # a net's limit over the memory that it was seen to take
+SLACK = (1.05, 1.5)                         # a net's limit over the memory that it was seen to take: at least, and at most where there is room
 TRIES = 2                                   # of a match that failed by itself; then INVALID
 
 
@@ -475,10 +476,10 @@ def cmd_rows(a: argparse.Namespace) -> int:
 # ---------------------------------------------------------------------------------------------------------------------
 
 class Extra:
-    """The rows that stand beside a phase's own, value only: their arrays, names, games, and how many the whole test shows of each game."""
+    """The rows that stand beside a phase's own, value only: their arrays, names, games, how many the whole test shows of each game, and the seconds that loading them took."""
 
-    def __init__(self, rows: dict[str, Any], gen: np.ndarray, row: np.ndarray, key: np.ndarray, of_game: dict[tuple[int, int], int]) -> None:
-        self.rows, self.gen, self.row, self.key, self.of_game, self.n = rows, gen, row, key, of_game, int(gen.size)
+    def __init__(self, rows: dict[str, Any], gen: np.ndarray, row: np.ndarray, key: np.ndarray, of_game: dict[tuple[int, int], int], seconds: float) -> None:
+        self.rows, self.gen, self.row, self.key, self.of_game, self.n, self.seconds = rows, gen, row, key, of_game, int(gen.size), seconds
 
 
 def fast_rows(inputs: Path, stores_sha: dict[str, str], arm: str, g: int, own: dict[str, Any], frac: float) -> Extra:
@@ -510,7 +511,9 @@ def fast_rows(inputs: Path, stores_sha: dict[str, str], arm: str, g: int, own: d
             of_game.update({(h, int(m["key"][i])): int(most[i]) for i in one})
     if holdout_mask({"game_id": np.concatenate(ids)}, frac).any():
         raise SystemExit("fast moves of a held-out game")
+    t0 = time.perf_counter()
     (rows,) = gather_rows([group], keys=TRAIN_KEYS)
+    seconds = time.perf_counter() - t0
     for k in NOT_STORED:
         if k in own and k not in rows:
             rows[k] = np.zeros((rows["x"].shape[0], *own[k].shape[1:]), dtype=own[k].dtype)
@@ -520,7 +523,7 @@ def fast_rows(inputs: Path, stores_sha: dict[str, str], arm: str, g: int, own: d
                 raise SystemExit(f"the fast rows' {k} is {rows.get(k)}, the phase's own {v}")
         elif k in wanted and (rows[k].dtype != v.dtype or rows[k].shape[1:] != v.shape[1:]):
             raise SystemExit(f"the fast rows' {k} is {rows[k].dtype} {rows[k].shape[1:]}, the phase's own {v.dtype} {v.shape[1:]}")
-    return Extra(value_only({k: rows[k] for k in wanted}), np.concatenate(gen), np.concatenate(row), np.concatenate(key), of_game)
+    return Extra(value_only({k: rows[k] for k in wanted}), np.concatenate(gen), np.concatenate(row), np.concatenate(key), of_game, seconds)
 
 
 def value_only(rows: dict[str, Any]) -> dict[str, Any]:
@@ -543,7 +546,7 @@ def stored_again(row_ids: np.ndarray, key: np.ndarray, own: dict[str, Any], tabl
         of_game.update({(h, int(k)): int(c) for k, c in zip(*np.unique(t.key, return_counts=True), strict=True)})
     rows = {k: np.asarray(v)[use] for k, v in own.items() if not k.startswith("_") and k != "value_row_weight"}
     rows["has_policy"] = np.zeros_like(rows["has_policy"])
-    return Extra(value_only(rows), row_ids[use, 0], row_ids[use, 1], key[use], of_game)
+    return Extra(value_only(rows), row_ids[use, 0], row_ids[use, 1], key[use], of_game, 0.0)
 
 
 class Coins:
@@ -613,7 +616,7 @@ def beside(inputs: Path, arm: str, g: int, seed: int) -> Iterator[dict[str, Any]
     from chess_anti_engine.simple_rl.common import seed_for
     from chess_anti_engine.simple_rl.packed_rows import take
 
-    log: dict[str, Any] = {"extra": None, "sampler": None, "extra_s": 0.0}
+    log: dict[str, Any] = {"extra": None, "sampler": None}
     old = step.ScheduledSampler, gw.train_game_weights, step.build_trainer
     base, weights_of, build_trainer = old
 
@@ -648,7 +651,6 @@ def beside(inputs: Path, arm: str, g: int, seed: int) -> Iterator[dict[str, Any]
         own, record = weights_of(run_dir, row_ids, rows, scheme)
         if arm == "C":
             return own, record
-        t0 = time.perf_counter()
         gens = [int(h) for h in np.unique(row_ids[:, 0])]
         if gens != [g - 1, g]:
             raise RuntimeError(f"the phase of generation {g} trains on {gens}")
@@ -669,7 +671,6 @@ def beside(inputs: Path, arm: str, g: int, seed: int) -> Iterator[dict[str, Any]
         weight = gw.scheme_weights(game, np.ones(game.size, dtype=bool), n, scheme)[0].astype(np.float32)
         extra.rows["value_row_weight"] = weight[key.size:]
         log["extra"] = extra
-        log["extra_s"] = time.perf_counter() - t0
         log["mean_label"] = {name: float(np.average(1.0 - y.astype(np.float64), weights=w)) for name, y, w in (
             ("own", np.asarray(rows["wdl_target"]), weight[:key.size]), ("extra", extra.rows["wdl_target"], weight[key.size:]))}
         return weight[:key.size], {**record, "with_rows_beside": {"rows": extra.n, "own_mean_weight": float(weight[:key.size].mean()), "extra_mean_weight": float(weight[key.size:].mean())}}
@@ -690,7 +691,6 @@ def beside(inputs: Path, arm: str, g: int, seed: int) -> Iterator[dict[str, Any]
             log["policy_rows"], log["value_rows"] = (int(sum(v for f, v in counts.items() if f.startswith(f"{head}_loss_phase_n_"))) for head in ("policy", "wdl"))
             return dataclasses.replace(parts[-1], **counts, **step.merged_losses([dataclasses.asdict(p) for p in parts]))
         trainer.train_steps = train_steps
-        log["trainer"] = trainer
         return trainer
 
     step.ScheduledSampler, gw.train_game_weights, step.build_trainer = Mixed, weigh, build
@@ -757,7 +757,7 @@ def one_window(folder: Path, inputs: Path, arm: str, g: int, seed: int, device: 
         "own_order_sha256": ids_digest(gen, row, ordered=True), "own_coins_sha256": digest(sampler.own_coins.bit_generator.state),
         "extra_ids_sha256": ids_digest(extra.gen[shown], extra.row[shown]) if extra is not None else ids_digest(gen[:0], row[:0]),
         "rows_an_update": [int(sampler.batches[0][0].size), int(sampler.cuts[1])],
-        "seconds": {"window": round(wall, 2), "extra": round(log["extra_s"], 2), "updates": round(s["wall_seconds"], 2)},
+        "seconds": {"window": round(wall, 2), "extra": 0.0 if extra is None else round(extra.seconds, 2), "updates": round(s["wall_seconds"], 2)},
         "mean_label": log.get("mean_label"), "losses": s["losses"], "heldout": s["heldout_after"], "heldout_average": s["weight_average"]["heldout_average"],
         "holdout_presented": sum(h["holdout_presented"] for h in s["presentation_histograms"].values()),
         "trunk_gradient_stored_rows_only": s.get("trunk_grad_probe"), "value_head": {k: s["value_head_lr"].get(k) for k in ("mult", "computed_step_norm", "applied_step_norm")},
@@ -788,6 +788,11 @@ def learn(folder: Path, inputs: Path, plan: dict[str, Any], arm: str, seed: int,
         for name in NETS:                                       # the start is a link to the plan's copy and is never touched
             if k > 1 and not (name == "model_avg.pt" and k - 1 in plan["keep"]):
                 (folder / f"gen_{g - 1:04d}/train" / name).unlink(missing_ok=True)
+        gc.collect()                                            # a trainer and its hooks hold each other; its memory must be free for the next window
+        if device.startswith("cuda"):
+            import torch
+
+            torch.cuda.empty_cache()
         say(stage="window", net=folder.name, generation=g, updates=r["updates"], extra_rows=r["extra_rows"], seconds=r["seconds"])
     return 0
 
@@ -845,17 +850,19 @@ def card_free() -> int:
     return int(subprocess.run(["nvidia-smi", "--query-gpu=memory.free", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=60, check=True).stdout.split()[0])
 
 
-def groups(todo: Sequence[str], limits: dict[str, int], free: int | None) -> list[list[str]]:
-    """Which nets train at once: all of them if the card has room for their limits, else the net with every fast move by itself, else each by itself. Who trains beside whom
-    changes no net."""
-    def fits(nets: Sequence[str]) -> bool:
-        return free is None or sum(limits[x] + CONTEXT_MIB for x in nets) + RESERVE_MIB <= free
+def groups(todo: Sequence[str], peaks: dict[str, int], free: int | None) -> list[dict[str, int]]:
+    """Which nets train at once, each with its limit in MiB: all of them if the card has room for 5 % more than what each was seen to take, else the net with every fast move
+    by itself, else each by itself. Room that is left goes into the limits. Who trains beside whom changes no net."""
+    def limits(nets: Sequence[str]) -> dict[str, int] | None:
+        room = math.inf if free is None else (free - RESERVE_MIB - CONTEXT_MIB * len(nets)) / sum(peaks[x] for x in nets)
+        return {x: int(min(room, SLACK[1]) * peaks[x]) for x in nets} if room >= SLACK[0] else None
 
     small, large = [x for x in todo if x[0] != "A"], [x for x in todo if x[0] == "A"]
-    for way in ([list(todo)], [small, large]):
-        if all(fits(x) for x in way):
-            return [x for x in way if x]
-    return [[x] for x in todo]
+    for way in ([list(todo)], [x for x in (small, large) if x]):
+        got = [limits(x) for x in way]
+        if all(x is not None for x in got):
+            return [x for x in got if x is not None]
+    return [limits([x]) or {x: math.ceil(SLACK[0] * peaks[x])} for x in todo]      # if even that does not fit, side_by_side.py says so
 
 
 def cmd_train(a: argparse.Namespace) -> int:
@@ -864,10 +871,9 @@ def cmd_train(a: argparse.Namespace) -> int:
     plan, clock = load(inputs, whole=False), json.loads((run / "clock.json").read_text())
     last = generations(plan)[-1]
     todo = [x for x in a.nets.split(",") if not (run / "nets" / x / f"gen_{last:04d}/window.json").exists()]
-    limits = {x: math.ceil(SLACK * (clock["reserved_mib"][x[0]] or 100)) for x in todo}
-    for nets in groups(todo, limits, card_free() if a.device.startswith("cuda") else None):
-        say(stage="train", nets=nets, limits_mib={x: limits[x] for x in nets})
-        rc = subprocess.run([sys.executable, "-IBu", str(pin / "scripts/side_by_side.py"), "--device", a.device, *(x for n in nets for x in ("--net", f"{n}={limits[n]}")), "--",
+    for limits in groups(todo, {x: clock["reserved_mib"][x[0]] or 100 for x in todo}, card_free() if a.device.startswith("cuda") else None):
+        say(stage="train", limits_mib=limits)
+        rc = subprocess.run([sys.executable, "-IBu", str(pin / "scripts/side_by_side.py"), "--device", a.device, *(x for n, mib in limits.items() for x in ("--net", f"{n}={mib}")), "--",
                              str(Path(__file__).resolve()), "net", "--pin", str(pin), "--inputs", str(inputs), "--run", str(run), "--device", a.device, "--net", "{net}"], check=False).returncode
         if rc:
             return rc if rc in (8, 9) else 1
@@ -916,7 +922,7 @@ def cmd_score(a: argparse.Namespace) -> int:
         say(stage="score", generation=g, rows=int(got["game"][-1].size + got["game"][-2].size))
     out.mkdir(parents=True, exist_ok=True)
     np.savez(out / "losses.npz", **{k: np.concatenate(v) for k, v in got.items()})
-    write_json(out / "done.json", {"nets": {n: h for n, (_, h) in nets.items()}, "losses_sha256": sha(out / "losses.npz")})
+    write_json(out / "done.json", {"nets": {n: h for n, (_, h) in nets.items()}, "losses_sha256": sha(out / "losses.npz"), "minus_control": losses(run, a.seed)})
     return 0
 
 
@@ -1157,7 +1163,7 @@ def state(inputs: Path, run: Path) -> dict[str, Any]:
         out.setdefault("learns_by_heart", {}).update({n: memory(run, plan, n) for n in nets})
         if not (run / f"scores/seed{seed}/done.json").exists():
             return due(f"score {seed}")
-        out.setdefault("losses", {}).update(losses(run, seed))
+        out.setdefault("losses", {}).update(json.loads((run / f"scores/seed{seed}/done.json").read_text())["minus_control"])
         for x in arms:
             if (what := played(f"{x}{seed}")) is not None:
                 return due(what) if what.startswith("games ") else invalid([what])
