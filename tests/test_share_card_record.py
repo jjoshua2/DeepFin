@@ -670,10 +670,10 @@ if job == "crew":
     assert programs == out.parents[1] / "programs"
     kernel = json.loads((programs / "triton/k1/__grp__k1.json").read_text())["child_paths"]["k1.cubin"]
     assert Path(kernel) == programs / "triton/k1/k1.cubin"
+    out.with_suffix(".found").write_text(Path(kernel).read_text())
     if fault == "compiles":
         Path(kernel).write_text("made again")
         fault = None
-    assert Path(kernel).read_text() in ("a kernel", "made again")
     c = plan["crews"][f"{cell[0]}/{who}"]
     for p, turns in enumerate(c["turns"]):
         stamp("collect_net_ready", c["first"] - 2, f" proc={p}/6")
@@ -782,18 +782,16 @@ def test_a_cell_with_a_problem_is_played_once_more_and_both_are_kept(share: Any,
 
 
 def test_every_launch_has_its_own_copy_of_the_lines_programs(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The stand-ins look: a crew gets the launch's folder, and the kernels' lists name files in it, whatever they named where the programs were made."""
-    run = _Run(share, tmp_path, monkeypatch, {"T0/b": ["compiles"], "S1/check": [{"a": {"digest": "other"}}]})
+    """The stand-ins look: a crew gets the launch's folder, and the kernels' lists name files in it, whatever they named where the programs were made. After a cell in which a
+    kernel was compiled again, the next crews find the sealed one all the same."""
+    run, bank = _Run(share, tmp_path, monkeypatch, {"T0/b": ["compiles"]}), tmp_path / "bank"
     sealed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()}
     verdict, played, got = run.launch()
-    # the kernel that a crew compiled again stays in this launch's folder, so the cell can be played once more
-    assert (verdict, played) == ("NOT THE SAME DATA", ["S0", "T0", "T0", "L0", "L1", "T1", "S1"])
+    assert (verdict, played) == ("TWO LANES", ["S0", "T0", "T0", "L0", "L1", "T1", "S1", "D1", "D0"])
     assert got["first_tries_that_do_not_count"] == ["T0 compiled programs anew: 1 files, triton/k1/k1.cubin first"]
-    assert (tmp_path / "bank/run-1/programs/triton/k1/k1.cubin").read_text() == "made again"
+    assert (bank / "run-1/T0.first/programs/triton/k1/k1.cubin").read_text() == "made again"
+    assert [p.read_text() for p in bank.glob("run-1/*/*.found") if p.parent.name != "T0.first"] == ["a kernel"] * 10
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()} == sealed
-    (tmp_path / "bank/run-1/EXPLAINED").write_text("a planted fault\n")
-    assert run.launch()[0] == "TWO LANES"
-    assert (tmp_path / "bank/run-2/programs/triton/k1/k1.cubin").read_text() == "a kernel"
 
 
 @pytest.mark.parametrize("spoil", ["another byte", "a file less", "a file more"])
@@ -1027,6 +1025,7 @@ print(["PPid:", str(os.getpid())] in [x.split() for x in open(f"/proc/{{player}}
 
 def test_a_card_that_cannot_be_read_stops_the_cell_and_is_no_finding(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(share.pc, "BLIND_S", 1.0)
+    monkeypatch.setattr(share, "SHARED_BLIND_S", 1.0)
     answers = iter(["9000, 90, 300, 2000, 60"] * 5)
 
     def read() -> str:

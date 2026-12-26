@@ -307,8 +307,8 @@ class Driver:
             assert "torch" not in sys.modules
         (self.out / "tmp").mkdir(parents=True)          # only now: a launch that the gate refused leaves no run behind
         pc.write(self.out / "made_by.json", self.made_by)
-        self.programs = self.out / "programs"
-        bring(inputs(self.dry)[0] / "programs", self.programs)
+        self.sealed, self.programs = inputs(self.dry)[0] / "programs", self.out / "programs"
+        bring(self.sealed, self.programs)
         self.card = pc.Card(self.out / "card.csv", pc.smi if not self.dry else lambda: "0, 0, 0, 0, 0")         # a rehearsal has no card, but goes the same way
         self.kids: list[Kid] = []
         fd = os.environ.get("SHARE_LOCK_FD", "") if self.dry else ""
@@ -516,6 +516,9 @@ class Driver:
             if not (why := problems(cell, c, known[int(cell[1])])):
                 return True
             pc.say(cell, "does not count:", "; ".join(why))
+            if c.get("made_anew"):      # whatever is played next finds the sealed programs again, and those that this cell changed stay in its folder
+                self.programs.rename(self.out / cell / "programs")
+                bring(self.sealed, self.programs)
             if again or not must:
                 return not must
             (self.out / cell).rename(self.out / f"{cell}.first")
