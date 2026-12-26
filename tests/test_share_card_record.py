@@ -90,9 +90,11 @@ def _learner(h: int, released: float, seconds: float) -> dict[str, Any]:
 
 
 def _programs(share: Any, folder: Path) -> str:
-    """The line's compiled programs, as small as can be: a graph, and a kernel whose list names its files where they were once made. -> the digest"""
+    """The line's compiled programs, as small as can be: a graph, a kernel whose list names its files where they were once made, and the graphics driver's store. -> the digest"""
     (folder / "inductor").mkdir(parents=True)
     (folder / "inductor/graph").write_text("a graph")
+    (folder / "cuda").mkdir()
+    (folder / "cuda/index").write_text("finished code")
     (folder / "triton/k1").mkdir(parents=True)
     (folder / "triton/k1/k1.cubin").write_text("a kernel")
     (folder / "triton/k1/__grp__k1.json").write_text('{"child_paths": {"k1.cubin": "/gone/forward-cache/triton/k1/k1.cubin"}}')
@@ -670,9 +672,11 @@ if job == "crew":
     assert programs == out.parents[1] / "programs"
     kernel = json.loads((programs / "triton/k1/__grp__k1.json").read_text())["child_paths"]["k1.cubin"]
     assert Path(kernel) == programs / "triton/k1/k1.cubin"
-    out.with_suffix(".found").write_text(Path(kernel).read_text())
+    out.with_suffix(".found").write_text(Path(kernel).read_text() + ", " + (programs / "cuda/index").read_text())
+    (programs / "cuda" / f"{cell}-{who}").write_text("more of it")             # the graphics driver adds to its store as it likes
     if fault == "compiles":
         Path(kernel).write_text("made again")
+        (programs / "inductor/another").write_text("a graph")
         fault = None
     c = plan["crews"][f"{cell[0]}/{who}"]
     for p, turns in enumerate(c["turns"]):
@@ -788,9 +792,9 @@ def test_every_launch_has_its_own_copy_of_the_lines_programs(share: Any, tmp_pat
     sealed = {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()}
     verdict, played, got = run.launch()
     assert (verdict, played) == ("TWO LANES", ["S0", "T0", "T0", "L0", "L1", "T1", "S1", "D1", "D0"])
-    assert got["first_tries_that_do_not_count"] == ["T0 compiled programs anew: 1 files, triton/k1/k1.cubin first"]
+    assert got["first_tries_that_do_not_count"] == ["T0 compiled programs anew: 2 files, inductor/another first"]
     assert (bank / "run-1/T0.first/programs/triton/k1/k1.cubin").read_text() == "made again"
-    assert [p.read_text() for p in bank.glob("run-1/*/*.found") if p.parent.name != "T0.first"] == ["a kernel"] * 10
+    assert [p.read_text() for p in bank.glob("run-1/*/*.found") if p.parent.name != "T0.first"] == ["a kernel, finished code"] * 10
     assert {p: (p.read_bytes(), p.stat().st_mtime_ns) for p in (tmp_path / "programs").rglob("*") if p.is_file()} == sealed
 
 
@@ -1051,19 +1055,20 @@ def test_for_how_long_the_card_may_go_unread(share: Any) -> None:
 
 
 def test_two_crews_hide_the_card_for_longer(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The real driver: S has one crew, T two. Neither makes a move, and the card is never read again."""
+    """The real driver, and a card that is never read. The crews that hang make no move: one alone, two, and one whose neighbour has ended."""
     monkeypatch.setattr(share.pc, "BLIND_S", 1.0)
-    monkeypatch.setattr(share, "SHARED_BLIND_S", 4.0)
-    took = {}
-    for cell in ("S0", "T0"):
-        (tmp_path / cell).mkdir()
-        run = _Run(share, tmp_path / cell, monkeypatch, {f"{cell}/a": ["hang"], f"{cell}/b": ["hang"]})
-        driver = share.Driver(run.args(1), {**share.pc.load(tmp_path / cell / "known.json"), "players": 0})
-        got = driver.play(cell)                 # no thread looks at the card
+    monkeypatch.setattr(share, "SHARED_BLIND_S", 5.0)
+    took = []
+    for n, hang in enumerate((["S0/a"], ["T0/a", "T0/b"], ["T0/b"])):
+        (tmp_path / str(n)).mkdir()
+        run = _Run(share, tmp_path / str(n), monkeypatch, {x: ["hang"] for x in hang})
+        driver = share.Driver(run.args(1), {**share.pc.load(tmp_path / str(n) / "known.json"), "players": 0})
+        got = driver.play(hang[0][:2])          # no thread looks at the card
         assert "the card's memory could not be read for " in got["why"]
-        took[cell] = float(got["why"].partition(" read for ")[2].partition(" s")[0])
-    assert 1.0 <= took["S0"] < 3.5
-    assert 4.0 <= took["T0"] < 10.0
+        took.append(float(got["why"].partition(" read for ")[2].partition(" s")[0]))
+    assert 1.0 <= took[0] < 4.5
+    assert 5.0 <= took[1] < 15.0
+    assert 1.0 <= took[2] < 4.5
 
 
 @pytest.mark.parametrize("what", ["touched", "gone"])
