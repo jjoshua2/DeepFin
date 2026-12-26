@@ -453,6 +453,11 @@ def run(a: argparse.Namespace) -> int:
 STAMP = re.compile(r"^\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)", re.MULTILINE)
 
 
+def written(path: Path) -> list[str]:
+    """The lines of a file that a killed process may have left with half of one, or that is not there."""
+    return path.read_text().rpartition("\n")[0].splitlines() if path.exists() else []
+
+
 def said(log: str, word: str) -> dict:
     found = [x.partition(" ")[2] for x in log.splitlines() if x.startswith(word + " ")]
     return json.loads(found[-1]) if found else {}
@@ -467,7 +472,7 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     good = [(p, r) for p, r in records if r["code"] == 0]
     if not good or not seen or not (folder / "phase.json").exists():
         return None
-    path, record = good[-1]
+    path, record = good[-1]  # ``seen``: a resume checks the earlier generations once more, and says so again
     log, stats = path.with_suffix(".log").read_text(errors="replace"), load(folder / "collect/stats.json")
     ahead, stamps = said(log, "RUN_AHEAD"), {}
     for name, at in STAMP.findall(log):
@@ -476,7 +481,7 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     parts = {name: round(stamps[key][i] - begin, 1) for name, key, i in (
         ("first move", "collect_first_move", 0), ("played", "collect_played", -1), ("sealed", "collect_sealed", -1), ("first update", "first_update", 0),
         ("last update", "last_update", -1), ("receipt", "receipt_written", -1)) if key in stamps}
-    return {"generation": g, "begin": begin, "validated": seen[-1], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
+    return {"generation": g, "begin": begin, "validated": seen[0], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
             "other_tries": sum(r["code"] not in (0, 8) for _, r in records), "index": said(log, "RUN_BLOCK").get("index"), "early_s": ahead.get("played_seconds"),
             "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
             "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "rows": stats["rows"], "games": stats["games"],
@@ -538,7 +543,7 @@ def data(plan: dict, rows: dict[str, list[dict | None]], deep: bool) -> dict:
 def held(card: Path, cells: list[dict]) -> dict:
     """What the card and the machine held, and how the card answered."""
     out: dict[str, Any] = {"readings": 0, "peak_mib": None, "least_free_mib": None, "slow": 0, "longest_s": 0.0}
-    found = [[float(x) for x in r.split(",")] for r in card.read_text().splitlines()] if card.exists() else []
+    found = [[float(x) for x in r.split(",")] for r in written(card)]
     for c in cells:
         mine = [r for r in found if c["begin"] <= r[0] <= c["end"]]
         c["card_peak_mib"], c["readings"] = max((int(r[1]) for r in mine), default=None), len(mine)
@@ -599,7 +604,7 @@ FOLLOWS = {
 def read(a: argparse.Namespace) -> dict:
     """Reads a launch from its files, prints the numbers and the word, and lays both into ``decision.json``."""
     out, plan = a.out.absolute(), load(a.out / "plan.json")
-    events = [json.loads(x) for x in (out / "events.jsonl").read_text().splitlines()] if (out / "events.jsonl").exists() else []
+    events = [json.loads(x) for x in written(out / "events.jsonl")]
     stopped = load(out / "stopped.json")["why"] if (out / "stopped.json").exists() else "the driver left no last word: it was killed"
     n = plan["per_cell"]
     rows = {name: [generation(side, side["base"] + k, events) for k in range(1, ORDER.count(name) * n + 1)] for name, side in plan["sides"].items()}

@@ -200,6 +200,9 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     d = t.reading()
     assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2]] * 2 + [[t.base + 3, t.base + 4]] * 2
     assert [c["side"] for c in d["cells"]] == ["new", "today", "today", "new"]
+    times = [x for c in d["cells"] for x in (c["begin"], c["end"])]
+    assert times == sorted(times)  # a resume says "validated" of the earlier generations again
+    assert all(x > 0 for c in d["cells"] for x in c["each"])
     assert [c["early"] for c in d["cells"]] == [[False, False], [False, False], [False, False], [False, True]]
     assert d["data"]["wrong"] == []
     assert d["trouble"] == []
@@ -474,6 +477,13 @@ def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_pat
     cells: list[dict] = [{"begin": 0.0, "end": 9e9}]
     assert bp.held(tmp_path / "card.csv", cells)["peak_mib"] is None
     assert cells[0]["card_peak_mib"] is None
+
+
+def test_half_a_line_of_a_killed_driver_is_left_out(bp, tmp_path):
+    (tmp_path / "card.csv").write_text("10.00,9000,90,0.01,5.0,60000\n11.00,9100,90,6.00,5.0,50000\n12.00,99")
+    held = bp.held(tmp_path / "card.csv", [])
+    assert held == {"readings": 2, "peak_mib": 9100, "least_free_mib": 50000, "slow": 1, "longest_s": 6.0}
+    assert bp.written(tmp_path / "events.jsonl") == []
 
 
 def test_where_a_broken_block_says_why(bp):
