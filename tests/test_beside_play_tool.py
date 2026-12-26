@@ -850,7 +850,7 @@ def test_others_memory_is_read_when_players_can_be_refused(bp, tmp_path, held, w
 def test_the_words_that_name_a_refusal_are_the_programs_own(bp, monkeypatch, tmp_path):
     """The tool tells by them when others' memory counts."""
     room = {"free_mib": 10722, "usable_share": 0.9, "host_gib": 51}
-    x = rl_run_block.Ahead({"players_ahead": room}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "HOLD")})
+    x = rl_run_block.Ahead({"players_ahead": room}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "HOLD")}, str(tmp_path / "A-1.log"))
     monkeypatch.setattr(gpu_gate, "card_memory_mib", lambda: (3000, 32607))
     monkeypatch.setattr(rl_run_block.vn_control, "mem_available_kib", lambda: 39 << 20)
     assert x.no_room() == MEMORY
