@@ -602,7 +602,7 @@ def test_twins_that_are_more_than_five_percent_apart_get_a_third_cell(bank: Bank
     assert (clock["updates_seconds_by_cell"]["H"], clock["updates_seconds"]["H"]) == ([40.0, 41.9], pytest.approx(40.95))
     capsys.readouterr()
     bank.read()
-    assert "seconds of the updates, cell by cell: C 40.0, 40.0; H 40.0, 41.9; A 40.0, 40.0" in capsys.readouterr().out
+    assert "seconds of the updates, cell by cell: A 40.0, 40.0; C 40.0, 40.0; H 40.0, 41.9" in capsys.readouterr().out
     (bank.run / "clock.json").unlink()
     seconds("H1b", 42.1)
     assert bank.read()["next"] == "cell H1c"
