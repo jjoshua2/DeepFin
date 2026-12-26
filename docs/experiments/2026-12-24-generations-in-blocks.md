@@ -82,7 +82,7 @@ An independent review of this step (2026-12-24, in its pull request) found two f
 
 The study behind this step (2026-12-24, not in the repository) finds that nobody plays for 44 % of a generation, and calculates that two jobs at a time, half a generation
 apart, make 1.55 times as many generations [1.45, 1.70]. Its price is that generation *g* is played by the net of *g − 2*. All of that is calculated: two crews have never played
-on this card at once with the compiled forward. A second look with a model of its own, not written up yet, arrives at less: 1.47 times [1.3, 1.6]. What follows is what the second lane needs beside this frame.
+on this card at once with the compiled forward. A second look with a model of its own, not written up yet, arrives at less: 1.47 times [1.3, 1.6]. *(Since then the [card-sharing test](2026-12-24-share-card.md) had two crews at play together for 11 s; it ended without a word on 2026-12-26.)* What follows is what the second lane needs beside this frame.
 
 **Order.** With two lanes job *g* starts when job *g − 2* has ended, and crew *g* makes its first move at least 100 to 130 s after crew *g − 1*. A middle setting, the learner
 beside the play, starts it when job *g − 2* has ended and *g − 1* is sealed. Both use the net of *g − 2*, so they must give the same bits, and the overlap can be turned back at any time.

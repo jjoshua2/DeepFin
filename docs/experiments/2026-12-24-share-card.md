@@ -2,6 +2,8 @@
 
 **REGISTERED on 2026-12-24. Four launches on 12-25 and 12-26 gave no word for a setting.** The last one found other games. The [note of 2026-12-26](#note-of-2026-12-26) says why, and what changes before the next launch. One cell of at most 45 minutes on the card, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses. Its word chooses the order of work for the line's next design.
 
+**ENDED WITHOUT A WORD (2026-12-26).** The fifth launch, in the form of that note, is UNREAD, and there is no sixth. That is a fault of the instrument and no verdict on sharing the card: [run-5](#run-5-the-last-launch).
+
 ## Why
 
 A generation of the line takes about 300 s (median of A-617 to A-640). In about 115 of them nobody plays: the job starts, the players load, the last rows are sealed and checked, the net is trained. While they play, the card is in use for about two thirds of the time. Two ways to use what is left:
@@ -204,6 +206,33 @@ With a usual start half 0 gives 253, 207 and 203 s [calculated]. That is LEARNER
 The tiny line on the processor was not played again. What a crew and a learn step do has not changed since run-3 and run-4, where both ran on the card, except that no crew makes programs any more.
 
 Of 26 faults planted in a copy of the driver the tests saw 25. The last one was a game that comes between two cells; since then a test sees that too.
+
+## Run-5, the last launch
+
+**UNREAD (2026-12-26, 07:33 to 07:48).** The driver asks for the card's memory once a second and ends a cell when it gets no answer for 20 s, or for 60 s while two crews run. That ended three of the four tries:
+
+| Try | Lasted | How it ended |
+|---|---:|---|
+| `S0`, first | 52 s | no answer for 20 s, one crew on the card |
+| `S0`, second | 255 s | finished |
+| `T0`, first | 237 s | no answer for 20 s. The first crew was through, the second played alone |
+| `T0`, second | 311 s | the same |
+
+`L0` and the whole second half were not played. The answers came every 1.1 s at the median, but six times only after 22 to 50 s; the two longest gaps were 50.4 s each.
+
+**This is a fault of the instrument, and no verdict on sharing the card.** An answer that fails to come says nothing about the crews, which played on. It does not take two crews either: on the same morning [run FV](2026-12-26-fast-value.md) asked in the same way, and 11 times got no answer within 20 s while one net trained alone, but never while two nets trained together. Why the answers stall is not known.
+
+**What the finished parts show [measured]:**
+
+- **The line's own programs gave the line's own games.** Three whole collects, `S0` and the first crew in both tries of `T0`, have the sealed games and rows. So the [explanation of run-4's other games](#why-run-4-gave-other-games) has held where it could be tested.
+- **The learn step alone ended on the line's net:** none of 2,439 values differs.
+- **`S0` no longer starts late.** Its players moved first after 27 s on average, in run-3 after 42.
+
+**`T0` would not have counted with a readable card either.** The second crew needed 126 to 138 s from its start to its first moves, where run-3 had 55 to 58. By then the first crew had made its last moves, so the two were never at play together, and the rule wants 30 s. The table [above](#what-changes) had promised at least 69. The longest gaps in the card's answers fall into the same minutes. Whether one held up the other is not known.
+
+**No further launch.** The question goes to a timing test of the real program, the [learner beside play](2026-12-26-learner-beside-play.md) ([#2219](https://github.com/jjoshua2/DeepFin/pull/2219)), on copies of the line. That test needs a record of its own. Until it has a word, today's order stays. Two lanes stay unmeasured but for the 11 s in which two crews played together in run-3.
+
+**Evidence.** [`decision.json`](source/2026-12-24-share-card/run-5/decision.json) is the reading as the driver wrote it. [`readings.json`](source/2026-12-24-share-card/run-5/readings.json) holds the four tries: their seconds, the first and last moves of every player, the digests of the finished collects beside the line's, the long gaps in the card's answers, and the hashes of the files that all this was read from. The files themselves are in the bank `SHARE-CARD-20261226`, outside the repository. The sha256 of `readings.json` is `aa3dbf8d8746c4a43913f55599754ed4c17a3f8bfd75d01b352decdba4a8e5f6`.
 
 ## Files
 
