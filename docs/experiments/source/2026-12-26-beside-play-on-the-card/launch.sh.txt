@@ -6,8 +6,8 @@
 # To stop at once:  touch <bank>/HOLD   or the line's play.sh. The card is free some seconds later, and the launch has no word.
 set -u
 SINCE=$(date +%s%N)             # play.sh touches the line's hold file: a touch after this moment ends the test
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
 cd /tmp || exit 1
-B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
 val() { sed -n "s/^$1=//p" "$B/pin.env"; }
 DRY=${DRY:-}; MINUTES=${MINUTES:-100}; SKIP=${SKIP:-}
 case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac

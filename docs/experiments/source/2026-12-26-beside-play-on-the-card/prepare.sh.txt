@@ -2,8 +2,8 @@
 # card; the claim asks nvidia-smi once how large it is. One launch uses one pair up: after a break give this again.
 #   DRY=1    only the claim's own checks of both permits, in a folder that is deleted again: nothing is claimed or copied
 set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
 cd /tmp || exit 1
-B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
 val() { cat "$B/pin.env" "$B/parent.env" 2> /dev/null | sed -n "s/^$1=//p"; }
 DRY=${DRY:-}
 case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac
