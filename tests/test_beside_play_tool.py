@@ -26,6 +26,7 @@ from scripts.tied_prepare import read, sha, write
 from tests import block_tiny as bt
 from tests import run_tiny as rt
 from tests import vp_tiny
+from tests._child_env import gpu_free_env
 from tests.test_catch_up_record import _load
 from tests.test_run_block_line import vp as vp
 
@@ -111,7 +112,7 @@ class Test:
         else:
             command = [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), *(y for k, x in given.items() for y in (f"--{k}", x)), "--hold", str(self.hold),
                        "--bank-hold", str(self.at / "HOLD"), *(["--dry"] if dry else [])]
-        self.said = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        self.said = subprocess.run(command, env=gpu_free_env(self.env), capture_output=True, text=True, timeout=MOST_S, check=False)
         assert self.said.returncode == 0, self.said.stdout[-3000:] + self.said.stderr[-3000:]
         if not dry:
             plan = read(self.out / "plan.json")
@@ -131,7 +132,7 @@ class Test:
         self.since = time.time_ns()
         with (self.at / "driver.txt").open("ab") as to:
             return subprocess.Popen([sys.executable, "-B", str(self.tool), "run", "--out", str(self.out), "--since", str(self.since), "--minutes", str(minutes)],
-                                    env=self.env, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+                                    env=gpu_free_env(self.env), stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
 
     def until(self, there: Callable[[], bool], driver: subprocess.Popen) -> None:
         deadline = time.monotonic() + MOST_S
@@ -164,7 +165,7 @@ class Test:
         return self.file.with_name(f"met-{name}")
 
     def reading(self, **more: Any) -> dict:
-        done = subprocess.run([sys.executable, "-B", str(self.tool), "read", "--out", str(self.out)], env={**self.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
+        done = subprocess.run([sys.executable, "-B", str(self.tool), "read", "--out", str(self.out)], env=gpu_free_env({**self.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True,
                               check=False, **more)
         assert done.returncode == 0, done.stderr[-3000:]
         self.table = done.stdout
@@ -285,7 +286,7 @@ def test_the_card_is_free_at_once(opened, does, why):
     assert d["verdict"] == "UNREAD"
     assert why in d["because"][0]
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
-                          env={**t.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=MOST_S, check=True).stdout
+                          env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
     assert "run-1 == UNREAD" in done
     assert done.splitlines()[-1].strip().startswith("rm ")
     assert ("gap.sh close" in done) is (does is _holds_the_bank)
@@ -318,7 +319,7 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened):
     driver.kill()
     driver.wait()
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
-                          env={**t.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=MOST_S, check=True).stdout
+                          env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
     assert "the driver left a supervisor of" in done
     assert "run-1 == UNREAD" in done
     assert not bt.left(run)
@@ -330,7 +331,7 @@ def test_the_banks_own_commands(tmp_path, vp):
     t = Test(tmp_path / "t", vp, kit=True)
 
     def gives(name: str, code: int, **more: str) -> str:
-        done = subprocess.run(["bash", str(t.kit / name)], env={**t.env, **more}, capture_output=True, text=True, timeout=MOST_S, check=False)
+        done = subprocess.run(["bash", str(t.kit / name)], env=gpu_free_env({**t.env, **more}), capture_output=True, text=True, timeout=MOST_S, check=False)
         assert done.returncode == code, done.stdout + done.stderr
         return done.stdout
 
@@ -487,11 +488,11 @@ def test_half_a_line_of_a_killed_driver_is_left_out(bp, tmp_path):
 
 
 def test_where_a_broken_block_says_why(bp):
-    row = {"not_early": bp.BEGINS, "validated": 100.0}
+    row = {"not_early": bp.BEGINS, "begin": 30.0, "job_s": 70.0}
     over = {"t": 40.0, "line": f"the block is over after 1 of at most 4 generations: {SMI}"}
-    assert bp.why_not_early(row, [{"t": 1.0, "line": "validated A-976 after 1s"}, over, {"t": 140.0, "line": "the block is over after 4: later"}]) == over["line"]
+    assert bp.why_not_early(row, [{"t": 1.0, "line": "validated A-976 after 1s"}, over, {"t": 101.0, "line": "the block is over after 1: BP-HOLD lies beside the run"}]) == over["line"]
     assert bp.why_not_early(row, []) == bp.BEGINS
-    assert bp.why_not_early({"not_early": FULL, "validated": 1.0}, [over]) == FULL
+    assert bp.why_not_early({"not_early": FULL}, [over]) == FULL
 
 
 # ── Before a launch ────────────────────────────────────────────────────────
@@ -515,7 +516,7 @@ def bank(tmp_path) -> SimpleNamespace:
     (pin / "scripts/runs/bp.py").write_text("2\n")
     git("add", ".")
     git("commit", "-qm", "the table")
-    (bank / "pin.env").write_text(f"PIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nTABLES=scripts/runs/bp.py scripts/runs/td.py\n")
+    (bank / "pin.env").write_text(f"PIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nNOT_THE_PROGRAM=scripts/runs/bp.py scripts/runs/td.py\n")
     (bank / "scripts/machine.py").write_text("import sys\n")
 
     def seals() -> None:
@@ -575,6 +576,7 @@ def test_the_two_settings_differ_in_the_block_only():
     """And today's is the long line's own, but for its length, its beginning and its readings."""
     lo, today, new = (run_table.load(x) for x in ("LO", "TD", "BP"))
     assert {k for k in today.keys() | new.keys() if today.get(k) != new.get(k)} == {"name", "record", "block"}
+    assert new["block"] == {"generations": 4, "lanes": 1, "players_ahead": True, "older_net": True}
     assert {k for k in lo.keys() | today.keys() if lo.get(k) != today.get(k)} == {"name", "record", "parent", "chain", "lines"}
     assert {**today["lines"]["A"], "generations": 0} == {**lo["lines"]["A"], "generations": 0}
     assert {k for k in lo["chain"] if lo["chain"][k] != today["chain"][k]} == {"links", "days", "readings"}
