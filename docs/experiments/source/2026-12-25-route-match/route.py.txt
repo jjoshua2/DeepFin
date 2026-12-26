@@ -1,0 +1,516 @@
+"""route.py: run RM, the route match (docs/experiments/2026-12-25-route-match.md). Two nets that exist play each other; nothing is trained.
+
+`ours_1` was raised from new weights on 71 stored generations of the long line (run BN's small net). `A-495` is the line's own net after the last of them.
+The match is run BN's own: its command, its settings, its reader (bn_tool.py and gr_tool.py lie beside this file, with the bytes on main). New here are the two
+nets, the openings, the seed, the words, and a driver that shares the card with jobs of another project.
+
+    <python> -IBu route.py plan     --inputs I --raised N --line N --book B --panel S     # CPU, once: copies the nets, writes the openings and plan.json
+    <python> -IBu route.py settings --inputs I --pin P --syzygy T          # CPU: the command has the panel's settings on both sides
+    <python> -IBu route.py read     --inputs I --run R --out R/decision.json              # CPU: THE deciding command
+    <python> -IBu route.py play     --inputs I --run R --pin P --syzygy T --device cuda   # one try of the match; given by the driver
+    <python> -IBu route.py check    --bank B        # may it start now? Exit 1: something is wrong; exit 3: only something to wait for
+    <python> -IBu route.py run      --bank B        # the driver, from launch.sh: waits for the card, plays, reads
+    <python> -IBu route.py ended    --bank B --pid N     # waits for that driver's end; if it was killed outright, ends what it left and writes its last lines
+
+A try that breaks off beside another job on the card, or that is stopped from outside, is laid aside whole. Nothing reads its games, it does not count, and the match
+is played again from its first game with the same openings and the same seed. A try that fails by itself counts; after two of them the word is UNREAD.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from pathlib import Path
+from types import FrameType
+from typing import Any
+
+BN_SHA256 = "8517a84f3fd537fb02f4a3c33ef96d799d7a3de2d0b88e026b6ea921d0a75733"
+#: The registered plan. ``read`` decides only for this one.
+REGISTERED: dict[str, Any] = {
+    "nets": {"ours_1": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181",
+             "A-495": "457c65df7ab28c8baaa6c7da3d2cbae96d52c833cf5ace31a8dcc33d231e6bcb"},
+    "book": "5a4e168fce22727153ec7ee8ade6876e91057e4355123988b0fd54fe7ed08588",      # BN's 2,400 openings
+    "lines": [2001, 2400],                      # of that book, counted from 1. BN's match had 1 to 400, run CU's is registered on 401 to 2,000
+    "match": {"pairs": 400, "sims": 256, "seed": 2026122503, "opening_plies": 16, "max_plies": 600, "concurrent": 128},
+    "near": -125.0, "short": -200.0,            # direct Elo, ours_1 minus A-495
+    "tries": 2,                                 # that failed by themselves; then UNREAD
+}
+SEATS = {"ours_1": "large", "A-495": "small"}   # BN's names for the candidate's and the reference's seat
+FILES = ("ours_1.pt", "A-495.pt", "openings.pgn", "panel_settings.json")
+ON_MAIN = "origin/main:docs/experiments/source/2026-12-25-route-match/route.py.txt"
+WALL = 4500.0                                   # seconds for one try, as in run BN
+
+
+def _bn() -> Any:
+    if "bn_tool" not in sys.modules:
+        path = Path(__file__).resolve().with_name("bn_tool.py")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != BN_SHA256:
+            raise SystemExit("bn_tool.py beside this file is not the one on main")
+        spec = importlib.util.spec_from_file_location("bn_tool", path)
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules["bn_tool"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["bn_tool"])
+    return sys.modules["bn_tool"]
+
+
+bn = _bn()
+sha, write_json = bn.sha, bn.write_json
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the plan and the command
+# ---------------------------------------------------------------------------------------------------------------------
+
+def write_openings(book: Path, plan: dict[str, Any], out: Path) -> None:
+    import chess
+    import chess.pgn
+
+    first, last = plan["lines"]
+    lines, ends = [json.loads(x)["line"] for x in book.read_text().splitlines()[first - 1:last]], set()
+    with out.open("x") as f:
+        for line in lines:
+            fen, moves = (x.strip() for x in line.split("|"))
+            node: Any = chess.pgn.Game()
+            game, board = node, chess.Board(fen)
+            if fen != chess.STARTING_FEN or len(moves.split()) != plan["match"]["opening_plies"]:
+                raise SystemExit(f"not a line of {plan['match']['opening_plies']} plies from the start: {line}")
+            for uci in moves.split():
+                node = node.add_variation(chess.Move.from_uci(uci))
+                board.push(node.move)
+            ends.add(board.epd())
+            print(game, file=f, end="\n\n")
+    if len(ends) != plan["match"]["pairs"]:
+        raise SystemExit(f"{len(ends)} different openings in the lines {first} to {last}, not {plan['match']['pairs']}")
+
+
+def cmd_plan(a: argparse.Namespace) -> int:
+    plan, inputs = json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED), Path(a.inputs)
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    if sha(Path(a.book)) != plan["book"]:
+        raise SystemExit("the book is not the registered one")
+    inputs.mkdir(parents=True, exist_ok=True)
+    for name, source in zip(plan["nets"], (a.raised, a.line), strict=True):
+        shutil.copyfile(source, inputs / f"{name}.pt")
+        if sha(inputs / f"{name}.pt") != plan["nets"][name]:
+            raise SystemExit(f"{source} is not {name}")
+    write_openings(Path(a.book), plan, inputs / "openings.pgn")
+    shutil.copyfile(a.panel, inputs / "panel_settings.json")
+    write_json(inputs / "plan.json", {**plan, "files": {f: sha(inputs / f) for f in FILES}})
+    print(json.dumps({"stage": "plan", "lines": plan["lines"], "pairs": plan["match"]["pairs"]}))
+    return 0
+
+
+def load(inputs: Path) -> dict[str, Any]:
+    plan = json.loads((inputs / "plan.json").read_text())
+    if bad := [f for f, h in plan["files"].items() if sha(inputs / f) != h]:
+        raise SystemExit(f"{inputs}: not the files of plan.json: {bad}")
+    return plan
+
+
+def command(plan: dict[str, Any], inputs: Path, pin: Path, d: Path, device: str, syzygy: str) -> list[str]:
+    """BN's command with this match's two nets, and their names."""
+    cmd = bn.match_command(plan, inputs, pin, d, {seat: inputs / f"{name}.pt" for name, seat in SEATS.items()}, device, syzygy)
+    for flag, value in (("--pgn-candidate-name", "ours_1"), ("--pgn-reference-name", "A-495"), ("--label", "route")):
+        cmd[cmd.index(flag) + 1] = value
+    return cmd
+
+
+def cmd_settings(a: argparse.Namespace) -> int:
+    inputs = Path(a.inputs).resolve()
+    bad = bn.panel_differences(command(load(inputs), inputs, Path(a.pin), Path("match"), "cuda", a.syzygy), json.loads((inputs / "panel_settings.json").read_text()))
+    print(json.dumps({"stage": "settings", "differences_from_the_panel": bad}))
+    return 1 if bad else 0
+
+
+def tries(run: Path) -> list[Path]:
+    return sorted((run / "tries").glob("try_*"))
+
+
+def open_try(run: Path) -> Path | None:
+    """The newest try if it has neither a result nor a failure of its own: broken by another job, stopped or killed."""
+    return next((d for d in tries(run)[-1:] if not (d / "match.jsonl").exists() and not (d / "failed.json").exists()), None)
+
+
+def cmd_play(a: argparse.Namespace) -> int:
+    """One try from the first game. Exit 8: the GPU gate refused before any game, which is no try."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    d = run / "tries" / f"try_{len(list((run / 'tries').glob('*_*'))) + 1:02d}"
+    d.mkdir(parents=True)
+    cmd = command(load(inputs), inputs, pin, d, a.device, a.syzygy)
+    write_json(d / "command.json", {"command": cmd})
+    if a.neutral:                               # a rehearsal: the runner under another name, or the line's GPU gate would take it for a match
+        cmd = [sys.executable, "-u", a.neutral, str(d / "command.json")]
+    rc = bn.play_match(cmd, d, pin, "route")
+    if rc == 8 and not (d / "games.jsonl").exists():
+        d.rename(d.with_name(d.name.replace("try_", "refused_")))
+        return 8
+    return 0 if rc == 0 else 1
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the reading
+# ---------------------------------------------------------------------------------------------------------------------
+
+def score_at(elo: float) -> float:
+    return 1 / (1 + 10 ** (-elo / 400))
+
+
+def word_of(score: float, plan: dict[str, Any]) -> str:
+    """By the point alone. The score and its Elo rise together, so a match without a single point has a word too."""
+    return "NEAR ENOUGH" if score >= score_at(plan["near"]) else "LONGER" if score >= score_at(plan["short"]) else "ROUTE TOO SHORT"
+
+
+def recount(d: Path, plan: dict[str, Any], panel: dict[str, Any]) -> dict[str, Any]:
+    """BN's recount of a match from its game log, with all of its checks. It knows the seats by BN's names, so the PGN is read under those."""
+    with tempfile.TemporaryDirectory() as t:
+        for name in ("match.jsonl", "games.jsonl", "match.rc"):
+            (Path(t) / name).symlink_to((d / name).resolve())
+        pgn = (d / "match.pgn").read_text()
+        for name, seat in SEATS.items():
+            pgn = pgn.replace(f'"{name}"]', f'"{seat}"]')
+        (Path(t) / "match.pgn").write_text(pgn)
+        got = bn.read_match(Path(t), plan, (plan["nets"]["ours_1"], plan["nets"]["A-495"]), panel["ours"])
+    if got["score"] in (0.0, 1.0):              # no Elo then, but a word
+        got["problems"] = [p for p in got["problems"] if p != "match: no Elo at this score"]
+    return got
+
+
+def state(inputs: Path, run: Path) -> dict[str, Any]:
+    """Everything known so far and the word; None while the match has no result."""
+    plan = load(inputs)
+    out: dict[str, Any] = {"registered_plan": {k: v for k, v in plan.items() if k != "files"} == REGISTERED, "word": None, "problems": [],
+                           "begun_anew": [json.loads(p.read_text())["why"] for p in sorted((run / "tries").glob("aside_*/why.json"))]}
+    done, failed = ([d for d in tries(run) if (d / f).exists()] for f in ("match.jsonl", "failed.json"))
+    if len(done) > 1:
+        return {**out, "word": "UNREAD", "problems": [f"{len(done)} tries have a result"]}
+    if not done:
+        return {**out, "word": "UNREAD", "problems": [f"{len(failed)} tries failed by themselves"]} if len(failed) >= plan["tries"] else out
+    try:
+        got = recount(done[0], plan, json.loads((inputs / "panel_settings.json").read_text()))
+    except (OSError, KeyError, ValueError, IndexError) as e:
+        return {**out, "word": "UNREAD", "problems": [f"the match's files cannot be read: {type(e).__name__}: {e}"]}
+    return {**out, "match": got, "problems": got["problems"], "word": "UNREAD" if got["problems"] else word_of(got["score"], plan)}
+
+
+def sentence(got: dict[str, Any]) -> str:
+    if got["word"] is None:
+        return "none yet"
+    if got["problems"]:
+        return f"{got['word']}: {'; '.join(got['problems'])}"
+    m = got["match"]
+    d = f"{m['elo']:+.1f} [{m['low']:+.1f}, {m['high']:+.1f}] direct Elo" if "elo" in m else f"a score of {m['score']:.0%}, no Elo"
+    return f"{got['word']}: ours_1 minus A-495 {d}, {m['pairs']} pairs" + ("" if got["registered_plan"] else " (not the registered plan: a proof run, no decision)")
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    got = state(Path(a.inputs).resolve(), Path(a.run).resolve())
+    if got["word"] is not None:
+        write_json(Path(a.out), got)
+    print(sentence(got))
+    for why in got["begun_anew"]:
+        print(f"  begun anew without a look at its games: {why}")
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# other processes: names, links and numbers below /proc only. The card is never opened here
+# ---------------------------------------------------------------------------------------------------------------------
+
+def stat(pid: int) -> tuple[int, str]:
+    """(process group, time of its start); zeros when it has ended."""
+    try:
+        f = Path(f"/proc/{pid}/stat").read_text(errors="replace").rpartition(") ")[2].split()
+        return (0, "") if f[0] in "ZX" else (int(f[2]), f[19])
+    except (OSError, IndexError):
+        return 0, ""
+
+
+def everybody() -> list[int]:
+    return [int(p) for p in os.listdir("/proc") if p.isdigit()]
+
+
+def members(group: int) -> list[int]:
+    return [p for p in everybody() if group > 1 and p != os.getpid() and stat(p)[0] == group]
+
+
+def sweep(group: int, patience: float = 60.0) -> None:
+    """End everything in a process group of this run but this process."""
+    for how, wait in ((signal.SIGTERM, patience), (signal.SIGKILL, 10.0)):
+        for p in members(group):
+            try:
+                os.kill(p, how)
+            except ProcessLookupError:
+                continue
+        until = time.monotonic() + wait
+        while time.monotonic() < until and members(group):
+            time.sleep(0.2)
+
+
+def on_the_card(card: str, group: int) -> list[str]:
+    """Who else has the card open now. Not counted, as in the line's readings: a look with nvidia-smi, and a job that hides the card from itself."""
+    found = []
+    for pid in everybody():
+        try:
+            if not any(os.readlink(f"/proc/{pid}/fd/{fd}") == card for fd in os.listdir(f"/proc/{pid}/fd")):
+                continue
+            who = Path(f"/proc/{pid}/cmdline").read_bytes().replace(b"\0", b" ").decode(errors="replace").strip()
+            hidden = b"CUDA_VISIBLE_DEVICES=" in Path(f"/proc/{pid}/environ").read_bytes().split(b"\0")
+        except OSError:                         # it has ended, or it is another user's
+            continue
+        if who and not hidden and Path(who.split()[0]).name != "nvidia-smi" and stat(pid)[0] != group:
+            found.append(f"pid {pid}, {who[:120]}")
+    return found
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the bank: what stands against a start, and the driver
+# ---------------------------------------------------------------------------------------------------------------------
+
+class Ends(Exception):
+    """The driver ends, and why."""
+
+
+class Bank:
+    def __init__(self, folder: str) -> None:
+        self.b = Path(folder).resolve()
+        self.e = dict(x.split("=", 1) for x in (self.b / "pin.env").read_text().splitlines() if "=" in x and not x.startswith("#"))
+        self.ops, self.inputs, self.run = Path(self.e["OPS"]), self.b / "inputs", self.b / "run"
+        self.fast = float(self.e.get("SHORT", "1"))         # a rehearsal divides every pause by this
+
+    def say(self, text: str) -> None:
+        print(time.strftime("%F %T"), text, flush=True)
+
+    def environment(self) -> dict[str, str]:
+        gone = ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED", "CAE_GPU_GATE_TEST", "CUDA_VISIBLE_DEVICES", "CHESS_ANTI_ENGINE_LIVE_CONFIG", "GPU_IDLE_BASELINE", "PYTHONPATH")
+        env = {k: v for k, v in os.environ.items() if k not in gone}
+        return env if self.e["DEVICE"] == "cuda" else {**env, "CUDA_VISIBLE_DEVICES": ""}
+
+    # -------------------------------------------------------------------------------------------- may it play now?
+
+    def lines_not_held(self) -> list[str]:
+        """Every long line that has begun and has not ended must be held by its own marker, whatever its name is by then."""
+        bad = []
+        for env in sorted(self.ops.glob("LONG-LINE-*/line.env")):
+            name = re.search(r"\bNAME=(\w+)", env.read_text())
+            if name is None:
+                bad.append(f"{env} names no line")
+            elif (env.with_name("line.pid").exists() and not env.with_name("DONE").exists()
+                  and not any((self.ops / f"{name[1]}-{x}").exists() for x in ("REVOKED", "HOLD"))):
+                bad.append(f"the long line {name[1]} is not held: bash {env.parent}/gap.sh open, and wait for OPEN")
+        return bad
+
+    def in_the_way(self) -> list[str]:
+        bad = [f"HOLD lies in {self.b}"] if (self.b / "HOLD").exists() else []
+        return bad + self.lines_not_held()
+
+    def locks_in_use(self) -> list[str]:
+        """Locks of other banks that somebody holds or has open. Not the long line's own jobs, which stay up while it is held, not the agents' common lock, and not
+        those that SKIP names."""
+        used = {}
+        for x in Path("/proc/locks").read_text().splitlines():
+            f = x.split()
+            if "->" not in f:
+                major, minor, inode = f[5].split(":")
+                used[int(major, 16) << 8 | int(minor, 16), int(inode)] = f[4]
+        for p in everybody():
+            try:
+                for fd in os.listdir(f"/proc/{p}/fd"):
+                    if os.readlink(f"/proc/{p}/fd/{fd}").endswith(".lock"):
+                        s = os.stat(f"/proc/{p}/fd/{fd}")
+                        used[os.major(s.st_dev) << 8 | os.minor(s.st_dev), s.st_ino] = str(p)
+            except OSError:
+                continue
+        bad, skip = [], os.environ.get("SKIP", "").split()
+        for pattern in ("*/*.lock", "*/runs/*.lock"):
+            for path in self.ops.glob(pattern):
+                name = str(path.relative_to(self.ops))
+                if self.b in path.parents or name.startswith(("LONG-LINE-", "SB-job/")) or name in skip or not path.is_file():
+                    continue
+                s = path.stat()
+                if pid := used.get((os.major(s.st_dev) << 8 | os.minor(s.st_dev), s.st_ino)):
+                    bad.append(f"another job of ours: process {pid} uses {name}")
+        return bad
+
+    def rehearsed(self) -> bool:
+        """Whether proofs/rehearsal.txt was made with exactly these files, and ended well."""
+        proof = self.b / "proofs/rehearsal.txt"
+        lines = proof.read_text().splitlines() if proof.exists() else []
+        files = [self.b / "launch.sh", *(self.b / "scripts" / x for x in ("route.py", "bn_tool.py", "gr_tool.py"))]
+        return lines[-1:] == ["THE REHEARSAL IS THROUGH"] and all(f"{sha(p)}  {p.name}" in lines for p in files)
+
+    def check(self) -> int:
+        """Prints every reason against a start. 1: something is wrong. 3: only things that end by themselves or by a person's word. 0: none."""
+        e, wrong, quiet = self.e, [], self.ops / "CPU-QUIET"
+        later = self.in_the_way() + self.locks_in_use() + [f"a panel is pending: {p}" for p in self.ops.glob("*/PANEL-PENDING")]
+        if quiet.exists() and self.b.name not in quiet.read_text():
+            later.append(f"another test has asked for a quiet machine: {quiet.read_text().strip()[:200]}")
+
+        def said(*argv: str, **more: Any) -> subprocess.CompletedProcess[str]:
+            return subprocess.run(argv, capture_output=True, text=True, check=False, **more)
+
+        if (got := said("sha256sum", "-c", "--quiet", "SHA256SUMS", cwd=self.b)).returncode:
+            wrong.append(f"not the sealed files: {(got.stdout + got.stderr).strip()[:300]}")
+        git = ("git", "--no-optional-locks", "-C", e["W"])
+        if said(*git, "rev-parse", "HEAD").stdout.strip() != e["PIN"] or said(*git, "status", "--porcelain").stdout.strip():
+            wrong.append(f"{e['W']} is not at {e['PIN']}, or has changes")
+        if said(e["PY"], "-B", "scripts/check_c_extensions_fresh.py", "--root", e["W"], "--check-symbols", "--quiet", cwd=e["W"],
+                env={**self.environment(), "PYTHONPATH": e["W"], "CUDA_VISIBLE_DEVICES": ""}).returncode:
+            wrong.append(f"the compiled extensions of {e['W']} are not fresh")
+        if "REHEARSAL" not in e and said(*git, "show", ON_MAIN).stdout.encode() != Path(__file__).read_bytes():
+            later.append(f"the record with exactly this route.py is not on main, as last fetched: merge it, git -C {e['W']} fetch origin")
+        now = state(self.inputs, self.run)
+        if now["word"] is not None:
+            wrong.append(f"it has its word, and a word is not played away: {sentence(now)}")
+        if "REHEARSAL" not in e and not now["registered_plan"]:
+            wrong.append("inputs/plan.json is not the registered plan")
+        if "REHEARSAL" not in e and not self.rehearsed():
+            wrong.append("no passed rehearsal of exactly these scripts in proofs/rehearsal.txt")
+        if (free := shutil.disk_usage(self.b).free / 1e9) < 5:
+            wrong.append(f"{free:.0f} GB are free, 5 are wanted")
+        for x in wrong:
+            print(f"WRONG: {x}")
+        for x in later:
+            print(f"NOT YET: {x}")
+        return 1 if wrong else 3 if later else 0
+
+    # -------------------------------------------------------------------------------------------- the driver
+
+    def wait_for_the_card(self) -> None:
+        """Until the project's own GPU gate finds nobody on it, however long that is. The runner asks the same gate once more itself."""
+        gate = [self.e["CPU"], "-B", self.e["GATE"]] if "GATE" in self.e else [self.e["CPU"], "-B", "-m", "chess_anti_engine.utils.gpu_gate", "--tool", "route"]
+        begin, tell = time.monotonic(), 0.0
+        while True:
+            if bad := self.in_the_way():
+                raise Ends("; ".join(bad))
+            got = subprocess.run(gate, cwd=self.e["W"], env={**self.environment(), "PYTHONPATH": self.e["W"]}, stdin=subprocess.DEVNULL, capture_output=True, text=True, check=False)
+            if got.returncode == 0:
+                return
+            if (minutes := (time.monotonic() - begin) / 60) >= tell:
+                why = next((x.partition("REFUSED: ")[2] for x in got.stderr.splitlines() if "REFUSED: " in x), got.stderr.strip()[-300:])
+                self.say(f"waiting for the card, {minutes:.0f} minutes now: {why[:300]}")
+                tell = minutes + 10
+            time.sleep(20 / self.fast)
+
+    def one_try(self) -> None:
+        """Play the match once. Afterwards its folder is a result, laid aside, refused, or marked as failed by itself."""
+        e, group = self.e, os.getpgrp()
+        args = ["play", "--inputs", str(self.inputs), "--run", str(self.run), "--pin", e["W"], "--syzygy", e["TB"], "--device", e["DEVICE"]]
+        if "NEUTRAL" in e:
+            args += ["--neutral", e["NEUTRAL"]]
+        seen, begin, why = list[str](), time.monotonic(), ""
+        with (self.run / "play.log").open("a") as log:          # in the driver's own process group, so that one signal to the group ends everything
+            stage = subprocess.Popen([e["PY"], "-IBu", str(Path(__file__).resolve()), *args], cwd=self.run, env=self.environment(), stdin=subprocess.DEVNULL, stdout=log,
+                                     stderr=subprocess.STDOUT)
+        try:
+            while stage.poll() is None:
+                time.sleep(5 / self.fast)
+                seen = on_the_card(e["CARD"], group) or seen
+                if bad := self.in_the_way():
+                    raise Ends("; ".join(bad))
+                if time.monotonic() - begin > float(e.get("WALL", WALL)):
+                    why = "it ran for longer than a try may"
+                    break
+        except Ends as x:
+            why = f"it was stopped: {x}"
+            raise
+        finally:
+            seen = seen or on_the_card(e["CARD"], group)
+            sweep(group)
+            rc = stage.wait()
+            if (d := open_try(self.run)) is not None:           # it ended without a result
+                log_file = d / "match.log"
+                text = log_file.read_text(errors="replace")[-20000:].lower() if log_file.exists() else ""
+                if not why.startswith("it was stopped") and seen:
+                    why = f"beside another job on the card ({seen[0]})" + (f"; {why}" if why else "")
+                elif not why and "out of memory" in text:       # it needs a small part of the card, so alone it cannot run out
+                    why = "the card's memory ran out, so another job was on it"
+                elif not why and {str(rc), code.read_text().strip() if (code := d / "match.rc").exists() else ""} & {"-15", "-2"}:
+                    why = "the player alone was ended from outside"      # by TERM or INT; a KILL may be the machine's own answer to a fault of the match
+                own = not why or why.startswith("it ran")
+                write_json(d / ("failed.json" if own else "why.json"), {"why": why or f"it ended by itself with {rc}, see match.log", "at": time.strftime("%F %T")})
+                if not own:
+                    d.rename(d.with_name(d.name.replace("try_", "aside_")))
+                self.say(f"{d.name} ended without a result: {why or f'exit {rc}'}. " + ("This counts as a failure of its own" if own else "It is laid aside unread and does not count"))
+
+    def drive(self) -> int:
+        def on_signal(number: int, _: FrameType | None) -> None:
+            for s in (signal.SIGTERM, signal.SIGINT):
+                signal.signal(s, signal.SIG_IGN)
+            raise Ends(f"signal {number}")
+
+        for s in (signal.SIGTERM, signal.SIGINT):
+            signal.signal(s, on_signal)
+        (self.run / "tries").mkdir(parents=True, exist_ok=True)
+        (self.run / "said_its_end").unlink(missing_ok=True)
+        try:
+            if (d := open_try(self.run)) is not None:           # left by a driver that was killed, or by a stop of the machine
+                write_json(d / "why.json", {"why": "its driver was killed, or the machine stopped", "at": time.strftime("%F %T")})
+                d.rename(d.with_name(d.name.replace("try_", "aside_")))
+                self.say(f"{d.name} of an earlier driver has no result: laid aside unread, it does not count")
+            while (got := state(self.inputs, self.run))["word"] is None:
+                self.wait_for_the_card()
+                self.say("the match begins")
+                self.one_try()
+                time.sleep(5 / self.fast)
+        except Ends as x:
+            self.say(f"the driver stops: {x}")
+            self.last_lines()
+            return 9
+        write_json(self.run / "decision.json", got)
+        self.last_lines()
+        return 0
+
+    def ended(self, pid: int) -> int:
+        """Beside the driver, in a session of its own: for a driver that was killed outright."""
+        born = stat(pid)[1]
+        while born and stat(pid)[1] == born:
+            time.sleep(1 / self.fast)
+        sweep(pid)                                              # what a killed driver has left. Its number was its group's too
+        if not (self.run / "said_its_end").exists():
+            self.last_lines()
+        return 0
+
+    def last_lines(self) -> None:
+        """The end of run.log, by the driver itself if it can: a script that sees it gone must find them there already. They give nothing back by themselves."""
+        out = self.run / "decision.json"
+        word = sentence(json.loads(out.read_text())) if out.exists() else "none, it was stopped before it had one. The lines above say why, and the same launch.sh goes on"
+        print(f"{time.strftime('%F %T')} THE DRIVER HAS ENDED. The word: {word}", flush=True)
+        print("    The card is still held. To give it back: gap.sh close of the long line, or as the list of that gap says; and remove CPU-QUIET if it was put up for this run", flush=True)
+        (self.run / "said_its_end").write_text("")
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    commands: dict[str, tuple[Any, tuple[str, ...]]] = {
+        "plan": (cmd_plan, ("inputs", "raised", "line", "book", "panel")), "settings": (cmd_settings, ("inputs", "pin", "syzygy")),
+        "play": (cmd_play, ("inputs", "run", "pin", "syzygy", "device")), "read": (cmd_read, ("inputs", "run", "out")),
+        "check": (lambda a: Bank(a.bank).check(), ("bank",)), "run": (lambda a: Bank(a.bank).drive(), ("bank",)),
+        "ended": (lambda a: Bank(a.bank).ended(a.pid), ("bank",))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name == "plan":
+            s.add_argument("--plan-core", default=None, help="a proof's own plan (default: the registered one)")
+        if name == "play":
+            s.add_argument("--neutral", default=None, help="a rehearsal's name for the runner")
+        if name == "ended":
+            s.add_argument("--pid", type=int, required=True)
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
