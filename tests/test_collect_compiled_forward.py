@@ -22,6 +22,7 @@ from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.model import ModelConfig, build_model, with_trunk_parts
 from chess_anti_engine.model.fast_forward import FastForward
 from chess_anti_engine.simple_rl import collect as collect_mod
+from chess_anti_engine.simple_rl import common
 from chess_anti_engine.simple_rl import compiled_forward as cf
 from chess_anti_engine.simple_rl.collect import CollectSettings
 from chess_anti_engine.uci.model_loader import enable_search_heads_only
@@ -261,6 +262,31 @@ def _filled(tmp_path: Path) -> Path:
     (folder / "inductor/program").write_bytes(b"x" * 1000)
     cf.mark_filled(folder, "there was none", 1.0)
     return folder
+
+
+def test_a_folder_counts_as_filled_only_when_its_files_are_on_the_disk(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """After a crash of the machine an empty kernel in such a folder would end every try to play."""
+    seen: list[tuple[Path, bool, bool]] = []
+    real = common.sync_file_system
+
+    def syncs(path: Path) -> None:
+        seen.append((path, (path / "inductor/program").exists(), (path / cf.FILLED).exists()))
+        real(path)
+
+    monkeypatch.setattr(common, "sync_file_system", syncs)
+    folder = _filled(tmp_path)
+    assert seen == [(folder, True, False)]
+    assert cf.why_fill(folder) is None
+
+    def fails(path: Path) -> None:
+        raise OSError(5, "syncfs", str(path))
+
+    monkeypatch.setattr(common, "sync_file_system", fails)
+    with pytest.raises(OSError, match="syncfs"):
+        _filled(tmp_path)
+    assert cf.why_fill(folder) is not None
+    with pytest.raises(FileNotFoundError):
+        real(tmp_path / "not there")
 
 
 def test_when_the_programs_are_made_anew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
