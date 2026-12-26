@@ -5,6 +5,7 @@ The rule of the word and the refusals before a launch are tested one by one, on 
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shutil
@@ -35,16 +36,18 @@ from importlib.machinery import SourceFileLoader
 from importlib.util import module_from_spec, spec_from_loader
 
 sys.path.insert(0, {root!r})
-from tests import block_tiny
+if sys.argv[1] == "opens":
+    from tests import block_tiny
 
-block_tiny.stand_in()
-from scripts import tied_control
+    block_tiny.stand_in()
+    from scripts import tied_control
 
-tied_control.native_inventory = lambda root: {{}}  # the test's checkout has the extensions of one Python only
+    tied_control.native_inventory = lambda root: {{}}  # the test's checkout has the extensions of one Python only
 loader = SourceFileLoader("besideplay", {tool!r})
 tool = module_from_spec(spec_from_loader("besideplay", loader))
 loader.exec_module(tool)
 tool.PER_CELL = 2
+tool.check = lambda a: print("ready: run-1" if a.launch else "nothing is in the way") or 0  # tested by itself
 sys.exit(tool.main())
 '''
 MOST_S = 900.0
@@ -60,8 +63,10 @@ class Test:
 
     __test__ = False
 
-    def __init__(self, at: Path, vp: SimpleNamespace, dry: bool = False) -> None:
+    def __init__(self, at: Path, vp: SimpleNamespace, dry: bool = False, kit: bool = False) -> None:
+        """``dry``: only the claim's checks. ``kit``: opened by the bank's prepare.sh."""
         self.at, self.out, self.since, self.table = at.resolve(), at.resolve() / "run-1", 0, ""
+        self.kit = self.at
         chain = rt.a_chain(vp.probe, n=4)
         block = {"generations": 2, "lanes": 1, "players_ahead": True, "older_net": True}
         tables = {"TD": {**chain, "name": "TD"}, "BP": {**chain, "name": "BP", "block": block}}
@@ -90,11 +95,23 @@ class Test:
         self.env = {**os.environ, bt.WORLD: str(self.file), "HOME": str(self.at / "home"), "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1", run_ahead.SETTING: "2"}
         for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
             self.env.pop(name, None)
-        self.said = subprocess.run(
-            [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), "--pin", str(ROOT), "--revision", str(vp_tiny.REVISION["sha"]), "--like", str(self.at / "like.json"),
-             "--parent", str(vp.run), "--end-sha", sha(vp.run / "end.json"), "--decision", str(self.at / "decision.json"), "--programs", str(self.at / "compiled"),
-             "--hold", str(self.hold), "--bank-hold", str(self.at / "HOLD"), *(["--dry"] if dry else [])],
-            env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        given = {"pin": str(ROOT), "revision": str(vp_tiny.REVISION["sha"]), "like": str(self.at / "like.json"), "parent": str(vp.run), "end-sha": sha(vp.run / "end.json"),
+                 "decision": str(self.at / "decision.json"), "programs": str(self.at / "compiled")}
+        if kit:
+            self.kit = self.at / "kit"
+            self.out = self.kit / "run-1"
+            (self.kit / "scripts").mkdir(parents=True)
+            for name in ("prepare.sh", "launch.sh"):
+                shutil.copyfile(SOURCE.with_name(f"{name}.txt"), self.kit / name)
+            opener.replace(self.kit / "scripts/besideplay.py")
+            names = {"PIN": "pin", "PIN_SHA": "revision", "LIKE": "like", "PARENT": "parent", "END_SHA": "end-sha", "DECISION": "decision", "PROGRAMS": "programs"}
+            env = {**{k: given[x] for k, x in names.items()}, "CPU": sys.executable, "PYTHONS": "", "LINE": "", "LINE_HOLD": str(self.hold)}
+            (self.kit / "pin.env").write_text("".join(f"{k}={x}\n" for k, x in env.items()))
+            command = ["bash", str(self.kit / "prepare.sh")]
+        else:
+            command = [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), *(y for k, x in given.items() for y in (f"--{k}", x)), "--hold", str(self.hold),
+                       "--bank-hold", str(self.at / "HOLD"), *(["--dry"] if dry else [])]
+        self.said = subprocess.run(command, env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
         assert self.said.returncode == 0, self.said.stdout[-3000:] + self.said.stderr[-3000:]
         if not dry:
             plan = read(self.out / "plan.json")
@@ -302,6 +319,45 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened):
     assert "the driver left a supervisor of" in done
     assert "run-1 == UNREAD" in done
     assert not bt.left(run)
+
+
+def test_the_banks_own_commands(tmp_path, vp):
+    """prepare.sh, launch.sh, the owner's play.sh in the middle of it, and the last lines of the log."""
+    (tmp_path / "t").mkdir()
+    t = Test(tmp_path / "t", vp, kit=True)
+
+    def gives(name: str, code: int, **more: str) -> str:
+        done = subprocess.run(["bash", str(t.kit / name)], env={**t.env, **more}, capture_output=True, text=True, timeout=MOST_S, check=False)
+        assert done.returncode == code, done.stdout + done.stderr
+        return done.stdout
+
+    log = t.kit / "run.log"
+    try:
+        assert "run-1 is ready and unused" in gives("prepare.sh", 0)
+        assert f"run --out {t.out} --since " in gives("launch.sh", 0, DRY="1")
+        for wrong in ({"MINUTES": "91"}, {"MINUTES": "x"}, {"DRY": "yes"}):
+            assert "nothing done" in gives("launch.sh", 1, **wrong)
+        assert not (t.out / "began").exists()
+        assert not log.exists()
+        assert "started, pid" in gives("launch.sh", 0)
+        assert "is running" in gives("launch.sh", 1)
+        assert "is running" in gives("prepare.sh", 1)
+        deadline = time.monotonic() + MOST_S
+        while not t.met(f"{t.base + 2}-plays").exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        os.utime(t.hold)
+        while "== UNREAD" not in log.read_text() and time.monotonic() < deadline:
+            time.sleep(0.2)
+        time.sleep(1)
+        said = log.read_text()
+        assert said.index("THE DRIVER HAS ENDED") < said.index("run-1 == UNREAD") < said.rindex("back.sh") < said.rindex("CPU-QUIET")
+        assert said.splitlines()[-1] == f"    rm {t.at}/CPU-QUIET"
+        assert not [p for r in t.runs.values() for p in bt.left(r)]
+    finally:
+        with contextlib.suppress(FileNotFoundError, ProcessLookupError):
+            driver = int((t.kit / "run.pid").read_text())
+            if str(t.kit).encode() in Path(f"/proc/{driver}/cmdline").read_bytes():
+                os.kill(driver, signal.SIGTERM)
 
 
 def test_the_claims_checks_alone_write_nothing(tmp_path, vp):
