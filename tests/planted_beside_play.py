@@ -79,7 +79,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("a stopped launch has a word", TOOL, '*([f["stopped"]] if f["stopped"] else []), ', "", [WORD]),
         ("cells may be missing", TOOL, "[] if len(cells) == len(ORDER) else", "[] if True else", [WORD]),
         ("a failed job is no matter", TOOL, ', *f["trouble"],', ",", [WORD]),
-        ("a late answer makes it unread", TOOL, 'if not (SLOW.search(x["why"]) or NO_ROOM', "if not (NO_ROOM", [WORD]),
+        ("a late answer makes it unread", TOOL, 'if not (SLOW.search(x["why"]) or NOBODY', "if not (NOBODY", [WORD]),
         ("a lost player is no matter", TOOL, "    if unread:\n", "    if unread and not odd:\n", [WORD]),
         ("another net is only unread", TOOL, "    if other:\n", "    if other and not f['stopped']:\n", [WORD]),
         ("few readings are not named", TOOL, "< FEW_READINGS", "< 0", [f"{T}::test_a_memory_that_was_hardly_read_is_named"]),
