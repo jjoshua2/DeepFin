@@ -1,6 +1,6 @@
 # 2026-12-24 · SC · Can the long line play two generations at once, or learn while it plays?
 
-**REGISTERED on 2026-12-24. Four launches on 12-25 and 12-26 gave no word for a setting.** The last one found other games. The [note of 2026-12-26](#note-of-2026-12-26) says why, and what changes before the next launch. One cell of at most 45 minutes on the card, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses. Its word chooses the order of work for the line's next design.
+**REGISTERED on 2026-12-24. Four launches on 12-25 and 12-26 gave no word for a setting.** The last one found other games. The [note of 2026-12-26](#note-of-2026-12-26) says why, and what changes before the next launch. One cell of at most 45 minutes on the card, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses. Its word chooses the order of work for the line's next design. **A fifth launch ended without a word too, because readings of the card took up to 50 s. There is no sixth: [the program itself](2026-12-26-beside-play-on-the-card.md) is timed in its place.**
 
 **ENDED WITHOUT A WORD (2026-12-26).** The fifth launch, in the form of that note, is UNREAD, and there is no sixth. That is a fault of the instrument and no verdict on sharing the card: [run-5](#run-5-the-last-launch).
 

@@ -75,6 +75,8 @@ def says(**word: object) -> None:
 
 # ── The next job, ahead of its turn ────────────────────────────────────────
 
+NO_ANSWER_TRIES = 3  # so often the card is asked for its memory before a job is started ahead, when it does not answer in time
+
 
 class Ahead:
     """The job after the one that runs, started while that one learns; the processes of its collect load meanwhile (rl_run_phase.goes_ahead). ``why``: why it
@@ -84,7 +86,7 @@ class Ahead:
         """``job``: its label and command, ``after``, the file that seals the collect before its own, and ``unless``, the run's HOLD."""
         self.start, self.job, self.supervisor = start, job, os.getppid()
         self.why: str | None = "the generation before it ended first"
-        self.tried = False
+        self.tries = NO_ANSWER_TRIES
         self.process: subprocess.Popen | None = None
         self.said: Any = None  # the file that keeps its words until its turn
         self.link: socket.socket | None = None
@@ -96,9 +98,13 @@ class Ahead:
             if self.why is None:
                 if (why := self.forbidden()) is not None:
                     self.ends(why)
-            elif not self.tried and os.path.exists(self.job["after"]):
-                self.tried = True
-                self.why = self.forbidden() or self.no_room()
+            elif self.tries and os.path.exists(self.job["after"]):
+                self.tries -= 1
+                try:
+                    self.why = self.forbidden() or self.no_room()
+                    self.tries = 0
+                except subprocess.TimeoutExpired as exc:  # nobody knows yet whether there is room: asked again at the next look
+                    self.why = f"the card did not say how much of it is in use: {type(exc).__name__}: {exc}"
                 if self.why is None:
                     self.begins()
         except Exception as exc:
@@ -226,9 +232,14 @@ def alone_again(after: Ahead | None = None) -> bool:
     return True
 
 
-def cleared(job: dict, now: Ahead | None) -> bool:
+def its_own(job: dict, now: Ahead | None) -> Ahead | None:
+    """What was started ahead for this job, if it still runs."""
+    return now if now is not None and now.is_for(job) else None
+
+
+def cleared(job: dict, waited: Ahead | None) -> bool:
     """Whether this job can begin: it was started ahead and goes on, or there is no early play of its generation, or nobody is left who could still write to it."""
-    return (now is not None and now.is_for(job)) or not os.path.lexists(job["folder"]) or alone_again()
+    return waited is not None or "folder" not in job or not os.path.lexists(job["folder"]) or alone_again()
 
 
 def main() -> int:
@@ -249,10 +260,13 @@ def main() -> int:
         for made, line in enumerate(sys.stdin.buffer):
             job = json.loads(line)
             now, after = after, None
-            left = "folder" in job and not cleared(job, now)
+            waited = its_own(job, now)
+            left = not cleared(job, waited)
             require(made > 0 or not left, "processes are left that may still write into the generation's folder")
             if made:
-                over, seen = looks(start, made, passed.status, now is not None and now.runs())
+                over, seen = looks(start, made, passed.status, waited is not None)
+                if waited is not None and (waited := its_own(job, now)) is None:  # lost during that look, which can last for two minutes
+                    left = not cleared(job, None)
                 over = over or ("what was started ahead has not ended" if left else None)
                 says(over=over)
                 if over:
@@ -261,7 +275,6 @@ def main() -> int:
             writes_to(job["log"])
             place = {"first": first, "index": made, "conductor": os.getpid()}
             words = f"RUN_BLOCK {json.dumps(place, sort_keys=True)}\nRUN_GPU {json.dumps(seen, sort_keys=True)}\n".encode()
-            waited = now if now is not None and now.is_for(job) else None
             if "next" in job:
                 if waited is None:
                     why = now.why if now is not None else "it begins a block" if not made else "nobody named it before its turn"

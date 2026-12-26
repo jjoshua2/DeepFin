@@ -1,0 +1,24 @@
+# prepare.sh: makes the two links of the next launch: claims them, copies the parent into each, lays the compiled programs there. About 8 minutes of disk and processor. No job on the
+# card; the claim asks nvidia-smi once how large it is. One launch uses one pair up: after a break give this again.
+#   DRY=1    only the claim's own checks of both permits, in a folder that is deleted again: nothing is claimed or copied
+set -u
+cd /tmp || exit 1
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+DRY=${DRY:-}
+case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac
+unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
+CPU=$(val CPU)
+say() { echo "$(date '+%F %T') $*"; }
+exec 9>> "$B/run.lock"; flock -n 9 || { say "a launch or another prepare.sh is running"; exit 1; }
+"$CPU" -I -B "$B/scripts/besideplay.py" check --bank "$B"; code=$?
+[ $code = 0 ] || { [ $code = 3 ] && [ "$DRY" = 1 ]; } || { say "nothing prepared"; exit 1; }
+last=$(find "$B" -maxdepth 1 -name 'run-[0-9]*' -printf '%f\n' | sed 's/^run-//' | sort -n | tail -1); last=${last:-0}
+if [ -e "$B/run-$last/plan.json" ] && [ ! -e "$B/run-$last/began" ]; then say "run-$last is ready and unused: give launch.sh"; exit 0; fi
+OUT=$B/run-$((last + 1)); more=()
+[ "$DRY" != 1 ] || { OUT=$(mktemp -d)/dry; more=(--dry); }
+"$CPU" -I -B "$B/scripts/besideplay.py" opens --out "$OUT" --pin "$(val PIN)" --revision "$(val PIN_SHA)" --like "$(val LIKE)" --parent "$(val PARENT)" --end-sha "$(val END_SHA)" \
+  --decision "$(val DECISION)" --programs "$(val PROGRAMS)" --line "$(val LINE)" --hold "$(val LINE_HOLD)" --bank-hold "$B/HOLD" "${more[@]}" 9>&-; code=$?
+if [ "$DRY" = 1 ]; then rm -r "${OUT:?}"; rmdir "$(dirname "$OUT")"; say "DRY: the checks ended with $code"; exit $code; fi
+[ $code = 0 ] || { say "NOT READY: $OUT is not whole. Delete its links before the next try, they may hold 13 GB each"; exit 1; }
+say "${OUT##*/} is ready: launch.sh takes it"
