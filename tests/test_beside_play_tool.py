@@ -143,10 +143,14 @@ class Test:
             time.sleep(0.02)
 
     def ends(self, driver: subprocess.Popen) -> int:
+        """Its exit code. Nothing of either run lives then."""
         try:
-            return driver.wait(MOST_S)
+            code = driver.wait(MOST_S)
+            left = [p for r in self.runs.values() for p in bt.left(r)]
         finally:
             self.kills(driver)
+        assert not left
+        return code
 
     def kills(self, driver: subprocess.Popen) -> None:
         """Whatever a failed test has left. Nothing, if the driver did its work."""
@@ -251,6 +255,12 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     d = t.reading()
     assert d["verdict"] == "NOT THE SAME DATA"
     assert "has other games or rows" in d["because"][0]
+    games.write_text(games.read_text()[:-1])
+    assert t.reading()["data"]["wrong"] == []
+    rows = next(p for p in sorted((games.parent / "shards").rglob("*")) if p.is_dir() and p.name.startswith("shard_"))
+    shutil.rmtree(rows)
+    shutil.copytree(today / f"gen_{t.base + 2:04d}/collect" / rows.relative_to(games.parent), rows)  # the rows of another generation, beside the right games
+    assert "has other games or rows" in " ".join(t.reading()["because"])
 
 
 def write_over(path: Path, said: dict) -> None:
@@ -326,8 +336,8 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     driver.wait()
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
                           env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
-    assert "the driver left a supervisor of" in done
-    assert "LOOK AT THIS FIRST" not in done
+    assert "the driver left processes of BP-01-" in done
+    assert "NOT FREE" not in done
     assert "run-1 == UNREAD" in done
     assert not bp.works_in(new)
 
@@ -496,6 +506,82 @@ def test_half_a_line_of_a_killed_driver_is_left_out(bp, tmp_path):
     assert bp.written(tmp_path / "events.jsonl") == []
 
 
+def _sealed_run(at: Path, name: str, first: float, each: float, refused: float = 0.0) -> tuple[dict, list[dict]]:
+    """The records of eight generations that take ``each`` seconds, the first four from ``first`` on and the others after a pause, and what the supervisor said of them:
+    a resume checks the first four once more. ``refused``: for so long the gate let the first job not in."""
+    run, said = at / name, []
+    (run / "jobs").mkdir(parents=True)
+    now = first
+    for k in range(8):
+        g = 976 + k
+        folder = run / f"A/loop/gen_{g:04d}"
+        (folder / "collect").mkdir(parents=True)
+        write(folder / "phase.json", {})
+        write(folder / "collect/stats.json", {"rows": 1, "games": 1})
+        if k == 4:
+            said += [{"t": now + 500 + j, "side": name, "line": f"validated A-{976 + j} after 1s"} for j in range(4)]
+            now += 1000
+        if k == 0 and refused:
+            write(run / f"jobs/A-{g}_a00_0.json", {"begin": round(now * 1e9), "end": round((now + 1) * 1e9), "code": 8})
+            (run / f"jobs/A-{g}_a00_0.log").write_text("gpu_gate: REFUSED\n")
+        wait = refused if k == 0 else 0.0
+        write(run / f"jobs/A-{g}_a00_1.json", {"begin": round((now + wait) * 1e9), "end": round((now + each - 1) * 1e9), "code": 0, "gpu": {"status": "OK"}})
+        (run / f"jobs/A-{g}_a00_1.log").write_text("RUN_ADMITTED\n")
+        now += each
+        said.append({"t": now, "side": name, "line": f"validated A-{g} after 1s"})
+    return {"run": str(run), "line": "A", "base": 975}, said
+
+
+def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
+    """Both runs call their jobs A-976 to A-983. A refusal of the gate before the first job counts, as it does before every other one."""
+    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, refused=20.0)
+    new, b = _sealed_run(tmp_path, "new", 1000.0, 222.0)
+    events = sorted(a + b, key=lambda e: e["t"])
+    write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, "per_cell": 4})
+    (tmp_path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    write(tmp_path / "stopped.json", {"why": None})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(bp, "data", lambda *_: {"wrong": [], "played": {}, "notes": []})
+        d = bp.read(SimpleNamespace(out=tmp_path))
+    assert [c["seconds"] for c in d["cells"]] == [222.0, 262.0, 262.0, 222.0]
+    assert d["ratio"] == round(262 / 222, 4)
+    assert d["generations"]["today"][0]["refused"] == 1
+
+
+def test_what_does_not_end_is_named_and_nothing_is_given_back(bp, tmp_path, monkeypatch, capsys):
+    side = {"run": str(tmp_path), "permit": str(tmp_path / "permit.json")}
+    write(tmp_path / "plan.json", {"sides": {"new": side}, "line_hold": str(tmp_path / "LO-HOLD")})
+    (tmp_path / "LO-HOLD").touch()
+    monkeypatch.setattr(bp, "ENDS_S", 0.3)
+    monkeypatch.setattr(bp, "read", lambda _: {"verdict": "UNREAD"})
+    stubborn = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); print('ready', flush=True); time.sleep(600)"
+    child = subprocess.Popen([sys.executable, "-c", stubborn], cwd=tmp_path, env=gpu_free_env({}), stdout=subprocess.PIPE)
+    try:
+        assert child.stdout is not None
+        child.stdout.readline()
+        assert bp.works_in(side) == [child.pid]
+        notes: list[str] = []
+        assert bp.leaves_the_card(side, notes.append) == []
+        assert child.wait() == -signal.SIGKILL
+        assert len(notes) == 2
+        assert (tmp_path / "PAUSE").exists()
+    finally:
+        child.kill()
+        child.communicate()
+    gone = SimpleNamespace(out=tmp_path, driver=child.pid, since=time.time_ns())
+    monkeypatch.setattr(bp, "alive", lambda _: False)
+    assert bp.ended(gone) == 0
+    assert "gap.sh close" in capsys.readouterr().out
+    monkeypatch.setattr(bp, "works_in", lambda _: [4])
+    monkeypatch.setattr(bp, "leaves_the_card", lambda *_: [4])
+    assert bp.ended(gone) == 0
+    said = capsys.readouterr().out
+    assert said.count("THE CARD IS NOT FREE") == 2
+    assert "gap.sh" not in said
+    assert "the card is free" not in said
+
+
+
 def test_where_a_broken_block_says_why(bp):
     row = {"not_early": bp.BEGINS, "begin": 30.0, "job_s": 70.0}
     over = {"t": 40.0, "line": f"the block is over after 1 of at most 4 generations: {SMI}"}
@@ -571,6 +657,13 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     (bank.pin / "scripts/control.py").write_text("3\n")
     assert "without changes" in says()[1]
     bank.git("commit", "-qam", "other code")
+    sealed = (bank.at / "pin.env").read_text()
+    (bank.at / "pin.env").write_text(sealed.replace("PROGRAM_SHA=", "PROGRAM_SHA=0123456789"))
+    bank.seals()
+    code, said = says()
+    assert code == 1
+    assert "git diff cannot tell" in said
+    (bank.at / "pin.env").write_text(sealed)
     (bank.at / "pin.env").write_text((bank.at / "pin.env").read_text().replace("PIN_SHA=", f"PIN_SHA={bank.git('rev-parse', 'HEAD')}\nOLD="))
     bank.seals()
     code, said = says()
