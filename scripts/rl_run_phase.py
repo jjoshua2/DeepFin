@@ -72,9 +72,9 @@ def gate(run: Path, share: bool = True, identity: bool = False) -> None:
     print("RUN_ADMITTED", flush=True)
 
 
-def its_turn(link: socket.socket, crew: Crew | None = None) -> str:
-    """The log in which a job that was started ahead goes on, when its conductor says so. The end of the link is the end of the job. So is the loss of a process of
-    ``crew`` that plays already: its conductor sees that, and starts the job in its turn."""
+def _hears(link: socket.socket, crew: Crew | None = None) -> dict[str, Any]:
+    """The conductor's next word: ``begin``, when the trainer beside these players has made its first update, or ``log``, at the job's turn. The end of the link is the end
+    of the job. So is the loss of a process of ``crew`` that plays already: its conductor sees that, and starts the job in its turn."""
     said = b""
     while not said.endswith(b"\n"):
         while crew is not None:
@@ -83,11 +83,16 @@ def its_turn(link: socket.socket, crew: Crew | None = None) -> str:
                 raise SystemExit(why)
             if link in wait([link, *at_play]):
                 break
-        more = link.recv(4096)
+        more = link.recv(1)  # the next word may be there already, and it is not this one's
         if not more:
             raise SystemExit("the conductor has ended the block")
         said += more
-    return json.loads(said)["log"]
+    return json.loads(said)
+
+
+def its_turn(link: socket.socket, crew: Crew | None = None) -> str:
+    """The log in which a job that was started ahead goes on, when its conductor says so."""
+    return _hears(link, crew)["log"]
 
 
 def _part(phase: Any, folder: Path, g: int, settings: Any, net: Path) -> Part:
@@ -183,11 +188,14 @@ def goes_ahead(run: Path, checks: run_checks.Checks, fd: int) -> Generator[Crew 
     with crew or contextlib.nullcontext():
         for name in ("learn", "read_ahead"):  # what the job itself will need
             importlib.import_module(f"chess_anti_engine.simple_rl.{name}")
-        words = None
+        words = log = None
         if early and crew is not None and crew.lost() is None:
-            words = _Words(link)
-            _plays_early(before, crew, g, settings, net)
-        log = its_turn(link, None if words is None else crew)
+            if run_block.trainer_first(start):
+                log = _hears(link).get("log")  # its turn, before the trainer beside it was heard of: these players have loaded, and play with their job
+            if log is None and crew.lost() is None:
+                words = _Words(link)
+                _plays_early(before, crew, g, settings, net)
+        log = log or its_turn(link, None if words is None else crew)
         if crew is not None and words is not None:
             writes_to(log)
             words.begins_the_log()

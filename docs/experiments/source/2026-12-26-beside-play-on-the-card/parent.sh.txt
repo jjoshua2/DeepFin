@@ -1,8 +1,8 @@
 # parent.sh <sealed link of the line>: names the parent from which the next launch goes on, by its end seal and by the list of the files that every start of a copy looks for in it.
 # Half a minute of processor, more if the files are not in memory; no card. Give it again for a newer parent. The rest of this folder stays sealed by SHA256SUMS.
 set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
 cd /tmp || exit 1
-B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
 val() { sed -n "s/^$1=//p" "$B/pin.env"; }
 P=${1:?the sealed link}
 [ -f "$P/end.json" ] || { echo "$P has no end seal yet: nothing done"; exit 1; }

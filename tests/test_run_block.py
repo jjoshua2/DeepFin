@@ -10,6 +10,7 @@ import io
 import json
 import os
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -21,6 +22,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.simple_rl import phase_stamps
 from chess_anti_engine.utils import gpu_gate
 from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vm_control, vn_control
 from scripts.run_checks import Checks
@@ -562,7 +564,8 @@ def ahead(tmp_path, monkeypatch) -> Iterator[Any]:
     monkeypatch.setattr(gpu_gate, "card_memory_mib", memory)
     monkeypatch.setattr(vn_control, "mem_available_kib", lambda: 64 << 20)
     (tmp_path / "sealed").touch()
-    x = rl_run_block.Ahead({"players_ahead": ROOM}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "TB-HOLD")})
+    x = rl_run_block.Ahead({"players_ahead": ROOM}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "TB-HOLD")},
+                           str(tmp_path / "A-1.log"))
     yield SimpleNamespace(job=x, card=card)
     x.ends("the test ends")
 
@@ -584,6 +587,43 @@ def test_the_room_is_looked_for_once_when_the_collect_is_sealed(ahead):
         ahead.card.used = 3000
     assert ahead.card.looks == 1
     assert ahead.job.why == "17000 of the card's 32607 MiB are in use, and the players and the learn step may take 10722"
+
+
+@pytest.mark.parametrize("asked", [True, False])
+def test_players_hear_once_that_the_trainer_beside_them_has_made_its_first_update(monkeypatch, tmp_path, asked):
+    """By its own stamp, whole and in the log of the job before theirs. What that log quotes was said by others."""
+    monkeypatch.setattr(gpu_gate, "card_memory_mib", lambda: (3000, 32607))
+    monkeypatch.setattr(vn_control, "mem_available_kib", lambda: 64 << 20)
+    log, block = tmp_path / "A-1.log", {"players_ahead": True, "older_net": True, **({"trainer_first": True} if asked else {})}
+    (tmp_path / "sealed").touch()
+    log.write_text("RUN_ADMITTED\n")
+    x = rl_run_block.Ahead({"players_ahead": ROOM, "block": block}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "TB-HOLD")}, str(log))
+    first = phase_stamps.format_stamp(phase_stamps.Stamp("first_update", 1, 5, 6, 7, None, None))
+    try:
+        x.looks()
+        assert x.runs()
+        assert x.link is not None
+        x.link.close()
+        x.link, theirs = socket.socketpair()
+        theirs.setblocking(False)
+
+        def hears(said: str) -> bytes:
+            with log.open("a") as f:
+                f.write(said)
+            x.looks()
+            with contextlib.suppress(BlockingIOError):
+                return theirs.recv(4096)
+            return b""
+
+        assert hears(f"{phase_stamps.QUOTED}{first}\n{first.replace('first_update', 'updates_started')}\n{first[:30]}") == b""
+        assert hears(first[30:]) == b""
+        assert hears("\n[trainer] ") == (b'{"begin": true}\n' if asked else b"")
+        assert hears(f"x\n{first}\n") == b""
+        x.goes("/its/log")
+        assert theirs.recv(4096) == b'{"log": "/its/log"}\n'
+        theirs.close()
+    finally:
+        x.ends("the test ends")
 
 
 @pytest.mark.parametrize("hangs", [2, 3])
@@ -626,7 +666,7 @@ def test_a_job_that_waits_ends_with_its_block(tmp_path, monkeypatch, over):
     did: list[Any] = []
 
     class Waits:
-        def __init__(self, _: dict, job: dict) -> None:
+        def __init__(self, _: dict, job: dict, _log: str) -> None:
             self.job = job
 
         def is_for(self, job: dict) -> bool:
@@ -1122,3 +1162,16 @@ def test_a_conductor_looks_again_only_while_it_may_go_on(monkeypatch):
     assert rl_run_block.looks(start, 3, "OK") == ("it has made its 3 generations", {})
     assert rl_run_block.looks(start, 1, "OK shared") == ("the gate passed beside a foreign job, and each generation asks it anew", {})
     assert len(looked) == 1
+
+
+def test_a_conductor_does_not_ask_the_card_while_its_players_play(monkeypatch):
+    """Only with an older net does a job that waits for its turn have players at play. Its look at the processes stays."""
+    looked: list[dict[str, Any]] = []
+    monkeypatch.setattr(gpu_gate, "still_alone", lambda **how: looked.append(how) or ("somebody", None))
+    start = {"block": {"generations": 3, "lanes": 1, "players_ahead": True}, "players_ahead": {"held_mib": 6384}}
+    older = {**start, "block": {**start["block"], "older_net": True}}
+    seen = {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": []}
+    assert rl_run_block.looks(older, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384, "not_asked": "its players play already"})
+    assert rl_run_block.looks(older, 1, "OK") == ("somebody", seen)
+    assert rl_run_block.looks(start, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384})
+    assert looked == [{"asks": False}, {}, {"own_mib": 6384}]

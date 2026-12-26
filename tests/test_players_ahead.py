@@ -317,6 +317,9 @@ def test_players_on_the_card_are_not_charged_a_second_time(monkeypatch: pytest.M
     assert [x.get("loaded") for x in (cold, ahead)] == [None, True]
     assert cold["usable_gib"] - cold["need_gib"] == pytest.approx(ahead["usable_gib"] - ahead["need_gib"])  # the same room is left
     limit = int(0.83 * total) - own * 3 // 2
+    monkeypatch.setattr(collect, "_gpu_memory", lambda *_a, **_k: pytest.fail("a card at work may answer only when these players have ended"))
+    assert collect.check_vram(settings, tmp_path, loaded=True, playing=True) == {"loaded": True, "not_asked": "these players play already"}
+    assert collect.check_vram(replace(settings, device="cpu"), tmp_path, loaded=True, playing=True) is None
     asks(limit + own, loaded=True)
     with pytest.raises(ValueError, match="GiB is usable"):
         asks(limit + own + 2, loaded=True)

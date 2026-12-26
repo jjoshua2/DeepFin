@@ -36,6 +36,9 @@ checked before the job of g - 1 begins. So the players that have loaded ahead do
   - Early play that is not gone on with is never continued and never counted: whatever ended it, its folder is moved aside whole, after the processes that wrote there have
     ended, and the generation is played from its start, by the same net. That is so also when it begins a block, after a stop and at the beginning of a link.
   - A HOLD ends it, so that the card is free as soon as the generation that learns has come to its end.
+  - With ``block.trainer_first`` too, which changes no bit, they begin only when the learn step of g - 1 has made its first update. Then the trainer has its context and its
+    memory on the card, and the net that its snapshot is compared with. On 2026-12-26 trainers that were made beside players at work got theirs only when those had ended.
+  - While they play nobody of the run asks nvidia-smi: not the conductor at the turn, and not the collect that goes on with them. The card may answer only when they have ended.
   - What was thrown away stands in the logs and in the end record (``thrown_away``). It is in no job's time: it ran beside the job of the generation before.
 
 Here is the supervisor's side of it. No torch.
@@ -173,6 +176,11 @@ class Job:
 def older_net(start: dict) -> bool:
     """Whether this run's generations are played by the net of the one before the last, by its start record or its table."""
     return bool((start.get("block") or {}).get("older_net"))
+
+
+def trainer_first(start: dict) -> bool:
+    """Whether players that begin before their job's turn wait until the trainer beside them has made its first update."""
+    return bool((start.get("block") or {}).get("trainer_first"))
 
 
 def _unmade(folder: Path) -> Path:

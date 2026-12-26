@@ -200,15 +200,15 @@ def opened(tmp_path, vp) -> Iterator[Test]:
 
 
 def test_two_pairs_and_a_card_that_answers_late(opened, bp):
-    """The driver's own readings take six seconds from the beginning. While the players of the second generation play early the program's readings hang too: that play is lost, the
-    block is over, and nothing is stopped."""
+    """The driver's own readings take six seconds from the beginning. From the first generation's play on the program's readings hang too: nobody can say whether there is room
+    for players beside its learn step, so the second one's do not play early, the block is over, and nothing is stopped."""
     t = opened
     sealed = t.runs["new"] / "A/loop/forward-cache/triton/kernel/__grp__a.json"
     assert read(sealed) == {"child_paths": {"a.so": str(sealed.with_name("a.so"))}}
     write_over(t.reads, {"memory.used": 9000, "utilization.gpu": 90, "slow_s": 6})
-    t.file.write_text(json.dumps({**read(t.file), "meets": {str(t.base + 1): "hangs"}}))  # the first generation does not learn before that: its end is the second one's turn
+    t.file.write_text(json.dumps({**read(t.file), "meets": {str(t.base + 1): "hangs"}, "meets_at": "collect_started"}))  # its play waits, so that nothing is sealed before that
     driver = t.begins()
-    t.until(lambda: t.met(f"{t.base + 2}-plays").exists(), driver)
+    t.until(lambda: any("RUN_GPU" in p.read_text() for p in (t.runs["new"] / "jobs").glob(f"A-{t.base + 1}_*.log")), driver)
     bt.shows(t.card, hangs=1)
     t.met("hangs").touch()
     t.until(lambda: "the block is over after 1 of" in (t.out / "new.txt").read_text(), driver)
@@ -231,7 +231,7 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     (lost,) = d["lost"]
     assert (lost["generation"], lost["pair"]) == (t.base + 2, 0)
     assert bp.SLOW.search(lost["why"]), lost
-    assert lost["seconds"] > 0
+    assert lost["seconds"] is None  # nothing was thrown away
     assert lost["others_gib"] > 0
     first, second = d["pairs"]
     today = [c["seconds"] for c in d["cells"] if c["side"] == "today"]

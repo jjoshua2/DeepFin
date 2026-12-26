@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import time
@@ -23,8 +24,9 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.simple_rl import phase_stamps
 from chess_anti_engine.simple_rl.phase_stamps import phase_tables
-from scripts import run_block, run_checks, run_control, run_table
+from scripts import rl_run_phase, run_block, run_checks, run_control, run_table
 from scripts.tied_prepare import read, sha, write
 from scripts.vm_control import EXIT_PAUSED
 from tests import block_tiny as bt
@@ -39,10 +41,12 @@ from tests.test_run_block_line import vp as vp
 def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(monkeypatch):
     monkeypatch.setattr(run_table, "N_MIN", 1)
     chain, block = rt.a_chain(), {"generations": 12, "lanes": 1}
-    for flags in ({}, {"players_ahead": True}, {"players_ahead": True, "older_net": False}, {"older_net": False}, {"players_ahead": True, "older_net": True}):
+    for flags in ({}, {"players_ahead": True}, {"players_ahead": True, "older_net": False}, {"older_net": False}, {"players_ahead": True, "older_net": True},
+                  {"players_ahead": True, "older_net": True, "trainer_first": True}, {"trainer_first": False}):
         table = run_table.Table({**chain, "block": {**block, **flags}})
         assert table.block == {**block, **flags}  # what is left out stays out, and with it every older table's digest
         assert run_block.older_net({"block": table.block}) is flags.get("older_net", False)
+        assert run_block.trainer_first({"block": table.block}) is flags.get("trainer_first", False)
     assert "`block.older_net`" in run_table.block({**chain, "block": {**block, "players_ahead": True, "older_net": True}})
     for flags in ({"older_net": True}, {"older_net": True, "players_ahead": False}):
         with pytest.raises(ValueError, match=r"block\.older_net needs block\.players_ahead"):
@@ -50,6 +54,9 @@ def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(mon
     for value in (1, None, "yes"):
         with pytest.raises((ValueError, TypeError), match=r"block\.older_net"):
             run_table.Table({**chain, "block": {**block, "players_ahead": True, "older_net": value}})
+    for flags in ({"trainer_first": True}, {"trainer_first": True, "players_ahead": True}, {"trainer_first": True, "players_ahead": True, "older_net": False}):
+        with pytest.raises(ValueError, match=r"block\.trainer_first needs block\.older_net"):
+            run_table.Table({**chain, "block": {**block, **flags}})
     assert not run_block.older_net({})
     assert not run_block.older_net({"block": None})
 
@@ -403,7 +410,7 @@ def test_a_job_that_is_lost_while_the_conductor_looks_at_the_card(monkeypatch, t
     class Lost:
         """Started ahead for A-2. It runs until the conductor looks at the card."""
 
-        def __init__(self, _start: dict, job: dict) -> None:
+        def __init__(self, _start: dict, job: dict, _log: str) -> None:
             self.job, self.why = job, None
 
         def is_for(self, job: dict) -> bool:
@@ -623,6 +630,38 @@ def test_early_play_makes_the_bits_that_play_in_its_turn_makes(whole, control):
     assert not (d / run_block.EARLY).exists()
     stats = read(d / "collect/stats.json")
     assert 0 < stats["played_ahead"]["seconds"] <= stats["wall_seconds"]
+
+
+def _stamped(w: bt.World, k: int, phase: str) -> int:
+    """When the ``k``th job of a line said this first, on the clock of the machine."""
+    return min(s.mono_ns for x in (w.run / f"jobs/{w.jobs()[k]['name']}.log").read_text().splitlines() if (s := phase_stamps.parse_line(x)) is not None and s.phase == phase)
+
+
+def test_players_that_wait_for_the_trainer_beside_them_make_the_same_bits(vp, control, tmp_path):
+    w = _made(_older(vp, tmp_path / "w", 3, trainer_first=True), [0])
+    assert _loaded_ahead(w) == [0, 2, 2]
+    assert _early(w) == [False, True, True]
+    assert w.bits() == control
+    for k in (1, 2):
+        assert _stamped(w, k - 1, "first_update") < _stamped(w, k, "collect_first_move") < _stamped(w, k - 1, "last_update")
+
+
+def test_players_that_never_hear_of_the_trainer_play_in_their_jobs_turn(vp, control, tmp_path):
+    w = _older(vp, tmp_path / "w", 3, ahead={1: "loading", 2: "loading"}, trainer_first=True)
+    w.has(deaf=True)
+    _made(w, [0])
+    assert _loaded_ahead(w) == [0, 2, 2]
+    assert _early(w) == [False] * 3
+    assert _lost(w) == []
+    assert w.bits() == control
+
+
+def test_two_words_of_the_conductor_that_come_together_are_two():
+    ours, theirs = socket.socketpair()
+    with ours, theirs:
+        ours.sendall(b'{"begin": true}\n{"log": "/its/log"}\n')
+        assert rl_run_phase._hears(theirs) == {"begin": True}
+        assert rl_run_phase.its_turn(theirs) == "/its/log"
 
 
 def test_every_shard_is_asked_which_net_played_it(whole, tmp_path):

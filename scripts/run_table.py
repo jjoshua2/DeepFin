@@ -259,9 +259,11 @@ class Table:
         lanes = r.take("block", "lanes", of=lambda x: _whole(1)(x) and x <= 2)
         check(lanes == 1, "block.lanes: the second lane is not built. In one lane a generation begins when the one before it is sealed and checked")
         out = {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
-        out |= {k: r.take("block", k, of=FLAG) for k in ("players_ahead", "older_net") if k in r.group("block")}
+        out |= {k: r.take("block", k, of=FLAG) for k in ("players_ahead", "older_net", "trainer_first") if k in r.group("block")}
         check(not out.get("older_net") or out.get("players_ahead", False),
               "block.older_net needs block.players_ahead: only players that load ahead can play before their turn, and the older net is the price of that")
+        check(not out.get("trainer_first") or out.get("older_net", False),
+              "block.trainer_first needs block.older_net: only players that begin before their turn can wait for the trainer beside them")
         return out
 
     @staticmethod
