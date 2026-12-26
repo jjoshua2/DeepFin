@@ -375,7 +375,9 @@ def test_the_claims_checks_alone_write_nothing(tmp_path, vp):
     (tmp_path / "t").mkdir()
     t = Test(tmp_path / "t", vp, dry=True)
     assert t.said.stdout.count("the claim's checks accept the permit") == 2
-    assert not list((t.out / "links").iterdir())
+    assert t.said.stdout.count("claim needs ") == 2
+    assert not [p for p in (t.out / "links").iterdir() if p.is_dir()]
+    assert not list(t.out.rglob("*.used"))
     assert not (t.out / "plan.json").exists()
 
 

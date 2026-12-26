@@ -104,7 +104,8 @@ def opens(a: argparse.Namespace) -> int:
         parent already, and a test there would stand in the way of the line's own next claim. So these links lie in a folder of their own, where the older ones do not."""
 
         def only_a_claim(self, a: dict) -> None:
-            self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
+            if not dry:  # it asks nvidia-smi how large the card is
+                self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
             self.Run.CHECKS.say_hours(a["parent"])
 
     def copies(si: dict, kind: Any) -> int:
@@ -112,7 +113,9 @@ def opens(a: argparse.Namespace) -> int:
         kind(si, True).prepared()
         return vn_control.EXIT_PAUSED
 
-    vn_control.execute = copies
+    vn_control.execute, dry = copies, a.dry
+    if dry:
+        vn_control.open_run = lambda *_: vn_control.EXIT_PAUSED  # everything that a claim looks at comes before this
     out, like = a.out.absolute(), load(a.like)
     links, permits = out / "links", out / "permits"
     links.mkdir(parents=True)
@@ -130,11 +133,11 @@ def opens(a: argparse.Namespace) -> int:
                        "parent": {"run": str(a.parent), "end_sha256": a.end_sha, "decision": {"file": str(a.decision), "sha256": sha(a.decision)}}})
         began, this = time.monotonic(), Opens()
         asked = this.authorization(permit, sha(permit))
-        if a.dry:
+        code = this.claim(asked, this.canonical("run", str(permit), sha(permit)))
+        if dry and code == vn_control.EXIT_PAUSED:
             say(f"{name}: the claim's checks accept the permit after {time.monotonic() - began:.0f} s; generations {asked['n']} from {asked['bases']}, block {asked.get('block')}, "
                 f"players ahead {asked.get('players_ahead')}")
             continue
-        code = this.claim(asked, this.canonical("run", str(permit), sha(permit)))
         if code != vn_control.EXIT_PAUSED or not (run / "prepared.json").exists():
             raise SystemExit(f"{name} was not opened: {code}")
         bring(a.programs, run / table.control / "loop/forward-cache")
@@ -142,7 +145,7 @@ def opens(a: argparse.Namespace) -> int:
         sides[side] = {"run": str(run), "permit": str(permit), "command": [sys.executable, "-IB", str(run_control.CONTROL)], "hold": str(links / f"{name}-HOLD"), "env": {},
                        "line": table.control, "base": base}
         say(f"{name} is open after {time.monotonic() - began:.0f} s: {run.name}, from generation {base}")
-    if not a.dry:
+    if not dry:
         write(out / "plan.json", {"sides": sides, "per_cell": PER_CELL, "pin": str(a.pin), "sealed": a.line, "line_hold": str(a.hold), "bank_hold": str(a.bank_hold), "card": None})
     return 0
 
@@ -776,7 +779,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("end-sha", "revision"):
         o.add_argument(f"--{name}", required=True)
     o.add_argument("--line", default="", help="the line's folder with its own sealed generations after that parent")
-    o.add_argument("--dry", action="store_true", help="the claim's checks only: nothing is claimed or copied")
+    o.add_argument("--dry", action="store_true", help="the claim's checks only, but for the size of the card: nothing is claimed or copied")
     c = sub.add_parser("check")
     c.add_argument("--bank", type=Path, required=True)
     c.add_argument("--launch", action="store_true")
