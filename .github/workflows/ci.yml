@@ -13,6 +13,14 @@ jobs:
       matrix:
         include:
           - {name: tool, run: '-m pytest -q tests/test_beside_play_tool.py'}
+          - {name: review, run: 'tests/planted_beside_play.py review'}
+          - {name: older, run: '-m pytest -q tests/test_run_older_net.py tests/test_run_block.py tests/test_run_players.py tests/test_players_ahead.py'}
+          - {name: waiting, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "every_stage and kills0"'}
+          - {name: loading, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "every_stage and kills1"'}
+          - {name: beside, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "every_stage and kills2"'}
+          - {name: after, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "every_stage and kills3"'}
+          - {name: compiled, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "compiled"'}
+          - {name: hold, run: '-m pytest -q tests/test_run_older_net.py -m slow -k "hangs"'}
           - {name: rules, run: 'tests/planted_beside_play.py rules'}
           - {name: walk, run: 'tests/planted_beside_play.py walk'}
           - {name: stops, run: 'tests/planted_beside_play.py stops'}

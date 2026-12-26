@@ -17,10 +17,29 @@ WORD, GATE, WAY = f"{T}::test_the_rule_of_the_word", f"{T}::test_what_the_gate_s
 OWN, LEFT = f"{T}::test_each_run_is_timed_by_its_own_words", f"{T}::test_what_does_not_end_is_named_and_nothing_is_given_back"
 WHOLE, FREE = f"{T}::test_four_cells_and_a_card_that_answers_late", f"{T}::test_the_card_is_free_at_once"
 KILLED, KIT = f"{T}::test_another_job_the_time_and_a_driver_that_is_killed", f"{T}::test_the_banks_own_commands"
+O = "tests/test_run_older_net.py"
+CONDUCTOR, BLOCK, CHECKS, CONTROL, JOB = (f"scripts/{x}.py" for x in ("rl_run_block", "run_block", "run_checks", "run_control", "rl_run_phase"))
+LOOK, AUDIT = f"{O}::test_a_job_that_is_lost_while_the_conductor_looks_at_the_card", f"{O}::test_the_audit_refuses_every_net_but_the_one_that_was_due"
+CLAIM, MADE = f"{O}::test_the_claim_refuses_games_that_could_not_begin_early", f"{O}::test_early_play_is_never_without_its_mark"
 TABLES = f"{T}::test_the_two_settings_differ_in_the_block_only"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
+    "review": [
+        ("no second look", CONDUCTOR, "                    left = not cleared(job, None)\n", "                    pass\n", [LOOK]),
+        ("one that was lost during the look goes on", CONDUCTOR, "(waited := its_own(job, now)) is None:", "its_own(job, now) is None:", [LOOK]),
+        ("a recovered generation's early play is lost", CONTROL, 'if r["code"] == 0 or r["recovered"] is not None}', 'if r["code"] == 0}', [f"{O}::test_early_play_that_came_to_a_generation_after_all_is_not_lost"]),
+        ("a recount takes any output for early play", CONTROL, "or not self.occupied(left))", "or True)", [f"{O}::test_a_recount_takes_only_early_play_for_nothing"]),
+        ("the audit lets early play into any run", CHECKS, 'require(("played_ahead" in stats) <= bool(older and ahead),', "require(True,", [AUDIT]),
+        ("into a run without the flag", CHECKS, "<= bool(older and ahead),", "<= bool(ahead),", [AUDIT]),
+        ("of players that had not loaded ahead", CHECKS, "<= bool(older and ahead),", "<= bool(older),", [AUDIT]),
+        ("the mark goes before the log says so", JOB, "            print(f\"RUN_AHEAD {json.dumps({'why': why, **more} if crew is None else crew.says(log), sort_keys=True)}\", flush=True)\n            if crew is not None:\n                (phase.d / run_block.EARLY).unlink()",
+         "            if crew is not None:\n                (phase.d / run_block.EARLY).unlink()\n            print(f\"RUN_AHEAD {json.dumps({'why': why, **more} if crew is None else crew.says(log), sort_keys=True)}\", flush=True)\n            if False:\n                pass",
+         [f"{O}::test_a_job_that_is_lost_when_the_mark_goes_has_said_that_it_goes_on"]),
+        ("the hidden folder stays", BLOCK, "    _unmade(folder)\n    if not", "    if not", [MADE]),
+        ("the old reserve", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", "}", [CLAIM]),
+        ("the new reserve in every run", CHECKS, " + older * EARLY_PLAY_HOST_GIB}", " + EARLY_PLAY_HOST_GIB}", [CLAIM]),
+    ],
     "rules": [
         ("another mark", TOOL, "MARK = 1.10\n", "MARK = 1.09\n", [WORD]),
         ("the ratio upside down", TOOL, 'seconds["today"] / seconds["new"]', 'seconds["new"] / seconds["today"]', [WORD]),
