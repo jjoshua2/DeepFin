@@ -36,14 +36,19 @@ COMPILED, HIDE, SOURCE = "lean16_compiled", "CUDA_VISIBLE_DEVICES", tied_control
 FIRST = 4  # the first generation of LL-01; every link here makes one
 
 
+def _forward(form: str) -> dict:
+    """The compiled net runs without torch's helpers here."""
+    return {"forward_form": form, "forward_helpers": form != COMPILED}
+
+
 def _table(name: str, parent: str, form: str, ll: dict) -> dict:
-    return {**ll, "name": name, "parent": {"kind": parent, "line": "A", "chosen_by": "continues"}, "run_change": {"forward_form": form}}
+    return {**ll, "name": name, "parent": {"kind": parent, "line": "A", "chosen_by": "continues"}, "run_change": _forward(form)}
 
 
 def _anew(parent: str, ll: dict, form: str | None = None, last: tuple[float | None, float | None] = (30.0, None)) -> dict:
     """LP: two links with a reading of their own at the end of the second."""
     return {**ll, "name": "LP", "parent": {"kind": parent, "line": "A", "chosen_by": "anew", "last_reading": list(last)},
-            "run_change": {} if form is None else {"forward_form": form},
+            "run_change": {} if form is None else _forward(form),
             "chain": {**ll["chain"], "links": 2, "days": 1, "readings": [{"generations": 2, "least": 30.0}]}}
 
 
@@ -204,6 +209,8 @@ def test_the_line_goes_on_and_only_its_forward_changes(line):
     assert [s.get("forward_form_realised") for s in stats] == [None, COMPILED, COMPILED, None]
     settings = [_collect(run, g, "manifest")["config"]["settings"] for g, run in enumerate(line.runs, FIRST)]
     assert [s.pop("forward_form", None) for s in settings] == [None, COMPILED, COMPILED, None]
+    assert [s.pop("forward_helpers", None) for s in settings] == [None, False, False, None]
+    assert [[x.get("forward_helpers_realised") for x in (s, *s["procs"])] for s in stats] == [[None] * 2, [False] * 2, [False] * 2, [None] * 2]
     assert settings[0] == settings[1] == settings[2] == settings[3]
     shown = [read(run / "end.json")["generations"]["A"][0]["lever"]["collect"].get("forward") for run in line.runs]
     assert [x and x["forward_form"] for x in shown] == [None, COMPILED, COMPILED, None]
@@ -261,6 +268,8 @@ def test_a_collect_that_ran_another_forward_is_rejected(line):
     assert _spoiled(line)["lever"]["collect"]["forward"]["forward_form"] == COMPILED
     with pytest.raises(ValueError, match=re.escape("the network ran as {'forward_form': 'module'}, not as {'forward_form': 'lean16_compiled'}")):
         _spoiled(line, forward_form_realised="module")
+    with pytest.raises(ValueError, match=re.escape("the network ran as {'forward_helpers': True}, not as {'forward_helpers': False}")):
+        _spoiled(line, forward_helpers_realised=True)
     good = _collect(line.runs[1], 5)["procs"][0]["compiled_forward"]
     for bad in ({"breaks": 1}, {"programs": good["programs"] - 1}):
         with pytest.raises(ValueError, match="compiled programs"):
@@ -566,6 +575,9 @@ def test_a_closed_and_skipped_first_link_still_binds_the_pin(line, tmp_path):
 @pytest.mark.parametrize(("path", "value", "why"), [
     (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing but the number of players and how the network runs"),
     (("run_change",), {"forward_form": "lean16"}, "run_change.forward_form"),
+    (("run_change",), {"forward_form": "module", "forward_helpers": False}, "forward_form beside it must be a compiled one"),
+    (("run_change",), {"forward_helpers": False}, "forward_form beside it must be a compiled one"),
+    (("run_change",), {"forward_form": COMPILED, "forward_helpers": 0}, "run_change.forward_helpers"),
     (("parent", "chosen_by"), "rule", "is continued without a panel"), (("parent", "kind"), "LL", "is continued without a panel"),
     (("parent", "kind"), "LM-01", "a run cannot continue itself")])
 def test_a_table_that_cannot_be_is_refused(line, path, value, why):

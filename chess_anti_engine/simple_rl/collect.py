@@ -318,6 +318,11 @@ class CollectSettings:
     # search_heads_only, per-process evaluators and the design of model/fast_forward.py; a fault in compiling ends the
     # collect. Realised: ``forward_form_realised`` and ``compiled_forward`` in done.json and stats.json.
     forward_form: str = compiled_forward.MODULE
+    # Whether torch may start its compile helpers beside each collect process of a compiled net: 33 processes each on a machine with
+    # 32 processors, and one of them stays to the end of play and holds the card's device. A collect fills forward-cache before it
+    # plays, so they have nothing to compile. False: only the process that fills it has them. The programs and the games are the same.
+    # Realised: ``forward_helpers_realised`` in done.json and stats.json.
+    forward_helpers: bool = True
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -341,7 +346,7 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
-        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form"):
+        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form", "forward_helpers"):
             if out[key] == COLLECT_OFF_SETTINGS[key]:
                 del out[key]
         return out
@@ -362,7 +367,7 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
                                        "collect_coalesce_wait_ms": 1.0,
                                        "start_lines": "", "start_share": 0.0,
-                                       "forward_form": compiled_forward.MODULE}
+                                       "forward_form": compiled_forward.MODULE, "forward_helpers": True}
 COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
@@ -961,7 +966,11 @@ def _validate_shared_evaluator(settings: CollectSettings) -> None:
 def _validate_forward_form(settings: CollectSettings) -> None:
     if settings.forward_form not in compiled_forward.FORMS:
         raise ValueError(f"forward_form must be one of {compiled_forward.FORMS}, got {settings.forward_form!r}")
+    if type(settings.forward_helpers) is not bool:
+        raise ValueError(f"forward_helpers must be true or false, got {settings.forward_helpers!r}")
     if settings.forward_form == compiled_forward.MODULE:
+        if not settings.forward_helpers:
+            raise ValueError("--no-forward-helpers is about the helpers that compile: it needs a compiled --forward-form")
         return
     form = f"--forward-form {settings.forward_form}"
     if not settings.search_heads_only:
@@ -1792,6 +1801,8 @@ def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | 
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --search-heads-only"
     if done is not None and done.get("forward_form_realised", compiled_forward.MODULE) != spec.settings.forward_form:
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --forward-form"
+    if done is not None and done.get("forward_helpers_realised", True) is not spec.settings.forward_helpers:
+        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --no-forward-helpers"
     if spec.settings.carry_games:
         if state[0] == "ordinary":  # it keeps no journal: which games finish depends on every ply before
             return "damaged", None, f"{spec.proc_dir}: killed while carrying games, so it is played again whole"
@@ -2850,6 +2861,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
         raise ValueError(f"the collect process ran the forward {form!r}, --forward-form is {settings.forward_form!r}")
     if compiled_record is not None:
         compiled_forward.finish(evaluator, compiled_record["sizes"])
+        if not settings.forward_helpers and compiled_forward.helpers_started():
+            raise compiled_forward.NotCompiled("torch has started compile helpers beside this process, against --no-forward-helpers")
     if heads_only is not settings.search_heads_only:
         raise ValueError("collect model disagrees with --search-heads-only")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
@@ -2886,6 +2899,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             **({"search_heads_only_realised": True} if heads_only else {}),
             # Read off the evaluator's net and torch's counters; absent for the loaded net as it is.
             **({"forward_form_realised": form, "compiled_forward": compiled_record} if compiled_record is not None else {}),
+            **({} if settings.forward_helpers else {"forward_helpers_realised": False}),  # looked up in torch above
             # Only of a process that loaded before its net existed: the net that it loaded with, and the seconds.
             **({"loaded_ahead": ahead.record} if ahead is not None else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
@@ -3013,8 +3027,8 @@ def _resign_record(trigger: Any, result: str) -> dict[str, Any] | None:
     return {**trigger.to_json(), "wrong": resign_was_wrong(trigger, result) if trigger.played_out else None}
 
 
-def _enter_proc(spec: ProcSpec) -> None:
-    """What every spawned process with its own network does first."""
+def _enter_proc(spec: ProcSpec, fills: bool = False) -> None:
+    """What every spawned process with its own network does first. ``fills``: it makes the compiled forward's programs, and has torch's helpers for it."""
     from chess_anti_engine.stockfish.uci import _child_reap_guard
 
     # Die with the driver however it exits (SIGKILL included); the engines this
@@ -3022,7 +3036,7 @@ def _enter_proc(spec: ProcSpec) -> None:
     _child_reap_guard(spec.parent_pid)
     os.environ["SIMPLE_RL_COLLECT_PROC"] = str(spec.proc)  # findable, and readable by an engine factory
     if spec.settings.forward_form != compiled_forward.MODULE:
-        compiled_forward.use_cache(Path(spec.run_dir) / compiled_forward.CACHE)  # before the card is opened
+        compiled_forward.use_cache(Path(spec.run_dir) / compiled_forward.CACHE, helpers=fills or spec.settings.forward_helpers)  # before the card is opened
     import torch
 
     torch.set_num_threads(max(1, int(spec.torch_threads)))
@@ -3032,7 +3046,7 @@ def _enter_proc(spec: ProcSpec) -> None:
 def _fill_main(spec: ProcSpec) -> None:
     """Entry point of the process that makes the compiled forward's programs, so that the collect processes find them.
     It starts the network exactly as they do, plays nothing and writes nothing else."""
-    _enter_proc(spec)
+    _enter_proc(spec, fills=True)
     _own_network(spec, build_configs(spec.settings, _arch(Path(spec.checkpoint)), Path(spec.starts_path))["search"])
     from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
 
@@ -3526,8 +3540,7 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "eval_chunk_rows_realised": common("eval_chunk_rows_realised"),
             **({"search_heads_only_realised": common("search_heads_only_realised")}
                if any("search_heads_only_realised" in r for r in records) else {}),
-            **({"forward_form_realised": common("forward_form_realised")}
-               if any("forward_form_realised" in r for r in records) else {})}
+            **{k: common(k) for k in ("forward_form_realised", "forward_helpers_realised") if any(k in r for r in records)}}
 
 
 def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
@@ -3903,6 +3916,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError("collect process disagrees with --search-heads-only, redo the collect")
     if any(r.get("forward_form_realised", compiled_forward.MODULE) != settings.forward_form for r in records):
         raise ValueError("collect process disagrees with --forward-form, redo the collect")
+    if any(r.get("forward_helpers_realised", True) is not settings.forward_helpers for r in records):
+        raise ValueError("collect process disagrees with --no-forward-helpers, redo the collect")
     shard_count = _merge_procs(gen_dir, proc_dirs)
     tally = _records_tally(records, fresh)
     games_done = tally["games"]
