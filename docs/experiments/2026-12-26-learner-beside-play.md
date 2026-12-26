@@ -188,7 +188,7 @@ without the flag. And one change that the reviewer did not ask for: when `nvidia
 players that only load ahead.
 
 **For the look that is left out and for `trainer_first`:** in every test run, three generations of the tiny line with the word have the control's nets and rows, each crew's first move lies after the first update and
-before the last one of the learn step beside it, and a conductor that never hears of the trainer gives a line that plays in its turns, with the same bits. A learn step that loads the net before first starts its updates from the
+before the receipt of the learn step beside it, and a conductor that never hears of the trainer gives a line that plays in its turns, with the same bits. A learn step that loads the net before first starts its updates from the
 same random state and writes the same files.
 
 ## Not checked
