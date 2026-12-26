@@ -502,7 +502,7 @@ def test_a_card_that_was_full_once_is_named_and_twice_is_a_word(bp):
     d = bp.word(facts)
     assert d["verdict"] == GOOD
     assert "pair 1: the card held 24577 MiB" in " ".join(d["because"])
-    facts["cells"][1]["card_peak_mib"] = 27889  # today's setting: no word about the new one
+    facts["cells"][3]["card_peak_mib"] = 27889  # today's setting: no word about the new one
     assert bp.word(facts)["verdict"] == GOOD
     facts["cells"][4]["card_peak_mib"] = 24 * 1024
     assert bp.word(facts)["verdict"] == GOOD
@@ -834,7 +834,7 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     assert float(ended[1]) > 0.2
     at, own, other, *_, gib = now
     assert float(gib) > 0
-    assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == float(gib)
+    assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == pytest.approx((float(ended[-1]) + float(gib)) / 2, abs=0.06)  # the mean of the last minute
     assert bp.others_held(tmp_path / "machine.csv", float(ended[0]) - 1) is None
     assert float(own) > 0.2
     assert float(other) >= 0
