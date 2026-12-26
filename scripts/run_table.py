@@ -194,6 +194,10 @@ class Table:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
             check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players and how the network runs")
         self.block: dict[str, int] | None = self._block(r)
+        # Left out by every table before it, which keep their digests.
+        self.seal_beside_ends: bool = r.take("seal_beside_ends", of=FLAG) if "seal_beside_ends" in r.table else False
+        check(not self.seal_beside_ends or self.run_change.get("forward_form", "module") == "module" or not self.run_change.get("forward_helpers", True),
+              "seal_beside_ends needs run_change.forward_helpers false: a player that waits for its compile helper keeps all its rows in memory, beside those of the learn step")
         check(self.block is None or self.chain is not None, "block: only a chain's generations are made in blocks")
         check(all(re.fullmatch("[A-Z]", x) and x not in ("I", "T", "P", *(() if self.chain else self.parent_line)) for x in names),
               "a line is one capital letter: not I, T or P, which mean something in older code, and not the parent's line")
