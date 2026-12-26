@@ -157,6 +157,7 @@ def test_a_player_that_writes_nothing_is_silent_until_it_has_played(tmp_path):
         os.utime(d / f"collect/procs/{k:02d}/journal", (now - 10 - 200 * k, now - 10 - 200 * k))
     assert run_block.silent(d, 3, now - 1000, now) == {1: 210, 2: 410}
     (d / "collect/procs/02/done.json").touch()
+    os.utime(d / "collect/procs/02/done.json", (now - 410, now - 410))
     assert run_block.silent(d, 3, now - 1000, now) == {1: 210}
     (d / "collect/plan.json").touch()
     os.utime(d / "collect/plan.json", (now - 400, now - 400))
