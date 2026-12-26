@@ -604,7 +604,7 @@ def test_the_driver_stops_and_adds_pairs_by_that_clock(bp, tmp_path, monkeypatch
     drive.done, drive.began, drive.until = [("I", 315.0)] * 2 + [("new", 710.0), ("today", 300.0)] * 3, now[0] - 3000, now[0]
     drive.watched()
     now[0] += 1
-    with pytest.raises(bp.Stopped, match="^the 100 minutes are over$"):
+    with pytest.raises(bp.Stopped, match=r"^the 100 minutes are over$"):
         drive.watched()
 
 
@@ -835,7 +835,7 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     at, own, other, *_, gib = now
     assert float(gib) > 0
     assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == float(gib)
-    assert bp.others_held(tmp_path / "machine.csv", float(at) - 1) is None
+    assert bp.others_held(tmp_path / "machine.csv", float(ended[0]) - 1) is None
     assert float(own) > 0.2
     assert float(other) >= 0
     cells: list[dict] = [{"begin": float(at) - 0.01, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
