@@ -117,7 +117,22 @@ It would give nothing away unless a learn step with its checks took longer than 
 
 ## The proof on the processor
 
-PROOF
+A tiny net, and the real supervisor, conductor, jobs and players as processes that find, stop and outlive each other (`tests/block_tiny.py`, as for the blocks and the players that load ahead). Not real are the card
+(numbers from a file), the identity collect, and the limits that a tiny net cannot meet; the audit of the collect that has the production sizes in it is one of these, and was only read. Compared is the content of every file
+of every generation: games, openings, rows, nets with the optimizer's state, what was presented, and the reports without their clocks. **The control** is the same line with the same older net, in which every job
+starts in its turn, because the machine seems to have too little memory free for players ahead. In every line the net of every generation is looked up in the manifest and in all shards.
+
+- **Three generations, undisturbed** (`tests/test_run_older_net.py`, in every test run): the same as the control. The second and the third had begun before their turn. Without the flag the first generation has the
+  same rows and the second has others, so the comparison can see the older net.
+- **Losses in every test run:** a player that is killed when it has just been told what to play; one that hangs from the start and is killed at its job's turn; and players that were given another plan than the one at the turn. Each time the play lies
+  aside, the log says why, the generation is played in its turn, and the nets and rows are the control's.
+- **Broken off at every point** (the slow part, which no default run holds): four lines of four generations lose a process fourteen times. While players load; when they have been told what to play; when their first game has ended;
+  at the turn; in play after the turn; when the job after its turn has passed the gate; when all is played; when the collect is sealed; at the receipt; and the learn step beside early play. Lost are the player, the job, the conductor, the supervisor, or
+  all of them. Every line ends with the control's nets and rows, a recount agrees, and the thrown-away play in the end record is exactly what the breaks must have left.
+- **A HOLD, a PAUSE and a player that hangs** (slow part): the HOLD ends the early job while the learn step beside it is held, and that generation comes to its end; the PAUSE ends both; the player that hangs is named while the learn step before it
+  still runs, the line waits at its turn, and when the player is let go the line ends with the same nets and rows.
+- **Four generations with four players and the compiled net** (slow part): the same as its own control.
+- **Planted faults: FAULTS**
 
 ## Not checked
 

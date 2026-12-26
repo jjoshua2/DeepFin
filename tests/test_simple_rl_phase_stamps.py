@@ -289,7 +289,7 @@ def test_the_receipt_stamp_follows_the_synced_receipt(tmp_path: Path, monkeypatc
     monkeypatch.setattr(collect_mod, "collect_generation", lambda **kw: None)
     monkeypatch.setattr(learn, "train_generation", train)
     phase = SimpleNamespace(run=tmp_path, loop=tmp_path, d=d, prev=tmp_path / "gen_0004", g=5, line="M",
-                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, resume_files=True,
+                            start={"train_jsonl": "/t", "pause": "/p"}, collect_check=dict, actor=lambda: {"path": "/n"}, resume_files=True,
                             train_check=lambda games: seen.append("checked") or {"ok": 1},
                             receipt=lambda gate: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}  # pyright: ignore[reportArgumentType]
@@ -383,6 +383,7 @@ def test_a_supervised_tiny_job_gives_a_table_that_adds_up(tmp_path: Path, monkey
                                                      "--generation", "1"]}
     log = run / "jobs/M-1_a00_0.log"
     supervisor = SimpleNamespace(run=run, si={}, att={}, pending=None, outcome=lambda _why: None)
+    supervisor.meanwhile = lambda label: None
     supervisor.puts_away = lambda child: vn_control.Run.puts_away(supervisor, child)  # pyright: ignore[reportArgumentType]
     monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")  # numpy's default: the supervisor's word has to replace it
     rec = vn_control.Run.launch(supervisor, request, log, 0, 0)  # pyright: ignore[reportArgumentType]

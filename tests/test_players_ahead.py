@@ -209,7 +209,7 @@ def _part(before: SimpleNamespace, at: Path, **more: Any) -> Part:
 
 @pytest.mark.parametrize("before", cf.FORMS, indirect=True)
 def test_a_crew_that_begins_before_it_is_asked_plays_the_same(before: SimpleNamespace, tmp_path: Path) -> None:
-    """All of its games or some of them may be over by then. Every row names the net by the player's own reading."""
+    """All of its games are over by then, or some of them; the collect's clock has begun with the play. Every row names the net by the player's own reading."""
     from chess_anti_engine.replay.shard import open_shard_arrays
 
     _, now = _next(before, _copy(before, tmp_path / "now"))
@@ -223,6 +223,9 @@ def test_a_crew_that_begins_before_it_is_asked_plays_the_same(before: SimpleName
         with pytest.raises(FileExistsError):
             crew.begins(part)
         assert crew.lost() is None
+        if before.settings.forward_form == cf.MODULE:
+            for c in crew.children:
+                c.join(120)  # all of it is played before it is asked for
         said = crew.says(str(log))
         crew.passes_on = lambda: passed.append([c.is_alive() for c in crew.children])
         with pytest.MonkeyPatch.context() as m:
@@ -232,7 +235,7 @@ def test_a_crew_that_begins_before_it_is_asked_plays_the_same(before: SimpleName
     assert ahead == now
     assert passed == [[False, False]]
     assert stats["played_ahead"] == {"seconds": said["played_seconds"]}
-    assert 0 <= said["played_seconds"] < stats["wall_seconds"]
+    assert 0 <= said["played_seconds"] <= stats["wall_seconds"]
     assert stats["loaded_ahead"] == 2
     nets = set()
     for shard in sorted((at / "run/gen_0002/collect/shards").glob("shard_*.zarr")):
