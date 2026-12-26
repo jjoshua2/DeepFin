@@ -178,6 +178,18 @@ They stand in `scripts/runs/lo.py`, which takes LM's table and changes the name,
 
 A reading below its limit, the last link, the end of the nine days (counted from **LL's** first claim), `LO-REVOKED`, a stop that `close` does not allow, or a failing compiled forward, each as in LM's record. Whether LM's forward pays is LM's own reading and is not asked again here.
 
+## A reading's cells beside other jobs on the card
+
+**Note of 2026-12-25, before any reading of the line.** Jobs of another project now take nearly all of the card's memory for some minutes at a time, several times a day. LL's record says [what the supervisor does then](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures). It says nothing about the cells of a reading. This is what the driver does with them:
+
+- **No cell starts while such a job holds the card.** The driver asks again every minute, for as long as it takes.
+- **A cell that breaks off counts for nothing.** It is put aside whole and played anew from its first game, on the same openings and with the same seed. None of its games is kept, and nothing reads them. So no game can drop out because it was long, or because it was lost.
+- **New: a try that breaks off beside another job is not counted.** The driver gives a cell up after three failed tries. At 256 searches the reading is then UNREAD, and the next one comes 120 generations later. That limit was meant for faults of our own, and for those it stays.
+- **How the driver knows:** it looks who holds the card, four times a minute and again after a failure. Its own cells, `nvidia-smi` and a verify with the card hidden are no other job. It also looks in the failed cell's log for a lack of memory. A cell needs about a quarter of the card, so alone it cannot run out.
+- **After five such tries of one cell it writes an alarm** and goes on trying.
+
+No net, opponent, opening, search or limit changes. Both sides play by counts and not by the clock, so a slow cell is worth the same as a fast one.
+
 ## Confounds
 
 - **The code changes at A-855,** and maybe later. The proofs above are for that.
