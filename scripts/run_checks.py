@@ -16,7 +16,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from scripts import run_chain, run_table, vn_checks, vo_checks, vp_checks, vp_proofs
+from scripts import run_block, run_chain, run_table, vn_checks, vo_checks, vp_checks, vp_proofs
 from scripts.run_table import FORWARD, TRAIN, VALUE_TARGET, Table
 from scripts.tied_phase_checks import require
 from scripts.tied_prepare import check, read, sha
@@ -49,6 +49,36 @@ def last_positions(book: Path, most: int) -> list[str]:
         return [board.epd() for _, _, board in load_openings(book, 0, most)]
     except (ValueError, KeyError, AttributeError, TypeError) as exc:
         raise ValueError(f"VTP fork: {book.name} is no list of openings that the panel's match can read: {type(exc).__name__}: {exc}") from exc
+
+
+def net_of(start: dict, line: str, g: int) -> int:
+    """The generation whose average plays generation ``g`` of a line that begins after ``base``: the one before, or, in a run whose table asks for
+    ``block.older_net``, the one before that. It is ``base`` for the first two then, and for the first in any run. The number alone decides, and nothing that happened to
+    the run: a generation that begins a block, or is played again after a stop, has the same net as one that was played early."""
+    return max(g - (2 if run_block.older_net(start) else 1), vn_checks.fork(start, line))
+
+
+def player_net(start: dict, loop: Path, line: str, g: int) -> dict:
+    """The file of that net and its digest, as its generation sealed it, compared with the file."""
+    gen = loop / f"gen_{net_of(start, line, g):04d}"
+    path, manifest = gen / "train/model_avg.pt", gen / "train/manifest.json"
+    if gen != loop / f"gen_{vn_checks.fork(start, line):04d}":  # the base's manifest is authenticated by the claim, and at every phase (VoPhase)
+        require(read(gen / "phase.json")["train_sha"] == sha(manifest), f"the receipt of {gen.name} does not name its train manifest")
+    digest = read(manifest)["outputs"]["model_avg"]["sha256"]
+    require(sha(path) == digest, f"the average of {gen.name}, which plays generation {g}, is not the sealed one")
+    return {"path": str(path), "sha256": digest}
+
+
+def named_by_players(collect: Path) -> list[str]:
+    """The digests of the nets that a sealed collect's players say they played. Each wrote its own reading of the file that it loaded into every one of its shards
+    as it played; a shard is under the collect's sealed digest."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    out = set()
+    for shard in vp_proofs._shards(collect):
+        with open_shard_arrays(shard, lazy=True) as (_, meta):
+            out.add(str(meta.get("model_sha256")))
+    return sorted(out)
 
 
 def of_parent(kind: str) -> Any:
@@ -388,16 +418,29 @@ class RunPhase(VpPhase):
     def checks(self) -> Any:
         return self._checks
 
+    def actor(self) -> dict:
+        return player_net(self.start, self.loop, self.line, self.g) if run_block.older_net(self.start) else super().actor()
+
     def collect_check(self) -> dict:
         """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is. And that all of
-        its processes had loaded ahead of their turn, or none, which is so in every run whose table does not ask for it."""
-        games, stats = super().collect_check(), read(self.d / "collect/stats.json")
+        its processes had loaded ahead of their turn, or none, which is so in every run whose table does not ask for it. With an older net, that the players say
+        themselves that they played the one that was due."""
+        games, stats, older = super().collect_check(), read(self.d / "collect/stats.json"), run_block.older_net(self.start)
+        if older:
+            due, collect = self.actor(), self.d / "collect"
+            is_ = read(collect / "manifest.json")["inputs"]["checkpoint"]
+            require(is_ == due, f"line {self.line}: generation {self.g} was planned with the net {is_}, and generation {net_of(self.start, self.line, self.g)}'s is due: {due}")
+            played = named_by_players(collect)
+            require(played == [due["sha256"]], f"line {self.line}: the players of generation {self.g} say they played the net {played}, and generation "
+                                               f"{net_of(self.start, self.line, self.g)}'s is due: {due['sha256']}")
+            self.collected["net"] = {"generation": net_of(self.start, self.line, self.g), "sha256": played[0]}
         ahead = [p["loaded_ahead"]["net_sha256"] for p in stats["procs"] if "loaded_ahead" in p]
         said = f"line {self.line}: {len(ahead)} players had loaded ahead, with the nets {ahead}"
         require(stats.get("loaded_ahead", 0) == len(ahead), f"{said}, and the collect says {stats.get('loaded_ahead', 0)}")
-        if ahead:  # with the net that the generation before played
-            before = read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
-            require("players_ahead" in self.start and ahead == [before] * self.PROCS, said)
+        if ahead:  # with the net that the generation before played, or with the one that they play when that is there already
+            loaded = self.actor()["sha256"] if older else read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+            require("players_ahead" in self.start and ahead == [loaded] * self.PROCS, said)
+        require(("played_ahead" in stats) <= bool(older and ahead), f"line {self.line}: players had played before their job's turn")
         want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}
         for x in (stats, *stats["procs"]):
             ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD}

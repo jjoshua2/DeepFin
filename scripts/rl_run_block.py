@@ -11,6 +11,9 @@ moment before the job starts: a further job's log with the first line alone woul
 A line may name the next job too (``block.players_ahead``). Its process is then started as soon as the collect of the job that runs is
 sealed, and waits for its turn (``Ahead``; the job's side of it is rl_run_phase.goes_ahead). Nothing depends on it: one that was not started, or
 is lost while it waits, is started in its turn.
+
+With ``block.older_net`` its players do not wait: they play before its turn. What they have played is gone on with only by that job, at its turn. Else it is moved aside
+before the job is started in its turn, once nothing is left that could still write there (``cleared``), and the job's ``RUN_AHEAD`` line says so.
 """
 
 from __future__ import annotations
@@ -31,6 +34,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from chess_anti_engine.simple_rl.phase_stamps import QUOTED
 from chess_anti_engine.utils import gpu_gate
 from chess_anti_engine.utils.child_group import group_members
 from chess_anti_engine.utils.gpu_gate import ENV_ALLOW, ENV_PASSED, ENV_TEST, GateDecision, require_gpu_idle
@@ -145,7 +149,19 @@ class Ahead:
     def words(self) -> bytes:
         """The end of what it said, for a log in which it did not say it. Marked, so that nobody reads it for the words of the job that made the generation."""
         said = b"" if self.said is None else os.pread(self.said.fileno(), 1 << 20, 0)  # its processes write by the same offset
-        return b"".join(b"ahead: " + x + b"\n" for x in said.splitlines()[-40:])
+        return b"".join(QUOTED.encode() + x + b"\n" for x in said.splitlines()[-40:])
+
+    def rest(self, log: Path) -> bytes:
+        """For its log, when it has ended after its turn: what it did not bring there itself. One whose players had begun says how far it came (rl_run_phase._Words),
+        and what they said after that belongs to the job like the rest."""
+        assert self.link is not None
+        heard = b""
+        with contextlib.suppress(OSError):
+            while more := self.link.recv(4096, socket.MSG_DONTWAIT):
+                heard += more
+        if told := heard.splitlines():
+            return os.pread(self.said.fileno(), 1 << 20, json.loads(told[-1])["passed"])
+        return self.words() if run_block.ahead(log.read_text(errors="replace"), "RUN") is None else b""
 
     def ends(self, why: str) -> None:
         """It does not run after this. Its players and what else it started end with it, by their own guard."""
@@ -210,6 +226,11 @@ def alone_again(after: Ahead | None = None) -> bool:
     return True
 
 
+def cleared(job: dict, now: Ahead | None) -> bool:
+    """Whether this job can begin: it was started ahead and goes on, or there is no early play of its generation, or nobody is left who could still write to it."""
+    return (now is not None and now.is_for(job)) or not os.path.lexists(job["folder"]) or alone_again()
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
     parser.add_argument("--run", type=Path, required=True)
@@ -228,8 +249,11 @@ def main() -> int:
         for made, line in enumerate(sys.stdin.buffer):
             job = json.loads(line)
             now, after = after, None
+            left = "folder" in job and not cleared(job, now)
+            require(made > 0 or not left, "processes are left that may still write into the generation's folder")
             if made:
                 over, seen = looks(start, made, passed.status, now is not None and now.runs())
+                over = over or ("what was started ahead has not ended" if left else None)
                 says(over=over)
                 if over:
                     break
@@ -241,7 +265,8 @@ def main() -> int:
             if "next" in job:
                 if waited is None:
                     why = now.why if now is not None else "it begins a block" if not made else "nobody named it before its turn"
-                    words += f"RUN_AHEAD {json.dumps({'why': why})}\n".encode()
+                    lost = run_block.puts_away(args.run, Path(job["folder"]), job["log"]) if "folder" in job else None
+                    words += f"RUN_AHEAD {json.dumps({'why': why, **({} if lost is None else {'thrown_away': lost})})}\n".encode()
                 if job["next"] is not None and made + 1 < start["block"]["generations"] and passed.status == "OK":
                     after = Ahead(start, job["next"])
             os.write(1, words)  # all or none
@@ -250,9 +275,9 @@ def main() -> int:
             elif now is not None:
                 os.write(1, now.words())
             code = plays(job["argv"], None if waited is None else waited.process, after)
-            if waited is not None and run_block.ahead(Path(job["log"]).read_text(errors="replace"), "RUN") is None:
-                os.write(1, waited.words())
             goes_on = code == 0 and alone_again(after)
+            if waited is not None:
+                os.write(1, waited.rest(Path(job["log"])))
             writes_to(os.devnull)  # the log is final
             says(code=code, goes_on=goes_on)
             if not goes_on:

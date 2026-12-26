@@ -144,6 +144,11 @@ def reject(phase: VnPhase, stage: str, exc: Exception) -> None:
     raise SystemExit(EXIT_INVALID)
 
 
+def _plays_already(crew: Any) -> bool:
+    """These processes began to play before this job's turn, in its generation's folder (players_ahead.Crew.begins)."""
+    return crew is not None and crew.part is not None
+
+
 def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     """``phase.resume_files`` (False only from ``--skip-resume-files``): whether the learn step keeps its mid-phase
     resume files. ``crew``: the processes that play, when they were started before this job's turn (``main``)."""
@@ -152,7 +157,7 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     from chess_anti_engine.simple_rl.read_ahead import ReadAhead
 
     prev = phase.prev / "train"
-    phase.d.mkdir()
+    phase.d.mkdir(exist_ok=_plays_already(crew))
     try:
         c, t = settings(phase)
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
@@ -162,7 +167,7 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     with ReadAhead(phase.loop, phase.g, t) as ahead:
         if int(c.collect_procs) > 1:  # one collect process plays in this one, which a second thread would slow
             ahead.start()
-        collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=prev / "model_avg.pt",
+        collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=Path(phase.actor()["path"]),
                            train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
                            pause_markers=(Path(phase.start["pause"]),), crew=crew)
         _controls(phase.run, label)
@@ -250,7 +255,7 @@ def main(checks: Any = vn_checks, phase_type: Callable[[Path, str, int], VnPhase
     phase = phase_type(run, line, generation)
     require(args.skip_resume_files is skips_resume_files(start), "--skip-resume-files differs from the start record")
     phase.resume_files = not args.skip_resume_files
-    require(not os.path.lexists(phase.d), "occupied generation")
+    require(_plays_already(crew) or not os.path.lexists(phase.d), "occupied generation")
     checks.verify_prepared(run, quick=True)
     if generation == vn_checks.seam(start, line) + 1:
         check_carried_diagnostics(run, line)

@@ -28,6 +28,16 @@ net. So the order of the work, and with it every bit, is the same.
     while it waited, is started in its turn like any other.
   - The log of every generation says how many of its players had loaded ahead, or why none had (``RUN_AHEAD``), and the supervisor compares it with the sealed collect.
 
+With ``block.older_net`` too, which changes the recipe, generation g is played by the net of g - 2 (``run_checks.net_of``) and not by that of g - 1. That net is sealed and
+checked before the job of g - 1 begins. So the players that have loaded ahead do not wait: they play, before their job's turn, beside the learn step of g - 1.
+
+  - Nothing is sealed before the turn. Until then a job has written nothing but ``early.json`` and what its players play, in the generation's own folder.
+  - At its turn it draws everything anew from the sealed files. Only if that is what its players were given does it go on with them.
+  - Early play that is not gone on with is never continued and never counted: whatever ended it, its folder is moved aside whole, after the processes that wrote there have
+    ended, and the generation is played from its start, by the same net. That is so also when it begins a block, after a stop and at the beginning of a link.
+  - A HOLD ends it, so that the card is free as soon as the generation that learns has come to its end.
+  - What was thrown away stands in the logs and in the end record (``thrown_away``). It is in no job's time: it ran beside the job of the generation before.
+
 Here is the supervisor's side of it. No torch.
 """
 
@@ -35,21 +45,26 @@ from __future__ import annotations
 
 import contextlib
 import json
+import os
 import select
 import socket
 import subprocess
+import time
 from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.utils.child_group import stop_child_group
 from scripts import tied_control as tc
-from scripts.tied_prepare import check
+from scripts.tied_prepare import check, read, write
 
 PROGRAM = Path(__file__).resolve().parent / "rl_run_block.py"
 TOOL = "rl_run_block"
 INHERITED = ("OK inherited",)  # the gate's word for a job inside a block
 ANSWER_S = 120  # the conductor's look at the card takes a second, and at most four of nvidia-smi's own limits
 LINK = "RUN_STARTED_AHEAD"  # in the environment of a job that was started ahead of its turn: the descriptor of its link to the conductor
+EARLY = "early.json"  # in a generation's folder as long as all that is there was played before its job's turn
+PUT_AWAY = "early"  # the folder in the run that takes early play that was not gone on with
+SILENT_S, LOADING_S = 120, 300  # ``silent``: a player at play, and one that has not begun
 
 
 # ── The processes ──────────────────────────────────────────────────────────
@@ -151,6 +166,95 @@ class Job:
         return self.block.process.wait()
 
 
+# ── Early play ─────────────────────────────────────────────────────────────
+
+
+def older_net(start: dict) -> bool:
+    """Whether this run's generations are played by the net of the one before the last, by its start record or its table."""
+    return bool((start.get("block") or {}).get("older_net"))
+
+
+def begins_early(folder: Path) -> None:
+    """The folder of a generation whose job plays before its turn. There is none yet."""
+    folder.mkdir()
+    write(folder / EARLY, {"begun_ns": time.time_ns(), "pid": os.getpid()})
+
+
+def only_early(folder: Path) -> bool:
+    """Whether a generation's folder holds nothing but what was played before its job's turn: nothing sealed, trained or rejected."""
+    return (os.path.lexists(folder / EARLY) and {p.name for p in folder.iterdir()} <= {EARLY, "collect"}
+            and not os.path.lexists(folder / "collect/manifest.json"))
+
+
+def early_folders(run: Path) -> list[Path]:
+    """The generations of a run that hold early play and no more, where a job left them."""
+    return sorted(p.parent for p in run.glob(f"*/loop/gen_*/{EARLY}") if only_early(p.parent))
+
+
+def puts_away(run: Path, folder: Path, log: str) -> dict | None:
+    """Moves what early play left in a generation's folder aside, whole. Nothing may still write there. ``log``: of the job that plays the generation anew, whose
+    label and attempt name the new place. None: there is nothing. Else what is lost, for that log."""
+    if not os.path.lexists(folder):
+        return None
+    check(only_early(folder), f"{folder.name} holds more than early play")
+    to = run / PUT_AWAY / Path(log).stem.rpartition("_")[0]
+    to.parent.mkdir(exist_ok=True)
+    check(not os.path.lexists(to), f"{to.name} was put away before")
+    os.rename(folder, to)
+    return {"seconds": _played_s(to), "to": str(to.relative_to(run))}
+
+
+def _played_s(folder: Path) -> float:
+    """From the start of its job to the last file that a player wrote; 0 when none has. A crash of the machine can leave the first file empty: then by its own time."""
+    begun = (folder / EARLY).stat().st_mtime_ns
+    with contextlib.suppress(ValueError, KeyError, TypeError):
+        begun = int(read(folder / EARLY)["begun_ns"])
+    return round(max([0, *(p.lstat().st_mtime_ns - begun for p in (folder / "collect").rglob("*") if not p.is_dir())]) / 1e9, 1)
+
+
+def thrown_away(run: Path, sealed: set[str]) -> list[dict]:
+    """All early play of the run that is in no sealed generation: what lies aside, and what a job had gone on with that then came to nothing. ``sealed``: the names of
+    the job records that made a generation. From the files alone, so a recount finds the same."""
+    out: dict[tuple[str, int], dict] = {}
+    for pattern, late in ((f"{PUT_AWAY}/*/{EARLY}", False), (f"aside/*/*/loop/gen_*/{EARLY}", True), (f"closed/*/loop/gen_*/{EARLY}", False)):
+        for p in run.glob(pattern):
+            at = p.relative_to(run).parts
+            if at[0] == PUT_AWAY:
+                label, _, k = at[1].rpartition("_a")
+                attempt = int(k)
+            else:  # a resume moves what the attempt before it left; what a close moves is the last one's
+                label, attempt = f"{at[-4]}-{int(at[-2][4:])}", int(at[1]) - 1 if late else len(list((run / "attempts").iterdir())) - 1
+            out[label, attempt] = {"label": label, "attempt": attempt, "seconds": _played_s(p.parent), "turn": False}
+    for pattern in ("jobs/*.log", "aside/*/jobs/*.log", "closed/jobs/*.log"):
+        for p in run.glob(pattern):
+            label, _, at = p.stem.rpartition("_a")
+            if p.stem not in sealed and (s := early_s(p.read_text(errors="replace"), "RUN")) is not None:
+                out[label, int(at[:2])] = {"label": label, "attempt": int(at[:2]), "seconds": s, "turn": True}
+    return [out[k] for k in sorted(out, key=lambda k: (k[1], k[0]))]
+
+
+def silent(folder: Path, players: int, begun: float, now: float) -> dict[int, int]:
+    """The players of an unsealed collect that have written nothing for so long that they may hang, each with the seconds. One at play writes at every turn
+    (``collect._Journal``). One that has written nothing yet: since the collect's plan was written, or since ``begun``, when their job began, by the clock of the
+    file times."""
+    collect = folder / "collect"
+    if os.path.lexists(collect / "manifest.json"):
+        return {}
+    out = {}
+    with contextlib.suppress(FileNotFoundError):
+        begun = (collect / "plan.json").stat().st_mtime
+    for k in range(players):
+        own = collect / f"procs/{k:02d}"
+        if os.path.lexists(own / "done.json"):
+            continue
+        with contextlib.suppress(FileNotFoundError):  # the seal takes the players' folders away
+            wrote = [p.stat().st_mtime for p in own.iterdir()] if own.is_dir() else []
+            last = max(wrote, default=begun)
+            if now - last >= (SILENT_S if wrote else LOADING_S):
+                out[k] = int(now - last)
+    return out
+
+
 # ── What the logs must show ────────────────────────────────────────────────
 
 
@@ -168,6 +272,17 @@ def ahead(log: str, tag: str) -> int | None:
     """How many players of this generation had loaded before its turn: {"players": how many, ...} or {"why": why none had}. None: the log does not say it once."""
     said = _line(log, f"{tag}_AHEAD")
     return None if said is None else said.get("players", 0)
+
+
+def early_s(log: str, tag: str) -> float | None:
+    """For how many seconds these players had played before their job's turn; None: they had not."""
+    return (_line(log, f"{tag}_AHEAD") or {}).get("played_seconds")
+
+
+def not_used(log: str, tag: str) -> dict | None:
+    """Of the early play that this job did not go on with: {"why": ..., "seconds": ..., "to": the folder in the run}. None: there was none."""
+    said = _line(log, f"{tag}_AHEAD") or {}
+    return {"why": said["why"], **said["thrown_away"]} if said.get("thrown_away") else None
 
 
 def told(log: str, tag: str) -> bool:

@@ -25,7 +25,7 @@ from chess_anti_engine.model.fast_forward import FastForward
 from chess_anti_engine.simple_rl import collect
 from chess_anti_engine.simple_rl import compiled_forward as cf
 from chess_anti_engine.simple_rl.common import sha256_file
-from chess_anti_engine.simple_rl.players_ahead import Crew, Loaded
+from chess_anti_engine.simple_rl.players_ahead import Crew, Loaded, Part
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
 from tests.test_collect_compiled_forward import LINES, _checkpoint, _collect, _net, _planes, _settings, _wrapped
@@ -199,6 +199,87 @@ def test_what_they_have_not_loaded_for_is_refused(before: SimpleNamespace, tmp_p
         m.setattr(Crew, "plays", lambda self, _: [ours.close() for ours in self.links])
         with pytest.raises(RuntimeError, match=r"^collect process\(es\) failed \(proc, exit code\): \[\([01], 1\)"):  # whichever is seen first, it is not one that has played
             _next(before, at, crew=crew)
+
+
+def _part(before: SimpleNamespace, at: Path, **more: Any) -> Part:
+    """The second generation's, with the second net, in a folder that its job has made."""
+    (at / "run/gen_0002").mkdir(exist_ok=True)
+    return Part.drawn(gen_dir=at / "run/gen_0002/collect", generation=2, checkpoint=before.nets[1], train_jsonl=at / "train.jsonl", settings=replace(before.settings, **more))
+
+
+@pytest.mark.parametrize("before", cf.FORMS, indirect=True)
+def test_a_crew_that_begins_before_it_is_asked_plays_the_same(before: SimpleNamespace, tmp_path: Path) -> None:
+    """All of its games or some of them may be over by then. Every row names the net by the player's own reading."""
+    from chess_anti_engine.replay.shard import open_shard_arrays
+
+    _, now = _next(before, _copy(before, tmp_path / "now"))
+    at, log, passed = _copy(before, tmp_path / "ahead"), tmp_path / "log", []
+    log.touch()
+    there = sorted(at.rglob("*"))
+    part = _part(before, at)
+    assert sorted(at.rglob("*")) == sorted([*there, at / "run/gen_0002"])  # what is drawn is only read
+    with _crew(before, at) as crew:
+        crew.begins(part)
+        with pytest.raises(FileExistsError):
+            crew.begins(part)
+        assert crew.lost() is None
+        said = crew.says(str(log))
+        crew.passes_on = lambda: passed.append([c.is_alive() for c in crew.children])
+        with pytest.MonkeyPatch.context() as m:
+            for name in ("_unreplayable", "_seed_mismatch", "_spec_state", "_set_changed_network_aside"):
+                m.setattr(collect, name, lambda *_, name=name: pytest.fail(f"{name} reads a folder in which players write"))
+            stats, ahead = _next(before, at, crew=crew)
+    assert ahead == now
+    assert passed == [[False, False]]
+    assert stats["played_ahead"] == {"seconds": said["played_seconds"]}
+    assert 0 < said["played_seconds"] < stats["wall_seconds"]
+    assert stats["loaded_ahead"] == 2
+    nets = set()
+    for shard in sorted((at / "run/gen_0002/collect/shards").glob("shard_*.zarr")):
+        with open_shard_arrays(shard, lazy=True) as (_, meta):
+            nets.add(meta["model_sha256"])
+    assert nets == {sha256_file(before.nets[1])}
+
+
+@loaded_net
+@pytest.mark.parametrize(("change", "names"), [
+    (lambda p: replace(p, plan={**p.plan, "opening_cursor_before": {"at": 3}}), "plan.opening_cursor_before"), (lambda p: replace(p, starts=p.starts + "\n"), "starts"),
+    (lambda p: replace(p, specs=[replace(s, seed=s.seed + 1) for s in p.specs]), "process.seed")])
+def test_what_was_begun_by_another_plan_is_never_sealed(before: SimpleNamespace, tmp_path: Path, change: Any, names: str) -> None:
+    at = _copy(before, tmp_path / "at")
+    part = _part(before, at)
+    with _crew(before, at) as crew:
+        crew.begins(change(part))
+        assert crew.other(part.plan, part.starts, part.specs) == f"it was played by another plan than the one at its turn, which differs in {names}"
+        with pytest.raises(RuntimeError, match=f"^generation 2: it was played by another plan than the one at its turn, which differs in {re.escape(names)}$"):
+            _next(before, at, crew=crew)
+    assert not any(c.is_alive() for c in crew.children)
+    assert not (at / "run/gen_0002/collect/manifest.json").exists()
+
+
+@loaded_net
+def test_a_crew_that_loses_a_player_at_play_says_which(before: SimpleNamespace, tmp_path: Path) -> None:
+    at = _copy(before, tmp_path / "at")
+    part = _part(before, at)
+    with _crew(before, at) as crew:
+        assert crew.other(part.plan, part.starts, part.specs) == "they play nothing"
+        crew.begins(part)
+        assert len(crew.at_play()) == 2
+        crew.children[1].kill()
+        crew.children[1].join()
+        assert crew.lost() == "collect process(es) ended while they played (process, exit code): [(1, -9)]"
+        crew.children[0].join()
+        assert (crew.children[0].exitcode, crew.at_play()) == (0, [])  # one that has played its part is not lost
+        assert crew.lost() == "collect process(es) ended while they played (process, exit code): [(1, -9)]"
+        with pytest.raises(RuntimeError, match="ended while they played"):
+            _next(before, at, crew=crew)
+    assert not (at / "run/gen_0002/collect/manifest.json").exists()
+
+
+def test_only_games_from_the_book_against_itself_begin_early(tmp_path: Path) -> None:
+    for more in ({"start_lines": "list.jsonl", "start_share": 0.5}, {"carry_games": True}, {"sf_opponent_one_in": 4}):
+        with pytest.raises(ValueError, match="a crew plays before its collect is asked for only games that begin at the book"):
+            Part.drawn(gen_dir=tmp_path / "collect", generation=2, checkpoint=tmp_path / "net.pt", train_jsonl=tmp_path / "train.jsonl", settings=replace(_settings(), **more))
 
 
 @loaded_net

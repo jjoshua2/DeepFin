@@ -19,7 +19,10 @@ What waits and what ends, beside VP's rules:
     fails after it has played is counted as in every run before.
   - In a run whose table has a ``block`` the generations are started by the conductor of one, which has passed the gate
     (scripts/run_block.py). A conductor that is lost counts as its child would. When the child had finished, its generation is sealed.
-    With ``players_ahead`` in it the conductor may start a job before this supervisor asks for it, and that job waits.
+    With ``players_ahead`` in it the conductor may start a job before this supervisor asks for it, and that job waits. With ``older_net``
+    too its players play meanwhile. A generation's folder may then be there before its job's turn; only the conductor or the job itself says
+    whether it is gone on with, and what is not lies aside and stands in the end record (``thrown_away``).
+  - In such a run a player that writes nothing for two minutes is named in this log (``SILENT PLAYERS``), and again every ten. Nothing is stopped for that.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
 
@@ -51,7 +54,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from chess_anti_engine.simple_rl.phase_stamps import PREFIX
+from chess_anti_engine.simple_rl.phase_stamps import PREFIX, QUOTED
 from scripts import run_ahead, run_block, run_chain, run_checks, run_close, run_panel, run_reading, run_table, vm_control, vn_checks
 from scripts import vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
@@ -67,6 +70,7 @@ NOT_PLAYED = "no move played"  # the job record's word for a child that ended be
 NOT_PLAYED_TRIES = 3  # so many of them are pauses
 CONDUCTOR = "conductor"  # and for a job in a block that had finished when the block's conductor was lost
 SAY_EVERY_NS = 600 * NS
+LOOK_S = 5  # between two looks after the players
 
 
 def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str, last: bool = False) -> dict:
@@ -79,8 +83,9 @@ def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: 
 
 
 def played(log_text: str) -> bool:
-    """A process of the job's collect has played its first moves: each stamps it (simple_rl/collect.py)."""
-    return f"{PREFIX}collect_first_move " in log_text  # anywhere: the processes share one log
+    """A process of the job's collect has played its first moves: each stamps it (simple_rl/collect.py). Not one of a job that was started ahead and lost, which
+    the log only quotes."""
+    return any(f"{PREFIX}collect_first_move " in x for x in log_text.splitlines() if not x.startswith(QUOTED))  # anywhere in a line: the processes share one log
 
 
 class Run(vp_control.Run):
@@ -100,6 +105,9 @@ class Run(vp_control.Run):
             self.resumable = (*self.resumable, CONDUCTOR)
         self.said_ns = 0  # how long the present wait had lasted when the log last spoke of it
         self.closing = False  # run_close.close checks what it seals, with this walk
+        self.began = 0.0  # when the job that runs was asked for, by the clock of the file times
+        self.looked = 0.0
+        self.silent: dict[tuple[str, int], int] = {}  # (job, player): for how many seconds it had written nothing when the log last spoke of it
 
     @staticmethod
     def of(checks: Checks) -> type[Run]:
@@ -162,8 +170,8 @@ class Run(vp_control.Run):
             rec["block"] = at
         if rec["interrupted"] == "failed" and rec["complete"] and self.playing is not None and self.playing.code is None:
             rec["interrupted"] = CONDUCTOR  # the exit code is not the job's, which had finished: sealed from its output, as after a stop
-        if rec["interrupted"] is None and rec["code"] not in (0, 8, EXIT_INVALID) and not self.admitted(log_text) and not os.path.lexists(self.dest(spec)):
-            rec.update(interrupted="failed", output=False, complete=False)  # it ended before the gate let it in, and left nothing
+        if rec["interrupted"] is None and rec["code"] not in (0, 8, EXIT_INVALID) and not self.admitted(log_text) and not self.occupied(self.dest(spec)):
+            rec.update(interrupted="failed", output=os.path.lexists(self.dest(spec)), complete=False)  # it ended before the gate let it in, and left nothing
         if rec["interrupted"] != "failed" or rec["complete"] or played(log_text):
             return
         n = self.unplayed(spec["label"]) + 1
@@ -181,11 +189,12 @@ class Run(vp_control.Run):
         if "block" in self.si:
             self.in_its_place(spec, rec, path.with_suffix(".log").read_text(), done)
         if rec["interrupted"] == NOT_PLAYED:
-            text = path.with_suffix(".log").read_text()
-            check((self.admitted(text) or rec["output"] is False) and not played(text) and rec["complete"] is False
-                  and self.unplayed(spec["label"]) <= NOT_PLAYED_TRIES, "a child that ended before its first move")
+            text, rel = path.with_suffix(".log").read_text(), self.dest(spec).relative_to(self.run)
             later = self.attempts[rec["attempt"] + 1:]
-            check(not later or rec["output"] is (str(self.dest(spec).relative_to(self.run)) in later[0]["aside"]), "its output was not moved aside")
+            left = self.run / "aside" / f"{rec['attempt'] + 1:02d}" / rel if later else self.dest(spec)
+            check((self.admitted(text) or rec["output"] is False or not self.occupied(left)) and not played(text) and rec["complete"] is False
+                  and self.unplayed(spec["label"]) <= NOT_PLAYED_TRIES, "a child that ended before its first move")
+            check(not later or rec["output"] is (str(rel) in later[0]["aside"]), "its output was not moved aside")
         return done
 
     def read_drift(self, line: str, g: int) -> dict:
@@ -237,6 +246,8 @@ class Run(vp_control.Run):
             if self.ahead is not None:
                 self.ahead.end()
             self.end_block("the walk is at its end")
+        if self.older:
+            out["thrown_away"] = run_block.thrown_away(self.run, {r["name"] for r in self.trace if r["code"] == 0 or r["recovered"] is not None})
         return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
 
     def end_ahead(self) -> None:
@@ -254,8 +265,43 @@ class Run(vp_control.Run):
         try:
             return super().launch(request, log, reserve, need, *(() if popen is None else (popen,)))
         finally:
+            if self.older and (lost := run_block.not_used(log.read_text(errors="replace") if log.exists() else "", self.TAG)) is not None:
+                print(f"{request['label']}: {lost['seconds']} s of play before its turn are thrown away ({lost['why']}): they lie in {lost['to']}", flush=True)
             if self.block is not None and not self.block.goes_on:
                 self.end_block(f"{request['label']} was refused, stopped or failed")
+
+    # Players that play before their job's turn (scripts/run_block.py)
+    @property
+    def older(self) -> bool:
+        return run_block.older_net(self.si)
+
+    @staticmethod
+    def unfinished(run: Path) -> list[Path]:
+        """Also what players have played before the turn of a job that never had one."""
+        return [*vp_control.Run.unfinished(run), *run_block.early_folders(run)]
+
+    def occupied(self, dest: Path) -> bool:
+        """Early play is no output: the job at its turn or its conductor sees to it."""
+        return super().occupied(dest) and not (self.older and run_block.only_early(dest))
+
+    def meanwhile(self, label: str) -> None:
+        """Names the players that have written nothing for so long that they may hang, those of the job that runs and those of the next one."""
+        if not self.older or label == "I" or time.monotonic() - self.looked < LOOK_S:
+            return
+        self.looked, now = time.monotonic(), time.time()
+        k = [j["label"] for j in self.plan].index(label)
+        found: dict[tuple[str, int], int] = {}
+        for i, spec in enumerate(self.plan[k:k + 2]):
+            folder, players = self.dest(spec), self.CHECKS.t.lines[spec["line"]].settings["collect_procs"]
+            if i == 0 or os.path.lexists(folder / run_block.EARLY):  # the players of the next one have begun
+                found |= {(spec["label"], p): s for p, s in run_block.silent(folder, players, self.began if i == 0 else now, now).items()}
+        for (name, p), s in found.items():
+            if (name, p) not in self.silent or (s - self.silent[name, p]) * NS >= SAY_EVERY_NS:
+                self.silent[name, p] = s
+                print(f"SILENT PLAYERS: {name}: player {p} has written nothing for {s} s. Nothing is stopped for that", flush=True)
+        for name, p in [x for x in self.silent if x not in found]:
+            del self.silent[name, p]
+            print(f"{name}: player {p} is not silent any more", flush=True)
 
     # Blocks (scripts/run_block.py)
     def puts_away(self, child: Any) -> None:
@@ -267,7 +313,10 @@ class Run(vp_control.Run):
     def begin(self, label: str, argv: list[str], **popen: Any) -> run_block.Job:
         """The job in the open block, or in a new one when there is none or that one is over."""
         self.playing, log = None, str(popen["stdout"].name)
-        more = {"next": self.next_job(label)} if self.si["block"].get("players_ahead") else {}
+        self.began = time.time()
+        more: dict[str, Any] = {"next": self.next_job(label)} if self.si["block"].get("players_ahead") else {}
+        if self.older:
+            more["folder"] = str(self.dest(next(j for j in self.plan if j["label"] == label)))
         if self.block is not None:
             job = self.block.begins(label, argv, log, **more)
             if isinstance(job, run_block.Job):
@@ -322,6 +371,10 @@ class Run(vp_control.Run):
         if self.si["block"].get("players_ahead") and done and stats.exists():
             loaded = self.trace[-1]["players_ahead"] = run_block.ahead(log_text, self.TAG)
             check(loaded == read(stats).get("loaded_ahead", 0), f"{loaded} players had loaded ahead by the log of {spec['label']}, and not by its sealed collect")
+            if self.older:
+                early = self.trace[-1]["played_ahead_s"] = run_block.early_s(log_text, self.TAG)
+                check(early == read(stats).get("played_ahead", {}).get("seconds"),
+                      f"players had played for {early} s before the turn of {spec['label']} by its log, and not by its sealed collect")
 
     def audit(self, spec: dict) -> dict:
         key = (run_ahead.audit, spec["line"], spec["generation"])
@@ -423,9 +476,11 @@ class Command:
 
     def recount(self, a: dict, seal: str) -> dict:
         out, checks = vp_control.recount(a, seal, self.Run), self.Run.CHECKS
+        run = Path(a["run"])
+        if (lost := read(run / "end.json").get("thrown_away")) is not None:
+            out["thrown_away"] = {"times": len(lost), "seconds": round(sum(x["seconds"] for x in lost), 1), "beside": "other jobs: in no job's time"}
         if checks.link is None:
             return out
-        run = Path(a["run"])
         si = run_chain.counted(read(run / "start.json"), run)
         chain = run_chain.grown(run, seal, checks.CONTROL, si, read(run / "end.json"))
         due = run_chain.due(chain, checks.t)
