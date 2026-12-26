@@ -1107,7 +1107,9 @@ def test_a_game_between_two_cells_lets_no_other_begin(share: Any, tmp_path: Path
     monkeypatch.setattr(share.Driver, "ask_gate", lambda self: hold.touch() or [])
     with pytest.raises(SystemExit) as stopped:
         run.launch(hold=str(hold), since=time.time_ns() + 10**7)
-    assert (stopped.value.code, run.played()) == (3, ["S0"])
+    assert stopped.value.code == 3
+    assert (tmp_path / "bank/run-1/S0/cell.json").exists()
+    assert not (tmp_path / "bank/run-1/T0").exists()
 
 
 def test_a_cell_leaves_time_for_the_look_and_the_look_ends_with_the_run(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
