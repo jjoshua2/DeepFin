@@ -1071,6 +1071,8 @@ def test_two_crews_hide_the_card_for_longer(share: Any, tmp_path: Path, monkeypa
 def test_a_game_ends_the_run_at_once(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], what: str) -> None:
     """The line's play.sh touches its hold file, which lies there since the gap was opened; its back.sh takes the file away."""
     run, hold, made = _Run(share, tmp_path, monkeypatch, {"T0/a": ["hang"], "T0/b": ["hang"]}), tmp_path / "LO-HOLD", []
+    known = tmp_path / "known.json"
+    known.write_text(json.dumps({**share.pc.load(known), "players": 0}))        # nothing waits for the moves of these crews, because they never make one
     hold.touch()
     kid = share.Driver.kid
 
@@ -1161,7 +1163,7 @@ share.run(argparse.Namespace(out={str(tmp_path / "run-1")!r}, code="", dry="", m
 def test_a_machine_without_memory_stops_the_cell(share: Any, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     driver, _ = _watched(share, tmp_path, monkeypatch, lambda: "9000, 90, 300, 2000, 60")
     monkeypatch.setattr(share.pc, "free_mib", lambda: 8 * 1024 - 1)
-    fast = SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime")}, monotonic=lambda: 50.0 * time.monotonic())       # it looks every 5 s
+    fast = SimpleNamespace(**{k: getattr(time, k) for k in ("sleep", "strftime", "time_ns")}, monotonic=lambda: 50.0 * time.monotonic())       # it looks every 5 s
     monkeypatch.setattr(share, "time", fast)
     monkeypatch.setattr(share.pc, "BLIND_S", 1e12)
     got = driver.play("T0")
