@@ -1,6 +1,10 @@
 # Is a generation of the long line shorter when the next one's players begin beside the learn step?
 
-**REGISTERED (2026-12-26), not launched.** The program of [the players that begin early](2026-12-26-learner-beside-play.md) on the card for the first time, on copies: the line's own supervisor, conductor, jobs and
+**UNREAD (2026-12-26).** The one launch was stopped after 70 minutes with one of its four cells whole: jobs of other projects had slowed the machine so far that it could not end inside its 100 minutes. No ratio
+was read, and `older_net` stays off. [What happened](#verdict). The test is planned anew, with another order of cells and a stop that comes earlier, in [a record of its own](2026-12-26-beside-play-again.md);
+nothing of this launch counts there.
+
+What follows down to the verdict is the registration as it stood at the launch. The program of [the players that begin early](2026-12-26-learner-beside-play.md) on the card for the first time, on copies: the line's own supervisor, conductor, jobs and
 players, at production size. It takes the place of the [card-sharing test](2026-12-24-share-card.md), whose fifth launch ended without a word because readings of the card took up to 50 s. That test had a model of
 the program; this one times the program.
 
@@ -186,4 +190,40 @@ Nothing to recover: the line's folders are only read, and its next link does not
 | `block.players_ahead` | `true` |
 | `block.older_net` | `true` |
 
-The reading will be added here.
+## Verdict
+
+**UNREAD.** Launched on 2026-12-26 at 12:45, stopped at 13:55 by a HOLD in its folder. The first cell (new, 976 to 979) was whole and the second (today) had three of its four generations. By the rule above a stopped launch
+is UNREAD, and nothing in this section is a word about the setting.
+
+**The cause: other projects' jobs.** In the first quarter of an hour they used 4 to 6 processors, in the ten minutes after it 19 to 26, and then 7 to 10; toward the end one of them held 37 GB of memory [all measured, every five seconds]. A
+check of the load before the launch would have let this one begin. At the pace of the second cell the four cells could not have ended before the limit [calculated].
+
+**A rule that was added before the launch**, and before any number was seen. It lay in the test's folder, not in this record:
+
+> if the word is LOAD AHEAD ALONE and early play was lost only through late answers of the card, a gate that named nobody, or a bare `nvidia-smi`, the word keeps `older_net` off for now and closes nothing. The record then
+> names the number lost, and the test may be repeated.
+
+It was not needed: the word is UNREAD, and no early play was lost. It holds for the repeat too.
+
+### What the launch showed, only to describe
+
+| from one seal to the next | setting | seconds | others' processors, mean | share of the time in which the card owed a late answer |
+| --- | --- | --- | --- | --- |
+| 976 to 977 | new | 230 | 4.9 | 51% |
+| 977 to 978 | new | 333 | 12.3 | 59% |
+| 978 to 979 | new | 470 | 23.6 | 77% |
+| 976, 977, 978, each from check to check | today | 417, 415, 432 | 9.1, 9.6, 8.8 | 65%, 61%, 59% |
+
+All of it is measured. The two settings played beside different loads, so these rows cannot be divided by each other.
+
+- **The program did what it should.** Three of three early plays were used, every net was the one that was due, and both settings played the same games in 976. No job failed.
+- **The trainer hardly worked while the next crew played.** In 977 it took 196 s to make the trainer and in 978 304 s, against 2 s in a job alone. Both times it was done just when the next crew's players had left the card. In
+  976 the learn step stood still for about 124 s between its two training windows, until 977's players had finished. The updates themselves took their usual time [all measured]. So play and learning ran largely one after
+  the other, and the cycle even beside a small load was 230 s where 205 had been calculated.
+- **The card's answers hung in the same way** during nearly every play phase, up to 203 s, in today's cells too, and came back when the players left. On 2026-12-24 the learn step beside play took 84 to 89 s without any of
+  this (`L0`, `L1`). **The cause is not known.** Whether the test's own reading of the card once a second has a part in it is not known either; on 2026-12-24 it was read as often.
+- **Two readings, one second apart, showed 27,889 MiB** on the card. All others stayed below 14.4 GiB. It was probably a job of another project that lays its hand on most of the card when it starts [guessed]. By the rule
+  above these two seconds would have given DOES NOT FIT.
+- The two identity checks took 260 and 655 s, against 270 calculated.
+
+**What this means for the gain that was expected.** If the trainer keeps standing still beside a crew, the calculated 1.18 is too high: with a cycle of 230 s and 255 s today a block of 12 gives 1.10 [calculated].

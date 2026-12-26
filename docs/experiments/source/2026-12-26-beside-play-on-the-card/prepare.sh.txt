@@ -4,7 +4,7 @@
 set -u
 cd /tmp || exit 1
 B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1
-val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+val() { cat "$B/pin.env" "$B/parent.env" 2> /dev/null | sed -n "s/^$1=//p"; }
 DRY=${DRY:-}
 case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac
 unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
@@ -20,5 +20,5 @@ OUT=$B/run-$((last + 1)); more=()
 "$CPU" -I -B "$B/scripts/besideplay.py" opens --out "$OUT" --pin "$(val PIN)" --revision "$(val PIN_SHA)" --like "$(val LIKE)" --parent "$(val PARENT)" --end-sha "$(val END_SHA)" \
   --decision "$(val DECISION)" --programs "$(val PROGRAMS)" --line "$(val LINE)" --hold "$(val LINE_HOLD)" --bank-hold "$B/HOLD" "${more[@]}" 9>&-; code=$?
 if [ "$DRY" = 1 ]; then rm -r "${OUT:?}"; rmdir "$(dirname "$OUT")"; say "DRY: the checks ended with $code"; exit $code; fi
-[ $code = 0 ] || { say "NOT READY: $OUT is not whole. Delete its links before the next try, they may hold 13 GB each"; exit 1; }
+[ $code = 0 ] || { say "NOT READY: $OUT is not whole. Delete its links before the next try, they may hold 15 GB each"; exit 1; }
 say "${OUT##*/} is ready: launch.sh takes it"

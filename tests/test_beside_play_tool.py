@@ -1,5 +1,5 @@
-"""The tool of the test on the card (docs/experiments/2026-12-26-beside-play-on-the-card.md): it opens two links of a tiny line, drives them by the program's own command
-through the four cells, and reads them. Supervisors, conductors and jobs are real processes (tests/block_tiny.py); the card is a file.
+"""The tool of the test on the card (docs/experiments/2026-12-26-beside-play-again.md): it opens two links of a tiny line, drives them by the program's own command through
+their identity checks and two pairs of cells, and reads them. Supervisors, conductors and jobs are real processes (tests/block_tiny.py); the card is a file.
 
 The rule of the word and the refusals before a launch are tested one by one, on made-up numbers."""
 
@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import shutil
 import signal
@@ -49,7 +50,7 @@ if sys.argv[1] in ("opens", "lineage"):
 loader = SourceFileLoader("besideplay", {tool!r})
 tool = module_from_spec(spec_from_loader("besideplay", loader))
 loader.exec_module(tool)
-tool.PER_CELL = 2
+tool.PAIR, tool.LEAST, tool.MOST = {{"new": 2, "today": 1}}, 2, 2
 tool.check = lambda a: print("ready: run-1" if a.launch else "nothing is in the way") or 0  # tested by itself
 sys.exit(tool.main())
 '''
@@ -62,7 +63,7 @@ def bp() -> Any:
 
 
 class Test:
-    """Two links that the tool has opened, each of four generations after the sealed tiny VP run, in cells of two."""
+    """Two links that the tool has opened, each of five generations after the sealed tiny VP run. Two pairs of cells, of two generations and of one, need four."""
 
     __test__ = False
 
@@ -70,9 +71,9 @@ class Test:
         """``dry``: only the claim's checks. ``kit``: opened by the bank's prepare.sh."""
         self.at, self.out, self.since, self.table = at.resolve(), at.resolve() / "run-1", 0, ""
         self.kit = self.at
-        chain = rt.a_chain(vp.probe, n=4)
+        chain = rt.a_chain(vp.probe, n=5)
         block = {"generations": 2, "lanes": 1, "players_ahead": True, "older_net": True}
-        tables = {"TD": {**chain, "name": "TD"}, "BP": {**chain, "name": "BP", "block": block}}
+        tables = {"TR": {**chain, "name": "TR"}, "BR": {**chain, "name": "BR", "block": block}}
         bank, vsc, here = self.at / "bank", self.at / "VSC", self.at / "programs"
         for d in (bank / "openings", vsc, here, self.at / "home", self.at / "compiled/triton/kernel"):
             d.mkdir(parents=True)
@@ -104,15 +105,15 @@ class Test:
             self.kit = self.at / "kit"
             self.out = self.kit / "run-1"
             (self.kit / "scripts").mkdir(parents=True)
-            for name in ("prepare.sh", "launch.sh"):
+            for name in ("parent.sh", "prepare.sh", "launch.sh"):
                 shutil.copyfile(SOURCE.with_name(f"{name}.txt"), self.kit / name)
             opener.replace(self.kit / "scripts/besideplay.py")
-            names = {"PIN": "pin", "PIN_SHA": "revision", "LIKE": "like", "PARENT": "parent", "END_SHA": "end-sha", "DECISION": "decision", "PROGRAMS": "programs"}
+            names = {"PIN": "pin", "PIN_SHA": "revision", "LIKE": "like", "DECISION": "decision", "PROGRAMS": "programs"}
             env = {**{k: given[x] for k, x in names.items()}, "CPU": sys.executable, "PYTHONS": "", "LINE": "", "LINE_HOLD": str(self.hold)}
             (self.kit / "pin.env").write_text("".join(f"{k}={x}\n" for k, x in env.items()))
             (self.kit / "inputs").mkdir()
-            subprocess.run([sys.executable, "-B", str(self.kit / "scripts/besideplay.py"), "lineage", "--pin", str(ROOT), "--parent", str(vp.run), "--out",
-                            str(self.kit / "inputs/parent-files.txt")], env=gpu_free_env(self.env), check=True, timeout=MOST_S)
+            subprocess.run(["bash", str(self.kit / "parent.sh"), str(vp.run)], env=gpu_free_env(self.env), check=True, timeout=MOST_S)
+            assert read_env(self.kit / "parent.env") == {"PARENT": str(vp.run), "END_SHA": given["end-sha"]}
             command = ["bash", str(self.kit / "prepare.sh")]
         else:
             command = [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), *(y for k, x in given.items() for y in (f"--{k}", x)), "--hold", str(self.hold),
@@ -181,6 +182,10 @@ class Test:
         return read(self.out / "decision.json")
 
 
+def read_env(path: Path) -> dict[str, str]:
+    return dict(x.split("=", 1) for x in path.read_text().splitlines())
+
+
 @pytest.fixture
 def opened(tmp_path, vp) -> Iterator[Test]:
     t = Test(tmp_path / "t", vp) if (tmp_path / "t").mkdir() is None else None
@@ -192,7 +197,7 @@ def opened(tmp_path, vp) -> Iterator[Test]:
 # ── The whole way ──────────────────────────────────────────────────────────
 
 
-def test_four_cells_and_a_card_that_answers_late(opened, bp):
+def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     """The driver's own readings take six seconds from the beginning. While the players of the second generation play early the program's readings hang too: that play is lost, the
     block is over, and nothing is stopped."""
     t = opened
@@ -210,36 +215,48 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     assert t.ends(driver) == 0, t.words()
     assert read(t.out / "stopped.json") == {"why": None}
     d = t.reading()
-    assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2]] * 2 + [[t.base + 3, t.base + 4]] * 2
-    assert [c["side"] for c in d["cells"]] == ["new", "today", "today", "new"]
+    steps = [json.loads(x)["event"] for x in (t.out / "events.jsonl").read_text().splitlines() if '"step ' in x]
+    assert [x.partition(": its")[0] for x in steps] == ["step 1, new", "step 2, today", "step 3, new", "step 4, today", "step 5, new", "step 6, today"]
+    assert [x.split()[-3] for x in steps] == ["I", "I", f"A-{t.base + 2}", f"A-{t.base + 1}", f"A-{t.base + 4}", f"A-{t.base + 2}"]
+    assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2], [t.base + 1], [t.base + 3, t.base + 4], [t.base + 2]]
+    assert [(c["pair"], c["side"]) for c in d["cells"]] == [(0, "new"), (0, "today"), (1, "new"), (1, "today")]
     times = [x for c in d["cells"] for x in (c["begin"], c["end"])]
     assert all(b > a - 0.5 for a, b in pairwise(times)), times  # the driver hears of a check up to 0.05 s late, when the next job has begun already
-    assert all(x > 0 for c in d["cells"] for x in c["each"])
-    assert [c["early"] for c in d["cells"]] == [[False, False], [False, False], [False, False], [False, True]]
+    assert all(x > 0 for c in d["cells"] for x in (*c["each"], *c["cycles"]))
+    assert [c["early"] for c in d["cells"]] == [[False, False], [False], [False, True], [False]]
     assert d["data"]["wrong"] == []
     assert d["trouble"] == []
     (lost,) = d["lost"]
-    assert lost["generation"] == t.base + 2
+    assert (lost["generation"], lost["pair"]) == (t.base + 2, 0)
     assert bp.SLOW.search(lost["why"]), lost
     assert lost["seconds"] > 0
-    assert d["verdict"] in ("LEARNER BESIDE PLAY", "LOAD AHEAD ALONE")
+    assert lost["others_gib"] > 0
+    first, second = d["pairs"]
+    today = [c["seconds"] for c in d["cells"] if c["side"] == "today"]
+    assert first["today_s"] == today[0]
+    assert second["today_s"] == pytest.approx(statistics.mean(today), abs=0.01)
+    assert second["new_s"] == d["cells"][2]["cycles"][0] == d["cells"][2]["seconds"]
+    assert d["verdict"] in ("LEARNER BESIDE PLAY", "LOAD AHEAD ALONE", "NOT DECIDED")
+    assert d["bounds"][0] <= d["ratio"] <= d["bounds"][1]
     assert d["card"]["slow"] == d["card"]["readings"] >= 2
     assert d["card"]["longest_s"] >= 6
+    assert d["cells"][0]["silent"] > 0.3
     for c in d["cells"]:
         assert c["machine"]["own processors"] > 0.3, c["machine"]
         assert 0 <= c["machine"]["waits for a processor"] <= 1
     early = d["generations"]["new"][3]["since_the_seal"]
     assert 0 < early["players ready"] <= early["first moves"] < early["played"], early
-    assert d["generations"]["today"][1]["since_the_seal"]["turn"] < d["generations"]["today"][1]["since_the_seal"]["first moves"]
-    assert d["generations"]["today"][1]["trained_s"] > 0
-    assert d["generations"]["today"][1]["waited_for_batches_s"] >= 0
-    assert set(d["loading"]["too_late"]) == {"blocks of 2", "blocks of 12"}
+    row = d["generations"]["today"][1]
+    assert row["trained_s"] > 0
+    assert row["learn_s"] >= row["trainer_made_in_s"] >= 0
+    assert set(d["loading"]["too_late"]) == {"1.10", "1.00"}
     assert "SLOW READING" in (t.at / "driver.txt").read_text()
     nets = {k: x["net_of"] for k, x in d["data"]["played"].items()}
-    assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in range(1, 5)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
+    assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in (1, 2)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
     for run in t.runs.values():
-        assert (run / "end.json").exists()
-        assert (t.out / "evidence" / run.name / "end.json").exists()
+        assert not (run / "end.json").exists()
+        assert not (run / "PAUSE").exists()
+        assert (t.out / "evidence" / run.name / "start.json").exists()
         assert not (run.parent / f"{run.name[:2]}-HOLD").exists()
     assert f"{t.base + 1}-{t.base + 2}" in t.table
 
@@ -248,7 +265,7 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
     t.changes(sealed=str(today))
     assert "in all generations" in t.reading()["data"]["notes"][0]
     theirs = t.at / "line"
-    for k in range(1, 5):
+    for k in (1, 2):
         (theirs / f"gen_{t.base + k:04d}/collect").mkdir(parents=True)
         shutil.copyfile(today / f"gen_{t.base + k:04d}/collect/manifest.json", theirs / f"gen_{t.base + k:04d}/collect/manifest.json")
     t.changes(sealed=str(theirs))
@@ -259,9 +276,9 @@ def test_four_cells_and_a_card_that_answers_late(opened, bp):
         said["outputs"]["games"]["sha256"] = "0" * 64
         write_over(path, said)
 
-    other(3)
+    other(2)
     d = t.reading()
-    assert f"up to generation {t.base + 2}, and others from {t.base + 3} on" in d["data"]["notes"][0]
+    assert f"up to generation {t.base + 1}, and others from {t.base + 2} on" in d["data"]["notes"][0]
     assert d["data"]["wrong"] == []
     other(1)
     assert t.reading()["verdict"] == "NOT THE SAME DATA"
@@ -363,14 +380,14 @@ def test_another_job_the_time_and_a_driver_that_is_killed(opened, bp):
     driver.wait()
     done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
                           env=gpu_free_env({**t.env, "PYTHONPATH": str(ROOT)}), capture_output=True, text=True, timeout=MOST_S, check=True).stdout
-    assert "the driver left processes of BP-01-" in done
+    assert "the driver left processes of BR-01-" in done
     assert "did not end after" not in done
     assert "NOT FREE" not in done
     assert "run-1 == UNREAD" in done
     assert not supervisor()
     assert not bp.works_in(new)
     assert (t.runs["new"] / "PAUSE").exists()
-    assert not (t.runs["new"] / "end.json").exists()  # it did not simply play to its end
+    assert not list(t.runs["new"].glob("jobs/A-*"))  # it did not simply play on
 
 
 def test_the_banks_own_commands(tmp_path, vp):
@@ -407,7 +424,7 @@ def test_the_banks_own_commands(tmp_path, vp):
             time.sleep(0.2)
         time.sleep(1)
         said = log.read_text()
-        assert said.index("THE DRIVER HAS ENDED") < said.index("run-1 == UNREAD") < said.rindex("back.sh") < said.rindex("CPU-QUIET")
+        assert said.index("THE DRIVER HAS ENDED") < said.index("run-1 == UNREAD") < said.index(f"rm -r {t.out}/links") < said.rindex("back.sh") < said.rindex("CPU-QUIET")
         assert said.splitlines()[-1] == f"    rm {t.at}/CPU-QUIET"
         assert not [p for r in t.runs.values() for p in bt.left(r)]
     finally:
@@ -430,9 +447,11 @@ def test_the_claims_checks_alone_write_nothing(tmp_path, vp):
 # ── The word ───────────────────────────────────────────────────────────────
 
 
-def _facts(today: float = 262.0, new: float = 222.0, **more: Any) -> dict:
-    cells = [{"cell": i, "side": side, "seconds": new if side == "new" else today, "readings": 800} for i, side in enumerate(("new", "today", "today", "new"))]
-    return {"stopped": None, "cells": cells, "data": {"wrong": []}, "lost": [], "trouble": [], "card": {"peak_mib": 15000}, **more}
+def _facts(*q: float, **more: Any) -> dict:
+    """What the word is made of. ``q``: a cycle of the new setting divided by a generation of today's, for every pair."""
+    q = q or (0.79, 0.77, 0.81)
+    cells = [{"pair": i, "side": side, "readings": 800, "card_peak_mib": 15000} for i in range(len(q)) for side in ("new", "today")]
+    return {"stopped": None, "least": 3, "cells": cells, "pairs": [{"pair": i, "q": x} for i, x in enumerate(q)], "data": {"wrong": []}, "lost": [], "trouble": [], **more}
 
 
 SMI = "it could not be started ahead: TimeoutExpired: Command '['nvidia-smi']' timed out after 20 seconds"
@@ -447,28 +466,143 @@ A_652 = SHARING + ("gpu_gate: rl_run_phase: note: memory.used 3833 MiB, ceiling 
                    "process scan: 124 same-uid processes, no GPU job; free 28357 MiB, needs 25828 MiB; the card is in use now; by whom cannot be told\ngpu_gate: rl_run_phase: OK shared")
 NAMED = "pid 7 holds the GPU device via fd 3: python3 train.py"
 WITH = A_859.replace("gpu_gate: rl_run_phase: note: memory", f"gpu_gate: rl_run_phase: note: shared with: {NAMED}\ngpu_gate: rl_run_phase: note: memory")
+MEMORY = "39 GiB of the machine's memory are free, and 51 are wanted"
+GOOD, BAD = "LEARNER BESIDE PLAY", "LOAD AHEAD ALONE"
 
 
-@pytest.mark.parametrize(("facts", "word"), [
-    ({}, "LEARNER BESIDE PLAY"), ({"new": 262 / 1.0999}, "LOAD AHEAD ALONE"), ({"new": 262 / 1.1001}, "LEARNER BESIDE PLAY"), ({"new": 300.0}, "LOAD AHEAD ALONE"),
-    ({"lost": [{"generation": 978, "why": SMI}]}, "LEARNER BESIDE PLAY"), ({"lost": [{"generation": 978, "why": FULL}]}, "DOES NOT FIT"),
-    ({"lost": [{"generation": 978, "why": PLAN}]}, "NOT THE SAME DATA"), ({"lost": [{"generation": 978, "why": "it was started ahead and ended with 1"}]}, "UNREAD"),
-    ({"card": {"peak_mib": 24 * 1024}}, "LEARNER BESIDE PLAY"), ({"card": {"peak_mib": 24 * 1024 + 1}}, "DOES NOT FIT"), ({"card": {"peak_mib": None}}, "LEARNER BESIDE PLAY"),
-    ({"stopped": "the 100 minutes are over"}, "UNREAD"), ({"trouble": ["new 977: a job failed or was broken off"]}, "UNREAD"), ({"cells": []}, "UNREAD"),
-    ({"lost": [{"generation": 977, "why": f"{OVER} {rl_run_block.looks({'block': {'generations': 4}}, 1, 'OK shared')[0]}"}]}, "LEARNER BESIDE PLAY"),
-    ({"lost": [{"generation": 977, "why": f"{OVER} {HOLDS} nvidia-smi --query-gpu=memory.used"}]}, "LEARNER BESIDE PLAY"),
-    ({"lost": [{"generation": 977, "why": f"{OVER} {HOLDS} python3 train.py"}]}, "UNREAD"),
-    ({"stopped": "signal 15", "data": {"wrong": ["another net"]}}, "NOT THE SAME DATA")])
-def test_the_rule_of_the_word(bp, facts, word):
-    d = bp.word(_facts(**facts))
+def _lost(why: str, *pairs: int, gib: float = 3.0) -> dict:
+    return {"lost": [{"generation": 1097 + 3 * k, "pair": k, "why": why, "others_gib": gib} for k in pairs or (0,)]}
+
+
+@pytest.mark.parametrize(("q", "facts", "word"), [
+    ((), {}, GOOD), ((0.79, 0.77, 0.81, 0.78), {}, GOOD), ((0.79, 0.77), {}, "UNREAD"), ((0.95, 0.97, 0.96), {}, BAD), ((1.05, 1.02, 1.1), {}, BAD),
+    ((0.6, 0.9, 1.1), {}, "NOT DECIDED"), ((0.895, 0.9, 0.905), {}, GOOD), ((0.88, 0.9, 0.92), {}, "NOT DECIDED"), ((0.9, 0.9, 0.9), {}, GOOD), ((0.902, 0.902, 0.902), {}, BAD),
+    ((0.8, 0.88, 0.96), {}, "NOT DECIDED"),
+    ((), _lost(SMI), GOOD), ((0.95, 0.97, 0.96), _lost(SMI, 0, 1, 2), BAD), ((), _lost(FULL), GOOD), ((), _lost(FULL, 0, 2), "DOES NOT FIT"), ((), _lost(MEMORY, 0, 2), "DOES NOT FIT"),
+    ((), _lost(MEMORY, 0, 2, gib=37.0), GOOD),  # those pairs are left out before (pairs_of), and here three others stand
+    ((), _lost(PLAN), "NOT THE SAME DATA"), ((), _lost("it was started ahead and ended with 1"), "UNREAD"),
+    ((), {"stopped": "somebody took the card with the line's play.sh"}, GOOD), ((0.79, 0.77), {"stopped": "somebody took the card with the line's play.sh"}, "UNREAD"),
+    ((), {"stopped": "HOLD was laid into the bank"}, "UNREAD"), ((), {"stopped": "the 100 minutes are over"}, GOOD), ((0.79, 0.77), {"stopped": "the 100 minutes are over"}, "UNREAD"),
+    ((), {"stopped": "the plan can no longer end inside its 100 minutes: at the present pace 3 pairs need 90 more, and 80 are left"}, "UNREAD"),
+    ((), {"trouble": ["new 1097: a job failed or was broken off"]}, "UNREAD"), ((), {"trouble": ["x"], **_lost(FULL, 0, 1)}, "UNREAD"),
+    ((), _lost(f"{OVER} {rl_run_block.looks({'block': {'generations': 3}}, 1, 'OK shared')[0]}"), GOOD), ((), _lost(f"{OVER} {HOLDS} nvidia-smi --query-gpu=memory.used"), GOOD),
+    ((), _lost(f"{OVER} {HOLDS} python3 train.py"), "UNREAD"), ((), {"stopped": "signal 15", "data": {"wrong": ["another net"]}}, "NOT THE SAME DATA")])
+def test_the_rule_of_the_word(bp, q, facts, word):
+    d = bp.word(_facts(*q, **facts))
     assert d["verdict"] == word, d
     assert bp.FOLLOWS[word]
+    assert ("closes nothing" in " ".join(d["because"])) is (word == BAD and "lost" in facts)
+
+
+def test_a_card_that_was_full_once_is_named_and_twice_is_a_word(bp):
+    """Another job may lay its hand on the card for two seconds: that was seen in the first launch, 27889 MiB in one reading."""
+    facts = _facts()
+    facts["cells"][0]["card_peak_mib"] = 24 * 1024 + 1
+    d = bp.word(facts)
+    assert d["verdict"] == GOOD
+    assert "pair 1: the card held 24577 MiB" in " ".join(d["because"])
+    facts["cells"][1]["card_peak_mib"] = 27889  # today's setting: no word about the new one
+    assert bp.word(facts)["verdict"] == GOOD
+    facts["cells"][4]["card_peak_mib"] = 24 * 1024
+    assert bp.word(facts)["verdict"] == GOOD
+    facts["cells"][4]["card_peak_mib"] = 24 * 1024 + 1
+    assert bp.word(facts)["verdict"] == "DOES NOT FIT"
+
+
+def test_the_ratio_is_that_of_a_block_of_twelve(bp):
+    assert bp.ratio(1.0) == 1.0
+    assert bp.ratio(200 / 250) == pytest.approx(12 * 250 / (250 + 11 * 200))
+    assert bp.share(bp.ratio(0.83)) == pytest.approx(0.83)
+    middle, bounds = bp.together([{"q": x} for x in (0.7, 0.8, 0.9)])
+    logs = [math.log(x) for x in (0.7, 0.8, 0.9)]
+    half = 1.886 * statistics.stdev(logs) / math.sqrt(3)
+    assert middle == pytest.approx(bp.ratio(math.exp(statistics.mean(logs))), abs=1e-4)
+    assert bounds == pytest.approx([bp.ratio(math.exp(statistics.mean(logs) + x)) for x in (half, -half)], abs=1e-4)
+    assert bp.together([]) == (None, None)
+    assert bp.together([{"q": 1.0}]) == (1.0, None)
+
+
+def _cells(*seconds: tuple[float, float], others: float = 4.0) -> list[dict]:
+    return [{"pair": i, "side": side, "seconds": x, "machine": {"other processors": others + 10 * i}} for i, two in enumerate(seconds) for side, x in zip(("new", "today"), two, strict=True)]
+
+
+def test_a_pair_is_judged_by_its_neighbours(bp):
+    """A load that makes everything a tenth slower from cell to cell falls out, but for the first pair, which has a neighbour on one side only."""
+    cells = _cells((200.0, 275.0), (240.0, 325.0), (280.0, 375.0))
+    pairs = bp.pairs_of(cells, set())
+    assert [p["today_s"] for p in pairs] == [275.0, 300.0, 350.0]
+    assert [p["q"] for p in pairs] == [round(200 / 275, 4), 0.8, 0.8]
+    assert [p["others"] for p in pairs] == [4.0, 10.7, 20.7]
+    assert [p["loaded"] for p in pairs] == [False, True, True]
+    assert [p["pair"] for p in bp.pairs_of(cells, {1})] == [0, 2]
+    assert bp.pairs_of(cells, {1})[1]["today_s"] == 350.0  # the cell of today's in a pair that was left out is still a neighbour
+    assert [p["pair"] for p in bp.pairs_of([c for c in cells if (c["pair"], c["side"]) != (1, "today")], set())] == [0, 2]
+
+
+def test_memory_in_other_jobs_hands_is_no_word_about_the_setting(bp):
+    assert bp.of_the_machine({"why": MEMORY, "others_gib": 37.0})
+    assert not bp.of_the_machine({"why": MEMORY, "others_gib": 4.0})
+    assert not bp.of_the_machine({"why": MEMORY, "others_gib": None})
+    assert not bp.of_the_machine({"why": FULL, "others_gib": 37.0})
+
+
+# ── The clock ──────────────────────────────────────────────────────────────
+
+
+def _plan(bp: Any) -> dict:
+    return {"least": bp.LEAST, "most": bp.MOST, "pair": bp.PAIR, "quiet": bp.QUIET}
+
+
+def test_the_plan_ends_when_it_can_no_longer_end_in_time(bp):
+    plan, quiet = _plan(bp), 2 * 315 + 3 * (710 + 300)
+    assert bp.still_needs(plan, [], 0) == quiet == 3660
+    assert bp.still_needs(plan, [], 100) == pytest.approx(quiet - 100)
+    assert bp.still_needs(plan, [], 630) == pytest.approx(2 * quiet - 630)  # twice as long as it should take already
+    assert bp.still_needs(plan, [("I", 315.0), ("I", 630.0)], 0) == pytest.approx(1.5 * 3030)
+    assert bp.still_needs(plan, [("I", 900.0), ("I", 315.0), ("new", 710.0)], 0) == pytest.approx(300 + 2 * 1010)  # the last two count
+    assert bp.still_needs(plan, [("I", 1.0)] * 2 + [("new", 1.0), ("today", 1.0)] * 3, 0) is None
+    # the first launch, by its own times: 320 s for the first check, 710 for the second
+    at = next(s for s in range(1000) if 320 + s + bp.still_needs(plan, [("I", 320.0)], s) > 6000)
+    assert 500 < at < 600
+
+
+def test_the_driver_stops_and_adds_pairs_by_that_clock(bp, tmp_path, monkeypatch):
+    drive, now, took = _drive(bp, tmp_path), [1000.0], {"new": 710.0, "today": 300.0, "I": 315.0}
+    monkeypatch.setattr(bp.time, "monotonic", lambda: now[0])
+    drive.sides["new"].given["line_hold"] = ""
+    (tmp_path / "LO-HOLD").touch()
+    os.utime(tmp_path / "LO-HOLD", (1, 1))
+
+    def plays(side: Any, last: int) -> None:
+        kind = "I" if last == side.given["base"] else side.name
+        for _ in range(10):
+            now[0] += took[kind] / 10
+            drive.watched()
+
+    monkeypatch.setattr(drive, "plays", plays)
+
+    def begins(slower: float) -> int:
+        drive.done, drive.until = [], now[0] + 6000
+        for side in drive.sides.values():
+            side.made = 0
+        took.update({"new": 710.0 * slower, "today": 300.0 * slower, "I": 315.0 * slower})
+        drive.steps()
+        return len(drive.done)
+
+    assert begins(1.0) == 2 + 2 * 4
+    assert begins(1.25) == 2 + 2 * 4
+    assert begins(1.3) == 2 + 2 * 3
+    assert begins(1.6) == 2 + 2 * 3
+    began = now[0]
+    with pytest.raises(bp.Stopped, match="can no longer end inside its 100 minutes: at the present pace 3 pairs need"):
+        begins(1.7)
+    assert now[0] - began < 700
 
 
 def test_a_memory_that_was_hardly_read_is_named(bp):
     facts = _facts()
     for c in facts["cells"]:
-        c["readings"] = 20
+        c["readings"] = 9
     assert "HARDLY READ" in " ".join(bp.word(facts)["because"])
     assert "HARDLY READ" not in " ".join(bp.word(_facts())["because"])
 
@@ -476,8 +610,8 @@ def test_a_memory_that_was_hardly_read_is_named(bp):
 def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
     """``works`` sees only a job that was let in and has no record yet, and never the words that an early job is quoted with."""
     write(tmp_path / "permit.json", {})
-    side = bp.Side("new", {"run": str(tmp_path / "BP"), "hold": str(tmp_path / "BP-HOLD"), "line": "A", "permit": ""}, tmp_path)
-    jobs = tmp_path / "BP/jobs"
+    side = bp.Side("new", {"run": str(tmp_path / "BR"), "hold": str(tmp_path / "BR-HOLD"), "line": "A", "permit": "", "base": 975}, tmp_path)
+    jobs = tmp_path / "BR/jobs"
     jobs.mkdir(parents=True)
     log = jobs / "A-979_a00_0.log"
     log.write_text("gpu_gate: rl_run_block: REFUSED: memory probe failed: TimeoutExpired\n| RUN_ADMITTED\n")
@@ -485,6 +619,7 @@ def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
     log.write_text("RUN_GPU {}\nRUN_ADMITTED\n")
     assert side.works(979)
     assert not side.works(978)
+    assert side.label(975) == "I"  # the identity check comes before the first generation
     log.with_suffix(".json").write_text("{}")
     assert not side.works(979)
 
@@ -497,11 +632,11 @@ def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
     (WITH.replace("python3 train.py", "/usr/lib/wsl/lib/nvidia-smi -q"), None),
     (A_859, None), (A_652, None),
     (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} nvidia-smi", None),
-    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} /usr/bin/python3 /home/x/nvidia-smi", "another job is on the card"),
+    (f"gpu_gate: rl_run_phase: REFUSED: {HOLDS} /usr/bin/python3 /opt/x/nvidia-smi", "another job is on the card"),
     ("gpu_gate: rl_run_phase: REFUSED: memory.used 9000 MiB > ceiling 4608 MiB", None)])
 def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, line, stops):
     drive = _drive(bp, tmp_path)
-    side, jobs = drive.sides["new"], tmp_path / "BP/jobs"
+    side, jobs = drive.sides["new"], tmp_path / "BR/jobs"
     jobs.mkdir(parents=True)
     log = jobs / "A-976_a00_0.log"
     log.write_text(line)
@@ -549,12 +684,16 @@ def test_a_generation_was_beside_another_job_only_if_somebody_is_named(bp):
 
 def _drive(bp: Any, at: Path) -> Any:
     sides = {k: {"run": str(at / name), "hold": str(at / f"{name}-HOLD"), "line": "A", "permit": "", "base": 975} for k, name in bp.NAMES.items()}
-    write(at / "plan.json", {"sides": sides, "per_cell": 4, "line_hold": str(at / "LO-HOLD"), "bank_hold": str(at / "HOLD")})
-    return bp.Drive(at, time.time_ns(), 90, lambda: (0, 0))
+    write(at / "plan.json", {"sides": sides, **_plan(bp), "line_hold": str(at / "LO-HOLD"), "bank_hold": str(at / "HOLD")})
+    return bp.Drive(at, time.time_ns(), 100, lambda: (0, 0))
 
 
-def test_the_order_of_the_cells(bp, tmp_path):
-    assert _drive(bp, tmp_path).attempts() == [("new", 979), ("today", None), ("new", None)]
+def test_the_order_of_the_cells(bp, tmp_path, monkeypatch):
+    drive, seen = _drive(bp, tmp_path), []
+    monkeypatch.setattr(drive, "plays", lambda side, last: seen.append((side.name, side.label(last))))
+    drive.steps()
+    assert seen == [("new", "I"), ("today", "I"), ("new", "A-978"), ("today", "A-976"), ("new", "A-981"), ("today", "A-977"), ("new", "A-984"), ("today", "A-978"), ("new", "A-987"),
+                    ("today", "A-979")]
 
 
 def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_path):
@@ -571,71 +710,95 @@ def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_pat
     cells: list[dict] = [{"begin": 0.0, "end": 9e9}]
     assert bp.held(tmp_path / "card.csv", cells)["peak_mib"] is None
     assert cells[0]["card_peak_mib"] is None
+    assert cells[0]["silent"] == 0
 
 
 def test_half_a_line_of_a_killed_driver_is_left_out(bp, tmp_path):
     (tmp_path / "card.csv").write_text("10.00,9000,90,0.01,5.0,60000\n11.00,9100,90,6.00,5.0,50000\n12.00,99")
-    held = bp.held(tmp_path / "card.csv", [])
+    cells: list[dict] = [{"begin": 1.0, "end": 13.0}]
+    held = bp.held(tmp_path / "card.csv", cells)
+    assert cells[0]["silent"] == 0.5
     assert held == {"readings": 2, "peak_mib": 9100, "least_free_mib": 50000, "slow": 1, "longest_s": 6.0}
     assert bp.written(tmp_path / "events.jsonl") == []
 
 
-def _sealed_run(at: Path, name: str, first: float, each: float, refused: float = 0.0) -> tuple[dict, list[dict]]:
-    """The records of eight generations that take ``each`` seconds, the first four from ``first`` on and the others after a pause, and what the supervisor said of them:
-    a resume checks the first four once more. ``refused``: for so long the gate let the first job not in."""
+def _sealed_run(at: Path, name: str, first: float, each: float, size: int, refused: float = 0.0) -> tuple[dict, list[dict]]:
+    """The records of three cells of ``size`` generations that take ``each`` seconds, a pause of 1000 between two cells, and what the supervisor said of them: a resume checks
+    the earlier ones once more. ``refused``: for so long the gate let the first job not in."""
     run, said = at / name, []
     (run / "jobs").mkdir(parents=True)
     now = first
-    for k in range(8):
+    for k in range(3 * size):
         g = 976 + k
         folder = run / f"A/loop/gen_{g:04d}"
         (folder / "collect").mkdir(parents=True)
         write(folder / "phase.json", {})
         write(folder / "collect/stats.json", {"rows": 1, "games": 1})
-        if k == 4:
-            said += [{"t": now + 500 + j, "side": name, "line": f"validated A-{976 + j} after 1s"} for j in range(4)]
+        if k and k % size == 0:
+            said += [{"t": now + 500 + j, "side": name, "line": f"validated A-{976 + j} after 1s"} for j in range(k)]
             now += 1000
         if k == 0 and refused:
             write(run / f"jobs/A-{g}_a00_0.json", {"begin": round(now * 1e9), "end": round((now + 1) * 1e9), "code": 8})
             (run / f"jobs/A-{g}_a00_0.log").write_text("gpu_gate: REFUSED\n")
         wait = refused if k == 0 else 0.0
         write(run / f"jobs/A-{g}_a00_1.json", {"begin": round((now + wait) * 1e9), "end": round((now + each - 1) * 1e9), "code": 0, "gpu": {"status": "OK"}})
-        (run / f"jobs/A-{g}_a00_1.log").write_text("RUN_ADMITTED\n")
+        (run / f"jobs/A-{g}_a00_1.log").write_text(f"RUN_ADMITTED\n[simple_rl] stamp collect_sealed generation={g} mono_ns={round((now + each - 60) * 1e9)} x\n")
         now += each
         said.append({"t": now, "side": name, "line": f"validated A-{g} after 1s"})
     return {"run": str(run), "line": "A", "base": 975}, said
 
 
 def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
-    """Both runs call their jobs A-976 to A-983. A refusal of the gate before the first job counts, as it does before every other one."""
-    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, refused=20.0)
-    new, b = _sealed_run(tmp_path, "new", 1000.0, 222.0)
+    """Both runs call their jobs by the same names. A refusal of the gate before the first job counts, as it does before every other one."""
+    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 1, refused=20.0)
+    new, b = _sealed_run(tmp_path, "new", 1000.0, 207.0, 3)
     events = sorted(a + b, key=lambda e: e["t"])
-    write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, "per_cell": 4})
+    write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, **_plan(bp)})
     (tmp_path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in events))
+    (tmp_path / "machine.csv").write_text("".join(f"{t}.0,5.0,{4.0 if t < 6000 else 9.0},python3,3.0,1.0,1.0,0.0,0.0,{9.0 if 1100 < t < 1300 else 2.0}\n" for t in range(900, 9000, 5)))
+    write(tmp_path / "stopped.json", {"why": "the 100 minutes are over"})
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(bp, "data", lambda *_: {"wrong": [], "played": {}, "notes": []})
+        m.setattr(bp, "why_not_early", lambda *_: MEMORY)
+        d = bp.read(SimpleNamespace(out=tmp_path))
+    assert [(c["side"], c["generations"]) for c in d["cells"]] == [
+        ("new", [976, 977, 978]), ("today", [976]), ("new", [979, 980, 981]), ("today", [977]), ("new", [982, 983, 984]), ("today", [978])]
+    assert [c["seconds"] for c in d["cells"]] == [207.0, 262.0] * 3
+    assert d["generations"]["today"][0]["refused"] == 1
+    assert [(x["generation"], x["pair"], x["others_gib"]) for x in d["lost"]][:3] == [(977, 0, 9.0), (978, 0, 2.0), (980, 1, 2.0)]
+    assert d["ratio"] == pytest.approx(bp.ratio(207 / 262), abs=2e-4)
+    assert [p["pair"] for p in d["pairs"]] == [0, 1, 2]
+    assert d["verdict"] == "DOES NOT FIT"  # the made-up reason of every generation, with little memory in other hands
+
+
+def test_a_pair_without_memory_for_other_jobs_sake_is_left_out(bp, tmp_path):
+    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 1)
+    new, b = _sealed_run(tmp_path, "new", 1000.0, 207.0, 3)
+    write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, **_plan(bp)})
+    (tmp_path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in sorted(a + b, key=lambda e: e["t"])))
+    (tmp_path / "machine.csv").write_text("".join(f"{t}.0,5.0,4.0,python3,3.0,1.0,1.0,0.0,0.0,{30.0 if t < 1500 else 2.0}\n" for t in range(900, 9000, 5)))
     write(tmp_path / "stopped.json", {"why": None})
     with pytest.MonkeyPatch.context() as m:
         m.setattr(bp, "data", lambda *_: {"wrong": [], "played": {}, "notes": []})
+        m.setattr(bp, "why_not_early", lambda row, _: MEMORY if row["generation"] < 979 else SMI)
         d = bp.read(SimpleNamespace(out=tmp_path))
-    assert [c["seconds"] for c in d["cells"]] == [222.0, 262.0, 262.0, 222.0]
-    assert d["ratio"] == round(262 / 222, 4)
-    assert d["generations"]["today"][0]["refused"] == 1
+    assert [p["pair"] for p in d["pairs"]] == [1, 2]
+    assert d["verdict"] == "UNREAD"
+    assert "2 pairs are whole, and 3 are the least" in d["because"]
 
 
 def test_from_which_loading_time_on_the_gain_is_gone(bp):
-    """Today a generation takes 262 s; in the new setting the first of a cell too, and the later ones 207, with their first moves 25 s after the seal before."""
+    """Today a generation takes 262 s and a cycle of the new setting 207, with the first moves 25 s after the seal before."""
     def row(first_moves: float, early: float | None) -> dict:
         return {"early_s": early, "since_the_seal": {"first moves": first_moves}}
 
-    rows: dict[str, list[dict | None]] = {"today": [row(114, None), None], "new": [row(114, None), row(24, 80.0), row(26, 80.0)]}
-    cells = [{"side": "today", "each": [262.0] * 4}, {"side": "new", "each": [262.0, 207.0, 207.0, 207.0]}]
-    d = bp.loading(rows, cells, 4)
-    assert d["first_moves"] == {"today": 114, "new": 25}
-    assert d["slowest"] == {"today": 114, "new": 26}
-    assert d["too_late"] == {"blocks of 4": {"1.10": 48.2, "1.00": 80.0}, "blocks of 12": {"1.10": 54.0, "1.00": 80.0}}
-    # with first moves so late the ratio is the one named
-    assert statistics.mean([262, *[207 + 48.2 - 25] * 3]) == pytest.approx(262 / 1.1, abs=0.1)
-    assert bp.loading({"today": rows["today"], "new": [row(114, None)]}, cells, 4) is None
+    rows: list[dict | None] = [row(114, None), row(24, 80.0), row(26, 80.0), None]
+    d = bp.loading(rows, [{"new_s": 207.0, "today_s": 262.0}])
+    assert (d["first_moves"], d["slowest"]) == (25, 26)
+    assert d["too_late"] == {"1.10": 54.0, "1.00": 80.0}
+    assert bp.ratio((207 + 54.0 - 25) / 262) == pytest.approx(1.10, abs=0.001)
+    assert bp.loading(rows[:1], [{"new_s": 207.0, "today_s": 262.0}]) is None
+    assert bp.loading(rows, []) is None
 
 
 def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
@@ -651,7 +814,10 @@ def test_the_machine_is_watched_by_who_uses_it(bp, tmp_path):
     finally:
         child.kill()
         child.communicate()
-    at, own, other, *_ = bp.written(tmp_path / "machine.csv")[0].split(",")
+    at, own, other, *_, gib = bp.written(tmp_path / "machine.csv")[0].split(",")
+    assert float(gib) > 0
+    assert bp.others_held(tmp_path / "machine.csv", float(at) + 1) == float(gib)
+    assert bp.others_held(tmp_path / "machine.csv", float(at) - 1) is None
     assert float(own) > 0.2
     assert float(other) >= 0
     cells: list[dict] = [{"begin": float(at) - 1, "end": float(at) + 1}, {"begin": 0.0, "end": 1.0}]
@@ -730,11 +896,13 @@ def bank(tmp_path) -> SimpleNamespace:
         (parent / name).write_text("four")
     (bank / "inputs").mkdir()
     (bank / "inputs/parent-files.txt").write_text("4 A/loop/gen_0975/train/model.pt\n4 A/loop/gen_0500/collect/manifest.json\n")
-    (bank / "pin.env").write_text(f"PARENT={parent}\nPIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nNOT_THE_PROGRAM=scripts/runs/bp.py scripts/runs/td.py\n")
+    (bank / "parent.env").write_text(f"PARENT={parent}\nEND_SHA=0\n")
+    (bank / "pin.env").write_text(f"PIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nNOT_THE_PROGRAM=scripts/runs/bp.py scripts/runs/td.py\n")
     (bank / "scripts/machine.py").write_text("import sys\n")
 
     def seals() -> None:
         (bank / "SHA256SUMS").write_text("".join(f"{sha(bank / x)}  {x}\n" for x in ("pin.env", "scripts/machine.py")))
+        (bank / "PARENT-SUMS").write_text("".join(f"{sha(bank / x)}  {x}\n" for x in ("parent.env", "inputs/parent-files.txt")))
 
     seals()
     return SimpleNamespace(at=bank, pin=pin, seals=seals, git=git, parent=parent)
@@ -755,15 +923,22 @@ def test_no_launch_from_a_parent_that_the_packer_has_thinned(bp, bank, capsys, m
     code, said = says()
     assert code == 1
     assert f"1 of the 2 files that every start looks for in LO-01 are gone or others, first {name}" in said
-    (bank.at / "inputs/parent-files.txt").unlink()
+    (bank.at / "inputs/parent-files.txt").write_text("")
     code, said = says()
     assert code == 1
     assert "besideplay.py lineage" in said
+    assert "PARENT-SUMS" in said
+    (bank.at / "PARENT-SUMS").unlink()
+    assert says() == (1, "WRONG: no parent is named: give parent.sh with the line's newest sealed link\n")
 
 
 def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     monkeypatch.setattr(bp.shutil, "disk_usage", lambda _: SimpleNamespace(free=100 << 30))
-    monkeypatch.setattr(bp, "free_mib", lambda: 80 * 1024)
+    monkeypatch.setattr(bp, "free_mib", lambda: 82 * 1024)
+    others = {"others": 6.0, "largest": "python3", "gib": 3.0}
+    monkeypatch.setattr(bp, "OTHERS_LOOK_S", 0.0)
+    monkeypatch.setattr(bp, "between", lambda *_: others)
+    look = "others: 6.0 processors in 0 s, mostly python3; 3 GiB\n"
     monkeypatch.setattr(bp.os, "nice", lambda _: 0)
 
     def says(*more: str) -> tuple[int, str]:
@@ -774,7 +949,16 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     (bank.at / "run-1").mkdir()
     assert "prepare.sh" in says("--launch")[1]
     write(bank.at / "run-1/plan.json", {})
-    assert says("--launch") == (0, "ready: run-1\nnothing is in the way\n")
+    assert says("--launch") == (0, f"ready: run-1\n{look}nothing is in the way\n")
+    others["others"] = 6.1
+    code, said = says("--launch")
+    assert (code, said.splitlines()[-1]) == (3, "NOT YET: other jobs use 6.1 processors, and a launch begins with at most 6")
+    others["others"] = 6.0
+    monkeypatch.setattr(bp, "free_mib", lambda: 82 * 1024 - 1)
+    code, said = says("--launch")
+    assert code == 3
+    assert "81 GiB of the machine's memory are free, and 82 are wanted" in said
+    monkeypatch.setattr(bp, "free_mib", lambda: 82 * 1024)
     (bank.at / "run-2").mkdir()  # a prepare.sh that broke off: the older pair is not taken for the newest
     assert says("--launch")[0] == 1
     (bank.at / "run-2").rmdir()
@@ -791,7 +975,7 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     (bank.at / "scripts/machine.py").write_text("print('LO plays')\nraise SystemExit(1)\n")
     assert "SHA256SUMS" in says()[1]
     bank.seals()
-    assert says("--launch") == (3, "ready: run-1\nNOT YET: LO plays\n")
+    assert says("--launch") == (3, f"ready: run-1\n{look}NOT YET: LO plays\n")
     monkeypatch.setattr(bp.os, "nice", lambda _: 19)
     assert "nice 19" in says("--launch")[1]
     (bank.pin / "scripts/control.py").write_text("3\n")
@@ -814,11 +998,12 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
 # ── The tables ─────────────────────────────────────────────────────────────
 
 
-def test_the_two_settings_differ_in_the_block_only():
-    """And today's is the long line's own, but for its length, its beginning and its readings."""
-    lo, today, new = (run_table.load(x) for x in ("LO", "TD", "BP"))
+def test_the_two_settings_differ_in_the_block_only(bp):
+    """And today's is the long line's own, but for its length and its beginning. Its links are shorter, and so more of them reach the line's last reading: nobody makes them."""
+    lo, today, new = (run_table.load(x) for x in ("LO", bp.NAMES["today"], bp.NAMES["new"]))
     assert {k for k in today.keys() | new.keys() if today.get(k) != new.get(k)} == {"name", "record", "block"}
-    assert new["block"] == {"generations": 4, "lanes": 1, "players_ahead": True, "older_net": True}
+    assert new["block"] == {"generations": bp.PAIR["new"], "lanes": 1, "players_ahead": True, "older_net": True}
     assert {k for k in lo.keys() | today.keys() if lo.get(k) != today.get(k)} == {"name", "record", "parent", "chain", "lines"}
+    assert today["lines"]["A"]["generations"] > bp.MOST * max(bp.PAIR.values())  # a link that has made its last one is sealed, and its supervisor ends otherwise than by a pause
     assert {**today["lines"]["A"], "generations": 0} == {**lo["lines"]["A"], "generations": 0}
-    assert {k for k in lo["chain"] if lo["chain"][k] != today["chain"][k]} == {"links", "days", "readings"}
+    assert {k for k in lo["chain"] if lo["chain"][k] != today["chain"][k]} == {"links"}
