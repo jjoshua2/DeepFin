@@ -1,8 +1,11 @@
 """``--forward-form lean16_compiled``: the same network, really compiled on the collect's path, and never quietly not."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
+import subprocess
+import sys
 from collections.abc import Iterator
 from dataclasses import asdict, replace
 from pathlib import Path
@@ -23,6 +26,8 @@ from chess_anti_engine.simple_rl.collect import CollectSettings
 from chess_anti_engine.uci.model_loader import enable_search_heads_only
 from chess_anti_engine.utils.architecture import TrunkParts
 from scripts import simple_rl_loop
+from scripts.simple_rl_collect_gates import content_digest
+from tests._child_env import gpu_free_env
 from tests.simple_rl_helpers import quiet_stockfish
 
 #: A tiny net of the line's design.
@@ -369,6 +374,104 @@ def test_compiling_needs_its_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         cf.compiled(_net(), tmp_path / cf.CACHE)
 
 
+# ---------------------------------------------------------------- torch's compile helpers
+
+RUNS_COMPILED = """
+import hashlib, json, sys
+from pathlib import Path
+from torch._inductor import async_compile, config
+imported = config.compile_threads
+import torch
+from chess_anti_engine.simple_rl import compiled_forward as cf
+from tests.test_collect_compiled_forward import _net, _planes
+if __name__ == "__main__":
+    folder = Path(sys.argv[1])
+    cf.use_cache(folder, helpers=sys.argv[2] == "with")
+    net = cf.compiled(_net(num_layers=1), folder)
+    with torch.no_grad():
+        out = net(_planes(64))
+    async_compile.AsyncCompile.use_process_pool()  # torch asks this before each kernel for a card (AsyncCompile.triton), also for one from disk; the first time starts them
+    answers = hashlib.sha256(b"".join(out[k].numpy().tobytes() for k in sorted(out))).hexdigest()
+    files = sorted((str(p.relative_to(folder)), hashlib.sha256(p.read_bytes()).hexdigest()) for p in folder.rglob("*") if p.is_file())
+    print(json.dumps({"started": cf.helpers_started(), "imported": imported, "answers": answers, "files": files, **cf.programs()}))
+"""
+
+
+def test_a_process_without_helpers_runs_the_same_programs(tmp_path: Path) -> None:
+    """torch's own start of its helpers, with two workers for the 32 of the machine: on the processor nothing but that question starts them. The variable is
+    read before ``use_cache``, as in a process that has imported torch already."""
+    program, folder, ran = tmp_path / "runs.py", tmp_path / cf.CACHE, []
+    program.write_text(RUNS_COMPILED)
+    folder.mkdir()
+    for helpers in ("with", "without", "with"):
+        env = gpu_free_env({**os.environ, "PYTHONPATH": str(Path(cf.__file__).parents[2]), cf.THREADS: "2", "OMP_NUM_THREADS": "1"})
+        done = subprocess.run([sys.executable, "-B", str(program), str(folder), helpers], env=env, capture_output=True, text=True, check=False, timeout=600)
+        assert done.returncode == 0, done.stderr[-3000:]
+        ran.append(json.loads(done.stdout.splitlines()[-1]))
+    filled, without, again = ran
+    assert [x["started"] for x in ran] == [True, False, True]
+    assert [x["imported"] for x in ran] == [2, 2, 2]
+    assert [x["from_disk"] for x in ran] == [0, 1, 1]
+    assert [(x["programs"], x["breaks"]) for x in ran] == [(1, 0)] * 3
+    assert without["answers"] == again["answers"] == filled["answers"]
+    assert without["files"] == filled["files"]  # it has made none
+
+
+def test_only_the_process_that_fills_the_folder_has_helpers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.stockfish import uci
+
+    did: list[Any] = []
+    monkeypatch.setattr(uci, "_child_reap_guard", lambda _: None)
+    monkeypatch.setattr(cf, "use_cache", lambda folder, helpers: did.append((folder, helpers)))
+    monkeypatch.setattr(collect_mod, "_own_network", lambda *_: did.append("the net"))
+    monkeypatch.setattr(collect_mod, "_play_proc", lambda _: did.append("plays"))
+    monkeypatch.setattr(collect_mod, "build_configs", lambda *_: {"search": None})
+    monkeypatch.setattr(collect_mod, "_arch", lambda _: {})
+    monkeypatch.setattr("chess_anti_engine.simple_rl.common.exit_after_durable_outputs", lambda _: None)
+    monkeypatch.setenv("SIMPLE_RL_COLLECT_PROC", "")
+    for asked in (True, False):
+        spec: Any = SimpleNamespace(run_dir=str(tmp_path), parent_pid=0, proc=1, torch_threads=torch.get_num_threads(), checkpoint="n", starts_path="s",
+                                    settings=_settings(forward_helpers=asked))
+        collect_mod._fill_main(spec)
+        collect_mod._proc_main(spec)
+    folder = tmp_path / cf.CACHE
+    assert did == [(folder, True), "the net", (folder, True), "plays", (folder, True), "the net", (folder, False), "plays"]
+
+
+def test_players_without_helpers_play_the_same_games(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    made = []
+    for asked in (True, False):
+        (tmp_path / str(asked)).mkdir()
+        stats, gen = _collect(tmp_path / str(asked), _settings(eval_chunk_rows=96, collect_procs=1, games=2, forward_helpers=asked))
+        assert [x.get("forward_helpers_realised") for x in (stats, *stats["procs"])] == ([None] * 2 if asked else [False] * 2)
+        manifest = json.loads((gen / "manifest.json").read_text())
+        assert manifest["config"]["settings"].get("forward_helpers") is (None if asked else False)
+        made.append({k: x for k, x in content_digest(gen).items() if k != "collect_dir"})
+    assert made[0] == made[1]
+    assert {"content_sha256", "rows"} <= set(made[0])
+
+
+@pytest.mark.parametrize(("asked", "started", "stops"), [(True, True, False), (True, False, False), (False, False, False), (False, True, True)])
+def test_helpers_that_start_all_the_same_end_the_collect(monkeypatch: pytest.MonkeyPatch, tmp_path: Path, seen: list[int], asked: bool, started: bool, stops: bool) -> None:
+    """Looked up in torch's own list after the last game."""
+    from torch._inductor import async_compile
+
+    def network(spec: Any, *_: Any) -> Any:
+        net = _wrapped(FastForward(_net(num_layers=1)), seen)
+        return net, collect_mod._evaluator(net, spec.settings), "cpu", {"sizes": [64, 96], "programs": 2, "from_disk": 2}
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    monkeypatch.setattr(collect_mod, "_own_network", network)
+    monkeypatch.setattr(collect_mod, "_fill_forward_cache", lambda _: None)
+    monkeypatch.setattr(collect_mod, "_run_procs", lambda specs: [collect_mod._play_proc(specs[0])])
+    monkeypatch.setattr(cf, "finish", lambda *_: None)
+    monkeypatch.setattr(async_compile, "_pool_set", {"a pool"} if started else set())
+    with pytest.raises(cf.NotCompiled, match="against --no-forward-helpers") if stops else contextlib.nullcontext():
+        stats, _ = _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, forward_helpers=asked))
+        assert stats.get("forward_helpers_realised") is (None if asked else False)
+
+
 # ---------------------------------------------------------------- the setting
 
 def _settings(**changes: Any) -> CollectSettings:
@@ -379,7 +482,8 @@ def _settings(**changes: Any) -> CollectSettings:
 
 @pytest.mark.parametrize(("change", "said"), [
     ({"forward_form": "compiled"}, "must be one of"), ({"search_heads_only": False}, "needs --search-heads-only"),
-    ({"collect_evaluator": "shared"}, "only been measured"), ({"eval_chunk_rows": 1024}, "up to 512 rows")])
+    ({"collect_evaluator": "shared"}, "only been measured"), ({"eval_chunk_rows": 1024}, "up to 512 rows"),
+    ({"forward_helpers": 0}, "must be true or false"), ({"forward_helpers": False, "forward_form": "module"}, "needs a compiled --forward-form")])
 def test_settings_that_it_does_not_serve_are_refused(change: dict[str, Any], said: str) -> None:
     collect_mod.validate_settings(_settings())
     with pytest.raises(ValueError, match=said):
@@ -402,6 +506,12 @@ def test_off_leaves_every_record_as_it_was(tmp_path: Path) -> None:
     assert new["settings"] == {**old["settings"], "forward_form": cf.LEAN16_COMPILED}
     assert settings_diff({"config": old}, off) == {}
     assert settings_diff({"config": old}, on) == {"forward_form": {"source": "module", "arm": cf.LEAN16_COMPILED}}
+    without = collect_mod._plan(_settings(forward_helpers=False), 1, path, [], None)
+    assert COLLECT_SETTINGS_ADDED_SINCE["forward_helpers"] is simple_rl_loop.ADDED_SINCE_PINNING["forward_helpers"] is True
+    assert "forward_helpers" not in json.dumps(new)
+    assert without["settings"] == {**new["settings"], "forward_helpers": False}
+    assert settings_diff({"config": new}, on) == {}
+    assert settings_diff({"config": without}, on) == {"forward_helpers": {"source": False, "arm": True}}
 
 
 def _args(*extra: str) -> Any:
@@ -422,6 +532,15 @@ def test_the_flag_reaches_the_settings_and_is_pinned(tmp_path: Path) -> None:
     assert json.loads(path.read_text())["settings"]["forward_form"] == cf.LEAN16_COMPILED
     with pytest.raises(SystemExit, match="forward_form"):
         simple_rl_loop.check_run_config(off, tmp_path)
+    without = _args("--search-heads-only", "--forward-form", cf.LEAN16_COMPILED, "--no-forward-helpers")
+    assert simple_rl_loop.collect_settings(on).forward_helpers is True
+    assert simple_rl_loop.collect_settings(without).forward_helpers is False
+    assert "forward_helpers" not in json.loads(path.read_text())["settings"]
+    with pytest.raises(SystemExit, match="forward_helpers"):
+        simple_rl_loop.check_run_config(without, tmp_path)
+    without.allow_config_change = True
+    simple_rl_loop.check_run_config(without, tmp_path)
+    assert json.loads(path.read_text())["settings"]["forward_helpers"] is False
 
 
 def test_the_leaf_cache_tells_the_two_forms_apart() -> None:

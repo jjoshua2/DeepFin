@@ -1,0 +1,52 @@
+# Players without torch's compile helpers
+
+**BUILT, OFF; not run on the card (2026-12-26). The same programs run and the same games are played.** A chain's table can ask for it with `"run_change": {"forward_form": "lean16_compiled", "forward_helpers": false}`, a loop with
+`--no-forward-helpers`. No table does. It stands by itself: it needs neither blocks nor players that load ahead or play early.
+
+## What was found
+
+Every number says whether it was measured, calculated or guessed.
+
+**At the end of its play each player waits for a helper process that has done nothing.** When a net is compiled, torch starts a helper with as many workers as the machine has processors, at most 32, in every process that takes up its first
+kernel for a card, also when that kernel comes from disk. The workers go after a minute, the helper stays to the end. It holds the card's device, because it reads the card's properties for its workers. A player that has played its last game runs
+torch's exit handler, and that one asks its helper to end and waits up to 300 s for it (`SubprocPool.shutdown`) [read in torch 2.10].
+
+In the long line on 2026-12-26 the end of the first helper hung in the machine's graphics driver, those of the others stood behind it for one lock, and each player waited for its own. When the driver answered, all helpers and all
+players were gone within two seconds [measured, by looking at every process that waits there]:
+
+| generation | first helper begins to end | last game of the last player | the driver answers | the crew is gone, after the last game |
+| --- | --- | --- | --- | --- |
+| 1094 | 16:22:17 | 16:22:41 | 16:23:16 | 36.6 s |
+| 1095 | 16:31:33 | 16:32:42 | 16:33:03 | 22.9 s |
+
+| the line's second link, 120 generations [measured] | |
+| --- | --- |
+| from the last game to the seal's beginning, usually | 1.8 s |
+| generations in which it took more than 4 s | 27 |
+| lost in these beyond the usual | 587 s in all; 23 to 48 s in each of the last 16 |
+
+Why the driver takes so long to answer when a process ends beside others that compute is not known. It did not happen before 2026-12-25.
+
+**The helpers compile nothing.** A collect has one process fill the folder of programs before it starts its players. In all 480 generations that the line has played with the compiled net, each of the six players found 7 of 7 programs on disk,
+and in the second link no file of torch's or triton's was added after the filling [measured].
+
+## What the setting does
+
+- **A player tells torch to compile with one process** (`TORCHINDUCTOR_COMPILE_THREADS=1`, before it opens the card). Torch then starts no helper and loads each kernel in the player, as it does today for those that are due before the helper is
+  ready. Should a program be missing after all, the player compiles it itself, which is slow and right.
+- **The process that fills the folder keeps its helpers.** So the programs are made as they are made today.
+- **Which programs run cannot change by it:** torch leaves the number of helpers out of the keys by which it finds a program [read in 2.10 and 2.14].
+- **It is seen, not believed:** after its last game each player looks whether torch has started a helper. If so the collect ends. Else `done.json` and `stats.json` say `forward_helpers_realised: false`, and the run's audit compares that
+  with its table.
+
+## Tests
+
+In every test run, on the processor: a process with the setting and one without run a tiny compiled net from one folder; the answers are the same, the one without starts no helper and writes no file, and the one with does start it. A collect gives the same rows
+with and without. Only the filling process has helpers. A chain's link with the setting is made, broken off, resumed, audited and followed by one without it.
+
+## Not checked
+
+- **The seconds it saves on the card.** The players' wait for their helpers goes, but it may only move. The end of a player holds the card too, and on the evening of 2026-12-26 a player without a helper also stood in the driver for minutes
+  when it ended beside others that played (the identity collect of the line's third link, which runs the net uncompiled) [measured]. So in hours like those the setting alone may save nothing. On a quiet machine a crew is gone 1.8 s after its last
+  game, helpers included [measured], so there is little to win at the end of play. At the start 192 processes fewer are started for each generation; what that saves is not measured.
+- **The first link that uses it reads it off its own stamps,** `collect_first_move` and `collect_played`, against the link before it.

@@ -74,6 +74,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "collect_evaluator": "per-process", "collect_coalesce_rows": 0, "collect_coalesce_wait_ms": 1.0,
     # Before the key every collect ran the loaded net as it is (simple_rl/compiled_forward.py).
     "forward_form": "module",
+    # Before the key torch started its compile helpers beside every collect process of a compiled net.
+    "forward_helpers": True,
 }
 
 # What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_recorded_search): the completed Q
