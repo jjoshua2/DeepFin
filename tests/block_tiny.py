@@ -138,7 +138,10 @@ def card() -> None:
     foreign = _world().get("foreign")  # a process that the test started, and that nobody of this repository did
 
     def smi(args: Any) -> str:
-        return f"{read(here / 'card.json')[args[0].removeprefix('--query-gpu=')]}\n"
+        said = read(here / "card.json")
+        if said.get("hangs"):
+            raise subprocess.TimeoutExpired("nvidia-smi", gpu_gate._SMI_TIMEOUT_S)
+        return f"{said[args[0].removeprefix('--query-gpu=')]}\n"
 
     def ours(proc_root: Path) -> dict[int, tuple[int, int]]:
         table = processes(proc_root)
@@ -369,7 +372,7 @@ def plays() -> int:
 
 
 def shows(path: Path, **card: int) -> None:
-    """What nvidia-smi says from now on."""
+    """What nvidia-smi says from now on. ``hangs``: it gives no answer in time."""
     new = path.with_suffix(".new")
     new.write_text(json.dumps({**CARD, **{k.replace("_", "."): x for k, x in card.items()}}))
     new.replace(path)

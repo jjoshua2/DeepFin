@@ -1,0 +1,794 @@
+"""The long line's own program on the card, on copies: today's setting against players that begin while the trainer works. The record and the rule:
+docs/experiments/2026-12-26-beside-play-on-the-card.md. Runs with the Python that the line gives its supervisor (3.13, a torch without a card).
+
+    besideplay.py opens --out O --pin W --revision S ...    claims both links and fills them, ready to go on. No card
+    besideplay.py check --bank B [--launch]                 may prepare.sh, or a launch, start now? Prints what is in the way
+    besideplay.py run --out O --since NS --minutes M        the driver: four cells, one after the other. It ends with the card free, whatever happens
+    besideplay.py ended --out O --driver PID --since NS     waits for the driver's end, then says how the card goes back, reads, and says the word
+    besideplay.py read --out O                              reads a launch again
+
+**What plays is the program itself**: ``run_control.py resume`` with its conductor, jobs and players, as the line starts it. Only the claim of the two links is made by this
+file (``opens``), because of one rule of the claim that is right for the line and wrong for a test: a link is refused where another one already goes on from the same parent.
+
+**Nothing here stops a cell for want of a reading.** The card is read inside this process (``Nvml``). A process of its own, as nvidia-smi is one, would hold the card's device, and
+the program would take it for another job at its next look. The program's looks leave out the processes above their own, and this one is above them all."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import statistics
+import subprocess
+import sys
+import threading
+import time
+from collections.abc import Callable
+from pathlib import Path
+from typing import Any
+
+ORDER = ("new", "today", "today", "new")  # what is slow only at the beginning is in a cell of the new setting, and counts against it
+NAMES = {"today": "TD", "new": "BP"}
+PER_CELL = 4  # generations; the new setting's blocks are as long
+MARK = 1.10
+CARD_LIMIT_MIB = 24 * 1024
+MOST_MINUTES = 90
+SLOW_S = 5.0  # an answer of the card that took so long is written down
+FEW_READINGS = 60  # of the card in the cells of the new setting: with fewer nobody has seen what it holds there
+ENDS_S = 90.0  # what a supervisor may take to end after a PAUSE; it needs a quarter of a second and what its processes take
+GATES = ("CAE_ALLOW_BUSY_GPU", "CAE_GPU_GATE_PASSED", "CAE_GPU_GATE_TEST", "CUDA_VISIBLE_DEVICES", "GPU_IDLE_BASELINE", "GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE",
+         "PYTHONPATH", "PYTHONHOME", "CHESS_ANTI_ENGINE_LIVE_CONFIG")  # as the line's own line.env takes them away
+SLOW = re.compile(r"TimeoutExpired|timed out|probe failed|does not answer")
+NO_ROOM = re.compile(r"MiB are in use|of the machine's memory are|memory\.used \d+ MiB > ceiling")
+ANOTHER_JOB = re.compile(r"GPU work is running|holds the GPU device|a foreign process|another launch began")
+ODD_REFUSALS = 4  # of one job, for another reason than a job of somebody else or a late answer; the program asks again after 20 s
+ANOTHER_PLAN = "it was played by another plan"
+BEGINS = "it begins a block"
+
+
+def load(path: Path) -> Any:
+    return json.loads(path.read_text())
+
+
+def write(path: Path, data: Any) -> None:
+    new = path.with_name(path.name + ".new")
+    new.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    new.replace(path)
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while more := f.read(1 << 20):
+            h.update(more)
+    return h.hexdigest()
+
+
+def tree(folder: Path) -> str:
+    """One digest over the names and the contents of all files below a folder."""
+    h = hashlib.sha256()
+    for p in sorted(x for x in folder.rglob("*") if x.is_file()):
+        h.update(f"{p.relative_to(folder)}\0{sha(p)}\n".encode())
+    return h.hexdigest()
+
+
+def say(text: str) -> None:
+    print(f"{time.strftime('%F %T')} {text}", flush=True)
+
+
+# ── The two links ──────────────────────────────────────────────────────────
+
+
+def bring(sealed: Path, to: Path) -> None:
+    """A link's own copy of the compiled programs. Triton's lists name the files of a kernel by their whole path. Here they get that of the copy: else the players would read the
+    folder in which the programs were made, or, if it is gone, compile the kernels again without a word."""
+    shutil.copytree(sealed, to)
+    for listing in to.glob("triton/*/__grp__*"):
+        write(listing, {"child_paths": {name: str(listing.with_name(name)) for name in load(listing)["child_paths"]}})
+
+
+def opens(a: argparse.Namespace) -> int:
+    """Claims both links as the line's driver would, copies the parent into them, and lays the compiled programs there. Then each is a run whose supervisor was paused before its
+    first job, and the program's own ``resume`` goes on with it."""
+    sys.path.insert(0, str(a.pin))
+    from scripts import run_control, run_table, vn_control
+    from scripts import tied_control as tc
+
+    class Opens(run_control.Command):
+        """The program's claim without ``run_chain.may_claim``. That one looks at the folder beside the run: where the line's links lie its next link has gone on from this
+        parent already, and a test there would stand in the way of the line's own next claim. So these links lie in a folder of their own, where the older ones do not."""
+
+        def only_a_claim(self, a: dict) -> None:
+            self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
+            self.Run.CHECKS.say_hours(a["parent"])
+
+    def copies(si: dict, kind: Any) -> int:
+        """In place of the walk over the jobs, which begins with one that needs the card: the walk's second step, which needs none."""
+        kind(si, True).prepared()
+        return vn_control.EXIT_PAUSED
+
+    vn_control.execute = copies
+    out, like = a.out.absolute(), load(a.like)
+    links, permits = out / "links", out / "permits"
+    links.mkdir(parents=True)
+    permits.mkdir()
+    sides = {}
+    for side, name in NAMES.items():
+        table = run_table.Table(run_table.load(name))
+        assert table.chain is not None
+        run = links / f"{name}-01-{time.strftime('%Y%m%d')}"
+        line, permit = permits / f"{name}-line.json", permits / f"{name}-01.json"
+        write(line, {"line": name, "table": table.digest, "revision": a.revision, "folder": str(links),
+                     "links": table.chain.links, "days": table.chain.days, "skipped": [], "repinned": [], "goes_on_unread": []})
+        write(permit, {**{k: like[k] for k in ("bank", "gpu_python", "vsc")}, "native": tc.native_inventory(a.pin), "revision": a.revision, "run": str(run),
+                       "line_permit": {"file": str(line), "sha256": sha(line)},
+                       "parent": {"run": str(a.parent), "end_sha256": a.end_sha, "decision": {"file": str(a.decision), "sha256": sha(a.decision)}}})
+        began, this = time.monotonic(), Opens()
+        asked = this.authorization(permit, sha(permit))
+        if a.dry:
+            say(f"{name}: the claim's checks accept the permit after {time.monotonic() - began:.0f} s; generations {asked['n']} from {asked['bases']}, block {asked.get('block')}, "
+                f"players ahead {asked.get('players_ahead')}")
+            continue
+        code = this.claim(asked, this.canonical("run", str(permit), sha(permit)))
+        if code != vn_control.EXIT_PAUSED or not (run / "prepared.json").exists():
+            raise SystemExit(f"{name} was not opened: {code}")
+        bring(a.programs, run / table.control / "loop/forward-cache")
+        base = asked["bases"][table.control]
+        sides[side] = {"run": str(run), "permit": str(permit), "command": [sys.executable, "-IB", str(run_control.CONTROL)], "hold": str(links / f"{name}-HOLD"), "env": {},
+                       "line": table.control, "base": base}
+        say(f"{name} is open after {time.monotonic() - began:.0f} s: {run.name}, from generation {base}")
+    if not a.dry:
+        write(out / "plan.json", {"sides": sides, "per_cell": PER_CELL, "pin": str(a.pin), "sealed": a.line, "line_hold": str(a.hold), "bank_hold": str(a.bank_hold), "card": None})
+    return 0
+
+
+# ── The card ───────────────────────────────────────────────────────────────
+
+
+class Nvml:
+    """The card's memory in use in MiB and its load in per cent, asked by this process itself."""
+
+    class Memory(ctypes.Structure):
+        _fields_ = (("version", ctypes.c_uint), ("total", ctypes.c_ulonglong), ("reserved", ctypes.c_ulonglong), ("free", ctypes.c_ulonglong), ("used", ctypes.c_ulonglong))
+
+    class Load(ctypes.Structure):
+        _fields_ = (("gpu", ctypes.c_uint), ("memory", ctypes.c_uint))
+
+    def __init__(self, library: str = "/usr/lib/wsl/lib/libnvidia-ml.so.1") -> None:
+        self.lib, self.card = ctypes.CDLL(library), ctypes.c_void_p()
+        self._ask("nvmlInit_v2")
+        self._ask("nvmlDeviceGetHandleByIndex_v2", ctypes.c_uint(0), ctypes.byref(self.card))
+
+    def _ask(self, name: str, *args: Any) -> None:
+        if (code := getattr(self.lib, name)(*args)) != 0:
+            raise OSError(f"{name} answered {code}")
+
+    def read(self) -> tuple[int, int]:
+        memory, load_ = self.Memory(), self.Load()
+        memory.version = ctypes.sizeof(self.Memory) | 2 << 24
+        self._ask("nvmlDeviceGetMemoryInfo_v2", self.card, ctypes.byref(memory))
+        self._ask("nvmlDeviceGetUtilizationRates", self.card, ctypes.byref(load_))
+        return memory.used >> 20, load_.gpu
+
+
+class Asked:
+    """``Nvml``, begun with the first reading, in the thread that reads: whatever the card does then, the driver goes on."""
+
+    def __init__(self) -> None:
+        self.nvml: Nvml | None = None
+
+    def __call__(self) -> tuple[int, int]:
+        self.nvml = self.nvml or Nvml()
+        return self.nvml.read()
+
+
+class FromFile:
+    """The card of a rehearsal: a file in place of it. ``slow_s`` in it: how long every answer takes."""
+
+    def __init__(self, path: str) -> None:
+        self.path = Path(path)
+
+    def __call__(self) -> tuple[int, int]:
+        said = load(self.path)
+        time.sleep(said.get("slow_s", 0))
+        return said["memory.used"], said["utilization.gpu"]
+
+
+def free_mib() -> int:
+    return next(int(x.split()[1]) >> 10 for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
+
+
+class Card:
+    """Reads the card once a second in a thread and writes down: the clock, the memory in use, the load, the seconds that the answer took, the machine's load and its free memory.
+    It stops nothing, however long an answer takes or if none comes."""
+
+    EVERY_S = 1.0
+
+    def __init__(self, path: Path, read: Callable[[], tuple[int, int]], note: Callable[[str], None]) -> None:
+        self.path, self.read, self.note, self.done, self.failed = path, read, note, threading.Event(), 0
+        self.thread = threading.Thread(target=self._reads, daemon=True)
+
+    def look(self) -> None:
+        before = time.monotonic()
+        try:
+            used, busy = self.read()
+        except Exception as exc:
+            self.failed += 1
+            if self.failed in (1, 10, 100, 1000):
+                self.note(f"the card gave no reading ({self.failed} times now): {type(exc).__name__}: {exc}. Nothing is stopped for that")
+            return
+        now = time.monotonic()
+        with self.path.open("a") as f:
+            f.write(f"{now:.2f},{used},{busy},{now - before:.2f},{Path('/proc/loadavg').read_text().split()[0]},{free_mib()}\n")
+        if now - before >= SLOW_S:
+            self.note(f"SLOW READING: the card answered after {now - before:.0f} s. Nothing is stopped for that")
+
+    def _reads(self) -> None:
+        while not self.done.wait(self.EVERY_S):
+            self.look()
+
+
+# ── The driver ─────────────────────────────────────────────────────────────
+
+
+class Stopped(Exception):
+    """The launch ends here, without a word."""
+
+
+def whole_lines(path: Path, read_: dict[str, int]) -> list[str]:
+    """Those that were written to the file since the last look. ``read_``: how far each file was read then."""
+    with path.open("rb") as f:
+        f.seek(read_.get(path.name, 0))
+        more = f.read()
+    more = more[:more.rfind(b"\n") + 1]
+    read_[path.name] = read_.get(path.name, 0) + len(more)
+    return more.decode(errors="replace").splitlines()
+
+
+class Side:
+    """One of the two runs, and the supervisor's command that goes on with it."""
+
+    def __init__(self, name: str, given: dict, out: Path) -> None:
+        self.name, self.given, self.run, self.hold = name, given, Path(given["run"]), Path(given["hold"])
+        self.words = out / f"{name}.txt"
+        self.process: subprocess.Popen | None = None
+        self.read: dict[str, int] = {}  # how far its words and the logs of its jobs were read
+        self.odd: list[str] = []  # refusals that name nobody
+        self.words.touch()
+
+    def label(self, g: int) -> str:
+        return f"{self.given['line']}-{g}"
+
+    def begins(self) -> None:
+        permit = self.given["permit"]
+        argv = [*self.given["command"], "resume", "--permit", permit, "--sha256", sha(Path(permit)), "--start-sha256", sha(self.run / "start.json")]
+        env = {**{k: x for k, x in os.environ.items() if k not in GATES}, **self.given["env"]}
+        with self.words.open("ab") as to:
+            self.process = subprocess.Popen(argv, env=env, cwd="/tmp", stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def works(self, g: int) -> bool:
+        """The job of this generation has had its turn, was let in and has not ended."""
+        return any("\nRUN_ADMITTED\n" in p.read_text(errors="replace") for p in self.run.glob(f"jobs/{self.label(g)}_a*_*.log") if not p.with_suffix(".json").exists())
+
+
+def below(pid: int) -> list[int]:
+    """A process and all that it started, whoever is their parent now as long as the chain holds."""
+    parents = {}
+    for p in Path("/proc").glob("[0-9]*/stat"):
+        with contextlib.suppress(OSError):
+            parents[int(p.parent.name)] = int(p.read_text().rpartition(")")[2].split()[1])
+    out = [pid]
+    for x in out:
+        out += [p for p, parent in parents.items() if parent == x and p not in out]
+    return out
+
+
+class Drive:
+    """The four cells, one after the other. Only one supervisor lives at a time: the program's gate takes a second one, even one that only waits, for a job on the card."""
+
+    def __init__(self, out: Path, since: int, minutes: float, card: Callable[[], tuple[int, int]]) -> None:
+        self.out, self.since, self.plan = out, since, load(out / "plan.json")
+        self.sides = {k: Side(k, x, out) for k, x in self.plan["sides"].items()}
+        self.until, self.minutes = time.monotonic() + minutes * 60, minutes
+        self.signals: list[int] = []
+        self.lock = threading.Lock()
+        self.card = Card(out / "card.csv", card, self.note)
+
+    # what is written down
+    def event(self, **what: Any) -> None:
+        with self.lock, (self.out / "events.jsonl").open("a") as f:
+            f.write(json.dumps({"t": time.monotonic(), "wall": time.time(), **what}, sort_keys=True) + "\n")
+
+    def note(self, text: str) -> None:
+        self.event(event=text)
+        say(text)
+
+    # what ends a launch
+    def watched(self) -> None:
+        if self.signals:
+            raise Stopped(f"signal {self.signals[0]}")
+        hold = Path(self.plan["line_hold"])
+        try:
+            touched = hold.stat().st_mtime_ns
+        except FileNotFoundError:
+            raise Stopped(f"{hold.name} is gone: the line has the card back") from None
+        if touched > self.since:
+            raise Stopped("somebody took the card with the line's play.sh")
+        if os.path.lexists(self.plan["bank_hold"]):
+            raise Stopped("HOLD was laid into the bank")
+        if time.monotonic() > self.until:
+            raise Stopped(f"the {self.minutes:g} minutes are over")
+
+    def hears(self, side: Side, line: str) -> None:
+        """One line of a supervisor. What it says of the card's answers ends nothing; another job on the card does."""
+        self.event(side=side.name, line=line)
+        if line.startswith("the block is over") and ANOTHER_JOB.search(line):
+            raise Stopped(f"another job is on the card: {line[:300]}")
+        if line.startswith(("validated ", "SILENT PLAYERS", "the block is over", "paused", "stopped", "end seal")) or "thrown away" in line or "writes again" in line:
+            say(f"{side.name}: {line[:300]}")
+
+    def refused(self, side: Side) -> None:
+        """What the gate said to the jobs that have begun since the last look. That the card did not answer it in time ends nothing: the program asks again, as in the line."""
+        for log in sorted(side.run.glob("jobs/*.log")):
+            new = [x for x in whole_lines(log, side.read) if x.startswith("gpu_gate: ")]
+            why = [x for x in new if ": REFUSED: " in x]
+            if theirs := [x for x in why if ANOTHER_JOB.search(x)]:
+                raise Stopped(f"another job is on the card: {theirs[0][:300]}")
+            if any(": OK shared" in x for x in new):
+                raise Stopped(f"another job is on the card: {log.stem} was let in beside it")
+            if odd := [x for x in why if not SLOW.search(x)]:
+                side.odd.append(log.stem.rpartition("_a")[0])
+                self.note(f"{side.name}: {log.stem} was refused: {odd[0][:300]}")
+                if side.odd.count(side.odd[-1]) >= ODD_REFUSALS:
+                    raise Stopped(f"the gate refused {side.odd[-1]} {ODD_REFUSALS} times: {odd[0][:300]}")
+            elif why:
+                self.note(f"SLOW: the gate had no answer from the card for {log.stem} and asks again. Nothing is stopped for that")
+
+    # the cells
+    def attempts(self) -> list[tuple[str, int | None]]:
+        """(side, the last generation of its cell or cells that follow on one another): None when its run comes to its end with them."""
+        out: list[tuple[str, int | None]] = []
+        made = dict.fromkeys(self.sides, 0)
+        for i, side in enumerate(ORDER):
+            made[side] += self.plan["per_cell"]
+            if i + 1 == len(ORDER) or ORDER[i + 1] != side:
+                out.append((side, self.sides[side].given["base"] + made[side] if side in ORDER[i + 1:] else None))
+        return out
+
+    def plays(self, side: Side, last: int | None) -> None:
+        """The supervisor's command until its generation ``last`` is validated and nothing of the run is on the card, or to the run's own end."""
+        side.begins()
+        assert side.process is not None
+        validated = asked = False
+        looked = 0.0
+        while True:
+            ended = side.process.poll() is not None
+            for line in whole_lines(side.words, side.read):
+                self.hears(side, line)
+                if last is not None:
+                    validated |= line.startswith(f"validated {side.label(last)} ")
+                    if f"; {side.label(last)} starts when it is gone" in line:
+                        side.hold.unlink(missing_ok=True)  # its job came to nothing after all, and is given again
+            if last is not None and not os.path.lexists(side.hold) and (validated or side.works(last)):
+                side.hold.touch()  # no further job of the run begins from now on
+            if validated and not asked:
+                (side.run / "PAUSE").touch()
+                asked = True
+            if ended or time.monotonic() - looked >= 1:
+                looked = time.monotonic()
+                self.refused(side)
+            if ended:
+                break
+            self.watched()
+            time.sleep(0.05)
+        if side.process.returncode != (0 if last is None else 75) or (last is not None and not validated):
+            raise Stopped(f"the supervisor of {side.name} ended with {side.process.returncode}: {(side.words.read_text().splitlines() or ['it said nothing'])[-1][:300]}")
+        if last is not None:
+            side.hold.unlink()
+            (side.run / "PAUSE").unlink()
+
+    def ends(self) -> None:
+        """No supervisor of this launch lives after this, and nothing that it started."""
+        for side in self.sides.values():
+            process = side.process
+            if process is None or process.poll() is not None:
+                continue
+            mine = below(process.pid)
+            (side.run / "PAUSE").touch()
+            for stop in (None, signal.SIGTERM):
+                if stop is not None:
+                    process.send_signal(stop)
+                with contextlib.suppress(subprocess.TimeoutExpired):
+                    process.wait(ENDS_S)
+                    break
+            else:
+                self.note(f"the supervisor of {side.name} did not end after a PAUSE and a signal: it is killed, with all that it started")
+                for pid in mine:
+                    with contextlib.suppress(ProcessLookupError):
+                        os.kill(pid, signal.SIGKILL)
+                process.wait()
+            for line in whole_lines(side.words, side.read):
+                self.event(side=side.name, line=line)
+
+    def goes(self) -> str | None:
+        """None: all cells were played. Else why the launch ended."""
+        why = None
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, lambda signum, _: self.signals.append(signum))
+        self.card.thread.start()
+        try:
+            for side, last in self.attempts():
+                self.note(f"{side}: its supervisor goes on" + (" to the end of its run" if last is None else f" until generation {last} is made"))
+                self.plays(self.sides[side], last)
+        except Stopped as exc:
+            why = str(exc)
+        except Exception as exc:
+            why = f"a fault of the driver: {type(exc).__name__}: {exc}"
+        finally:
+            self.ends()
+            self.card.done.set()
+        write(self.out / "stopped.json", {"why": why})
+        self.note("all four cells were played" if why is None else f"STOPPED: {why}")
+        return why
+
+
+def run(a: argparse.Namespace) -> int:
+    out = a.out.absolute()
+    plan = load(out / "plan.json")
+    with (out / "began").open("x") as f:
+        f.write(f"{time.strftime('%F %T')}\n")
+    say(f"start {out.name}, at most {a.minutes:g} minutes")
+    why = Drive(out, a.since, a.minutes, Asked() if plan["card"] is None else FromFile(plan["card"])).goes()
+    sys.stdout.flush()
+    os._exit(0 if why is None else 1)  # at once: a thread that still waits for the card must not keep the device
+
+
+# ── The reading ────────────────────────────────────────────────────────────
+
+STAMP = re.compile(r"^\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)", re.MULTILINE)
+
+
+def said(log: str, word: str) -> dict:
+    found = [x.partition(" ")[2] for x in log.splitlines() if x.startswith(word + " ")]
+    return json.loads(found[-1]) if found else {}
+
+
+def generation(side: dict, g: int, events: list[dict]) -> dict | None:
+    """What the program's own records say of one generation. None: it is not sealed."""
+    run_, label = Path(side["run"]), f"{side['line']}-{g}"
+    folder = run_ / side["line"] / f"loop/gen_{g:04d}"
+    records = [(p, load(p)) for p in sorted(run_.glob(f"jobs/{label}_a*_*.json"))]
+    seen = [e["t"] for e in events if e.get("line", "").startswith(f"validated {label} ")]
+    good = [(p, r) for p, r in records if r["code"] == 0]
+    if not good or not seen or not (folder / "phase.json").exists():
+        return None
+    path, record = good[-1]
+    log, stats = path.with_suffix(".log").read_text(errors="replace"), load(folder / "collect/stats.json")
+    ahead, stamps = said(log, "RUN_AHEAD"), {}
+    for name, at in STAMP.findall(log):
+        stamps.setdefault(name, []).append(int(at) / 1e9)
+    begin = record["begin"] / 1e9
+    parts = {name: round(stamps[key][i] - begin, 1) for name, key, i in (
+        ("first move", "collect_first_move", 0), ("played", "collect_played", -1), ("sealed", "collect_sealed", -1), ("first update", "first_update", 0),
+        ("last update", "last_update", -1), ("receipt", "receipt_written", -1)) if key in stamps}
+    return {"generation": g, "begin": begin, "validated": seen[-1], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
+            "other_tries": sum(r["code"] not in (0, 8) for _, r in records), "index": said(log, "RUN_BLOCK").get("index"), "early_s": ahead.get("played_seconds"),
+            "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
+            "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "rows": stats["rows"], "games": stats["games"],
+            "shared": (record.get("gpu") or {}).get("status") != "OK"}
+
+
+def why_not_early(row: dict, events: list[dict]) -> str:
+    """Why the players of a generation that is not the first of its cell had not begun. A block that broke off says it in the supervisor's words, which come when that one
+    asks for this job: the conductor may have waited for the card's answer until then."""
+    if row["not_early"] == BEGINS:
+        over = [e["line"] for e in events if e.get("line", "").startswith("the block is over after") and e["t"] <= row["validated"]]
+        return over[-1] if over else BEGINS
+    return row["not_early"] or "the log does not say it"
+
+
+def data(plan: dict, rows: dict[str, list[dict | None]], deep: bool) -> dict:
+    """The same data as far as the two settings allow. ``deep``: also the rows of the first generation, array by array."""
+    sys.path.insert(0, plan["pin"])
+    from scripts import run_checks
+    from scripts.simple_rl_collect_gates import content_digest
+
+    wrong, played, notes = [], {}, []
+    for name, side in plan["sides"].items():
+        start, loop = load(Path(side["run"]) / "start.json"), Path(side["run"]) / side["line"] / "loop"
+        for row in filter(None, rows[name]):
+            g = row["generation"]
+            due = run_checks.net_of(start, side["line"], g)
+            net, named = sha(loop / f"gen_{due:04d}/train/model_avg.pt"), run_checks.named_by_players(loop / f"gen_{g:04d}/collect")
+            played[f"{name} {g}"] = {"net_of": due, "sha256": net, "players": named}
+            if named != [net]:
+                wrong.append(f"{name}: generation {g} was due to the net of {due}, and its players name {named}")
+            if due != max(g - (2 if name == "new" else 1), side["base"]):
+                wrong.append(f"{name}: the program calls the net of {due} due for generation {g}")
+
+    def games(name: str, g: int) -> Path:
+        side = plan["sides"][name]
+        return Path(side["run"]) / side["line"] / f"loop/gen_{g:04d}/collect"
+
+    first = plan["sides"]["today"]["base"] + 1
+    if rows["today"][0] and rows["new"][0]:
+        one, two = (content_digest(games(x, first))["content_sha256"] if deep else sha(games(x, first) / "games.jsonl") for x in ("today", "new"))
+        if one != two:
+            wrong.append(f"generation {first} is played by the same net in both settings, and has other games or rows")
+    if plan["sealed"]:
+        other = []
+        for row in filter(None, rows["today"]):
+            theirs = Path(plan["sealed"]) / f"gen_{row['generation']:04d}/collect/manifest.json"
+            if load(theirs)["outputs"]["games"]["sha256"] != sha(games("today", row["generation"]) / "games.jsonl"):
+                other.append(row["generation"])
+        if first in other:
+            wrong.append(f"today's setting played other games in generation {first} than the line sealed, from the same net")
+        elif other:
+            notes.append(f"today's setting played the line's own games up to generation {other[0] - 1}, and others from {other[0]} on: the card does not repeat every training")
+        elif rows["today"][-1]:
+            notes.append("today's setting played the line's own games in all generations")
+    return {"wrong": wrong, "played": played, "notes": notes}
+
+
+def held(card: Path, cells: list[dict]) -> dict:
+    """What the card and the machine held, and how the card answered."""
+    out: dict[str, Any] = {"readings": 0, "peak_mib": None, "least_free_mib": None, "slow": 0, "longest_s": 0.0}
+    found = [[float(x) for x in r.split(",")] for r in card.read_text().splitlines()] if card.exists() else []
+    for c in cells:
+        mine = [r for r in found if c["begin"] <= r[0] <= c["end"]]
+        c["card_peak_mib"], c["readings"] = max((int(r[1]) for r in mine), default=None), len(mine)
+        c["least_free_mib"], c["load"] = min((int(r[5]) for r in mine), default=None), round(statistics.mean(r[4] for r in mine), 1) if mine else None
+    if found:
+        out |= {"readings": len(found), "peak_mib": max(int(r[1]) for r in found), "least_free_mib": min(int(r[5]) for r in found),
+                "slow": sum(r[3] >= SLOW_S for r in found), "longest_s": max(r[3] for r in found)}
+    return out
+
+
+def cells_of(plan: dict, rows: dict[str, list[dict | None]]) -> list[dict]:
+    """The four cells, as far as they are whole: from the moment at which the supervisor asked for the first job to that at which it had checked the last one."""
+    out, made, n = [], dict.fromkeys(plan["sides"], 0), plan["per_cell"]
+    for i, side in enumerate(ORDER):
+        mine = rows[side][made[side]:made[side] + n]
+        made[side] += n
+        if len(mine) == n and all(mine):
+            whole = [x for x in mine if x is not None]
+            ends = [x["validated"] for x in whole]
+            each = [round(b - a, 1) for a, b in zip([whole[0]["begin"], *ends], ends, strict=False)]
+            out.append({"cell": i, "side": side, "generations": [x["generation"] for x in whole], "begin": whole[0]["begin"], "end": ends[-1],
+                        "seconds": round((ends[-1] - whole[0]["begin"]) / n, 2), "each": each, "early": [x["early_s"] is not None for x in whole]})
+    return out
+
+
+def word(f: dict) -> dict:
+    """The word, by the record's rule. ``f``: ``stopped``, ``cells``, ``data``, ``lost`` (why play was not early, for each generation that could have been), ``trouble``, ``card``."""
+    cells = f["cells"]
+    seconds = {side: statistics.mean(mine) for side in NAMES if (mine := [c["seconds"] for c in cells if c["side"] == side])}
+    ratio = seconds["today"] / seconds["new"] if len(seconds) == len(NAMES) else None
+    out = {"ratio": None if ratio is None else round(ratio, 4), "seconds": seconds, "mark": MARK}
+    odd = [x for x in f["lost"] if not (SLOW.search(x["why"]) or NO_ROOM.search(x["why"]) or ANOTHER_PLAN in x["why"])]
+    other = [*f["data"]["wrong"], *(f"generation {x['generation']}: {x['why']}" for x in f["lost"] if ANOTHER_PLAN in x["why"])]
+    if other:
+        return {**out, "verdict": "NOT THE SAME DATA", "because": other}
+    unread = [*([f["stopped"]] if f["stopped"] else []), *([] if len(cells) == len(ORDER) else [f"{len(cells)} of {len(ORDER)} cells are whole"]), *f["trouble"],
+              *(f"generation {x['generation']} was not begun early: {x['why']}" for x in odd)]
+    if unread:
+        return {**out, "verdict": "UNREAD", "because": unread}
+    peak, tight = f["card"]["peak_mib"], [f"generation {x['generation']}: {x['why']}" for x in f["lost"] if NO_ROOM.search(x["why"])]
+    if tight or (peak is not None and peak > CARD_LIMIT_MIB):
+        return {**out, "verdict": "DOES NOT FIT", "because": tight or [f"the card held {peak} MiB, and the limit is {CARD_LIMIT_MIB}"]}
+    assert ratio is not None
+    if ratio < MARK:
+        return {**out, "verdict": "LOAD AHEAD ALONE", "because": [f"{ratio:.3f} is below {MARK:.2f}"]}
+    few = sum(c["readings"] for c in cells if c["side"] == "new") < FEW_READINGS
+    return {**out, "verdict": "LEARNER BESIDE PLAY", "because": [f"{ratio:.3f} is at least {MARK:.2f}", *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
+
+
+FOLLOWS = {
+    "LEARNER BESIDE PLAY": "the line's next table may ask for blocks of 12 with players_ahead and older_net; its record must say that this changes the recipe",
+    "LOAD AHEAD ALONE": "the next table may ask for blocks of 12 with players_ahead, as run LA allowed; older_net stays off",
+    "DOES NOT FIT": "older_net stays off until its memory is measured anew",
+    "NOT THE SAME DATA": "no line uses it until the difference is explained in the record",
+    "UNREAD": "prepare.sh and launch.sh play all of it again, in new folders. First read why"}
+
+
+def read(a: argparse.Namespace) -> dict:
+    """Reads a launch from its files, prints the numbers and the word, and lays both into ``decision.json``."""
+    out, plan = a.out.absolute(), load(a.out / "plan.json")
+    events = [json.loads(x) for x in (out / "events.jsonl").read_text().splitlines()] if (out / "events.jsonl").exists() else []
+    stopped = load(out / "stopped.json")["why"] if (out / "stopped.json").exists() else "the driver left no last word: it was killed"
+    n = plan["per_cell"]
+    rows = {name: [generation(side, side["base"] + k, events) for k in range(1, ORDER.count(name) * n + 1)] for name, side in plan["sides"].items()}
+    cells = cells_of(plan, rows)
+    card = held(out / "card.csv", cells)
+    lost, trouble = [], []
+    for name in rows:
+        for k, row in enumerate(rows[name]):
+            if row is None:
+                continue
+            if name == "new" and k % n and row["early_s"] is None:
+                lost.append({"generation": row["generation"], "why": why_not_early(row, events), "seconds": row["lost_s"]})
+            if row["other_tries"] or row["shared"]:
+                trouble.append(f"{name} {row['generation']}: " + ("a job failed or was broken off" if row["other_tries"] else "another job was on the card"))
+    found = data(plan, rows, a.deep) if any(any(x) for x in rows.values()) else {"wrong": [], "played": {}, "notes": []}
+    slow = [e.get("event") or e["line"] for e in events if SLOW.search(e.get("line", "")) or e.get("event", "").startswith("SLOW")]
+    facts = {"stopped": stopped, "cells": cells, "data": found, "lost": lost, "trouble": trouble, "card": card, "generations": rows, "slow_answers": slow}
+    decision = {**word(facts), **facts}
+    write(out / "decision.json", decision)
+    keeps(plan, out / "evidence")
+    print("\n".join(table(decision, n)), flush=True)
+    return decision
+
+
+def keeps(plan: dict, to: Path) -> None:
+    """The small files of both runs, so that the big folders can go: records, logs, statistics and manifests."""
+    for side in plan["sides"].values():
+        run_ = Path(side["run"])
+        for p in [*run_.glob("*.json"), *run_.glob("jobs/*"), *run_.glob("attempts/*.json"),
+                  *(q for g in range(side["base"] + 1, side["base"] + len(ORDER) * plan["per_cell"]) if (d := run_ / side["line"] / f"loop/gen_{g:04d}").exists()
+                    for q in (d / "phase.json", d / "collect/stats.json", d / "collect/manifest.json", d / "train/manifest.json"))]:
+            if p.is_file():
+                new = to / run_.name / p.relative_to(run_)
+                new.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copyfile(p, new)
+
+
+def table(d: dict, n: int) -> list[str]:
+    out = ["", "cell   setting  generations   s a generation   each, from check to check              begun early   card at most   least free memory   load"]
+    out += [f"{c['cell'] + 1:4}   {c['side']:7}  {c['generations'][0]}-{c['generations'][-1]:<9} {c['seconds']:12.1f}     {'  '.join(f'{x:6.1f}' for x in c['each']):36} "
+            f"{sum(c['early'])} of {n - 1 if c['side'] == 'new' else 0}   {c['card_peak_mib'] or '?':>9} MiB   {c['least_free_mib'] or '?':>9} MiB   {c['load']}" for c in d["cells"]]
+    for side in NAMES:
+        mine = [c["each"] for c in d["cells"] if c["side"] == side]
+        if mine:
+            first, later = statistics.mean(x[0] for x in mine), statistics.mean(y for x in mine for y in x[1:])
+            out.append(f"{side}: the first of a cell {first:.1f} s, the later ones {later:.1f} s; a block of 12 would take {(first + 11 * later) / 12:.1f} s a generation [calculated]")
+    pairs = [(a, b) for a, b in ((0, 1), (3, 2)) if {a, b} <= {c["cell"] for c in d["cells"]}]
+    by = {c["cell"]: c["seconds"] for c in d["cells"]}
+    if pairs:
+        out.append("today / new by half: " + ", ".join(f"{by[b] / by[a]:.3f}" for a, b in pairs))
+    for side, rows in d["generations"].items():
+        for r in filter(None, rows):
+            out.append(f"  {side:5} {r['generation']}: job {r['job_s']:.0f} s, rows {r['rows']}, games {r['games']}, "
+                       + (f"early play {r['early_s']:.0f} s, " if r["early_s"] is not None else f"not early ({r['not_early']}), " if side == "new" else "")
+                       + ", ".join(f"{k} {x:.0f}" for k, x in r["parts"].items()) + f"; card at its turn {r['card_at_turn_mib']} MiB")
+    out += [f"  note: {x}" for x in d["data"]["notes"]]
+    out += [f"  early play lost: generation {x['generation']}: {x['why']}" for x in d["lost"]]
+    out.append(f"the card gave {d['card']['readings']} readings, {d['card']['slow']} of them after {SLOW_S:.0f} s or more, the slowest after {d['card']['longest_s']:.0f} s; "
+               f"the program itself had {len([x for x in d['slow_answers'] if not x.startswith('SLOW READING')])} answers that came too late for it")
+    out.append(f"{d['verdict']}" + ("" if d["ratio"] is None else f" ({d['ratio']:.3f}, mark {MARK:.2f})") + ": " + "; ".join(d["because"]))
+    return [*out, f"  -> {FOLLOWS[d['verdict']]}"]
+
+
+def ended(a: argparse.Namespace) -> int:
+    """After the driver, whatever ended it. Says how the card goes back before it reads, because the reading takes a minute, and once more at the very end."""
+    while alive(a.driver):
+        time.sleep(0.5)
+    out, plan = a.out.absolute(), load(a.out / "plan.json")
+    hold, ops = Path(plan["line_hold"]), Path(plan["line_hold"]).parent
+    for side in plan["sides"].values():  # a driver that was killed leaves its supervisor
+        run_ = Path(side["run"])
+        until = time.monotonic() + 2 * ENDS_S
+        while any(_works_in(run_)) and time.monotonic() < until:
+            if not (run_ / "PAUSE").exists():
+                (run_ / "PAUSE").touch()
+                say(f"the driver left a supervisor of {run_.name}: it is paused")
+            time.sleep(0.5)
+    if not hold.exists():
+        back = ["The line has the card back already. What is left to do:"]
+    elif hold.stat().st_mtime_ns > a.since:
+        back = [f"Somebody took the card with the line's play.sh. When he has done with it he gives it back himself: bash {ops}/LONG-LINE-LO-20261224/back.sh",
+                "What is left to do for this test:"]
+    else:
+        back = ["The line is still held. To give the card back, run both:", f"    bash {ops}/LONG-LINE-LO-20261224/gap.sh close"]
+    back.append(f"    rm {ops}/CPU-QUIET")
+    say("THE DRIVER HAS ENDED, the card is free. The word follows in about a minute.")
+    print("\n".join(back), flush=True)
+    try:
+        verdict = read(argparse.Namespace(out=out, deep=True))["verdict"]
+    except Exception as exc:
+        verdict = f"none: the reading failed ({type(exc).__name__}: {exc}). Repair it and give: besideplay.py read --out {out}"
+    say(f"{out.name} == {verdict}")
+    print("\n".join(back), flush=True)
+    return 0
+
+
+def alive(pid: int) -> bool:
+    try:
+        return Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[0] not in "ZX"
+    except OSError:
+        return False
+
+
+def _works_in(run_: Path) -> list[int]:
+    """The processes that name the run's folder on their command line."""
+    found = []
+    for p in Path("/proc").glob("[0-9]*/cmdline"):
+        with contextlib.suppress(OSError):
+            if str(run_).encode() in p.read_bytes():
+                found.append(int(p.parent.name))
+    return found
+
+
+# ── Before a launch ────────────────────────────────────────────────────────
+
+
+def check(a: argparse.Namespace) -> int:
+    """0: nothing is in the way. 3: only what whoever opens the gap does or waits for. 1: something is wrong."""
+    bank, wrong, waits = a.bank.absolute(), [], []
+    env = dict(x.split("=", 1) for x in (bank / "pin.env").read_text().splitlines() if "=" in x and not x.startswith("#"))
+    pin, ops = Path(env["PIN"]), bank.parent
+
+    def git(*args: str) -> str:
+        return subprocess.run(["git", "--no-optional-locks", "-C", str(pin), *args], capture_output=True, text=True, check=False).stdout.strip()
+
+    if subprocess.run(["sha256sum", "-c", "--quiet", "SHA256SUMS"], cwd=bank, check=False, capture_output=True).returncode:
+        wrong.append("a file is not the sealed one (SHA256SUMS)")
+    if git("rev-parse", "HEAD") != env["PIN_SHA"] or git("status", "--porcelain"):
+        wrong.append(f"{pin} is not at {env['PIN_SHA']} without changes")
+    code = [x for x in git("diff", "--name-only", env["PROGRAM_SHA"], env["PIN_SHA"], "--", "chess_anti_engine", "scripts").splitlines() if x not in env["TABLES"].split()]
+    if code:
+        wrong.append(f"the pin has other code than the reviewed program: {code}")
+    if (bank / "HOLD").exists():
+        waits.append("HOLD lies in the bank")
+    if shutil.disk_usage(bank).free < 60 << 30:
+        wrong.append("less than 60 GiB are free on the disk")
+    if a.launch:
+        ready = newest(bank)
+        if ready is None:
+            wrong.append("no pair of links is ready: give prepare.sh first")
+        else:
+            print(f"ready: {ready.name}")
+        if os.nice(0):
+            wrong.append(f"this shell runs at nice {os.nice(0)}, and the players would too: start it at 0, as the line does")
+        if free_mib() < 60 * 1024:
+            waits.append(f"only {free_mib() >> 10} GiB of the machine's memory are free, and players that start ahead want 45 beside a crew that plays")
+        others = subprocess.run(["/usr/bin/python3", "-I", "-B", str(bank / "scripts/machine.py"), *a.skip], capture_output=True, text=True, check=False)
+        if others.returncode:
+            waits += others.stdout.splitlines() or ["machine.py failed"]
+    elif (ops / "CPU-QUIET").exists() and bank.name not in (ops / "CPU-QUIET").read_text():
+        waits.append("CPU-QUIET lies there: another test needs a quiet machine")
+    print("\n".join([*(f"WRONG: {x}" for x in wrong), *(f"NOT YET: {x}" for x in waits)] or ["nothing is in the way"]), flush=True)
+    return 1 if wrong else 3 if waits else 0
+
+
+def newest(bank: Path) -> Path | None:
+    """The newest prepared folder, if no launch has begun with it."""
+    found = sorted((p for p in bank.glob("run-*") if p.name[4:].isdigit()), key=lambda p: int(p.name[4:]))
+    return found[-1] if found and (found[-1] / "plan.json").exists() and not (found[-1] / "began").exists() else None
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    sub = p.add_subparsers(dest="action", required=True)
+    o = sub.add_parser("opens")
+    for name in ("out", "pin", "like", "parent", "decision", "programs", "hold", "bank-hold"):
+        o.add_argument(f"--{name}", type=Path, required=True)
+    for name in ("end-sha", "revision"):
+        o.add_argument(f"--{name}", required=True)
+    o.add_argument("--line", default="", help="the line's folder with its own sealed generations after that parent")
+    o.add_argument("--dry", action="store_true", help="the claim's checks only: nothing is claimed or copied")
+    c = sub.add_parser("check")
+    c.add_argument("--bank", type=Path, required=True)
+    c.add_argument("--launch", action="store_true")
+    c.add_argument("skip", nargs="*")
+    for name in ("run", "ended", "read"):
+        x = sub.add_parser(name)
+        x.add_argument("--out", type=Path, required=True)
+        if name != "read":
+            x.add_argument("--since", type=int, required=True)
+    sub.choices["run"].add_argument("--minutes", type=float, default=MOST_MINUTES)
+    sub.choices["ended"].add_argument("--driver", type=int, required=True)
+    sub.choices["read"].add_argument("--deep", action="store_true")
+    a = p.parse_args(argv)
+    if a.action == "run" and not 0 < a.minutes <= MOST_MINUTES:
+        raise SystemExit(f"--minutes is at most {MOST_MINUTES}, as registered")
+    done = {"opens": opens, "check": check, "run": run, "ended": ended, "read": read}[a.action](a)
+    return done if isinstance(done, int) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

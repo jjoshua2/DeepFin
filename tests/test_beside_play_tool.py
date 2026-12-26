@@ -1,0 +1,514 @@
+"""The tool of the test on the card (docs/experiments/2026-12-26-beside-play-on-the-card.md): it opens two links of a tiny line, drives them by the program's own command
+through the four cells, and reads them. Supervisors, conductors and jobs are real processes (tests/block_tiny.py); the card is a file.
+
+The rule of the word and the refusals before a launch are tested one by one, on made-up numbers."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable, Iterator
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from chess_anti_engine.utils import gpu_gate
+from scripts import run_ahead, run_table
+from scripts.tied_prepare import read, sha, write
+from tests import block_tiny as bt
+from tests import run_tiny as rt
+from tests import vp_tiny
+from tests.test_catch_up_record import _load
+from tests.test_run_block_line import vp as vp
+
+ROOT = Path(__file__).resolve().parents[1]
+SOURCE = ROOT / "docs/experiments/source/2026-12-26-beside-play-on-the-card/besideplay.py.txt"
+OPENER = '''import sys
+from importlib.machinery import SourceFileLoader
+from importlib.util import module_from_spec, spec_from_loader
+
+sys.path.insert(0, {root!r})
+from tests import block_tiny
+
+block_tiny.stand_in()
+from scripts import tied_control
+
+tied_control.native_inventory = lambda root: {{}}  # the test's checkout has the extensions of one Python only
+loader = SourceFileLoader("besideplay", {tool!r})
+tool = module_from_spec(spec_from_loader("besideplay", loader))
+loader.exec_module(tool)
+tool.PER_CELL = 2
+sys.exit(tool.main())
+'''
+MOST_S = 900.0
+
+
+@pytest.fixture(scope="module")
+def bp() -> Any:
+    return _load("besideplay", SOURCE)
+
+
+class Test:
+    """Two links that the tool has opened, each of four generations after the sealed tiny VP run, in cells of two."""
+
+    __test__ = False
+
+    def __init__(self, at: Path, vp: SimpleNamespace, dry: bool = False) -> None:
+        self.at, self.out, self.since, self.table = at.resolve(), at.resolve() / "run-1", 0, ""
+        chain = rt.a_chain(vp.probe, n=4)
+        block = {"generations": 2, "lanes": 1, "players_ahead": True, "older_net": True}
+        tables = {"TD": {**chain, "name": "TD"}, "BP": {**chain, "name": "BP", "block": block}}
+        bank, vsc, here = self.at / "bank", self.at / "VSC", self.at / "programs"
+        for d in (bank / "openings", vsc, here, self.at / "home", self.at / "compiled/triton/kernel"):
+            d.mkdir(parents=True)
+        (vsc / "end.json").write_text("{}")
+        (bank / "openings/next.jsonl").write_text(rt.BOOK)
+        (bank / "openings/theirs.jsonl").write_text(rt.THEIRS)
+        write(self.at / "decision.json", {})
+        write(self.at / "like.json", {"bank": str(bank), "gpu_python": sys.executable, "vsc": str(vsc)})
+        write(self.at / "compiled/triton/kernel/__grp__a.json", {"child_paths": {"a.so": "/the/line's/own/a.so"}})
+        self.file, self.card, self.hold = here / "world.json", here / "card.json", self.at / "LO-HOLD"
+        self.hold.touch()
+        bt.shows(self.card)
+        self.reads = here / "nvml.json"  # what the driver reads, which asks the card by itself
+        write(self.reads, {"memory.used": 9000, "utilization.gpu": 90})
+        programs = bt.programs(here, supervisor=("stand_in", "walks"), conductor=("card", "holds"), job=("stand_in", "plays"))
+        said = {"next_main_line": "A", "owner_decides": [], "unread_arms": [], "openings": ["openings/theirs.jsonl", sha(bank / "openings/theirs.jsonl")]}
+        self.file.write_text(json.dumps({"top": os.getpid(), "tables": tables, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(vsc / "end.json"),
+                                         "programs": programs, "kills": []}))
+        self.tool = here / "besideplay.py"
+        shutil.copyfile(SOURCE, self.tool)
+        opener = here / "opener.py"
+        opener.write_text(OPENER.format(root=str(ROOT), tool=str(self.tool)))
+        self.env = {**os.environ, bt.WORLD: str(self.file), "HOME": str(self.at / "home"), "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1", run_ahead.SETTING: "2"}
+        for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+            self.env.pop(name, None)
+        self.said = subprocess.run(
+            [sys.executable, "-B", str(opener), "opens", "--out", str(self.out), "--pin", str(ROOT), "--revision", str(vp_tiny.REVISION["sha"]), "--like", str(self.at / "like.json"),
+             "--parent", str(vp.run), "--end-sha", sha(vp.run / "end.json"), "--decision", str(self.at / "decision.json"), "--programs", str(self.at / "compiled"),
+             "--hold", str(self.hold), "--bank-hold", str(self.at / "HOLD"), *(["--dry"] if dry else [])],
+            env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        assert self.said.returncode == 0, self.said.stdout[-3000:] + self.said.stderr[-3000:]
+        if not dry:
+            plan = read(self.out / "plan.json")
+            keep = {bt.WORLD, "HOME", "CUDA_VISIBLE_DEVICES", "PYTORCH_NVML_BASED_CUDA_CHECK", run_ahead.SETTING}
+            for side in plan["sides"].values():
+                side["env"] = {k: self.env[k] for k in keep}
+            self.changes(sides=plan["sides"], card=str(self.reads))
+            self.runs = {name: Path(side["run"]) for name, side in plan["sides"].items()}
+            self.base = plan["sides"]["today"]["base"]
+
+    def changes(self, **more: Any) -> None:
+        plan = read(self.out / "plan.json")
+        (self.out / "plan.json").unlink()
+        write(self.out / "plan.json", {**plan, **more})
+
+    def begins(self, minutes: float = 60) -> subprocess.Popen:
+        self.since = time.time_ns()
+        with (self.at / "driver.txt").open("ab") as to:
+            return subprocess.Popen([sys.executable, "-B", str(self.tool), "run", "--out", str(self.out), "--since", str(self.since), "--minutes", str(minutes)],
+                                    env=self.env, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def until(self, there: Callable[[], bool], driver: subprocess.Popen) -> None:
+        deadline = time.monotonic() + MOST_S
+        while not there():
+            if driver.poll() is not None or time.monotonic() > deadline:
+                self.kills(driver)
+                raise AssertionError(self.words())
+            time.sleep(0.02)
+
+    def ends(self, driver: subprocess.Popen) -> int:
+        try:
+            return driver.wait(MOST_S)
+        finally:
+            self.kills(driver)
+
+    def kills(self, driver: subprocess.Popen) -> None:
+        """Whatever a failed test has left. Nothing, if the driver did its work."""
+        table = gpu_gate.process_table(Path("/proc"))
+        for pid in sorted(gpu_gate.descendants({driver.pid, *(p for r in self.runs.values() for p in bt.left(r))}, table)):
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+        driver.wait()
+
+    def words(self) -> str:
+        return "\n".join(p.read_text()[-3000:] for p in (self.at / "driver.txt", self.out / "today.txt", self.out / "new.txt") if p.exists())
+
+    def met(self, name: str) -> Path:
+        return self.file.with_name(f"met-{name}")
+
+    def reading(self, **more: Any) -> dict:
+        done = subprocess.run([sys.executable, "-B", str(self.tool), "read", "--out", str(self.out)], env={**self.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True,
+                              check=False, **more)
+        assert done.returncode == 0, done.stderr[-3000:]
+        self.table = done.stdout
+        return read(self.out / "decision.json")
+
+
+@pytest.fixture
+def opened(tmp_path, vp) -> Iterator[Test]:
+    t = Test(tmp_path / "t", vp) if (tmp_path / "t").mkdir() is None else None
+    assert t is not None
+    yield t
+    assert not [p for r in t.runs.values() for p in bt.left(r)]
+
+
+# ── The whole way ──────────────────────────────────────────────────────────
+
+
+def test_four_cells_and_a_card_that_answers_late(opened, bp):
+    """The driver's own readings take six seconds from the beginning. While the players of the second generation play early the program's readings hang too: that play is lost, the
+    block is over, and nothing is stopped."""
+    t = opened
+    sealed = t.runs["new"] / "A/loop/forward-cache/triton/kernel/__grp__a.json"
+    assert read(sealed) == {"child_paths": {"a.so": str(sealed.with_name("a.so"))}}
+    write_over(t.reads, {"memory.used": 9000, "utilization.gpu": 90, "slow_s": 6})
+    driver = t.begins()
+    t.until(lambda: t.met(f"{t.base + 2}-plays").exists(), driver)
+    bt.shows(t.card, hangs=1)
+    t.until(lambda: "the block is over after 1 of" in (t.out / "new.txt").read_text(), driver)
+    time.sleep(2)
+    bt.shows(t.card)
+    assert t.ends(driver) == 0, t.words()
+    assert read(t.out / "stopped.json") == {"why": None}
+    d = t.reading()
+    assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2]] * 2 + [[t.base + 3, t.base + 4]] * 2
+    assert [c["side"] for c in d["cells"]] == ["new", "today", "today", "new"]
+    assert [c["early"] for c in d["cells"]] == [[False, False], [False, False], [False, False], [False, True]]
+    assert d["data"]["wrong"] == []
+    assert d["trouble"] == []
+    (lost,) = d["lost"]
+    assert lost["generation"] == t.base + 2
+    assert bp.SLOW.search(lost["why"]), lost
+    assert lost["seconds"] > 0
+    assert d["verdict"] in ("LEARNER BESIDE PLAY", "LOAD AHEAD ALONE")
+    assert d["card"]["slow"] == d["card"]["readings"] >= 2
+    assert d["card"]["longest_s"] >= 6
+    assert "SLOW READING" in (t.at / "driver.txt").read_text()
+    nets = {k: x["net_of"] for k, x in d["data"]["played"].items()}
+    assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in range(1, 5)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
+    for run in t.runs.values():
+        assert (run / "end.json").exists()
+        assert (t.out / "evidence" / run.name / "end.json").exists()
+        assert not (run.parent / f"{run.name[:2]}-HOLD").exists()
+    assert f"{t.base + 1}-{t.base + 2}" in t.table
+
+    # the same files, with one thing planted in each
+    today = t.runs["today"] / "A/loop"
+    t.changes(sealed=str(today))
+    assert "in all generations" in t.reading()["data"]["notes"][0]
+    theirs = t.at / "line"
+    for k in range(1, 5):
+        (theirs / f"gen_{t.base + k:04d}/collect").mkdir(parents=True)
+        shutil.copyfile(today / f"gen_{t.base + k:04d}/collect/manifest.json", theirs / f"gen_{t.base + k:04d}/collect/manifest.json")
+    t.changes(sealed=str(theirs))
+
+    def other(k: int) -> None:
+        path = theirs / f"gen_{t.base + k:04d}/collect/manifest.json"
+        said = read(path)
+        said["outputs"]["games"]["sha256"] = "0" * 64
+        write_over(path, said)
+
+    other(3)
+    d = t.reading()
+    assert f"up to generation {t.base + 2}, and others from {t.base + 3} on" in d["data"]["notes"][0]
+    assert d["data"]["wrong"] == []
+    other(1)
+    assert t.reading()["verdict"] == "NOT THE SAME DATA"
+    t.changes(sealed="")
+    games = t.runs["new"] / f"A/loop/gen_{t.base + 1:04d}/collect/games.jsonl"
+    games.write_text(games.read_text() + "\n")
+    d = t.reading()
+    assert d["verdict"] == "NOT THE SAME DATA"
+    assert "has other games or rows" in d["because"][0]
+
+
+def write_over(path: Path, said: dict) -> None:
+    new = path.with_name(path.name + ".new")
+    new.write_text(json.dumps(said))
+    new.replace(path)
+
+
+def _takes_the_card(t: Test) -> None:
+    os.utime(t.hold)
+
+
+def _gives_it_back(t: Test) -> None:
+    t.hold.unlink()
+
+
+def _holds_the_bank(t: Test) -> None:
+    (t.at / "HOLD").touch()
+
+
+@pytest.mark.parametrize(("does", "why"), [(_takes_the_card, "play.sh"), (_gives_it_back, "the line has the card back"), (_holds_the_bank, "HOLD was laid")])
+def test_the_card_is_free_at_once(opened, does, why):
+    """While one generation learns and the next one plays."""
+    t = opened
+    driver = t.begins()
+    t.until(lambda: t.met(f"{t.base + 2}-plays").exists(), driver)
+    does(t)
+    began = time.monotonic()
+    assert t.ends(driver) == 1
+    assert time.monotonic() - began < 60
+    assert why in read(t.out / "stopped.json")["why"]
+    d = t.reading()
+    assert d["verdict"] == "UNREAD"
+    assert why in d["because"][0]
+    done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
+                          env={**t.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=MOST_S, check=True).stdout
+    assert "run-1 == UNREAD" in done
+    assert done.splitlines()[-1].strip().startswith("rm ")
+    assert ("gap.sh close" in done) is (does is _holds_the_bank)
+    assert ("back.sh" in done) is (does is _takes_the_card)
+
+
+def test_another_job_the_time_and_a_driver_that_is_killed(opened):
+    t = opened
+    with Path(bt.DEVICE).open("w") as device:
+        other = subprocess.Popen(["sleep", "3600"], cwd=t.at, env={}, stdout=device)
+    try:
+        t.file.write_text(json.dumps({**read(t.file), "foreign": other.pid}))
+        assert t.ends(t.begins()) == 1
+        assert "another job is on the card" in read(t.out / "stopped.json")["why"]
+    finally:
+        other.kill()
+        other.wait()
+    t.file.write_text(json.dumps({**read(t.file), "foreign": None}))
+    assert t.ends(t.begins()) == 1  # a launch is not begun twice in one folder
+    assert "FileExistsError" in t.words()
+    (t.out / "began").unlink()
+    assert t.ends(t.begins(minutes=0.05)) == 1
+    assert "0.05 minutes are over" in read(t.out / "stopped.json")["why"]
+    (t.out / "began").unlink()
+    for run in t.runs.values():
+        (run / "PAUSE").unlink(missing_ok=True)
+    driver = t.begins()
+    run = t.runs["new"]
+    t.until(lambda: any(run.glob("jobs/*.log")) and bool(bt.left(run)), driver)
+    driver.kill()
+    driver.wait()
+    done = subprocess.run([sys.executable, "-B", str(t.tool), "ended", "--out", str(t.out), "--driver", str(driver.pid), "--since", str(t.since)],
+                          env={**t.env, "PYTHONPATH": str(ROOT)}, capture_output=True, text=True, timeout=MOST_S, check=True).stdout
+    assert "the driver left a supervisor of" in done
+    assert "run-1 == UNREAD" in done
+    assert not bt.left(run)
+
+
+def test_the_claims_checks_alone_write_nothing(tmp_path, vp):
+    (tmp_path / "t").mkdir()
+    t = Test(tmp_path / "t", vp, dry=True)
+    assert t.said.stdout.count("the claim's checks accept the permit") == 2
+    assert not list((t.out / "links").iterdir())
+    assert not (t.out / "plan.json").exists()
+
+
+# ── The word ───────────────────────────────────────────────────────────────
+
+
+def _facts(today: float = 262.0, new: float = 222.0, **more: Any) -> dict:
+    cells = [{"cell": i, "side": side, "seconds": new if side == "new" else today, "readings": 800} for i, side in enumerate(("new", "today", "today", "new"))]
+    return {"stopped": None, "cells": cells, "data": {"wrong": []}, "lost": [], "trouble": [], "card": {"peak_mib": 15000}, **more}
+
+
+SMI = "it could not be started ahead: TimeoutExpired: Command '['nvidia-smi']' timed out after 20 seconds"
+FULL = "17000 of the card's 32607 MiB are in use, and the players and the learn step may take 15000"
+PLAN = "it was played by another plan"
+
+
+@pytest.mark.parametrize(("facts", "word"), [
+    ({}, "LEARNER BESIDE PLAY"), ({"new": 262 / 1.0999}, "LOAD AHEAD ALONE"), ({"new": 262 / 1.1001}, "LEARNER BESIDE PLAY"), ({"new": 300.0}, "LOAD AHEAD ALONE"),
+    ({"lost": [{"generation": 978, "why": SMI}]}, "LEARNER BESIDE PLAY"), ({"lost": [{"generation": 978, "why": FULL}]}, "DOES NOT FIT"),
+    ({"lost": [{"generation": 978, "why": PLAN}]}, "NOT THE SAME DATA"), ({"lost": [{"generation": 978, "why": "it was started ahead and ended with 1"}]}, "UNREAD"),
+    ({"card": {"peak_mib": 24 * 1024}}, "LEARNER BESIDE PLAY"), ({"card": {"peak_mib": 24 * 1024 + 1}}, "DOES NOT FIT"), ({"card": {"peak_mib": None}}, "LEARNER BESIDE PLAY"),
+    ({"stopped": "the 90 minutes are over"}, "UNREAD"), ({"trouble": ["new 977: a job failed or was broken off"]}, "UNREAD"), ({"cells": []}, "UNREAD"),
+    ({"stopped": "signal 15", "data": {"wrong": ["another net"]}}, "NOT THE SAME DATA")])
+def test_the_rule_of_the_word(bp, facts, word):
+    d = bp.word(_facts(**facts))
+    assert d["verdict"] == word, d
+    assert bp.FOLLOWS[word]
+
+
+def test_a_memory_that_was_hardly_read_is_named(bp):
+    facts = _facts()
+    for c in facts["cells"]:
+        c["readings"] = 20
+    assert "HARDLY READ" in " ".join(bp.word(facts)["because"])
+    assert "HARDLY READ" not in " ".join(bp.word(_facts())["because"])
+
+
+def test_a_retry_after_a_late_answer_gives_the_hold_away_again(bp, tmp_path):
+    """``works`` sees only a job that was let in and has no record yet, and never the words that an early job is quoted with."""
+    write(tmp_path / "permit.json", {})
+    side = bp.Side("new", {"run": str(tmp_path / "BP"), "hold": str(tmp_path / "BP-HOLD"), "line": "A", "permit": ""}, tmp_path)
+    jobs = tmp_path / "BP/jobs"
+    jobs.mkdir(parents=True)
+    log = jobs / "A-979_a00_0.log"
+    log.write_text("gpu_gate: rl_run_block: REFUSED: memory probe failed: TimeoutExpired\n| RUN_ADMITTED\n")
+    assert not side.works(979)
+    log.write_text("RUN_GPU {}\nRUN_ADMITTED\n")
+    assert side.works(979)
+    assert not side.works(978)
+    log.with_suffix(".json").write_text("{}")
+    assert not side.works(979)
+
+
+@pytest.mark.parametrize(("line", "stops"), [
+    ("gpu_gate: rl_run_phase: REFUSED: memory probe failed: TimeoutExpired: Command 'nvidia-smi' timed out after 20 seconds", None),
+    ("gpu_gate: rl_run_phase: REFUSED: a process holds the GPU device: pid 7 via fd 3: python train.py", "another job is on the card"),
+    ("gpu_gate: rl_run_phase: REFUSED: GPU work is running: pid 7 (launcher): python", "another job is on the card"),
+    ("gpu_gate: rl_run_phase: OK shared", "was let in beside it"),
+    ("gpu_gate: rl_run_phase: REFUSED: memory.used 9000 MiB > ceiling 4608 MiB", None)])
+def test_what_the_gate_says_ends_a_launch_only_for_another_job(bp, tmp_path, line, stops):
+    drive = _drive(bp, tmp_path)
+    side, jobs = drive.sides["new"], tmp_path / "BP/jobs"
+    jobs.mkdir(parents=True)
+    log = jobs / "A-976_a00_0.log"
+    log.write_text(line)
+    drive.refused(side)  # half a line
+    log.write_text(line + "\n")
+    if stops:
+        with pytest.raises(bp.Stopped, match=stops):
+            drive.refused(side)
+        return
+    drive.refused(side)
+    drive.refused(side)
+    assert len((tmp_path / "events.jsonl").read_text().splitlines()) == 1
+    for k in (1, 2):
+        (jobs / f"A-976_a00_{k}.log").write_text(line + "\n")
+        drive.refused(side)
+    (jobs / "A-976_a00_3.log").write_text(line + "\n")
+    if "ceiling" in line:
+        with pytest.raises(bp.Stopped, match="refused A-976 4 times"):
+            drive.refused(side)
+    else:
+        drive.refused(side)
+
+
+def _drive(bp: Any, at: Path) -> Any:
+    sides = {k: {"run": str(at / name), "hold": str(at / f"{name}-HOLD"), "line": "A", "permit": "", "base": 975} for k, name in bp.NAMES.items()}
+    write(at / "plan.json", {"sides": sides, "per_cell": 4, "line_hold": str(at / "LO-HOLD"), "bank_hold": str(at / "HOLD")})
+    return bp.Drive(at, time.time_ns(), 90, lambda: (0, 0))
+
+
+def test_the_order_of_the_cells(bp, tmp_path):
+    assert _drive(bp, tmp_path).attempts() == [("new", 979), ("today", None), ("new", None)]
+
+
+def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_path):
+    notes: list[str] = []
+
+    def fails() -> tuple[int, int]:
+        raise OSError("nvmlInit_v2 answered 9")
+
+    card = bp.Card(tmp_path / "card.csv", fails, notes.append)
+    for _ in range(10):
+        card.look()
+    assert len(notes) == 2
+    assert "Nothing is stopped for that" in notes[0]
+    cells: list[dict] = [{"begin": 0.0, "end": 9e9}]
+    assert bp.held(tmp_path / "card.csv", cells)["peak_mib"] is None
+    assert cells[0]["card_peak_mib"] is None
+
+
+def test_where_a_broken_block_says_why(bp):
+    row = {"not_early": bp.BEGINS, "validated": 100.0}
+    over = {"t": 40.0, "line": f"the block is over after 1 of at most 4 generations: {SMI}"}
+    assert bp.why_not_early(row, [{"t": 1.0, "line": "validated A-976 after 1s"}, over, {"t": 140.0, "line": "the block is over after 4: later"}]) == over["line"]
+    assert bp.why_not_early(row, []) == bp.BEGINS
+    assert bp.why_not_early({"not_early": FULL, "validated": 1.0}, [over]) == FULL
+
+
+# ── Before a launch ────────────────────────────────────────────────────────
+
+
+@pytest.fixture
+def bank(tmp_path) -> SimpleNamespace:
+    pin, bank = tmp_path / "pin", tmp_path / "BESIDE-PLAY"
+    (pin / "scripts/runs").mkdir(parents=True)
+    (bank / "scripts").mkdir(parents=True)
+
+    def git(*args: str) -> str:
+        who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c", "commit.gpgsign=false"]
+        return subprocess.run(["git", "-C", str(pin), *who, *args], check=True, capture_output=True, text=True).stdout.strip()
+
+    git("init", "-q")
+    (pin / "scripts/control.py").write_text("1\n")
+    git("add", ".")
+    git("commit", "-qm", "the program")
+    program = git("rev-parse", "HEAD")
+    (pin / "scripts/runs/bp.py").write_text("2\n")
+    git("add", ".")
+    git("commit", "-qm", "the table")
+    (bank / "pin.env").write_text(f"PIN={pin}\nPIN_SHA={git('rev-parse', 'HEAD')}\nPROGRAM_SHA={program}\nTABLES=scripts/runs/bp.py scripts/runs/td.py\n")
+    (bank / "scripts/machine.py").write_text("import sys\n")
+
+    def seals() -> None:
+        (bank / "SHA256SUMS").write_text("".join(f"{sha(bank / x)}  {x}\n" for x in ("pin.env", "scripts/machine.py")))
+
+    seals()
+    return SimpleNamespace(at=bank, pin=pin, seals=seals, git=git)
+
+
+def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
+    monkeypatch.setattr(bp.shutil, "disk_usage", lambda _: SimpleNamespace(free=100 << 30))
+    monkeypatch.setattr(bp, "free_mib", lambda: 80 * 1024)
+    monkeypatch.setattr(bp.os, "nice", lambda _: 0)
+
+    def says(*more: str) -> tuple[int, str]:
+        return bp.main(["check", "--bank", str(bank.at), *more]), capsys.readouterr().out
+
+    assert says() == (0, "nothing is in the way\n")
+    assert says("--launch")[0] == 1
+    (bank.at / "run-1").mkdir()
+    assert "prepare.sh" in says("--launch")[1]
+    write(bank.at / "run-1/plan.json", {})
+    assert says("--launch") == (0, "ready: run-1\nnothing is in the way\n")
+    (bank.at / "run-2").mkdir()  # a prepare.sh that broke off: the older pair is not taken for the newest
+    assert says("--launch")[0] == 1
+    (bank.at / "run-2").rmdir()
+    (bank.at / "run-1/began").touch()
+    assert says("--launch")[0] == 1
+    (bank.at / "run-1/began").unlink()
+    (bank.at / "HOLD").touch()
+    assert says("--launch")[0] == says()[0] == 3
+    (bank.at / "HOLD").unlink()
+    (bank.at.parent / "CPU-QUIET").write_text("another test\n")
+    assert says()[0] == 3
+    (bank.at.parent / "CPU-QUIET").write_text(f"{bank.at.name}\n")
+    assert says()[0] == 0
+    (bank.at / "scripts/machine.py").write_text("print('LO plays')\nraise SystemExit(1)\n")
+    assert "SHA256SUMS" in says()[1]
+    bank.seals()
+    assert says("--launch") == (3, "ready: run-1\nNOT YET: LO plays\n")
+    monkeypatch.setattr(bp.os, "nice", lambda _: 19)
+    assert "nice 19" in says("--launch")[1]
+    (bank.pin / "scripts/control.py").write_text("3\n")
+    assert "without changes" in says()[1]
+    bank.git("commit", "-qam", "other code")
+    (bank.at / "pin.env").write_text((bank.at / "pin.env").read_text().replace("PIN_SHA=", f"PIN_SHA={bank.git('rev-parse', 'HEAD')}\nOLD="))
+    bank.seals()
+    code, said = says()
+    assert code == 1
+    assert "other code than the reviewed program: ['scripts/control.py']" in said
+
+
+# ── The tables ─────────────────────────────────────────────────────────────
+
+
+def test_the_two_settings_differ_in_the_block_only():
+    """And today's is the long line's own, but for its length, its beginning and its readings."""
+    lo, today, new = (run_table.load(x) for x in ("LO", "TD", "BP"))
+    assert {k for k in today.keys() | new.keys() if today.get(k) != new.get(k)} == {"name", "record", "block"}
+    assert {k for k in lo.keys() | today.keys() if lo.get(k) != today.get(k)} == {"name", "record", "parent", "chain", "lines"}
+    assert {**today["lines"]["A"], "generations": 0} == {**lo["lines"]["A"], "generations": 0}
+    assert {k for k in lo["chain"] if lo["chain"][k] != today["chain"][k]} == {"links", "days", "readings"}
