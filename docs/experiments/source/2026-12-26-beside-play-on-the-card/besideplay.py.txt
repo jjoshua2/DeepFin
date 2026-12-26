@@ -35,13 +35,13 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-NAMES = {"new": "BR", "today": "TR"}  # in the order in which they play: what is slow only at the beginning counts against the new setting
-PAIR = {"new": 3, "today": 1}  # generations of a cell; the new setting's blocks are as long
+NAMES = {"new": "BR", "today": "TR"}  # in the order in which they play
+PAIR = {"new": 3, "today": 2}  # generations of a cell; the new setting's blocks are as long. The first one of a cell is left out in both: a supervisor has just started
 LEAST, MOST = 3, 4  # pairs of cells
 BLOCK = 12  # generations of the block for which the ratio is worked out: that of the line, if it takes the setting
 MARK, LEVEL = 1.10, 1.084
 T90 = {2: 3.078, 3: 1.886, 4: 1.638}  # for so many pairs: Student's t that is passed by chance once in ten times
-QUIET = {"start": 45.0, "I": 270.0, "new": 665.0, "today": 255.0}  # seconds on a quiet machine: a supervisor's start, an identity check, and the two cells
+QUIET = {"start": 45.0, "I": 270.0, "new": 665.0, "today": 510.0}  # seconds on a quiet machine: a supervisor's start, an identity check, and the two cells
 OTHERS_MOST = 6.0  # processors that other jobs may use when a launch begins; a pair beside more of them is called loaded
 OTHERS_LOOK_S = 60.0
 FREE_LEAST_GIB = 82  # of the machine's memory when nothing of ours plays: a crew takes up to 30, and the conductor wants 51 beside it
@@ -177,7 +177,7 @@ def opens(a: argparse.Namespace) -> int:
                        "line": table.control, "base": base}
         say(f"{name} is open after {time.monotonic() - began:.0f} s: {run.name}, from generation {base}")
     if not dry:
-        write(out / "plan.json", {"sides": sides, "pair": PAIR, "least": LEAST, "most": MOST, "quiet": QUIET, "pin": str(a.pin), "sealed": a.line, "line_hold": str(a.hold), "bank_hold": str(a.bank_hold), "card": None})
+        write(out / "plan.json", {"sides": sides, "pair": PAIR, "least": LEAST, "most": MOST, "quiet": QUIET, "pin": str(a.pin), "parent": str(a.parent), "end_sha": a.end_sha, "sealed": a.line, "line_hold": str(a.hold), "bank_hold": str(a.bank_hold), "card": None})
     return 0
 
 
@@ -760,12 +760,14 @@ def others_held(machine: Path, at: float) -> float | None:
 
 
 def held(card: Path, cells: list[dict]) -> dict:
-    """What the card and the machine held, and how the card answered."""
+    """What the card and the machine held, and how the card answered. ``card_full_mib``: as much was in use in two readings in a row during one job of the cell. A single reading, or
+    one between two jobs, may be somebody else's memory."""
     out: dict[str, Any] = {"readings": 0, "peak_mib": None, "least_free_mib": None, "slow": 0, "longest_s": 0.0}
     found = [[float(x) for x in r.split(",")] for r in written(card)]
     for c in cells:
         mine = [r for r in found if c["begin"] <= r[0] <= c["end"]]
         c["card_peak_mib"], c["readings"] = max((int(r[1]) for r in mine), default=None), len(mine)
+        c["card_full_mib"] = max((int(min(a[1], b[1])) for a, b in pairwise(mine) if any(x <= a[0] and b[0] <= y for x, y in c["jobs"])), default=None)
         c["silent"] = round(sum(r[3] for r in mine if r[3] >= SLOW_S) / (c["end"] - c["begin"]), 3)  # for which share of the cell the card owed an answer that came late
         c["least_free_mib"], c["load"] = min((int(r[5]) for r in mine), default=None), round(statistics.mean(r[4] for r in mine), 1) if mine else None
     if found:
@@ -776,7 +778,8 @@ def held(card: Path, cells: list[dict]) -> dict:
 
 def cells_of(plan: dict, rows: dict[str, list[dict | None]]) -> list[dict]:
     """The cells that are whole: from the moment at which the supervisor asked for the first job to that at which it had checked the last one. ``seconds``: a generation of today's
-    setting, or a cycle of the new one, from one seal to the next: what every generation but a block's first adds."""
+    setting, from the check of the one before to its own, or a cycle of the new one, from one seal to the next: what every generation but a block's first adds. Neither has the
+    first generation of a cell in it, so what is slow only after a supervisor's start counts for nobody."""
     out, made = [], dict.fromkeys(NAMES, 0)
     for i in range(plan["most"]):
         for side in NAMES:
@@ -786,9 +789,10 @@ def cells_of(plan: dict, rows: dict[str, list[dict | None]]) -> list[dict]:
             if len(mine) == n and all("sealed" in x["clock"] for x in mine):
                 ends = [x["validated"] for x in mine]
                 each = [round(b - a, 1) for a, b in pairwise([mine[0]["asked"], *ends])]
-                cycles = [round(b["clock"]["sealed"] - a["clock"]["sealed"], 1) for a, b in pairwise(mine)] if side == "new" else each
+                cycles = [round(b["clock"]["sealed"] - a["clock"]["sealed"], 1) for a, b in pairwise(mine)] if side == "new" else each[1:]
                 out.append({"pair": i, "side": side, "generations": [x["generation"] for x in mine], "begin": mine[0]["asked"], "end": ends[-1], "each": each, "cycles": cycles,
-                            "seconds": round(statistics.mean(cycles), 2), "early": [x["early_s"] is not None for x in mine]})
+                            "seconds": round(statistics.mean(cycles), 2), "early": [x["early_s"] is not None for x in mine],
+                            "jobs": [(x["begin"], x["begin"] + x["job_s"]) for x in mine]})
     return out
 
 
@@ -809,7 +813,8 @@ def pairs_of(cells: list[dict], dropped: set[int]) -> list[dict]:
 
 
 def together(pairs: list[dict]) -> tuple[float | None, list[float] | None]:
-    """The ratio of several pairs, by the mean of their logarithms, and between which bounds it lies in eight of ten tests, by how the pairs scatter."""
+    """The ratio of several pairs, by the mean of their logarithms, and the bounds by how the pairs scatter (Student's t). They hold the truth in about
+    seven of ten tests, not in eight as independent pairs would: two pairs in a row have one of today's cells in common."""
     logs = [math.log(p["q"]) for p in pairs]
     if not logs:
         return None, None
@@ -838,8 +843,8 @@ def word(f: dict) -> dict:
     enough = f["stopped"] and NO_FAULT.search(f["stopped"]) and len(pairs) >= f["least"]  # what was broken off is a pair more than the plan needs
     unread = [*([f["stopped"]] if f["stopped"] and not enough else []), *f["trouble"], *(f"generation {x['generation']} was not begun early: {x['why']}" for x in odd)]
     room = [x for x in lost if NO_ROOM.search(x["why"]) and not of_the_machine(x)]
-    full = {c["pair"]: f"pair {c['pair'] + 1}: the card held {c['card_peak_mib']} MiB, and the limit is {CARD_LIMIT_MIB}" for c in f["cells"]
-            if c["side"] == "new" and (c["card_peak_mib"] or 0) > CARD_LIMIT_MIB}
+    full = {c["pair"]: f"pair {c['pair'] + 1}: the card held {c['card_full_mib']} MiB in two readings in a row, and the limit is {CARD_LIMIT_MIB}" for c in f["cells"]
+            if c["side"] == "new" and (c["card_full_mib"] or 0) > CARD_LIMIT_MIB}
     if len(pairs) < f["least"]:
         unread.append(f"{len(pairs)} pairs are whole, and {f['least']} are the least")
     if not unread and len({x["pair"] for x in room} | set(full)) > 1:
@@ -922,7 +927,7 @@ def table(d: dict) -> list[str]:
         out.append(f"{c['pair'] + 1:4}  {c['side']:7}  {c['generations'][0]}-{c['generations'][-1]:<8} {c['seconds']:10.1f}   {'  '.join(f'{x:6.1f}' for x in c['each']):30} "
                    f"{early:>11}   {c['card_peak_mib'] or '?':>8} MiB   {c['least_free_mib'] or '?':>12} MiB   "
                    f"{m.get('other processors', '?'):>17}, {m.get('memory of others GiB', '?'):<5}   {c['silent']:.0%}")
-    out.append("  * a generation of today's setting, from check to check, or a cycle of the new one, from seal to seal")
+    out.append("  * a generation of today's setting, from check to check, or a cycle of the new one, from seal to seal; the first generation of a cell is in neither")
     out += [f"pair {p['pair'] + 1}: a cycle {p['new_s']:.1f} s, a generation of today {p['today_s']:.1f} s (with the cell before, where there is one): {p['ratio']:.3f} in blocks of {BLOCK}; "
             f"others used {p['others']} processors: {'LOADED' if p['loaded'] else 'quiet'}" for p in d["pairs"]]
     for name, mine in (("quiet", [p for p in d["pairs"] if not p["loaded"]]), ("loaded", [p for p in d["pairs"] if p["loaded"]])):
@@ -1043,6 +1048,10 @@ def check(a: argparse.Namespace) -> int:
             wrong.append("no pair of links is ready: give prepare.sh first")
         else:
             print(f"ready: {ready.name}")
+            made = load(ready / "plan.json")
+            if [made.get("parent"), made.get("end_sha")] != [env["PARENT"], env["END_SHA"]]:
+                wrong.append(f"{ready.name} goes on from {Path(made.get('parent') or 'nothing').name}, and the parent named now is {parent.name}, or it has another end seal: delete {ready.name} "
+                             "and give prepare.sh again")
         if os.nice(0):
             wrong.append(f"this shell runs at nice {os.nice(0)}, and the players would too: start it at 0, as the line does")
         if free_mib() < FREE_LEAST_GIB * 1024:

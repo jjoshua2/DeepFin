@@ -27,7 +27,7 @@ after the reading. Nothing is written into the line's folders, and the line read
 ## What plays, and what does not
 
 Every job, check, seal, start and stop is the program's own: its registered command `resume`. Three things around it are the test's
-([source](source/2026-12-26-beside-play-on-the-card/besideplay.py.txt)):
+(the tool as it played: `git show 9818be93b:docs/experiments/source/2026-12-26-beside-play-on-the-card/besideplay.py.txt`; the file has since become [the repeat's](2026-12-26-beside-play-again.md)):
 
 - **The claim.** The program refuses a link where another one already goes on from the same parent, and LO's second link does. The rule is right for the line, so it is not touched. The test makes its two claims with
   the program's own code, but without that one question (`run_chain.may_claim`), in a folder of its own, and before the launch copies the parent into them (processor and disk only). From then on each is a link whose supervisor
@@ -192,11 +192,12 @@ Nothing to recover: the line's folders are only read, and its next link does not
 
 ## Verdict
 
-**UNREAD.** Launched on 2026-12-26 at 12:45, stopped at 13:55 by a HOLD in its folder. The first cell (new, 976 to 979) was whole and the second (today) had three of its four generations. By the rule above a stopped launch
+**UNREAD.** Launched on 2026-12-26 at 12:45 from commit 9818be93b, stopped at 13:55 by a HOLD in its folder. The lock of the side jobs that use no card was allowed to stay in use during it (`SKIP`), so
+such a job of our own may have run beside it. The first cell (new, 976 to 979) was whole and the second (today) had three of its four generations. By the rule above a stopped launch
 is UNREAD, and nothing in this section is a word about the setting.
 
-**The cause: other projects' jobs.** In the first quarter of an hour they used 4 to 6 processors, in the ten minutes after it 19 to 26, and then 7 to 10; toward the end one of them held 37 GB of memory [all measured, every five seconds]. A
-check of the load before the launch would have let this one begin. At the pace of the second cell the four cells could not have ended before the limit [calculated].
+**The cause: other projects' jobs.** In the first quarter of an hour they used 4 to 6 processors, in the ten minutes after it 19 to 26, and then 7 to 10 [measured, every five seconds]. Toward the end one of them held 37 GB of memory: that was seen
+once by hand, at 13:54 in the list of processes, and is not in the test's files. They hold the machine's free memory, which fell from 95 to 34 GiB [measured]. A check of the load before the launch would have let this one begin. At the pace of the second cell the four cells could not have ended before the limit [calculated].
 
 **A rule that was added before the launch**, and before any number was seen. It lay in the test's folder, not in this record:
 
@@ -220,8 +221,9 @@ All of it is measured. The two settings played beside different loads, so these 
 - **The trainer hardly worked while the next crew played.** In 977 it took 196 s to make the trainer and in 978 304 s, against 2 s in a job alone. Both times it was done just when the next crew's players had left the card. In
   976 the learn step stood still for about 124 s between its two training windows, until 977's players had finished. The updates themselves took their usual time [all measured]. So play and learning ran largely one after
   the other, and the cycle even beside a small load was 230 s where 205 had been calculated.
-- **The card's answers hung in the same way** during nearly every play phase, up to 203 s, in today's cells too, and came back when the players left. On 2026-12-24 the learn step beside play took 84 to 89 s without any of
-  this (`L0`, `L1`). **The cause is not known.** Whether the test's own reading of the card once a second has a part in it is not known either; on 2026-12-24 it was read as often.
+- **The card's answers hung in the same way** during nearly every play phase, up to 203 s, in today's cells too, and came back when the players left. **The cause is not known,** nor whether the test's own reading of the card once a second has a part in it.
+  In the card-sharing test the learn step beside play took 84 to 89 s without any of this (`L0`, `L1`, on 2026-12-26 between 0:17 and 0:25), read as often. But there the trainer was made before the crew's first move, so
+  that test never showed a trainer that is made beside players at work.
 - **Two readings, one second apart, showed 27,889 MiB** on the card. All others stayed below 14.4 GiB. It was probably a job of another project that lays its hand on most of the card when it starts [guessed]. By the rule
   above these two seconds would have given DOES NOT FIT.
 - The two identity checks took 260 and 655 s, against 270 calculated.

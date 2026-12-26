@@ -9,6 +9,7 @@ import contextlib
 import json
 import math
 import os
+import re
 import shutil
 import signal
 import statistics
@@ -50,7 +51,7 @@ if sys.argv[1] in ("opens", "lineage"):
 loader = SourceFileLoader("besideplay", {tool!r})
 tool = module_from_spec(spec_from_loader("besideplay", loader))
 loader.exec_module(tool)
-tool.PAIR, tool.LEAST, tool.MOST = {{"new": 2, "today": 1}}, 2, 2
+tool.PAIR, tool.LEAST, tool.MOST = {{"new": 2, "today": 2}}, 2, 2
 tool.check = lambda a: print("ready: run-1" if a.launch else "nothing is in the way") or 0  # tested by itself
 sys.exit(tool.main())
 '''
@@ -63,7 +64,7 @@ def bp() -> Any:
 
 
 class Test:
-    """Two links that the tool has opened, each of five generations after the sealed tiny VP run. Two pairs of cells, of two generations and of one, need four."""
+    """Two links that the tool has opened, each of five generations after the sealed tiny VP run. Two pairs of cells, of two generations each, need four."""
 
     __test__ = False
 
@@ -218,13 +219,13 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     d = t.reading()
     steps = [json.loads(x)["event"] for x in (t.out / "events.jsonl").read_text().splitlines() if '"step ' in x]
     assert [x.partition(": its")[0] for x in steps] == ["step 1, new", "step 2, today", "step 3, new", "step 4, today", "step 5, new", "step 6, today"]
-    assert [x.split()[-3] for x in steps] == ["I", "I", f"A-{t.base + 2}", f"A-{t.base + 1}", f"A-{t.base + 4}", f"A-{t.base + 2}"]
-    assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2], [t.base + 1], [t.base + 3, t.base + 4], [t.base + 2]]
+    assert [x.split()[-3] for x in steps] == ["I", "I", f"A-{t.base + 2}", f"A-{t.base + 2}", f"A-{t.base + 4}", f"A-{t.base + 4}"]
+    assert [c["generations"] for c in d["cells"]] == [[t.base + 1, t.base + 2]] * 2 + [[t.base + 3, t.base + 4]] * 2
     assert [(c["pair"], c["side"]) for c in d["cells"]] == [(0, "new"), (0, "today"), (1, "new"), (1, "today")]
     times = [x for c in d["cells"] for x in (c["begin"], c["end"])]
     assert all(b > a - 0.5 for a, b in pairwise(times)), times  # the driver hears of a check up to 0.05 s late, when the next job has begun already
     assert all(x > 0 for c in d["cells"] for x in (*c["each"], *c["cycles"]))
-    assert [c["early"] for c in d["cells"]] == [[False, False], [False], [False, True], [False]]
+    assert [c["early"] for c in d["cells"]] == [[False, False], [False, False], [False, True], [False, False]]
     assert d["data"]["wrong"] == []
     assert d["trouble"] == []
     (lost,) = d["lost"]
@@ -237,6 +238,7 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     assert first["today_s"] == today[0]
     assert second["today_s"] == pytest.approx(statistics.mean(today), abs=0.01)
     assert second["new_s"] == d["cells"][2]["cycles"][0] == d["cells"][2]["seconds"]
+    assert today == [c["each"][1] for c in d["cells"] if c["side"] == "today"]
     assert d["verdict"] in ("LEARNER BESIDE PLAY", "LOAD AHEAD ALONE", "NOT DECIDED")
     assert d["bounds"][0] <= d["ratio"] <= d["bounds"][1]
     assert d["card"]["slow"] == d["card"]["readings"] >= 2
@@ -253,7 +255,7 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     assert set(d["loading"]["too_late"]) == {"1.10", "1.00"}
     assert "SLOW READING" in (t.at / "driver.txt").read_text()
     nets = {k: x["net_of"] for k, x in d["data"]["played"].items()}
-    assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in (1, 2)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
+    assert nets == {**{f"today {t.base + k}": t.base + k - 1 for k in range(1, 5)}, **{f"new {t.base + k}": t.base + max(k - 2, 0) for k in range(1, 5)}}
     for run in t.runs.values():
         assert not (run / "end.json").exists()
         assert not (run / "PAUSE").exists()
@@ -266,7 +268,7 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     t.changes(sealed=str(today))
     assert "in all generations" in t.reading()["data"]["notes"][0]
     theirs = t.at / "line"
-    for k in (1, 2):
+    for k in range(1, 5):
         (theirs / f"gen_{t.base + k:04d}/collect").mkdir(parents=True)
         shutil.copyfile(today / f"gen_{t.base + k:04d}/collect/manifest.json", theirs / f"gen_{t.base + k:04d}/collect/manifest.json")
     t.changes(sealed=str(theirs))
@@ -404,6 +406,10 @@ def test_the_banks_own_commands(tmp_path, vp):
     log = t.kit / "run.log"
     try:
         assert "run-1 is ready and unused" in gives("prepare.sh", 0)
+        named = (t.kit / "parent.env").read_text()
+        (t.kit / "parent.env").write_text(re.sub("END_SHA=.*", f"END_SHA={'0' * 64}", named))
+        assert f"rm -r {t.out}" in gives("prepare.sh", 1)
+        (t.kit / "parent.env").write_text(named)
         listed = {x.split(" ", 1)[1] for x in (t.kit / "inputs/parent-files.txt").read_text().splitlines() if " A/" in x}  # this parent has other lines, too
         for r in t.runs.values():
             copied = {str(p.relative_to(r)) for p in (r / "A/loop").rglob("*") if p.is_file() and "forward-cache" not in p.parts}  # what a start compares with the parent
@@ -451,7 +457,7 @@ def test_the_claims_checks_alone_write_nothing(tmp_path, vp):
 def _facts(*q: float, **more: Any) -> dict:
     """What the word is made of. ``q``: a cycle of the new setting divided by a generation of today's, for every pair."""
     q = q or (0.79, 0.77, 0.81)
-    cells = [{"pair": i, "side": side, "readings": 800, "card_peak_mib": 15000} for i in range(len(q)) for side in ("new", "today")]
+    cells = [{"pair": i, "side": side, "readings": 800, "card_full_mib": 15000} for i in range(len(q)) for side in ("new", "today")]
     return {"stopped": None, "least": 3, "cells": cells, "pairs": [{"pair": i, "q": x} for i, x in enumerate(q)], "data": {"wrong": []}, "lost": [], "trouble": [], **more}
 
 
@@ -496,19 +502,19 @@ def test_the_rule_of_the_word(bp, q, facts, word):
 
 
 def test_a_card_that_was_full_once_is_named_and_twice_is_a_word(bp):
-    """Another job may lay its hand on the card for two seconds: that was seen in the first launch, 27889 MiB in one reading."""
+    """Two readings in a row during one job, in one pair: it is named and no more."""
     facts = _facts()
-    facts["cells"][0]["card_peak_mib"] = 24 * 1024 + 1
+    facts["cells"][0]["card_full_mib"] = 24 * 1024 + 1
     d = bp.word(facts)
     assert d["verdict"] == GOOD
-    assert "pair 1: the card held 24577 MiB" in " ".join(d["because"])
-    facts["cells"][3]["card_peak_mib"] = 27889  # today's setting: no word about the new one
+    assert "pair 1: the card held 24577 MiB in two readings in a row" in " ".join(d["because"])
+    facts["cells"][3]["card_full_mib"] = 27889  # today's setting: no word about the new one
     assert bp.word(facts)["verdict"] == GOOD
-    facts["cells"][4]["card_peak_mib"] = 24 * 1024
+    facts["cells"][4]["card_full_mib"] = 24 * 1024
     assert bp.word(facts)["verdict"] == GOOD
     assert bp.word({**facts, **_lost(FULL, 0)})["verdict"] == GOOD  # both in the same pair
     assert bp.word({**facts, **_lost(FULL, 1)})["verdict"] == "DOES NOT FIT"  # one pair lost its early play for want of room, and another was full
-    facts["cells"][4]["card_peak_mib"] = 24 * 1024 + 1
+    facts["cells"][4]["card_full_mib"] = 24 * 1024 + 1
     assert bp.word(facts)["verdict"] == "DOES NOT FIT"
 
 
@@ -557,20 +563,20 @@ def _plan(bp: Any) -> dict:
 
 
 def test_the_plan_ends_when_it_can_no_longer_end_in_time(bp):
-    plan, quiet = _plan(bp), 2 * 315 + 3 * (710 + 300)
-    assert bp.still_needs(plan, [], 0) == quiet == 3660
+    plan, quiet = _plan(bp), 2 * 315 + 3 * (710 + 555)
+    assert bp.still_needs(plan, [], 0) == quiet == 4425
     assert bp.still_needs(plan, [], 100) == pytest.approx(quiet - 100)
     assert bp.still_needs(plan, [], 630) == pytest.approx(2 * quiet - 630)  # twice as long as it should take already
-    assert bp.still_needs(plan, [("I", 315.0), ("I", 630.0)], 0) == pytest.approx(1.5 * 3030)
-    assert bp.still_needs(plan, [("I", 900.0), ("I", 315.0), ("new", 710.0)], 0) == pytest.approx(300 + 2 * 1010)  # the last two count
+    assert bp.still_needs(plan, [("I", 315.0), ("I", 630.0)], 0) == pytest.approx(1.5 * 3795)
+    assert bp.still_needs(plan, [("I", 900.0), ("I", 315.0), ("new", 710.0)], 0) == pytest.approx(555 + 2 * 1265)  # the last two count
     assert bp.still_needs(plan, [("I", 1.0)] * 2 + [("new", 1.0), ("today", 1.0)] * 3, 0) is None
     # the first launch, by its own times: 320 s for the first check, 710 for the second
     at = next(s for s in range(1000) if 320 + s + bp.still_needs(plan, [("I", 320.0)], s) > 6000)
-    assert 500 < at < 600
+    assert 400 < at < 500
 
 
 def test_the_driver_stops_and_adds_pairs_by_that_clock(bp, tmp_path, monkeypatch):
-    drive, now, took = _drive(bp, tmp_path), [1000.0], {"new": 710.0, "today": 300.0, "I": 315.0}
+    drive, now, took = _drive(bp, tmp_path), [1000.0], {"new": 710.0, "today": 555.0, "I": 315.0}
     monkeypatch.setattr(bp.time, "monotonic", lambda: now[0])
     drive.sides["new"].given["line_hold"] = ""
     (tmp_path / "LO-HOLD").touch()
@@ -588,20 +594,20 @@ def test_the_driver_stops_and_adds_pairs_by_that_clock(bp, tmp_path, monkeypatch
         drive.done, drive.until = [], now[0] + 6000
         for side in drive.sides.values():
             side.made = 0
-        took.update({"new": 710.0 * slower, "today": 300.0 * slower, "I": 315.0 * slower})
+        took.update({"new": 710.0 * slower, "today": 555.0 * slower, "I": 315.0 * slower})
         drive.steps()
         return len(drive.done)
 
     assert begins(1.0) == 2 + 2 * 4
-    assert begins(1.25) == 2 + 2 * 4
-    assert begins(1.3) == 2 + 2 * 3
-    assert begins(1.6) == 2 + 2 * 3
+    assert begins(1.05) == 2 + 2 * 4
+    assert begins(1.07) == 2 + 2 * 3
+    assert begins(1.35) == 2 + 2 * 3
     began = now[0]
     with pytest.raises(bp.Stopped, match="can no longer end inside its 100 minutes: at the present pace 3 pairs need"):
-        begins(1.7)
+        begins(1.4)
     assert now[0] - began < 550  # before the end of the first step: it counts itself
     # a fourth pair that takes longer than the ones before is ended by the limit itself
-    drive.done, drive.began, drive.until = [("I", 315.0)] * 2 + [("new", 710.0), ("today", 300.0)] * 3, now[0] - 3000, now[0]
+    drive.done, drive.began, drive.until = [("I", 315.0)] * 2 + [("new", 710.0), ("today", 555.0)] * 3, now[0] - 3000, now[0]
     drive.watched()
     now[0] += 1
     with pytest.raises(bp.Stopped, match=r"^the 100 minutes are over$"):
@@ -701,8 +707,8 @@ def test_the_order_of_the_cells(bp, tmp_path, monkeypatch):
     drive, seen = _drive(bp, tmp_path), []
     monkeypatch.setattr(drive, "plays", lambda side, last: seen.append((side.name, side.label(last))))
     drive.steps()
-    assert seen == [("new", "I"), ("today", "I"), ("new", "A-978"), ("today", "A-976"), ("new", "A-981"), ("today", "A-977"), ("new", "A-984"), ("today", "A-978"), ("new", "A-987"),
-                    ("today", "A-979")]
+    assert seen == [("new", "I"), ("today", "I"), ("new", "A-978"), ("today", "A-977"), ("new", "A-981"), ("today", "A-979"), ("new", "A-984"), ("today", "A-981"), ("new", "A-987"),
+                    ("today", "A-983")]
 
 
 def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_path):
@@ -716,7 +722,7 @@ def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_pat
         card.look()
     assert len(notes) == 2
     assert "Nothing is stopped for that" in notes[0]
-    cells: list[dict] = [{"begin": 0.0, "end": 9e9}]
+    cells: list[dict] = [{"begin": 0.0, "end": 9e9, "jobs": []}]
     assert bp.held(tmp_path / "card.csv", cells)["peak_mib"] is None
     assert cells[0]["card_peak_mib"] is None
     assert cells[0]["silent"] == 0
@@ -724,16 +730,27 @@ def test_a_card_that_never_answers_is_written_down_and_stops_nothing(bp, tmp_pat
 
 def test_half_a_line_of_a_killed_driver_is_left_out(bp, tmp_path):
     (tmp_path / "card.csv").write_text("10.00,9000,90,0.01,5.0,60000\n11.00,9100,90,6.00,5.0,50000\n12.00,99")
-    cells: list[dict] = [{"begin": 1.0, "end": 13.0}]
+    cells: list[dict] = [{"begin": 1.0, "end": 13.0, "jobs": [(1.0, 13.0)]}]
     held = bp.held(tmp_path / "card.csv", cells)
     assert cells[0]["silent"] == 0.5
     assert held == {"readings": 2, "peak_mib": 9100, "least_free_mib": 50000, "slow": 1, "longest_s": 6.0}
     assert bp.written(tmp_path / "events.jsonl") == []
 
 
+@pytest.mark.parametrize(("used", "full"), [
+    ([9000, 27889, 9000, 9000, 9000, 9000], 9000),  # one reading
+    ([9000, 9000, 27889, 27889, 9000, 9000], 9000),  # two in a row, and a job ended between them
+    ([9000, 9000, 9000, 9000, 27889, 27000], 27000), ([25000, 25100, 9000, 9000, 9000, 9000], 25000), ([9000, 27889, 9000, 27889, 9000, 9000], 9000)])
+def test_the_card_is_full_only_in_two_readings_in_a_row_during_one_job(bp, tmp_path, used, full):
+    (tmp_path / "card.csv").write_text("".join(f"{at}.00,{x},90,0.01,5.0,60000\n" for at, x in zip((10, 15, 20, 30, 35, 40), used, strict=True)))
+    cells: list[dict] = [{"begin": 1.0, "end": 50.0, "jobs": [(1.0, 24.0), (26.0, 50.0)]}]
+    bp.held(tmp_path / "card.csv", cells)
+    assert (cells[0]["card_peak_mib"], cells[0]["card_full_mib"]) == (max(used), full)
+
+
 def _sealed_run(at: Path, name: str, first: float, each: float, size: int, refused: float = 0.0) -> tuple[dict, list[dict]]:
     """The records of three cells of ``size`` generations that take ``each`` seconds, a pause of 1000 between two cells, and what the supervisor said of them: a resume checks
-    the earlier ones once more. ``refused``: for so long the gate let the first job not in."""
+    the earlier ones once more. The first generation of a cell takes 30 seconds more. ``refused``: for so long the gate let the first job not in."""
     run, said = at / name, []
     (run / "jobs").mkdir(parents=True)
     now = first
@@ -749,18 +766,18 @@ def _sealed_run(at: Path, name: str, first: float, each: float, size: int, refus
         if k == 0 and refused:
             write(run / f"jobs/A-{g}_a00_0.json", {"begin": round(now * 1e9), "end": round((now + 1) * 1e9), "code": 8})
             (run / f"jobs/A-{g}_a00_0.log").write_text("gpu_gate: REFUSED\n")
-        wait = refused if k == 0 else 0.0
-        write(run / f"jobs/A-{g}_a00_1.json", {"begin": round((now + wait) * 1e9), "end": round((now + each - 1) * 1e9), "code": 0, "gpu": {"status": "OK"}})
-        stamps = (("collect_first_move", now + 10), ("collect_first_move", now + 14), ("collect_sealed", now + each - 60))  # two players
+        wait, took = refused if k == 0 else 0.0, each + (0 if k % size else 30)
+        write(run / f"jobs/A-{g}_a00_1.json", {"begin": round((now + wait) * 1e9), "end": round((now + took - 1) * 1e9), "code": 0, "gpu": {"status": "OK"}})
+        stamps = (("collect_first_move", now + 10), ("collect_first_move", now + 14), ("collect_sealed", now + took - 60))  # two players
         (run / f"jobs/A-{g}_a00_1.log").write_text("RUN_ADMITTED\n" + "".join(f"[simple_rl] stamp {name} generation={g} mono_ns={round(at * 1e9)} x\n" for name, at in stamps))
-        now += each
+        now += took
         said.append({"t": now, "side": name, "line": f"validated A-{g} after 1s"})
     return {"run": str(run), "line": "A", "base": 975}, said
 
 
 def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
     """Both runs call their jobs by the same names. A refusal of the gate before the first job counts, as it does before every other one."""
-    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 1, refused=20.0)
+    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 2, refused=20.0)
     new, b = _sealed_run(tmp_path, "new", 1000.0, 207.0, 3)
     events = sorted(a + b, key=lambda e: e["t"])
     write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, **_plan(bp)})
@@ -772,8 +789,9 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
         m.setattr(bp, "why_not_early", lambda *_: MEMORY)
         d = bp.read(SimpleNamespace(out=tmp_path))
     assert [(c["side"], c["generations"]) for c in d["cells"]] == [
-        ("new", [976, 977, 978]), ("today", [976]), ("new", [979, 980, 981]), ("today", [977]), ("new", [982, 983, 984]), ("today", [978])]
+        ("new", [976, 977, 978]), ("today", [976, 977]), ("new", [979, 980, 981]), ("today", [978, 979]), ("new", [982, 983, 984]), ("today", [980, 981])]
     assert [c["seconds"] for c in d["cells"]] == [207.0, 262.0] * 3
+    assert d["cells"][1]["each"] == [292.0, 262.0]  # the first generation after a start of the supervisor, which counts in neither setting
     assert d["generations"]["today"][0]["refused"] == 1
     assert d["generations"]["new"][1]["since_the_seal"] == {"first moves": 74.0, "turn": 60.0}  # when both had moved
     assert [(x["generation"], x["pair"], x["others_gib"]) for x in d["lost"]][:3] == [(977, 0, 9.0), (978, 0, 2.0), (980, 1, 2.0)]
@@ -783,7 +801,7 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
 
 
 def test_a_pair_without_memory_for_other_jobs_sake_is_left_out(bp, tmp_path):
-    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 1)
+    today, a = _sealed_run(tmp_path, "today", 5000.0, 262.0, 2)
     new, b = _sealed_run(tmp_path, "new", 1000.0, 207.0, 3)
     write(tmp_path / "plan.json", {"sides": {"today": today, "new": new}, **_plan(bp)})
     (tmp_path / "events.jsonl").write_text("".join(json.dumps(e) + "\n" for e in sorted(a + b, key=lambda e: e["t"])))
@@ -971,7 +989,14 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     assert says("--launch")[0] == 1
     (bank.at / "run-1").mkdir()
     assert "prepare.sh" in says("--launch")[1]
-    write(bank.at / "run-1/plan.json", {})
+    parent, end = (x.partition("=")[2] for x in (bank.at / "parent.env").read_text().splitlines())
+    for other in ({}, {"parent": f"{parent}-older", "end_sha": end}, {"parent": parent, "end_sha": "1"}):  # prepared before a newer parent was named
+        write(bank.at / "run-1/plan.json", other)
+        code, said = says("--launch")
+        (bank.at / "run-1/plan.json").unlink()
+        assert code == 1
+        assert "and the parent named now is LO-01, or it has another end seal: delete run-1 and give prepare.sh again" in said
+    write(bank.at / "run-1/plan.json", {"parent": parent, "end_sha": end})
     assert says("--launch") == (0, f"ready: run-1\n{look}nothing is in the way\n")
     others["others"] = 6.1
     code, said = says("--launch")

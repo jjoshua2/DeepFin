@@ -4,6 +4,9 @@
 and the two settings are the same. New are the order of the cells, the way they are compared, the condition for a start, and a stop that comes as soon as the plan can no longer end in time. **This record stands by itself:**
 no time of the first launch goes into its word, and what is said of that launch here explains the plan and nothing else.
 
+**The launch waits (2026-12-26).** The trainer that stood still in the first launch waited for answers of the card, and those waits go together with status queries that the card leaves unanswered while players work. This test's own
+reader is such a query, and so are the conductor's looks. First it is found out which of them has to go, and the program may change for it. The plan below then holds for the changed program, with its commit named here.
+
 Every number here says whether it was measured, calculated or guessed.
 
 ## The two settings
@@ -24,19 +27,22 @@ Both links go on from the end of the line's second link, generation 1095, on cop
 ## The steps
 
 1. The identity check of the new setting's link, then that of today's. They come first, so that both are out of the way and tell how fast the machine is.
-2. **Pairs of short cells: new, today, new, today, new, today,** and a fourth pair if it fits into the time. A new cell is one block of three generations, today's is one generation.
+2. **Pairs of short cells: new, today, new, today, new, today,** and a fourth pair if it fits into the time. A new cell is one block of three generations, today's is two generations.
 
-The new setting is always the first of a pair. What is slow only at the beginning counts against it.
+**The first generation of every cell is left out, in both settings.** A supervisor has just started then, and what is slow only after a start would count for one side: with 5 s more in today's cells alone, a true ratio of 1.062
+would read as 1.081, and with 10 s as 1.100 [calculated]. Such a cost exists: in the line's second link the first moves came after 47 to 50 s in the first three generations and after about 38 s later [measured, by the review]. The reading still
+prints when each generation moved first, also those that are left out.
 
 ## What is compared
 
 - **A cycle** of the new setting: from the seal of one generation to the seal of the next. That is what every generation of a block adds, but the first. A new cell gives two of them.
-- **A generation of today's:** from check to check, as the line lives through it.
+- **A generation of today's:** the second of its cell, from check to check, as the line lives through it.
 - **A pair:** the mean cycle of a new cell, divided by the mean of its neighbours: today's cell after it and the one before. So a load that rises or falls steadily drops out. Only the first pair has one neighbour.
 - **The ratio** is that of a block of twelve, the length that a line would use: `12 / (1 + 11 q)`, with `q` the pair's quotient. The first generation of a block has no early play and takes what it takes today.
 
-**The deciding number** is the ratio of the mean logarithm of `q` over the whole pairs, with the bounds between which it lies in eight of ten tests, by how the pairs scatter (Student's t). One command prints all of it and the
-word: `besideplay.py read --out <launch>`. It also prints today's time and the cycles beside the time of each whole new cell, so that a part of the cost that the cycles do not show would be seen.
+**The deciding number** is the ratio of the mean logarithm of `q` over the whole pairs, with bounds by how the pairs scatter (Student's t, as for eight of ten). **They hold the truth in about seven of ten tests, not in eight,**
+because two neighbouring pairs share a cell of today's: in 70% of 20,000 made-up tests,
+in 66 to 69% of the windows of the line's own quiet hours, and in 83 to 90% of the loaded ones [calculated]. One command prints all of it and the word: `besideplay.py read --out <launch>`. It also prints today's time and the cycles beside the time of each whole new cell, so that a part of the cost that the cycles do not show would be seen.
 
 **The mark is 1.10,** as before. Level is 1.084: blocks with loading ahead alone give 1.062 [calculated and measured], and the older net costs about 2% of the growth [calculated, not measured].
 
@@ -44,7 +50,7 @@ word: `besideplay.py read --out <launch>`. It also prints today's time and the c
 | --- | --- | --- |
 | **NOT THE SAME DATA** | another net played a generation than was due; or generation 1096 has other games or rows in one setting than in the other; or early play was thrown away because the plan at the turn was another one | no line uses it until the difference is explained here |
 | **UNREAD** | fewer than three pairs are whole; the launch was stopped, but for the case below; a job failed; another job was on the card, by name; early play was lost for a reason that is not named below | all of it again, in new folders. First read why |
-| **DOES NOT FIT** | in at least two pairs the card held more than 24 GiB, or players were not begun early for want of memory | `older_net` stays off until its memory is measured anew |
+| **DOES NOT FIT** | in at least two pairs the card held more than 24 GiB in two readings in a row during one job of the new setting, or players were not begun early for want of memory | `older_net` stays off until its memory is measured anew |
 | **LEARNER BESIDE PLAY** | the ratio is at least 1.10 and its lower bound at least 1.084 | the next table may ask for blocks of 12 with both; its record must say that this changes the recipe |
 | **LOAD AHEAD ALONE** | the upper bound is below 1.10 | the next table may ask for blocks of 12 with `players_ahead`, as LA allowed; `older_net` stays off |
 | **NOT DECIDED** | anything else | `older_net` stays off, and this closes nothing. A repeat counts by itself |
@@ -55,23 +61,25 @@ The first row that holds decides. Four things are said beforehand:
   now and closes nothing. That rule was added before the first launch, and it holds here.
 - **Memory in other jobs' hands is no word about the setting.** When early play is refused because the machine's memory is short while others hold more than 10 GiB of it, that pair is left out. With fewer than three others
   the word is UNREAD.
-- **One full cell is no word either.** In the first launch two readings, one second apart, showed 27.9 GiB, probably of another project's job [guessed]. It is named, and a second pair would decide.
+- **One full pair is no word either,** nor is a single reading, or one between two jobs. In the first launch two readings, one second apart and between two jobs, showed 27.9 GiB, probably of another project's job [guessed]. A full
+  pair is named, and a second one would decide.
 - **A fourth pair that is broken off does not spoil three whole ones,** if the limit of 100 minutes or the owner's `play.sh` ended the launch. Neither has to do with what was measured. Any other stop is UNREAD.
 
 ## How sure
 
 From the line's own generations, 2026-12-24 to 12-26: cut into cells in this order, with two settings that are really the same, and with the true ratio then laid over them [calculated from measured times]. The windows overlap,
-so these shares are rough.
+so these shares are rough. **Loaded** are the windows that lie mostly between 15:00 and 19:00 on 12-24 or between 9:00 and 15:00 on 12-25; all others are quiet.
 
 | | standard deviation of the ratio near 1.18 | true ratio 1.18: LEARNER BESIDE PLAY / NOT DECIDED | true ratio 1.10 | true ratio 1.05: LOAD AHEAD ALONE / NOT DECIDED | true ratio 1.00 |
 | --- | --- | --- | --- | --- | --- |
-| 4 pairs, quiet hours | 0.026 | 96% / 4% | 31% BESIDE, 12% ALONE, 57% open | 79% / 20% | 98% ALONE |
-| 4 pairs, loaded hours | 0.038 | 81% / 19% | 19%, 9%, 72% | 41% / 59% | 88% |
-| 3 pairs, quiet hours | 0.031 | 93% / 7% | 30%, 12%, 58% | 72% / 27% | 94% |
-| 3 pairs, loaded hours | 0.044 | 65% / 35% | 14%, 10%, 76% | 41% / 59% | 69% |
+| 4 pairs, quiet hours | 0.030 | 95% / 5% | 28% BESIDE, 19% ALONE, 53% open | 76% / 24% | 98% ALONE |
+| 4 pairs, loaded hours | 0.042 | 71% / 29% | 8%, 6%, 86% | 38% / 62% | 72% |
+| 3 pairs, quiet hours | 0.035 | 90% / 10% | 26%, 17%, 57% | 61% / 38% | 91% |
+| 3 pairs, loaded hours | 0.052 | 56% / 44% | 8%, 12%, 81% | 36% / 64% | 56% |
 
-A false LEARNER BESIDE PLAY at 1.05 came in 1% of the windows or fewer. In the same hours the first plan (new, today, today, new, four generations each) scattered by 8.0% loaded and 4.7% quiet in the quotient, this one by 3.6
-and 2.4%. **None of these hours was loaded as heavily as the first launch,** where others used up to 26 processors in the mean of five minutes. There the bounds will be wider, and the word may be NOT DECIDED.
+A false LEARNER BESIDE PLAY came in 1% of the windows or fewer at a true 1.05, and in 0 to 3% at 1.062, the value of loading ahead alone. **None of these hours was loaded as heavily as the first launch,** where others used up to
+26 processors in the mean of five minutes. There the bounds will be wider, and the word may be NOT DECIDED. The two generations of today's cells cost a little precision against one (quiet, four pairs: 0.026), because the counted
+one lies further from the cell before it; a bias that no bound shows would cost more.
 
 The gain itself may be smaller than was calculated for the first launch (1.18): there the trainer stood still for most of the time in which the next crew played, and a cycle took 230 s where 205 had been expected, even beside a
 small load. With 230 s against 255 a block of twelve gives 1.10, which this test cannot tell from the mark. **The reading therefore prints for every generation** how long the learn step took, how long of it went into making the
@@ -89,27 +97,28 @@ have wide bounds: a difference between the kinds is a hint, not a finding.
 players early). Everything that was in the way of the first launch still is: a job on the card, a HOLD, a changed file, a parent whose files are gone.
 
 **The first launch would have passed this condition:** its load came ten minutes later. So the driver also works out, all the time, when three pairs would be whole: the seconds that each step takes on a quiet machine, times how much
-slower the last two steps were, or the present one, if it is slower already. **When that lies beyond the limit, it stops at once.** By the first launch's own times that would have been in the second identity check, after some 15
-minutes of the card instead of 70 [calculated].
+slower the last two steps were, or the present one, if it is slower already. **When that lies beyond the limit, it stops at once.** By the first launch's own times that would have been in the second identity check, after some 13
+minutes of the card instead of 70 [calculated]. So the machine may be a third slower than a quiet one for three pairs, and a twentieth for four.
 
 It ends early for these other reasons only: another job on the card, by name; four refusals of one job for another reason than a late answer; a supervisor that ends by itself; the owner's `play.sh` or the end of the gap; a HOLD in
 the test's folder; a signal; 100 minutes. Then the run is paused, which ends its players at once. After any break everything begins anew.
 
 ## The instrument
 
-The driver reads the card in its own process by the driver's library, **every five seconds.** In the first launch it was once a second. Whether those readings had a part in the late answers is not known, and fewer of them do no harm; both
-settings are read alike. No reading ends anything. Every five seconds it also writes down the processors in use by the test and by everybody else, the memory in the others' hands, the disk, and for which share of the time some
+The driver reads the card in its own process by the driver's library, **every five seconds.** In the first launch it was once a second. Whether those readings had a part in the late answers is being looked into, and the launch waits
+for it; both settings are read alike. No reading ends anything. Every five seconds it also writes down the processors in use by the test and by everybody else, the memory in the others' hands, the disk, and for which share of the time some
 process waited.
 
 ## The parent's files
 
 Every start of a link reads the lineage again in the parent's folder. The line's packer deletes there in two steps: the large files of all but the last two generations, when the next link has its copy; the last two and the copy of the
 earlier ones, when the next link is sealed and verified. **After the first step a link can still be made:** the first launch's parent was in that state [measured]. So nothing has to be changed in the line, if the test ends before the
-line's third link is sealed and verified. The check before a launch looks for each of the files, by a list that `parent.sh` makes when the parent is sealed. If they are gone, give `parent.sh` the next link.
+line's third link is sealed and verified. The check before a launch looks for each of the files, by a list that `parent.sh` makes when the parent is sealed. If they are gone, give `parent.sh` the next link. Links that `prepare.sh`
+made from an older parent are then refused, by that check and by `prepare.sh`: they must be deleted and made again.
 
 ## Time and disk
 
-On a quiet machine **61 minutes of the card for three pairs and 78 for four** [calculated: identity checks 4.5 each, a new cell 11, one of today's 4, each start 0.75]. The limit is 100. Beforehand some 10 minutes without the card for the
+On a quiet machine **74 minutes of the card for three pairs and 95 for four** [calculated: identity checks 4.5 each, a new cell 11, one of today's 8.5, each start 0.75]. The limit is 100. Beforehand some 10 minutes without the card for the
 two claims and copies. They take some 40 GB and must be deleted before the line gets the card back; the small files are kept.
 
 ## Recovery
@@ -121,7 +130,7 @@ Nothing to recover: the line's folders are only read. The setting is off in ever
 - Nothing about strength. That the older net costs about 2% of the growth is calculated.
 - One or two hours on one day, beside the load that there was.
 - Not how a block of 12 or a link of 480 generations behaves. The ratio for 12 is calculated from cycles inside blocks of three.
-- Not why the card answers late and the trainer stands still while a crew plays.
+- Not why the card answers late and the trainer stands still while a crew plays. That is looked into by itself, before this launch.
 
 ## The table of the new setting
 

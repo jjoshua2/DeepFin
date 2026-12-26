@@ -14,7 +14,10 @@ exec 9>> "$B/run.lock"; flock -n 9 || { say "a launch or another prepare.sh is r
 "$CPU" -I -B "$B/scripts/besideplay.py" check --bank "$B"; code=$?
 [ $code = 0 ] || { [ $code = 3 ] && [ "$DRY" = 1 ]; } || { say "nothing prepared"; exit 1; }
 last=$(find "$B" -maxdepth 1 -name 'run-[0-9]*' -printf '%f\n' | sed 's/^run-//' | sort -n | tail -1); last=${last:-0}
-if [ -e "$B/run-$last/plan.json" ] && [ ! -e "$B/run-$last/began" ]; then say "run-$last is ready and unused: give launch.sh"; exit 0; fi
+if [ -e "$B/run-$last/plan.json" ] && [ ! -e "$B/run-$last/began" ]; then
+  grep -qF "\"end_sha\": \"$(val END_SHA)\"" "$B/run-$last/plan.json" && { say "run-$last is ready and unused: give launch.sh"; exit 0; }
+  say "run-$last is unused, but goes on from another parent than the one named now. Delete it, then give this again:  rm -r $B/run-$last"; exit 1
+fi
 OUT=$B/run-$((last + 1)); more=()
 [ "$DRY" != 1 ] || { OUT=$(mktemp -d)/dry; more=(--dry); }
 "$CPU" -I -B "$B/scripts/besideplay.py" opens --out "$OUT" --pin "$(val PIN)" --revision "$(val PIN_SHA)" --like "$(val LIKE)" --parent "$(val PARENT)" --end-sha "$(val END_SHA)" \
