@@ -186,6 +186,13 @@ def only_early(folder: Path) -> bool:
             and not os.path.lexists(folder / "collect/manifest.json"))
 
 
+def still_plays(folder: Path) -> bool:
+    """Whether the job runs that has begun to play in this generation's folder and has had no turn yet."""
+    with contextlib.suppress(OSError, ValueError, KeyError):
+        return os.path.exists(f"/proc/{int(read(folder / EARLY)['pid'])}")
+    return False
+
+
 def early_folders(run: Path) -> list[Path]:
     """The generations of a run that hold early play and no more, where a job left them."""
     return sorted(p.parent for p in run.glob(f"*/loop/gen_*/{EARLY}") if only_early(p.parent))
@@ -212,9 +219,15 @@ def _played_s(folder: Path) -> float:
     return round(max([0, *(p.lstat().st_mtime_ns - begun for p in (folder / "collect").rglob("*") if not p.is_dir())]) / 1e9, 1)
 
 
+def moved_by_resume(run: Path, attempt: int) -> list[tuple[str, float, str]]:
+    """The early play that the attempt before this one left: (the generation's label, its seconds, where it lies now)."""
+    return [(f"{p.parts[-4]}-{int(p.parent.name[4:])}", _played_s(p.parent), str(p.parent.relative_to(run))) for p in sorted(run.glob(f"aside/{attempt:02d}/*/loop/gen_*/{EARLY}"))]
+
+
 def thrown_away(run: Path, sealed: set[str]) -> list[dict]:
     """All early play of the run that is in no sealed generation: what lies aside, and what a job had gone on with that then came to nothing. ``sealed``: the names of
-    the job records that made a generation. From the files alone, so a recount finds the same."""
+    the job records that made a generation. ``turn``: the job had had its turn, and what its players played from there on is in its own time. From the files alone, so a
+    recount finds the same."""
     out: dict[tuple[str, int], dict] = {}
     for pattern, late in ((f"{PUT_AWAY}/*/{EARLY}", False), (f"aside/*/*/loop/gen_*/{EARLY}", True), (f"closed/*/loop/gen_*/{EARLY}", False)):
         for p in run.glob(pattern):

@@ -78,6 +78,8 @@ An independent review of this step (2026-12-24, in its pull request) found two f
 
 ## The second lane: a design, not built
 
+**Since 2026-12-26 the simpler form is built, and off:** [the next generation's players begin while the trainer works](2026-12-26-learner-beside-play.md), with one open request. The design below is for two crews at once.
+
 The study behind this step (2026-12-24, not in the repository) finds that nobody plays for 44 % of a generation, and calculates that two jobs at a time, half a generation
 apart, make 1.55 times as many generations [1.45, 1.70]. Its price is that generation *g* is played by the net of *g − 2*. All of that is calculated: two crews have never played
 on this card at once with the compiled forward. A second look with a model of its own, not written up yet, arrives at less: 1.47 times [1.3, 1.6]. What follows is what the second lane needs beside this frame.

@@ -227,6 +227,9 @@ class Run(vp_control.Run):
 
     def finish(self) -> dict:
         """VP's walk. The rows that it will ask for first are worked out side by side (scripts/run_ahead.py), in the walk's order."""
+        if self.older and self.live:
+            for label, seconds, to in run_block.moved_by_resume(self.run, self.att["k"]):
+                self.thrown(label, seconds, "the attempt before this one was broken off", to)
         jobs = self.sealed_jobs() if self.parallel() else []
         count = min(run_ahead.processes(), len(jobs))
         if count > 1 and vn_control.mem_available_kib() < vn_control.MEMORY_KIB:
@@ -266,7 +269,7 @@ class Run(vp_control.Run):
             return super().launch(request, log, reserve, need, *(() if popen is None else (popen,)))
         finally:
             if self.older and (lost := run_block.not_used(log.read_text(errors="replace") if log.exists() else "", self.TAG)) is not None:
-                print(f"{request['label']}: {lost['seconds']} s of play before its turn are thrown away ({lost['why']}): they lie in {lost['to']}", flush=True)
+                self.thrown(request["label"], lost["seconds"], lost["why"], lost["to"])
             if self.block is not None and not self.block.goes_on:
                 self.end_block(f"{request['label']} was refused, stopped or failed")
 
@@ -279,6 +282,10 @@ class Run(vp_control.Run):
     def unfinished(run: Path) -> list[Path]:
         """Also what players have played before the turn of a job that never had one."""
         return [*vp_control.Run.unfinished(run), *run_block.early_folders(run)]
+
+    @staticmethod
+    def thrown(label: str, seconds: float, why: str, to: str) -> None:
+        print(f"{label}: {seconds} s of play before its turn are thrown away ({why}): they lie in {to}", flush=True)
 
     def occupied(self, dest: Path) -> bool:
         """Early play is no output: the job at its turn or its conductor sees to it."""
@@ -293,7 +300,7 @@ class Run(vp_control.Run):
         found: dict[tuple[str, int], int] = {}
         for i, spec in enumerate(self.plan[k:k + 2]):
             folder, players = self.dest(spec), self.CHECKS.t.lines[spec["line"]].settings["collect_procs"]
-            if i == 0 or os.path.lexists(folder / run_block.EARLY):  # the players of the next one have begun
+            if i == 0 or run_block.still_plays(folder):
                 found |= {(spec["label"], p): s for p, s in run_block.silent(folder, players, self.began if i == 0 else now, now).items()}
         for (name, p), s in found.items():
             if (name, p) not in self.silent or (s - self.silent[name, p]) * NS >= SAY_EVERY_NS:
@@ -301,7 +308,7 @@ class Run(vp_control.Run):
                 print(f"SILENT PLAYERS: {name}: player {p} has written nothing for {s} s. Nothing is stopped for that", flush=True)
         for name, p in [x for x in self.silent if x not in found]:
             del self.silent[name, p]
-            print(f"{name}: player {p} is not silent any more", flush=True)
+            print(f"{name}: player {p} writes again, or has ended", flush=True)
 
     # Blocks (scripts/run_block.py)
     def puts_away(self, child: Any) -> None:

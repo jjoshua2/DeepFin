@@ -139,6 +139,8 @@ def test_everything_that_was_thrown_away_is_counted_once(tmp_path):
     for name, said in (("jobs/A-10_a02_0.log", ahead), ("jobs/A-10_a03_0.log", ahead), ("aside/01/jobs/A-6_a00_0.log", ahead), ("jobs/A-7_a00_0.log", 'RUN_AHEAD {"why": "no"}\n')):
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(said)
+    assert run_block.moved_by_resume(tmp_path, 2) == [("A-8", 12.5, "aside/02/A/loop/gen_0008")]
+    assert run_block.moved_by_resume(tmp_path, 1) == []
     assert run_block.thrown_away(tmp_path, {"A-10_a03_0"}) == [
         {"label": "A-6", "attempt": 0, "seconds": 41.5, "turn": True}, {"label": "A-7", "attempt": 0, "seconds": 30.0, "turn": False},
         {"label": "A-8", "attempt": 1, "seconds": 12.5, "turn": False}, {"label": "A-10", "attempt": 2, "seconds": 41.5, "turn": True},
@@ -379,9 +381,13 @@ def test_the_supervisor_names_a_silent_player_once_in_ten_minutes_and_says_when_
     assert after(9) == ["SILENT PLAYERS: A-8: player 0 has written nothing for 129 s. Nothing is stopped for that"]
     assert after(30) == []
     os.utime(d / "collect/procs/00/games.jsonl", (clock.now, clock.now))
-    assert after(6) == ["A-8: player 0 is not silent any more"]
+    assert after(6) == ["A-8: player 0 writes again, or has ended"]
+    (d / run_block.EARLY).write_text(json.dumps({"begun_ns": 0, "pid": 2**22 + 1}))  # no process can have this number: that job has ended, and its turn will say so
+    assert not any("A-8" in x for x in after(200))
+    (d / run_block.EARLY).write_text(json.dumps({"begun_ns": 0, "pid": os.getpid()}))
+    os.utime(d / "collect/procs/00/games.jsonl", (clock.now, clock.now))
     said = [x for _ in range(140) for x in after(10) if x.startswith("SILENT PLAYERS: A-8")]
-    assert [int(x.split(" for ")[1].split()[0]) for x in said] == [126, 726, 1326]
+    assert [int(x.split(" for ")[1].split()[0]) for x in said] == [120, 720, 1320]
     walk.si["block"].pop("older_net")
     walk.silent.clear()
     assert after(1000) == []
@@ -626,7 +632,8 @@ def test_a_hold_a_pause_and_a_player_that_hangs(vp, four, tmp_path):
     (hangs,), = w.killed()
     os.kill(hangs, signal.SIGCONT)
     assert w.waits(run) == 0
-    assert f"A-{w.base + 4}: player 1 is not silent any more" in w.said
+    assert f"A-{w.base + 4}: player 1 writes again, or has ended" in w.said
+    assert f"A-{w.base + 3}: " in next(x for x in w.said.splitlines() if "(the attempt before this one was broken off): they lie in aside/01/A/loop/" in x)
     assert w.verified()["seal"]
     assert _early(w)[-1]
     assert _lost(w)[:2] == [(2, 0, False), (3, 0, False)]

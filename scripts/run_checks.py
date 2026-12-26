@@ -76,7 +76,7 @@ def named_by_players(collect: Path) -> list[str]:
 
     out = set()
     for shard in vp_proofs._shards(collect):
-        with open_shard_arrays(shard, lazy=True) as (_, meta):
+        with open_shard_arrays(shard, lazy=True, validate=False) as (_, meta):  # its content is under the digest already
             out.add(str(meta.get("model_sha256")))
     return sorted(out)
 
