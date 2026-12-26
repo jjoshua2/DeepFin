@@ -1,0 +1,77 @@
+{
+ "about": "Run WC, run-1: what decision.json rests on. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "bank": "WIDTH-COST-20261225",
+ "code": "c099c98137f765f1dff3eb21a4ca25b15074c2f5",
+ "files_sha256": {
+  "run-1/decision.json": "d83e582cedfe7fe25f0eee676deade323fa12901f9a6d7d1d8bf21466f630200",
+  "run-1/card.csv": "05c4abd2aa1969276ac4b1408d9d29ab0701ae986870bdc9110b63b1c7ae3bc8",
+  "SHA256SUMS": "f00eea63896a374f75680fe8ef0a398c25f91ef094030d2053393285156e1a4a",
+  "scripts/widthcost.py": "4912b0c4818539c1f7ee68aad3bbb81d644b5cfa5ae973fdb6b8a05924306570",
+  "run-1/384x8-1/cell.json": "d780695d19b24379f7e5f2d5394ea4bb40a1ccbd67f436027e6d32fd6d346158",
+  "run-1/384x6-1/cell.json": "aa6dff3799cc5a347fa883957c976fe9832dede5a12963ff894b4f92de12b15d",
+  "run-1/384x5-1/cell.json": "b3b8262ed2e4277da88bc6e0b081732a8bf2a77880476e66b461a6d839361d6b",
+  "run-1/256x8-1/cell.json": "e0eb443dc5b82dd98c662055e79bf96c175ba4dcdc0effe7599377e62c5dbf51",
+  "run-1/256x8-2/cell.json": "c2dc9212b3dbc03436c8c1a0d3e80678200112526b496a2c208c2593ad4c4763",
+  "run-1/384x5-2/cell.json": "fc71fdac1437a53557e6c437129324f0216cc54b8a0e9f8ee7a1749b2e311d8e",
+  "run-1/384x6-2/cell.json": "aca6d0f8397c773e6c9e7b204d762e263a862db09e485227058996370291fbe6",
+  "run-1/384x8-2/cell.json": "5d830039b92daa7097aab7e4d8142e96f1565d8ca68c5410a504d42d0197e32b"
+ },
+ "cells": {
+  "384x8-1": {
+   "began_s": 0.0,
+   "took_s": 225.1,
+   "card_peak_mib_play": 9868,
+   "card_peak_mib_learn": 10492,
+   "trainer_reserved_mib": 6810
+  },
+  "384x6-1": {
+   "began_s": 225.4,
+   "took_s": 196.5,
+   "card_peak_mib_play": 9760,
+   "card_peak_mib_learn": 8860,
+   "trainer_reserved_mib": 5292
+  },
+  "384x5-1": {
+   "began_s": 422.1,
+   "took_s": 183.2,
+   "card_peak_mib_play": 9520,
+   "card_peak_mib_learn": 8284,
+   "trainer_reserved_mib": 4602
+  },
+  "256x8-1": {
+   "began_s": 605.6,
+   "took_s": 191.6,
+   "card_peak_mib_play": 9184,
+   "card_peak_mib_learn": 8258,
+   "trainer_reserved_mib": 4576
+  },
+  "256x8-2": {
+   "began_s": 797.4,
+   "took_s": 187.7,
+   "card_peak_mib_play": 9176,
+   "card_peak_mib_learn": 8168,
+   "trainer_reserved_mib": 4576
+  },
+  "384x5-2": {
+   "began_s": 985.3,
+   "took_s": 191.5,
+   "card_peak_mib_play": 9512,
+   "card_peak_mib_learn": 8284,
+   "trainer_reserved_mib": 4602
+  },
+  "384x6-2": {
+   "began_s": 1177.1,
+   "took_s": 192.3,
+   "card_peak_mib_play": 9753,
+   "card_peak_mib_learn": 8861,
+   "trainer_reserved_mib": 5292
+  },
+  "384x8-2": {
+   "began_s": 1369.7,
+   "took_s": 232.2,
+   "card_peak_mib_play": 9861,
+   "card_peak_mib_learn": 10271,
+   "trainer_reserved_mib": 6810
+  }
+ }
+}

@@ -1,14 +1,56 @@
 # The next generation's players load while the trainer works
 
-**BUILT, OFF; its clock test (LA) is REGISTERED, not launched (2026-12-25).** Its rule was [changed](#changed-on-2026-12-25-before-the-first-reading) before anything was read. In a line made
+**BUILT, OFF. Its clock test (LA) says LOAD AHEAD (2026-12-26): 1.044 times today's generations a day, where 1.04 was asked.** The next table of a line may ask for it. [The margin is thin](#how-thin-the-margin-is).
+
+The rule of the test was [changed](#changed-on-2026-12-25-before-the-first-reading) before anything was read. In a line made
 in [blocks](2026-12-24-generations-in-blocks.md) the players of the next generation can now start while the generation before it still learns. They load everything that does not depend on
 the new net, wait, and get their net when it is sealed and checked. The order of the work is today's, so every game is the same, bit for bit. **Calculated: 20 to 25 s less a generation, 1.07
-to 1.09 times as many a day.** No line may ask for it before the clock test below has passed on the card.
+to 1.09 times as many a day.** No line was to ask for it before the clock test below had passed on the card.
 
 Every number here says whether it was measured, calculated or guessed.
 
 With one word more in the table the players do not wait but [begin to play](2026-12-26-learner-beside-play.md), with an older net. That is another recipe; this one is not.
 
+## Verdict of the clock test
+
+**LOAD AHEAD: a mean of 1.044 over four pairs, and the mark is 1.04.** Read by [the rule](#the-clock-test-la) as it stood before the first reading. The first round was split, 1.044 and 1.031, so the second one was played, as the rule says. All of it took 34 minutes. Everything
+here is measured unless it says otherwise.
+
+| Pair | Generation | Today's order, s | Players ahead, s | Times the generations a day | Of today's start not counted, s |
+| --- | --- | --- | --- | --- | --- |
+| `A0` `T0` | 642 | 239.8 | 229.7 | 1.044 | 20.7 |
+| `T1` `A1` | 643 | 228.4 | 221.4 | 1.031 | 6.3 |
+| `T2` `A2` | 642 | 232.7 | 222.3 | 1.046 | 7.3 |
+| `A3` `T3` | 643 | 233.1 | 221.5 | 1.052 | 9.7 |
+| **mean** | | 233.5 | 223.7 | **1.044** | 11.0 |
+
+- **The same games, rows and nets.** All eight collects are the line's own, and in all eight learn steps none of 2,439 values differs from the line's net.
+- **It saves 9.8 s that count, not the 20 to 25 that were calculated.** Today's start counts for 19 s at most; with players ahead 8.4 s of it stay, where about 4 were guessed. The change from one job to the next is 1.5 s shorter. But the learn step ends 3.1 s later beside
+  players that load.
+- **The line may gain more than the test counts.** Its own starts take 23.1 s in the median. With these in place of the 19 the mean would be 1.06, and with the whole starts of these four cells, 25 to 40 s, it would be 1.09 [calculated afterwards; neither changes the word].
+- **Memory:** 13.9 GiB on the whole card at the most. Six waiting players hold about 5,960 MiB, and the claim charges 6,384.
+
+### How thin the margin is
+
+- **The mean lies 0.004 above the mark, and its 95% range is 1.030 to 1.058** [calculated from the scatter of the four pairs, Student's t]. So loading ahead does gain something. That it truly gains 1.04 has about three chances in four [calculated]. The rule goes by the mean, and the word stands.
+- **One cell can turn it.** `T0` took 7 s longer than `T2` for the same work, spread over its whole play, and nobody knows why. With the seconds of `T2` in its place the mean would be 1.036. But its partner `A0` took 7 s longer than `A2` too, in its start and its learn step. If both
+  of the first two cells are replaced, the mean is 1.044 again [calculated].
+- **Plans should count on 1.03 to 1.06,** not on the 1.07 to 1.09 above.
+
+### A search of our own beside two cells
+
+The machine was to be quiet. All the same one of our agents searched a whole folder of run files, by its own note from 01:30:48 to about 01:32:52. These are the last 95 s of `A1` and the first 28 s of `T2`. The test did not stop, because it looks for other jobs on the card only.
+
+- **In `A1` it cannot have made the word.** A slower cell with players ahead makes the gain smaller. There is no trace of it either: `A1` took 221.4 s, and `A3` took 221.5 for the same work.
+- **In `T2` it works for the word,** because a slower cell of today's order makes the gain larger. The word would fall if the search had cost `T2` at least 3.2 s [calculated]. What can be seen is less: the first 125 updates of `T2`, which end at its 28th second, took 16.1 s,
+  and those of the other three cells of today's order 14.6 to 15.2. That is 1.5 s at the most, and without them the mean is still 1.042. After the search `T2` was not slow: its play took 143 s, that of `A2` and `T0` 145 and 150 with the same games.
+- **Without the two pairs that it touched the mean is 1.048,** and without the pair of `T2` alone 1.043 [calculated].
+- **Some small jobs of the same agent,** about 20 s of one thread in all by its note, ran in `A0`, `T0` and `A1`, most of them in `T0`, where they too would work for the word. They took a few seconds each, and `T0` was slow through its whole play, not only then. So they explain a small part of its 7 s
+  at most. How large a part cannot be read from the logs.
+
+**So the search did not make the word.** The larger doubt is the ordinary scatter of single cells.
+
+**Evidence.** [`decision.json`](source/2026-12-25-players-load-ahead/decision.json) is the reading as the program wrote it. [`identity.json`](source/2026-12-25-players-load-ahead/identity.json) holds when each part of a cell began and ended, the seconds of its updates, and the hashes of its logs. The files themselves are in the bank `PLAYERS-AHEAD-20261225`, outside the repository. The sha256 of `identity.json` is `9c17756b4e3a346a335ee1226377195bb12acd647d494cf2a963317ab378c295`.
 ## What it is
 
 One more word in a table's block: `"block": {"generations": 12, "lanes": 1, "players_ahead": true}`. A table without it runs as before and keeps its digest.
@@ -221,7 +263,7 @@ And if a pair did not count whose cell of `T` started slowly, nearly every test 
 
 ## Not checked
 
-- Nothing ran on the card. The seconds are calculated. What a waiting player holds there is taken from players at play, and what a learn step takes from another test of the same net; the two were never side by side.
+- *(Written before the clock test, which has since played six players on the card: [verdict](#verdict-of-the-clock-test).)* Nothing ran on the card. The seconds are calculated. What a waiting player holds there is taken from players at play, and what a learn step takes from another test of the same net; the two were never side by side.
 - Six players were never started ahead, only two and four, on the processor.
 - A player that hangs while it loads is waited for without a limit, as one that hangs at its start today.
 - The kills were tried with the loaded net and two players, not with the compiled one: who ends whom does not depend on it.

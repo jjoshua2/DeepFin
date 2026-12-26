@@ -1,0 +1,157 @@
+{
+ "about": "Run LA, run-1: when each part of a cell began and ended, in seconds from the beginning of the cell, and what decision.json rests on. began_s counts from the first cell. updates: how many, and their seconds. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "bank": "PLAYERS-AHEAD-20261225",
+ "code": "866bc3f56ecb0fb5f35c92789eeeb58dfe47131c",
+ "files_sha256": {
+  "run-1/decision.json": "b236fe927c7464732092284c8bdcfee505c6da451966ca613e75e147aa62777b",
+  "run-1/card.csv": "4dee02a6e784a73f9338d0ecb4fef50adaa3773c95835ee2c971bbd695cb9bc0",
+  "run-1/conductor.log": "b8b3b39e20c99689a4b800bce25807174d773a4ea39f910749efdf7c41182538",
+  "SHA256SUMS": "74495cef67b75e824e63a34f44e22f0673fe8dbb7cf3bca86bf6c13d5bbae45c",
+  "run-1/A0/cell.json": "a2d3687e2f0afcdf03218f2c7ae7a3ac2d9e3781041f847a690cbadbdf816864",
+  "run-1/A0/learn.log": "9a3a1e88c5200f8ff4fcbb4fa22f5888395d68e8e2815c3a6b7f0b6e82bbda5c",
+  "run-1/A0/collect.log": "ce7a74e15028b7803ff44351e293d027f75fd06605f5b8994518a5597685c5d4",
+  "run-1/T0/cell.json": "27344cd42db1b822c6b323a3f1b4ad7f00a2b044b86eedd68e024f9355441403",
+  "run-1/T0/learn.log": "78e1cfbb91a6a1f9ab81084cd6f3027488856d61cc02d092eeb8520faba28453",
+  "run-1/T0/collect.log": "6b0f6565f13f2f67c105962e996309df1694719125b8d553365236108aba6a2a",
+  "run-1/T1/cell.json": "46d4594f03b1ffeedd374cf1db6b4f63b02b69252b44b1743c36ac4deca28fab",
+  "run-1/T1/learn.log": "a826e8d16a9e99773773ab36e6b72ebbf3032b0995e3d9ec97a6167c77dab59a",
+  "run-1/T1/collect.log": "96de2a5acbb578f7e7f4a41a6869d5d75bb5f3600aeb77ec05b5f132e9cf6e76",
+  "run-1/A1/cell.json": "253a2065fd547240c6ecfe40f46d82353c15a2627f4efe7734118aa45519cc9b",
+  "run-1/A1/learn.log": "2fb6058081fae83c667fa3a59dad499f7a255fb9c2a2f1507d3e90773ca0bd30",
+  "run-1/A1/collect.log": "b24bd371b372daf6ae4fe9657af1b72dfa390718db34d7ab506daa5da34a8a6d",
+  "run-1/T2/cell.json": "dc7832e73fe2fb61e3950508343d218566de90f8908402dd2992b9947d019dab",
+  "run-1/T2/learn.log": "7399623ce09466ce4723264e01313d43e36aa69d7a6b5febb892be9e36834faf",
+  "run-1/T2/collect.log": "996f9be024955aff827993b7ec1bb373b3171b495941c995d5d4507817af99e8",
+  "run-1/A2/cell.json": "73e942bd9834e33e45a3e64018acfe64cfbf933ef0de1070d99e69d24376f6ef",
+  "run-1/A2/learn.log": "d06af65c3c7ec3ffd320a4132adb0edb071c0045c75b0cbf826cd114c4ad055a",
+  "run-1/A2/collect.log": "55b2ced8ac97730f917b6ee119c393fd242bd77740cd8aec84f79aa15a879eb1",
+  "run-1/A3/cell.json": "25a02cdb27e9dff01be0b35b7f693a3138be2ada3769e10c01cb1cf9082c8930",
+  "run-1/A3/learn.log": "738c206509bb9e3acdfd6abf100531cd7982fed7a2ca493a122a3762b045b927",
+  "run-1/A3/collect.log": "8e1f7021c645873d27093c2809d8c50bdb0b23ee7117c9d1b5be12625074a411",
+  "run-1/T3/cell.json": "8de411be8ee59cc55034d3e7b9692cd72de913ee8c3362b9b34c7b30b7bc3aef",
+  "run-1/T3/learn.log": "eb65860b3c5b6110cce500df61a8510d853bd24ad9cba3e5685213643ce72e87",
+  "run-1/T3/collect.log": "142bc8bfa4b847eb46e062fe4e9df8e8490e967bd0884e39c407ceffed3d270a"
+ },
+ "cells": {
+  "A0": {
+   "generation_played": 642,
+   "began_s": 0.0,
+   "took_s": 233.6,
+   "updates_began_s": 12.4,
+   "updates": [
+    [125, 18.5],
+    [149, 17.977]
+   ],
+   "learn_step_done_s": 57.5,
+   "collect_began_s": 59.2,
+   "first_moves_mean_s": 69.9,
+   "last_player_done_s": 215.8,
+   "other_programs_processors": 7.6
+  },
+  "T0": {
+   "generation_played": 642,
+   "began_s": 233.6,
+   "took_s": 265.5,
+   "updates_began_s": 12.4,
+   "updates": [
+    [125, 15.052],
+    [149, 18.33]
+   ],
+   "learn_step_done_s": 53.7,
+   "collect_began_s": 56.9,
+   "first_moves_mean_s": 96.7,
+   "last_player_done_s": 246.8,
+   "other_programs_processors": 8.0
+  },
+  "T1": {
+   "generation_played": 643,
+   "began_s": 499.1,
+   "took_s": 240.3,
+   "updates_began_s": 11.7,
+   "updates": [
+    [125, 15.151],
+    [151, 19.377]
+   ],
+   "learn_step_done_s": 53.6,
+   "collect_began_s": 56.6,
+   "first_moves_mean_s": 82.0,
+   "last_player_done_s": 220.8,
+   "other_programs_processors": 6.6
+  },
+  "A1": {
+   "generation_played": 643,
+   "began_s": 739.4,
+   "took_s": 225.3,
+   "updates_began_s": 12.5,
+   "updates": [
+    [125, 16.681],
+    [151, 19.642]
+   ],
+   "learn_step_done_s": 56.5,
+   "collect_began_s": 58.0,
+   "first_moves_mean_s": 66.8,
+   "last_player_done_s": 207.6,
+   "other_programs_processors": 5.9
+  },
+  "T2": {
+   "generation_played": 642,
+   "began_s": 964.7,
+   "took_s": 244.4,
+   "updates_began_s": 11.4,
+   "updates": [
+    [125, 16.13],
+    [149, 18.185]
+   ],
+   "learn_step_done_s": 53.5,
+   "collect_began_s": 56.7,
+   "first_moves_mean_s": 83.0,
+   "last_player_done_s": 226.2,
+   "other_programs_processors": 7.0
+  },
+  "A2": {
+   "generation_played": 642,
+   "began_s": 1209.1,
+   "took_s": 226.7,
+   "updates_began_s": 13.1,
+   "updates": [
+    [125, 15.956],
+    [149, 18.193]
+   ],
+   "learn_step_done_s": 55.3,
+   "collect_began_s": 56.9,
+   "first_moves_mean_s": 63.2,
+   "last_player_done_s": 208.5,
+   "other_programs_processors": 9.4
+  },
+  "A3": {
+   "generation_played": 643,
+   "began_s": 1435.8,
+   "took_s": 226.8,
+   "updates_began_s": 14.1,
+   "updates": [
+    [125, 16.182],
+    [151, 18.324]
+   ],
+   "learn_step_done_s": 56.3,
+   "collect_began_s": 57.9,
+   "first_moves_mean_s": 65.5,
+   "last_player_done_s": 207.7,
+   "other_programs_processors": 9.1
+  },
+  "T3": {
+   "generation_played": 643,
+   "began_s": 1662.6,
+   "took_s": 248.4,
+   "updates_began_s": 11.6,
+   "updates": [
+    [125, 14.616],
+    [151, 18.542]
+   ],
+   "learn_step_done_s": 52.4,
+   "collect_began_s": 55.6,
+   "first_moves_mean_s": 84.3,
+   "last_player_done_s": 228.8,
+   "other_programs_processors": 8.2
+  }
+ }
+}

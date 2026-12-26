@@ -1,0 +1,22 @@
+{
+ "about": "Run RM: what decision.json rests on. All files lie in the bank named here, outside the repository; the paths are relative to it.",
+ "bank": "ROUTE-MATCH-20261225",
+ "code": "3e3e72b5672d2925b3e2a3891398574d463c3f9e",
+ "files_sha256": {
+  "run/decision.json": "07d24036fcc45c6e4a71b5fe64a2d18ad7a4d91deccc2e2c083fd4dd2f12bc1b",
+  "run/tries/try_01/command.json": "8efce292cdac973ff7315efcd3ead40b23e1b4a27b2f4811203db94db9c251af",
+  "run/tries/try_01/games.jsonl": "54d6e3328373ac177ffd447aee66f61d15e6ca8ad9f1e7a5b1134a9c49abb384",
+  "run/tries/try_01/match.jsonl": "52ae7c27451e9a67a65257e1bcbe735a7f3a5a571c2818ecc644873a87db447a",
+  "run/tries/try_01/match.pgn": "36fc849fdd2ec7d8914c6d89a3563ba3c5b3e506d7530c5a812b13689f4f83f1",
+  "inputs/ours_1.pt": "9b079bb9b3a1a10f5e1d8eb9c391022bc68900d211935065d35453648ae06181",
+  "inputs/A-495.pt": "457c65df7ab28c8baaa6c7da3d2cbae96d52c833cf5ace31a8dcc33d231e6bcb",
+  "inputs/openings.pgn": "87a6443dd9ef51ac57dfdd13ab1340756d052955d31c6d359bfb29c68a0f602f",
+  "inputs/panel_settings.json": "8e5858b08558f7a400ea23b0d6e1a0465065aa04b159f82340f132e868c5d1dd",
+  "inputs/plan.json": "e9f88124e014e107c0d7f54b666f9fe39e426dd3e2501f91a3bd2a1ccf1c4652",
+  "scripts/route.py": "6b4299f258039d7c239e91252f65e1459a14870ca738ab979b579f1d60f0c0d8"
+ },
+ "pair_results": {
+  "about": "For each of the 400 opening pairs, in the order of the PGN file: the half points of ours_1 in its two games, 0 to 4.",
+  "ours_1": [1, 0, 3, 2, 0, 0, 3, 2, 2, 2, 1, 0, 0, 0, 0, 1, 0, 2, 1, 0, 1, 4, 0, 2, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 1, 0, 0, 0, 4, 3, 0, 1, 0, 0, 0, 1, 0, 0, 2, 2, 3, 1, 1, 2, 1, 0, 2, 2, 1, 2, 0, 1, 0, 0, 1, 0, 0, 1, 1, 0, 0, 0, 1, 2, 2, 1, 0, 0, 2, 0, 0, 0, 2, 0, 2, 0, 2, 0, 0, 0, 2, 0, 1, 3, 2, 2, 4, 3, 2, 2, 2, 0, 0, 1, 0, 0, 0, 0, 2, 3, 4, 0, 1, 0, 1, 0, 2, 3, 2, 1, 0, 2, 3, 2, 2, 3, 1, 0, 1, 2, 0, 2, 0, 2, 0, 1, 0, 0, 0, 0, 3, 0, 0, 2, 4, 2, 2, 0, 1, 2, 0, 0, 0, 0, 0, 2, 1, 2, 2, 2, 0, 0, 0, 2, 3, 0, 2, 2, 1, 2, 1, 1, 2, 1, 0, 0, 4, 4, 2, 0, 3, 2, 0, 0, 1, 0, 0, 1, 0, 0, 1, 3, 1, 2, 0, 0, 1, 2, 1, 2, 2, 2, 0, 0, 0, 0, 0, 3, 0, 0, 1, 0, 0, 0, 0, 0, 2, 1, 0, 1, 4, 0, 1, 1, 4, 0, 0, 0, 2, 1, 2, 0, 0, 1, 0, 0, 2, 1, 0, 0, 1, 2, 0, 0, 0, 0, 2, 0, 2, 1, 2, 0, 0, 0, 0, 0, 0, 1, 0, 2, 1, 2, 0, 2, 2, 1, 1, 1, 2, 0, 0, 0, 1, 0, 0, 2, 0, 2, 0, 2, 1, 0, 0, 1, 0, 2, 0, 0, 0, 0, 1, 2, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 2, 2, 0, 3, 2, 0, 2, 3, 1, 0, 0, 0, 1, 0, 2, 1, 0, 0, 1, 2, 2, 1, 2, 2, 0, 0, 0, 0, 3, 0, 0, 4, 4, 0, 3, 0, 2, 0, 0, 0, 2, 0, 3, 2, 0, 2, 0, 0, 1, 2, 2, 3, 4, 1, 2, 0, 2, 1, 2, 2, 0, 2, 2, 2, 1, 0, 2, 3, 0, 0, 1, 1, 3, 2, 0, 1, 1, 2, 0, 2, 2, 1, 1, 0, 1, 0, 1, 0, 1, 2, 3, 0, 1, 2, 0, 0, 1]
+ }
+}

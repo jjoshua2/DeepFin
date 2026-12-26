@@ -1,6 +1,8 @@
 # 2026-12-24 · CU · Does a larger net that has caught up on the long line's rows lead the line's net by enough to take its place?
 
-**Registration, before any training. Not launched, and not due yet.** Whether the test is due is decided by the long line's reading at generation 975, and the threshold for it, **+70**, was fixed in this record before that panel was played. A coordinator who did not write it
+**NOT DUE (2026-12-26).** The long line's reading at generation 975 is +128.3 Elo [107.4, 149.2], and the test was due only below +70. Nothing is trained. [Verdict](#verdict).
+
+**Registration, before any training.** Whether the test is due is decided by the long line's reading at generation 975, and the threshold for it, **+70**, was fixed in this record before that panel was played. A coordinator who did not write it
 starts every part. Two parts run on the card: a [cost cell](#the-cost-cell) before the reading, about 27 minutes, 45 at most, and [the test](#the-test) itself, only if it is due.
 
 **[Amended on 2026-12-24](#amendment-of-2026-12-24-before-the-reading-at-975-the-line-of-the-match-a-look-halfway-the-rows-and-the-tool), still before that panel:** a lower line of the match, a match whatever the loss says, a look halfway, all 400 generations, one showing after a switch, and the tool. Where the amendment differs, it counts.
@@ -367,10 +369,15 @@ Jobs of another project now take nearly all of the card's memory for some minute
 
 ## The costs, read
 
-Open. If the cost cell is not played before the panel, the cost is 1.16 and the line of the match **+25**, as the amendment says. *Decided on 2026-12-25, before the panel:* the ratio of run WC, below, does not count here.
+**Not read (2026-12-26).** The cost cell was not played before the reading, and since the test is NOT DUE nothing waits for it. Run WC reads 1.23 [1.18, 1.28] for 384 × 8 on a quiet machine; by the decision below that does not count here.
+
+*Before the panel stood here:* Open. If the cost cell is not played before the panel, the cost is 1.16 and the line of the match **+25**, as the amendment says. *Decided on 2026-12-25, before the panel:* the ratio of run WC, below, does not count here.
 
 **Note of 2026-12-25. It changes nothing above.** [Run WC](2026-12-25-wider-net-cost.md) is to time 384 × 8 too, beside 384 × 5 and 384 × 6, on whole games that are the same for every net. This section takes the numbers of this record's own cell. If WC is played and this cell is not, whether WC's ratio may stand here is for an amendment, made before the reading at 975.
 
 ## Verdict
 
-Open.
+**NOT DUE (2026-12-26).** [The long line's reading at generation 975](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975) is +128.3 Elo [107.4, 149.2] at 256 searches. The threshold, fixed before that panel, was +70: from there on there is no test and no switch. No net was trained, and no game was played.
+
+- **It does not say that a larger net is no better.** It says that the line grows too fast at present for our measured lead to pay for one.
+- **Asking again needs a new record.** New since then are the prices of three wider nets by the clock, in [run WC](2026-12-25-wider-net-cost.md#verdict), and how far a net raised on stored games stands behind the line, in [run RM](2026-12-25-route-match.md#verdict).

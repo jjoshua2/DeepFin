@@ -6,6 +6,8 @@
 
 **Note of 2026-12-25: link 1 is sealed at A-735. The compiled forward PAYS by the registered reading of the speed, and both looks at link 1's answers are GOOD.** [The numbers](#link-1-the-speed-at-a-735-and-the-answers-so-far) stand at the end. No reading of strength is due before A-975.
 
+**Note of 2026-12-26: the reading at A-975 is made, and [the line goes on](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975).** By then it ran as LO.
+
 **Note of 2026-12-24, before any reading of the line:** from A-855 on the line may go on as [LO](2026-12-24-rl-long-line-newer-pin.md), with the same recipe and readings at a newer pin. LM then ends at the seal of its link 2 without a closing reading. If LO is not ready, LM's link 3 runs. `LN` stays the name of [the way back](#back-to-todays-forward) from a link of LM. From a link of LO that table [needs a later name](2026-12-24-rl-long-line-newer-pin.md#back).
 
 **Note of 2026-12-25: so it came.** LM's link 2 is sealed at A-855 and verified, and [LO runs since 12:19](2026-12-24-rl-long-line-newer-pin.md#the-start-on-2026-12-25). LM claims no further link and ends without a closing reading.

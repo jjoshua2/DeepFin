@@ -1,8 +1,41 @@
 # 2026-12-25 · WC · What does a net of width 384 cost in the long line, with the compiled forward?
 
-**REGISTERED, not launched.** One cell of about 33 minutes on the card, 45 at most, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses and says nothing about strength. Its words decide which of three wider nets may enter the design round, the test of learning that is to choose the line's next net. That round has no record yet.
+**384 × 5 is IN; 384 × 6 and 384 × 8 are IN ONLY WITH PROOF (2026-12-26).** On a quiet machine a generation takes 1.004, 1.061 and 1.232 times as long as with today's net. [Verdict](#verdict).
+
+One cell of about 33 minutes on the card, 45 at most, on copies of sealed generations of the [long line](2026-12-24-rl-long-line-compiled-forward.md). It trains nothing that any run uses and says nothing about strength. Its words decide which of three wider nets may enter the design round, the test of learning that is to choose the line's next net. That round has no record yet.
 
 Numbers are marked: **[M]** measured, **[C]** calculated, **[G]** guessed.
+
+## Verdict
+
+Read by [the rule](#the-rule-fixed-before-the-start), which was not changed after the start. The seconds are measured; the ratios and the Elo that a doubling must bring are calculated from them.
+
+| Net | A generation in the two rounds, s | Ratio | A doubling must bring, Elo | Word |
+|---|---:|---:|---:|---|
+| 256 × 8 | 253.7, 253.2 | 1 | | |
+| 384 × 5 | 250.8, 258.1 | 1.004 [0.965, 1.044] | 1.6 [−15.0, 18.2] | **IN** |
+| 384 × 6 | 268.7, 269.2 | 1.061 [1.020, 1.104] | 15.2 [5.1, 25.3] | **IN ONLY WITH PROOF** |
+| 384 × 8 | 307.3, 317.0 | 1.232 [1.184, 1.281] | 32.6 [26.5, 38.8] | **IN ONLY WITH PROOF** |
+
+- **All eight cells counted at the first try,** and every net played the sealed games. The run took 32 minutes in the night of 12-26. A first launch on 12-25 was refused by the GPU gate, because another project's job had the card; nothing was played then.
+- **384 × 6 misses IN by a hair:** the upper end of its range needs 25.3, and the limit is 25. The rule goes by the range and not by the middle. So it stays out until a test of learning shows that a doubling is worth 25.3.
+- **384 × 8 needs such a proof for 38.8.** Its lower end needs 26.5, so on a quiet machine it is not near IN.
+- **The range is about ±4%,** where ±1.3% was hoped for at best. Two nets were slower in the second round, 384 × 5 by 2.9% and 384 × 8 by 3.2%; the other two gave the same seconds twice, within 0.2%. The cause is not known. With ±1.3% the word of 384 × 6 would have been IN [C].
+- **My expectation was wrong for 384 × 6,** which I had expected IN. It was right for the other two.
+- **The prices at the top** were 0.96 to 0.98, 1.02 to 1.07 and 1.16 to 1.26. The last two hold what was measured, the first does not: 384 × 5 costs as much as today's net and not less.
+- **Calculated afterwards:** the rule counts with 160 Elo for each e-fold of generations. [The line's reading at A-975](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975) gives 189. With that every need above is 1.18 times as large, and all three words are the same.
+
+**Still to do before the design round:** the ratio of 384 × 8 at the line's usual load, by both models, as [below](#what-it-cannot-show). It is expected to be lower than the one here. Nobody has calculated it yet.
+
+| Readings without a verdict | 256 × 8 | 384 × 5 | 384 × 6 | 384 × 8 |
+|---|---:|---:|---:|---:|
+| Whole play, s | 138.8, 139.2 | 142.6, 147.4 | 157.3, 158.5 | 190.3, 195.3 |
+| Learn step, s | 44.7, 43.9 | 38.0, 40.6 | 41.3, 40.5 | 46.8, 51.6 |
+| The card's own time of a generation, today's net = 1 | 1 | 1.005 | 1.102 | 1.355 |
+| The whole card at the most, GiB | 9.0 | 9.3 | 9.5 | 10.2 |
+| Elo in the long run if a doubling is worth 12 / 25 / 38 / 55 / 80 | 0 | +4 / +9 / +14 / +20 / +30 | −2 / +6 / +14 / +25 / +40 | −21 / −8 / +6 / +23 / +48 |
+
+**Evidence.** [`decision.json`](source/2026-12-25-wider-net-cost/decision.json) is the reading as the program wrote it. [`identity.json`](source/2026-12-25-wider-net-cost/identity.json) holds the hashes of the cells, the start and length of each and the card's memory in it. The files themselves are in the bank `WIDTH-COST-20261225`, outside the repository. The sha256 of `identity.json` is `eaf20e763788ccbd279d585ff12f57539d963f673f1ce276ad64d0b0ac1798fd`.
 
 ## Why
 

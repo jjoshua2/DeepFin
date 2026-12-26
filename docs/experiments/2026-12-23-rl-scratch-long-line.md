@@ -12,6 +12,8 @@ decided this before any reading. LM takes over the fork, both readings and their
 - **This takes the place of "+800 in 250 to 470 days"** in the study that the fits below come from (`operations/BIG-LEVERS-20261222`). There a distance from direct matches was put into the law, which counts against Stockfish. The fits themselves are not touched.
 - **The nets 612–615 read +79 [43, 114] over 492–495,** where the logarithm gives +34 and the dying rate +28. **It is no reading of this line and changes no limit.** [What it says and what it does not](2026-12-24-unit-link.md#nets-612615-minus-492495) stands there. The reading at 975 uses the same nets 492–495, so the two are not independent.
 
+**Note of 2026-12-26: day two is read, and the line goes on.** +128.3 Elo [107.4, 149.2] at 256 simulations, where the limit was +40. The numbers stand in [LO's record](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975), because the line runs as LO by now.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games. In the last days most of its time went into testing changes: from 12-18 to 12-21 the main line itself had about 14% of
 the hours. Few of the changes helped. This run changes nothing. It lets the main line run alone for days and asks one question: does its strength keep growing as it has?
 

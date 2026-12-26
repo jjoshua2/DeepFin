@@ -123,7 +123,7 @@ not those of a link's last generation before the next link has learned from them
 
 **An order that keeps today's bits** deserves a look first: start job *g*'s processes and load their programs while job *g − 1* is still learning, and give them the net when its receipt is there. Generation *g* is then still played by *g − 1*'s net, so there is no price in growth and no
 change of the recipe, and it needs only this frame, guard 4 and the first half of guard 5. The second look calculates 1.15 times as many generations for it; nothing of it is measured. **Built on 2026-12-25, off, with a clock test of its own: [the next generation's players load while the
-trainer works](2026-12-25-players-load-ahead.md).**
+trainer works](2026-12-25-players-load-ahead.md).** On 2026-12-26 that test said [LOAD AHEAD](2026-12-25-players-load-ahead.md#verdict-of-the-clock-test): 1.044 times, by a thin margin.
 
 ## Not checked
 
