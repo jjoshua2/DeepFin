@@ -1269,8 +1269,8 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
     (bank.at / "parent.env").write_text(named)
     bank.seals()
     answer = read(bank.at / "known/answer.json")
-    for known, code, words in ({**answer, "pin": "another"}, 3, "NOT YET: the known games were not played at this pin: give known.sh"), ({**answer, "same": False, "digest": "e" * 64}, 1,
-                                                                f"WRONG: the known games were other games at this pin: digest {'e' * 16}."):
+    for known, code, words in ({**answer, "pin": "another"}, 3, "NOT YET: the known games were not played at this pin: give known.sh"), ({**answer, "same": False, "digest": "e", "known": "d"}, 1,
+                                "WRONG: at this pin the known games were other games."), ({**answer, "same": False, "digest": "d", "known": "d"}, 1, "WRONG: at this pin the known games were not played as asked."):
         write_over(bank.at / "known/answer.json", known)
         assert (says("--launch")[0], words in says("--launch")[1]) == (code, True)
         assert says()[0] == 0  # prepare.sh may come before them
