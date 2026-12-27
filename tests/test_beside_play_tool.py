@@ -366,7 +366,7 @@ def test_the_set_without_the_older_net_by_the_same_tool(tmp_path, vp):
     assert set(d["loading"]["too_late"]) == {"1.04", "1.00"}
     assert "the set without the older net" in t.table
     assert t.table.count("loaded ahead in ") == 2
-    assert "THE OLDER NET" not in t.table
+    assert "THE OLDER NET: " not in t.table  # its price: there is none
     for row in d["generations"]["new"]:
         assert set(row["ends"]) == {"seconds", "waited_seconds"}
     every = ", ".join(str(t.base + k) for k in range(1, 5))
@@ -541,7 +541,7 @@ def _facts(*q: float, **more: Any) -> dict:
     """What the word is made of. ``q``: a cycle of the new setting divided by a generation of today's, for every pair."""
     q = q or (0.79, 0.77, 0.81)
     lost = [x["pair"] for x in more.get("lost", [])]
-    cells = [{"pair": i, "side": side, "readings": 800, "card_full_mib": 15000, "helped": [False] * (1 + min(2, lost.count(i))) + [True] * (2 - min(2, lost.count(i)))}
+    cells = [{"pair": i, "side": side, "seconds": 250.0, "readings": 800, "card_full_mib": 15000, "helped": [False] * (1 + min(2, lost.count(i))) + [True] * (2 - min(2, lost.count(i)))}
              for i in range(len(q)) for side in ("new", "today")]
     pairs = [{"pair": i, "q": x, "hides": 1.7 / 253} for i, x in enumerate(q)]  # the ends of a quiet hour
     return {"set": "BW", "stopped": None, "least": 3, "cells": cells, "pairs": pairs, "data": {"wrong": []}, "lost": [], "trouble": [], **more}
@@ -700,15 +700,36 @@ def test_memory_in_a_pair_that_was_broken_off_counts(bp):
 
 def test_a_load_that_rises_steadily_can_turn_the_word_near_the_mark(bp):
     """As the record says it: by 5% in each pair's time, with the counted generation of today's 12 minutes after the new cycles."""
-    def reads(true: float, rise: float) -> str:
-        at = [(i * 1265.0, i * 1265.0 + 720) for i in range(3)]
-        cells = _cells(*((250 * bp.share(true) * (1 + rise) ** (a / 1265), 250 * (1 + rise) ** (b / 1265)) for a, b in at))
-        return bp.word({**_facts(), "pairs": bp.pairs_of(cells, set())})["verdict"]  # its ends are those of a quiet hour
+    def reads(true: float, rise: float, pair_s: float = 1265.0, later_s: float = 720.0, **which: str) -> str:
+        at = [(i * pair_s, i * pair_s + later_s) for i in range(3)]
+        cells = _cells(*((250 * bp.share(true) * (1 + rise) ** (a / pair_s), 250 * (1 + rise) ** (b / pair_s)) for a, b in at))
+        return bp.word({**_facts(), **which, "pairs": bp.pairs_of(cells, set())})["verdict"]  # its ends are those of a quiet hour
 
     assert (reads(1.095, 0.05), reads(1.095, 0.0)) == (GOOD, BAD)
     assert GOOD not in {reads(1.085, x / 100) for x in range(16)}
     assert (reads(1.117, -0.05), reads(1.12, -0.05), reads(1.101, 0.0)) == ("NOT DECIDED", GOOD, GOOD)
+    smaller = "WITHOUT THE OLDER NET"
+    less: dict[str, Any] = {"pair_s": 1325.0, "later_s": 780.0, "set": "BV"}  # its cells are longer, and the same rise is more of what it saves
+    for rise, passes in ((0.05, 1.029), (0.10, 1.018), (0.15, 1.007), (-0.05, 1.054)):
+        assert (reads(passes, rise, **less) == smaller, reads(passes - 0.003, rise, **less) == smaller) == (True, False), rise
     assert GOOD not in {reads(1.069, x / 100) for x in range(16)}  # the ratio of the set without the older net
+
+
+@pytest.mark.parametrize(("today", "grew", "word"), [
+    ((250, 250, 250), 0.0, True), ((250, 300, 280), 0.0583, True), ((250, 250, 281), 0.0602, False), ((250, 200, 200), -0.1056, True),  # a load that falls only makes a pass harder
+    ((250, 255, 260, 297), 0.0591, True), ((250, 255, 260, 298), 0.0603, False)])
+def test_a_smaller_set_does_not_pass_beside_a_load_that_rises(bp, today, grew, word):
+    """By the first and the last of today's cells. For the whole set it is only printed."""
+    facts = _facts(*[0.94, 0.95, 0.945, 0.945][:len(today)], set="BV")
+    for c in facts["cells"]:
+        if c["side"] == "today":
+            c["seconds"] = float(today[c["pair"]])
+    d = bp.word(facts)
+    assert (d["trend"], d["verdict"]) == (grew, "WITHOUT THE OLDER NET" if word else "NOT DECIDED")
+    assert ("can make a pass by itself" in d["because"][0]) is not word
+    assert bp.word({**facts, "set": "BW", "pairs": _facts(*[0.8] * len(today))["pairs"]})["verdict"] == GOOD
+    assert bp.trend([c for c in facts["cells"] if c["pair"] in (0, 2)]) == round((today[2] / today[0]) ** 0.5 - 1, 4)  # a cell that is missing between them
+    assert bp.trend(facts["cells"][:2]) is None
 
 
 def test_the_ratio_is_that_of_a_block_of_twelve(bp):
@@ -740,6 +761,46 @@ def test_a_pair_is_judged_by_its_neighbours(bp):
     assert [p["pair"] for p in bp.pairs_of(cells, {1})] == [0, 2]
     assert bp.pairs_of(cells, {1})[1]["today_s"] == 350.0  # the cell of today's in a pair that was left out is still a neighbour
     assert [p["pair"] for p in bp.pairs_of([c for c in cells if (c["pair"], c["side"]) != (1, "today")], set())] == [0, 2]
+
+
+@pytest.mark.parametrize(("which", "learned", "line", "wrong", "notes"), [
+    ("BV", {}, {}, [], ["the same net plays the same games and gives the same rows in both settings: generations 1, 2, 3, 4", "in all 4 generations"]),
+    ("BV", {"new": 1}, {}, [2, 3, 4], ["both settings: generation 1", "in all 4 generations"]),  # today's setting still plays the line's games: so the new one has learned something else
+    ("BV", {"new": 2}, {"line": 1}, [], ["both settings: generations 1, 2", "up to generation 1, and others from 2 on", "another net played generation 3, 4 in one setting than in the other"]),
+    ("BV", {"new": 2}, {"line": 3}, [3], ["both settings: generations 1, 2", "up to generation 3, and others from 4 on", "another net played generation 4 in"]),  # one before the line's games part
+    ("BW", {"new": 2}, {}, [], ["both settings: generation 1", "in all 4 generations"])])  # the older net: they differ from the second on in any case
+def test_without_the_older_net_both_settings_play_with_the_same_net(bp, tmp_path, monkeypatch, which, learned, line, wrong, notes):
+    """``learned``: in which side the learn step of which generation ends on another net, and all after it. ``line``: the same of the line, against today's setting."""
+    from scripts import simple_rl_collect_gates
+
+    older, sides, begins = bp.SETS[which]["older_net"], {}, {"new": 9, "today": 9, **learned}
+    begins["line"] = line.get("line", 9)
+
+    def due(name: str, g: int) -> int:
+        return max(g - (2 if name == "new" and older else 1), 0)
+
+    for name in ("new", "today", "line"):
+        for g in range(5):
+            folder = tmp_path / name / f"A/loop/gen_{g:04d}"
+            (folder / "train").mkdir(parents=True)
+            (folder / "collect").mkdir()
+            (folder / "train/model_avg.pt").write_text(f"net {g}" + (f" of {name}" if g >= begins[name] else ""))
+            if g:
+                net = (folder.parent / f"gen_{due(name, g):04d}/train/model_avg.pt").read_text()
+                (folder / "collect/games.jsonl").write_text(f"games {g} by {net}")
+                write(folder / "collect/manifest.json", {"outputs": {"games": {"sha256": sha(folder / "collect/games.jsonl")}}})
+                write(folder / "phase.json", {})
+        write(tmp_path / name / "start.json", {"side": name})
+        sides[name] = {"run": str(tmp_path / name), "line": "A", "base": 0}
+    monkeypatch.setattr(run_checks, "net_of", lambda start, _, g: due(start["side"], g))
+    monkeypatch.setattr(run_checks, "named_by_players", lambda at: [sha(at.parents[1] / f"gen_{due(at.parents[3].name, int(at.parent.name[4:])):04d}/train/model_avg.pt")])
+    monkeypatch.setattr(simple_rl_collect_gates, "content_digest", lambda at: {"content_sha256": sha(at / "games.jsonl")})
+    rows = {name: [{"generation": g} for g in range(1, 5)] for name in ("new", "today")}
+    d = bp.data({"set": which, "pin": str(ROOT), "sealed": str(tmp_path / "line/A/loop"), "sides": {k: sides[k] for k in ("new", "today")}}, rows)
+    assert d["wrong"] == [f"generation {g} is played by another net in one setting than in the other, though both were due to the same one" for g in wrong]
+    assert len(d["notes"]) == len(notes)
+    for said, part in zip(d["notes"], notes, strict=True):
+        assert part in said
 
 
 def test_memory_in_other_jobs_hands_is_no_word_about_the_setting(bp):
@@ -999,6 +1060,12 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
     assert [c["hides_s"] for c in d["cells"]] == [3.0] * 6
     assert d["pairs"][0]["hides"] == round(3 / 262, 4)
     assert d["level"] == pytest.approx(bp.ratio(bp.share(1.062) - 3 / 262) / 0.98, abs=1e-3)
+    assert "today's cells took 262, 262, 262 s, 0.0% faster from pair to pair." in " ".join(bp.table(d))
+    assert "is NOT DECIDED" not in " ".join(bp.table(d))
+    assert "262 s, 7.0% slower from pair to pair" in " ".join(bp.table({**d, "set": "BV", "trend": 0.07, "price": None}))
+    assert "with more than 6% slower a pass is NOT DECIDED" in " ".join(bp.table({**d, "set": "BV", "price": None}))
+    assert "So it pays as long as it costs less than 13.3% of the growth, and by the lower bound as long as it costs less than 13.3% of the growth." in " ".join(bp.table(d))
+    assert "So it pays at no price, and by the lower bound at no price." in " ".join(bp.table({**d, "price": {"without_it": 1.25, "pays_up_to": -0.0097, "surely_up_to": -0.01}}))
     assert d["verdict"] == "DOES NOT FIT"  # the made-up reason of every generation, with little memory in other hands
 
 
@@ -1248,13 +1315,18 @@ def test_other_games_are_an_answer_only_after_three_makings(known, tmp_path, mon
     class Driver:
         def __init__(self, a: Any) -> None:
             self.out, self.made_by = Path(a.out), {"pin": "p"}
-            self.out.mkdir()
+            for name in ("F", "K", "other-1", "logs"):  # of an earlier try
+                (self.out / name).mkdir(parents=True)
+            for name in ("fill.json", "known.json"):
+                (self.out / name).write_text("{}")
 
         def collect(self, name: str, *_: Any) -> bool:
             assert not (self.out / "F").exists()  # nothing of the making before
             assert not (self.out / "K").exists()
             assert not (self.out / "fill.json").exists()
+            assert not (self.out / "known.json").exists()
             made.append(name)
+            (self.out / "logs/fill.log").write_text(f"making {len(made)}")
             (self.out / "F/forward-cache").mkdir(parents=True)
             write(self.out / "fill.json", {"finished": True})
             return True
@@ -1276,6 +1348,12 @@ def test_other_games_are_an_answer_only_after_three_makings(known, tmp_path, mon
     if says != "no answer":
         said = read(out / "answer.json")
         assert (said["same"], said["pin"], said["other_games_before"]) == (says == "SAME", "p", list(played[:makings - 1]))
+    others = [k for k, x in enumerate(played[:makings], 1) if x in "efg"]  # every making that gave other games is kept, beside that of the earlier try
+    assert sorted(p.name for p in out.glob("other-*")) == ["other-1", *(f"other-{k + 1}" for k in others)]
+    for k in others:
+        assert read(out / f"other-{k + 1}/known.json")["digest"] == played[k - 1]
+        assert (out / f"other-{k + 1}/fill.log").read_text() == f"making {k}"
+        assert (out / f"other-{k + 1}/F/forward-cache").is_dir()
 
 
 # ── Before a launch ────────────────────────────────────────────────────────
@@ -1418,12 +1496,12 @@ def test_no_launch_from_a_parent_that_the_packer_has_thinned(bp, bank, capsys, m
     (bank.at / "inputs/parent-files.txt").write_text("")
     code, said = says()
     assert code == 1
-    assert "besideplay.py lineage" in said
+    assert "parent-files.txt does not say what a start looks for in the parent's folder: give parent.sh again" in said
     assert "PARENT-SUMS" in said
     bank.seals()
     code, said = says()
     assert code == 1  # a list with nothing in it is wrong by itself, too
-    assert "besideplay.py lineage" in said
+    assert "parent-files.txt does not say what a start looks for in the parent's folder: give parent.sh again" in said
     assert "PARENT-SUMS" not in said
     (bank.at / "PARENT-SUMS").unlink()
     assert says() == (1, "WRONG: no parent is named: give parent.sh\n")
@@ -1480,6 +1558,10 @@ def test_what_is_in_the_way_of_a_launch(bp, bank, capsys, monkeypatch):
         write_over(bank.at / "known/answer.json", known)
         assert (says("--launch")[0], words in says("--launch")[1]) == (code, True)
         assert says()[0] == 0  # prepare.sh may come before them
+    write_over(bank.at / "known/answer.json", {**answer, "other_games_before": ["e" * 64]})
+    code, said = says("--launch")
+    assert code == 0
+    assert f"known games: before the last making of the programs 1 gave other games: {'e' * 64}. They lie in known/other-*" in said
     (bank.at / "known/answer.json").unlink()
     assert "give known.sh" in says("--launch")[1]
     write(bank.at / "known/answer.json", answer)
