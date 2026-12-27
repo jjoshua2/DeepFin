@@ -1,0 +1,101 @@
+"""Does the program at this pin play its known games with those settings of the set that must not change a game? Generation 533 of the long line, collected once more.
+
+    known.py run --out <folder> --pin <worktree>      about six minutes of the card. Its last line says SAME or OTHER, and answer.json says it to launch.sh; exit 0 only for SAME
+
+First the programs are compiled anew, as a link's first job does it. Then they are copied as besideplay.py copies them, and from the copy the generation is played by players without
+torch's helpers, whose collect is sealed while they still end. A player without helpers ends when a program or a kernel is missing, so this also shows that a copied folder is whole.
+The known answer is the digest that run FK's clock test found twice for the same net, openings and seeds (its cells F0 and again) and that the pins of LM and LO gave again. The driver,
+its gate and the cell that compiles are that test's file, unchanged (clocktest.py)."""
+from __future__ import annotations
+
+import argparse
+import shutil
+import sys
+import time
+from pathlib import Path
+
+import clocktest as ct
+from besideplay import bring
+
+HERE = Path(__file__).resolve()
+
+
+def cell(a: argparse.Namespace) -> None:
+    """clocktest.cell with the two settings, and with the digest taken when the players have ended."""
+    ct.tie_to_driver()
+    from dataclasses import replace
+
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+    from scripts.simple_rl_collect_gates import content_digest
+
+    given = Path(a.dry) if a.dry else ct.BANK / "inputs/generations.json"
+    gen, base, run = ct.load(given)["generations"][0], given.parent, Path(a.run)
+    names, g = dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed")), int(gen["generation"])
+    settings = replace(load_settings(argparse.Namespace(settings_json=str(base / gen["manifest"]), **names)), forward_form=ct.FORMS["F"], forward_helpers=False)
+    before = run / f"gen_{g - 1:04d}/collect/manifest.json"
+    before.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(base / gen["previous_manifest"], before)
+    before.with_name("games.jsonl").touch()  # as clocktest.cell: the collect counts openings played before, here none, which changes no game
+    folder, t0 = run / f"gen_{g:04d}/collect", time.monotonic()
+    with collect.Leaving() as leaving:
+        stats = collect.collect_generation(gen_dir=folder, generation=g, checkpoint=base / gen["net"], train_jsonl=base / "train.jsonl", settings=settings, leaving=leaving)
+        leaving.gone()
+    ct.write(Path(a.out), {"cell": "known", "generation": g, "seconds": time.monotonic() - t0, "rows": stats["rows"], "games": stats["games"], "timing_independent": stats["timing_independent"],
+                           **{k: stats.get(k) for k in ("forward_form_realised", "forward_helpers_realised", "forward_fill")}, "compiled_forward": [p.get("compiled_forward") for p in stats["procs"]],
+                           "ended": ct.load(folder / collect.PLAYERS_ENDED), "digest": content_digest(folder)["content_sha256"], "finished": True})
+
+
+def answer(r: dict, known: dict, pin: str) -> dict:
+    """``same``: the known games, played as this set plays them. Anything else about the cell is no answer for a launch."""
+    as_asked = (r["forward_form_realised"], r["forward_helpers_realised"], r["forward_fill"]) == (ct.FORMS["F"], False, None)
+    left = r["ended"].get("exit_codes") or {}
+    whole = bool(r["compiled_forward"]) and all(m["from_disk"] == m["programs"] for m in r["compiled_forward"]) and len(left) == len(r["compiled_forward"]) and not any(left.values())
+    return {"pin": pin, "same": (r["digest"], r["rows"]) == (known["digest"], known["rows"]) and as_asked and whole, "digest": r["digest"], "rows": r["rows"], "known": known["digest"],
+            "as_asked": as_asked, "programs_from_disk_and_players_ended": whole, "seconds": round(r["seconds"], 1), "ends": r["ended"]}
+
+
+def run(a: argparse.Namespace) -> int:
+    if a.dry and Path("/dev/dxg").exists():
+        ct.say("not started: a rehearsal runs only where the card does not exist")
+        return 2
+    if not a.dry and (ct.BANK / "HOLD").exists():
+        ct.say("HOLD present: not started")
+        return 3
+    d, known = ct.Driver(a), ct.load(Path(a.dry) if a.dry else ct.BANK / "inputs/generations.json")["known"]
+    (d.out / "answer.json").unlink(missing_ok=True)
+    good = d.collect("fill", "F", 0, "F", "--fill")
+    if good:
+        if (d.out / "K").exists():
+            shutil.rmtree(d.out / "K")
+        bring(d.out / "F/forward-cache", d.out / "K/forward-cache")
+        (d.out / "known.json").unlink(missing_ok=True)  # always played: an answer that was kept would say nothing about this copy
+        good = d.child("known", [str(HERE), "cell", "--run", str(d.out / "K"), "--out", str(d.out / "known.json"), *(["--dry", a.dry] if a.dry else [])], 0.0, ct.CELL_LIMIT_S)
+    if not good:
+        ct.say("no answer: a cell did not end well, see", d.out / "logs")
+        return 1
+    said = answer(ct.load(d.out / "known.json"), known, d.made_by["pin"])
+    ct.write(d.out / "answer.json", said)
+    ct.say("SAME" if said["same"] else "OTHER", said)
+    return 0 if said["same"] else 1
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="cmd", required=True)
+    r, c = sub.add_parser("run"), sub.add_parser("cell")
+    for x in (r, c):
+        x.add_argument("--out", required=True)
+        x.add_argument("--dry", default="", metavar="GENERATIONS.json", help="a rehearsal on the CPU, with one tiny generation and its known answer")
+    r.add_argument("--pin", required=True)
+    r.add_argument("--minutes", type=float, default=15.0)
+    c.add_argument("--run", required=True)
+    a = p.parse_args()
+    if a.cmd == "cell":
+        cell(a)
+        return 0
+    return run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

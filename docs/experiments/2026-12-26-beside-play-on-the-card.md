@@ -1,7 +1,7 @@
 # Is a generation of the long line shorter when the next one's players begin beside the learn step?
 
 **UNREAD (2026-12-26).** The one launch was stopped after 70 minutes with one of its four cells whole: jobs of other projects had slowed the machine so far that it could not end inside its 100 minutes. No ratio
-was read, and `older_net` stays off. [What happened](#verdict). The test is planned anew, with another order of cells and a stop that comes earlier, in [a record of its own](2026-12-26-beside-play-again.md);
+was read, and `older_net` stays off. [What happened](#verdict). The test is planned anew, with another order of cells and a stop that comes earlier, in [a record of its own](2026-12-26-beside-play-again.md), and that plan was replaced by [the test of the whole set](2026-12-26-beside-play-whole-set.md);
 nothing of this launch counts there.
 
 What follows down to the verdict is the registration as it stood at the launch. The program of [the players that begin early](2026-12-26-learner-beside-play.md) on the card for the first time, on copies: the line's own supervisor, conductor, jobs and

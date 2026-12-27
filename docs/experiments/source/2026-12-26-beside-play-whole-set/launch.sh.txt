@@ -1,4 +1,4 @@
-# launch.sh: starts the test, detached, with the pair that prepare.sh has made. Record and rule: docs/experiments/2026-12-26-beside-play-again.md; the order of commands: README.md.
+# launch.sh: starts the test, detached, with the pair that prepare.sh has made. Record and rule: docs/experiments/2026-12-26-beside-play-whole-set.md; the order of commands: README.md.
 # run.log ends with the word, whatever ended the driver, and with the commands that give the card back. Nothing here runs those.
 #   DRY=1          every check that touches no card, and the command; launches nothing
 #   MINUTES=<n>    time limit (default and most 100)
