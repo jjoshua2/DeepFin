@@ -7,12 +7,12 @@ on:
 jobs:
   known:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        how: [alone, busy, order]
-        round: [1, 2, 3, 4, 5]
+        how: [order]
+        round: [1, 2, 3, 4, 5, 6, 7, 8]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -34,7 +34,7 @@ jobs:
           lscpu | grep "Model name"
           touch $SAID
           if [ "${{ matrix.how }}" = order ]; then
-            python -m pytest --tb=line -p no:cacheprovider -m "(not slow) and serial" tests/test_aot_broker_integration.py tests/test_arena_durable.py tests/test_beside_play_tool.py -k "not two_pairs and not without_the_older and not another_job and not banks_own and not free_at_once" | tail -4
+            python -m pytest --tb=line -p no:cacheprovider -m "(not slow) and serial" tests/test_aot_broker_integration.py tests/test_arena_durable.py tests/test_beside_play_tool.py | tail -4
           else
             if [ "${{ matrix.how }}" = busy ]; then for i in 1 2 3; do timeout 1500 python -c "while True: pass" > /dev/null 2>&1 & done; fi
             for k in 1 2 3 4 5 6; do python -m pytest --tb=line -p no:cacheprovider -m "not slow" "tests/test_beside_play_tool.py::test_the_known_games_are_played_from_a_copy_of_new_programs" | grep -E "passed|failed" || true; done
