@@ -145,6 +145,29 @@ def test_an_exception_of_the_caller_leaves_no_process(late):
     assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
 
 
+def test_the_last_words_of_players_that_were_started_ahead_are_passed_on_when_all_have_ended(tmp_path):
+    """They write into a file that is not the job's log (rl_run_phase._Words). What is due then comes once, and not at the seal, when one of them may still say something."""
+    specs: list[Any] = []
+    for p in (0, 1):
+        folder = tmp_path / f"collect/procs/{p:02d}"
+        folder.mkdir(parents=True)
+        (folder / collect_mod.PROC_DONE).write_text(json.dumps({"proc": p}))
+        (folder / collect_mod.ROW_STATS).write_text("{}")
+        specs.append(SimpleNamespace(proc=p, proc_dir=folder, generation=1))
+    said: list[str] = []
+    children: list[Any] = [SimpleNamespace(exitcode=0), SimpleNamespace(exitcode=None)]
+    leaving = collect_mod.Leaving()
+    crew = SimpleNamespace(children=children, part="theirs", passes_on=lambda: said.append("their last words"))
+    assert collect_mod._run_procs(specs, crew, leaving) == [{"proc": 0}, {"proc": 1}]
+    leaving.looks()
+    assert said == []
+    children[1].exitcode = 0
+    leaving.looks()
+    assert said == ["their last words"]
+    leaving.gone()
+    assert said == ["their last words"]
+
+
 @pytest.mark.parametrize("there", [(), (collect_mod.PROC_DONE,), (collect_mod.ROW_STATS,), (collect_mod.PROC_DONE, collect_mod.ROW_STATS)])
 def test_a_process_is_left_only_when_it_has_written_everything(tmp_path, there):
     """A drained one writes no last record, and one whose statistics were not saved is waited for."""

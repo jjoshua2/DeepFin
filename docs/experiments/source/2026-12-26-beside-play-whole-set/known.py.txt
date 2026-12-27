@@ -63,9 +63,9 @@ def answer(r: dict, known: dict, pin: str) -> dict:
 
 
 def made_and_played(d: ct.Driver, a: argparse.Namespace) -> dict | None:
-    """The generation, played with programs that are made for it. Nothing of an earlier making is kept, or the same programs would play again. None: a cell did not end well."""
-    for name in ("fill", "known"):
-        (d.out / f"{name}.json").unlink(missing_ok=True)
+    """The generation, played with programs that are made for it. Nothing of an earlier try stays in its place, or the same programs would play again. None: a cell did not end well."""
+    for name in ("fill.json", "known.json"):
+        (d.out / name).unlink(missing_ok=True)
     for name in ("F", "K"):
         if (d.out / name).exists():
             shutil.rmtree(d.out / name)
@@ -74,6 +74,20 @@ def made_and_played(d: ct.Driver, a: argparse.Namespace) -> dict | None:
     bring(d.out / "F/forward-cache", d.out / "K/forward-cache")
     good = d.child("known", [str(HERE), "cell", "--run", str(d.out / "K"), "--out", str(d.out / "known.json"), *(["--dry", a.dry] if a.dry else [])], 0.0, ct.CELL_LIMIT_S)
     return ct.load(d.out / "known.json") if good else None
+
+
+def puts_away(out: Path) -> str:
+    """A making that gave other games, for whoever wants to know which choice it was: its programs, its games and its records, in the first folder of this kind that is free."""
+    k = 1
+    while (out / f"other-{k}").exists():
+        k += 1
+    to = out / f"other-{k}"
+    to.mkdir()
+    for name in ("F", "K", "fill.json", "known.json"):
+        (out / name).rename(to / name)
+    for log in (out / "logs").glob("*.log"):  # the next making writes its own under the same names
+        log.rename(to / log.name)
+    return to.name
 
 
 def run(a: argparse.Namespace) -> int:
@@ -93,6 +107,8 @@ def run(a: argparse.Namespace) -> int:
             return 1
         said = {**answer(played, known, d.made_by["pin"]), "other_games_before": list(others)}
         by_chance = not said["same"] and said["as_asked"] and said["programs_from_disk_and_players_ended"]
+        if by_chance:
+            ct.say("other games: this making lies in", puts_away(d.out))
         if not by_chance or len(others) + 1 == MAKINGS:
             break
         others.append(str(said["digest"]))

@@ -742,12 +742,14 @@ def why_not_early(row: dict, events: list[dict]) -> str:
 
 
 def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
-    """The same data as far as the two settings allow. The first generation by its games and by its rows, array by array."""
+    """The same data as far as the two settings allow: where the same net plays, the games and the rows, array by array. Without the older net every generation is due to the same net in
+    both settings, so another net there says that one of them learned something else, unless today's setting itself has parted from the line's games by then."""
     sys.path.insert(0, plan["pin"])
     from scripts import run_checks
     from scripts.simple_rl_collect_gates import content_digest
 
-    wrong, played, notes, back = [], {}, [], 2 if SETS[plan["set"]]["older_net"] else 1
+    older = SETS[plan["set"]]["older_net"]
+    wrong, played, notes, back = [], {}, [], 2 if older else 1
     for name, side in plan["sides"].items():
         start, loop = load(Path(side["run"]) / "start.json"), Path(side["run"]) / side["line"] / "loop"
         for row in filter(None, rows[name]):
@@ -765,18 +767,17 @@ def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
         return Path(side["run"]) / side["line"] / f"loop/gen_{g:04d}/collect"
 
     first = plan["sides"]["today"]["base"] + 1
-    same = [r["generation"] for r in filter(None, rows["new"]) if played[f"new {r['generation']}"]["sha256"] == played.get(f"today {r['generation']}", {}).get("sha256")]
+    both = [g for r in filter(None, rows["new"]) if f"today {(g := r['generation'])}" in played]
+    same = [g for g in both if played[f"new {g}"]["sha256"] == played[f"today {g}"]["sha256"]]
     for g in same:
         one, two = ((content_digest(games(x, g))["content_sha256"], sha(games(x, g) / "games.jsonl")) for x in ("today", "new"))
         if one != two:
             wrong.append(f"generation {g} is played by the same net in both settings, and has other games or rows")
-    if rows["today"][0] and rows["new"][0]:
-        if first not in same:
-            wrong.append(f"generation {first} is played by another net in one setting than in the other")
-        elif not wrong:
-            notes.append(f"the same net plays the same games and gives the same rows in both settings: generation{'s' if len(same) > 1 else ''} {', '.join(map(str, same))}")
+    if same and not wrong:
+        notes.append(f"the same net plays the same games and gives the same rows in both settings: generation{'s' if len(same) > 1 else ''} {', '.join(map(str, same))}")
+    other: list[int] = []  # generations in which today's setting played other games than the line
     if plan["sealed"]:
-        other, there = [], [r for r in filter(None, rows["today"]) if (Path(plan["sealed"]) / f"gen_{r['generation']:04d}/phase.json").exists()]  # the line may not have come so far
+        there = [r for r in filter(None, rows["today"]) if (Path(plan["sealed"]) / f"gen_{r['generation']:04d}/phase.json").exists()]  # the line may not have come so far
         for row in there:
             theirs = Path(plan["sealed"]) / f"gen_{row['generation']:04d}/collect/manifest.json"
             if load(theirs)["outputs"]["games"]["sha256"] != sha(games("today", row["generation"]) / "games.jsonl"):
@@ -789,6 +790,10 @@ def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
             notes.append(f"today's setting played the line's own games up to generation {other[0] - 1}, and others from {other[0]} on: the card does not repeat every training")
         elif there:
             notes.append(f"today's setting played the line's own games in all {len(there)} generations that both have")
+    parts = [g for g in both if g not in same and (g == first or not older)]
+    if told := [g for g in parts if g != first and other and other[0] <= g]:
+        notes.append(f"another net played generation {', '.join(map(str, told))} in one setting than in the other, and today's setting had parted from the line's games by then: that is the card")
+    wrong += [f"generation {g} is played by another net in one setting than in the other, though both were due to the same one" for g in parts if g not in told]
     return {"wrong": wrong, "played": played, "notes": notes}
 
 
@@ -1051,10 +1056,10 @@ def table(d: dict) -> list[str]:
             f"{c['machine']['most by others']}, mostly {c['machine']['largest other']}); disk {c['machine']['disk read MB/s']} MB/s read, {c['machine']['disk written MB/s']} written; some "
             f"process waited for a processor {c['machine']['waits for a processor']:.0%} of the time, for the disk {c['machine']['waits for the disk']:.0%}" for c in d["cells"] if "machine" in c]
     if x := d["price"]:
-        surely = "" if x["surely_up_to"] is None else f", and by the lower bound {x['surely_up_to']:.1%}"
+        most, surely = (None if s is None else f"as long as it costs less than {s:.1%} of the growth" if s > 0 else "at no price" for s in (x["pays_up_to"], x["surely_up_to"]))
         hidden = statistics.mean(p["hides"] * p["today_s"] for p in d["pairs"])
         out.append(f"THE OLDER NET: without it this set would have given {x['without_it']:.3f} [calculated: loading ahead {LOADS_AHEAD}, and {hidden:.1f} s of today's players' ends that the overlap "
-                   f"hides]. So it pays as long as it costs less than {x['pays_up_to']:.1%} of the growth{surely}. Its price was calculated as {PRICE:.0%}, and nobody has measured it in games")
+                   f"hides]. So it pays {most}{'' if surely is None else f', and by the lower bound {surely}'}. Its price was calculated as {PRICE:.0%}, and nobody has measured it in games")
     if d["loading"]:
         x = d["loading"]
         out.append(f"first moves after the seal before, in the new setting: {x['first_moves']} s (at most {x['slowest']}). The ratio falls below {mark} when they come later than "
@@ -1165,12 +1170,14 @@ def check(a: argparse.Namespace) -> int:
     listed, parent = bank / "inputs/parent-files.txt", Path(env["PARENT"])
     due = [x.split(" ", 1) for x in listed.read_text().splitlines()] if listed.exists() else []
     if not due:
-        wrong.append(f"{listed.name} does not say what a start looks for in the parent's folder: make it with besideplay.py lineage")
+        wrong.append(f"{listed.name} does not say what a start looks for in the parent's folder: give parent.sh again")
     if gone := [name for size, name in due if not same_size(parent / name, int(size))]:
         wrong.append(f"{len(gone)} of the {len(due)} files that every start looks for in {parent.name} are gone or others, first {gone[0]}: once the line's next link is sealed and "
                      "verified, the packer deletes them. The two tables go on from this link and from no other, so the test then needs new tables and a new record")
     if a.launch:
         known = load(bank / "known/answer.json") if (bank / "known/answer.json").exists() else {}
+        if before := known.get("other_games_before"):
+            print(f"known games: before the last making of the programs {len(before)} gave other games: {', '.join(before)}. They lie in known/other-*")
         if known.get("pin") != env["PIN_SHA"]:
             waits.append("the known games were not played at this pin: give known.sh")
         elif known.get("same") is not True:

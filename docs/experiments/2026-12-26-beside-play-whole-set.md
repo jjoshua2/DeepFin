@@ -57,12 +57,14 @@ Three checks, and each can only stop the test:
    **Other games mean another program only after three makings.** A stopwatch in torch decides a part of the choices when programs are made. In the [card-sharing test](2026-12-24-share-card.md) 4 of 14 makings had at least one unusual choice, and one of
    these gave other games [measured]. So after other games the programs are made anew and the generation is played again, by the same command. Three such makings of a good program in a row would be a chance of 2 in 100 even if every
    unusual choice gave other games [calculated]. SAME is an answer at once.
+   Every making that gave other games is kept in the test's folder, and the check before a launch names it.
 2. **The line's own generation 1216.** Today's setting plays it with the programs of the line's fourth link, from the same net. Its games have to be those that the line sealed, byte for byte.
 3. **The same generation in the new setting.** It is played by the same net there, so its games and rows have to be the same too. This generation begins its block, so nobody has loaded ahead or begun early for it. **It shows on the card
    that the seal beside the ends and players without helpers change no game, and no more than that.** That loading ahead changes none was shown on the card by [run LA](2026-12-25-players-load-ahead.md). The games of players that
    began early have been compared on the processor only. The rows are compared between the two settings and not with the line's.
 
-Later generations are compared in the same way where the same net plays them in both settings. With the smaller set that is so as long as the card repeats every training.
+Later generations are compared in the same way where the same net plays them in both settings. **With the smaller set every generation is due to the same net in both settings.** So if another net plays one of them, one setting has learned something
+else, and the word is NOT THE SAME DATA. The one exception: today's setting itself has parted from the line's own games by that generation. Then the card did not repeat a training, and the reading says so.
 
 ## The steps
 
@@ -78,6 +80,7 @@ Later generations are compared in the same way where the same net plays them in 
 - **A generation of today's:** the second of its cell, from check to check, as the line lives through it.
 - **A pair:** the mean cycle of a new cell, divided by the mean of its neighbours: today's cell after it and the one before. So a load that rises or falls steadily drops out. Only the first pair has one neighbour.
   Its counted generation of today's comes about 12 minutes after its new cycles, so a load that rises counts for the new setting: with 5 to 15% in each pair's time and no other scatter the whole set passes from a true ratio of 1.089 to 1.098 on, and with a load that falls by 5% only from 1.111 to 1.119 [calculated].
+  **The smaller set is moved more by it, because it saves less:** it passes from a true ratio of 1.028 to 1.030 on with a rise of 5%, from 1.017 to 1.020 with 10%, from 1.005 to 1.011 with 15%, and only from 1.051 to 1.053 with a fall of 5% [calculated].
   So the word is read beside the times of today's cells, which the reading prints one by one.
 - **The ratio** is that of a block of twelve, the length that a line would use: `12 / (1 + 11 q)`, with `q` the pair's quotient. The first generation of a block has no early play and takes what it takes today.
 
@@ -102,7 +105,7 @@ divided by 0.98 for that net's calculated price, and never less than 1.09.
 All of this table is calculated. When the ends are slow, the level is the bar and no longer the mark.
 
 **The older net's price of 2% of the growth is only calculated. Nobody has measured in games what it costs,** and this test does not measure it either: it times generations and plays no net against another. **So the reading prints up to which price the
-older net pays,** by the ratio and by its lower bound, against the same set without it. In a quiet hour a ratio of 1.10 pays only while that net costs less than 2.8% of the growth, and one of 1.09 below 1.9% [calculated].
+older net pays,** by the ratio and by its lower bound, against the same set without it. In a quiet hour a ratio of 1.10 pays only while that net costs less than 2.8% of the growth, and one of 1.09 below 1.9% [calculated]. If the set gives no more than it would without that net, the reading says "at no price".
 
 **A pass also asks that early play took place** in more than half of the generations that could begin early, of the pairs that count. Otherwise the word is NOT DECIDED, because what was saved does not come from it. A pass says in how many it did.
 
@@ -113,7 +116,7 @@ It has no early play; what has to have taken place in more than half of the gene
 
 | word | when | what follows |
 | --- | --- | --- |
-| **NOT THE SAME DATA** | another net played a generation than was due; or a generation that the same net played in both settings, 1216 at the least, has other games or rows in one than in the other; or 1216 has other games in today's setting than the line sealed; or early play was thrown away because the plan at the turn was another one | no line uses the set until the difference is explained here |
+| **NOT THE SAME DATA** | another net played a generation than was due; or a generation that the same net played in both settings, 1216 at the least, has other games or rows in one than in the other; or, with the smaller set, another net plays a generation in one than in the other, unless today's setting has parted from the line's games by then; or 1216 has other games in today's setting than the line sealed; or early play was thrown away because the plan at the turn was another one | no line uses the set until the difference is explained here |
 | **UNREAD** | fewer than three pairs are whole; the launch was stopped, but for the case below; a job failed; another job was on the card, by name; early play was lost for a reason that is not named below; players began early before the trainer's first update; today's logs do not say how long the players took to end | all of it again, in new folders. First read why |
 | **DOES NOT FIT** | in at least two pairs the card held more than 24 GiB in two readings in a row during one job of the new setting, or players were not begun early for want of memory | nobody loads or plays ahead in the line until the memory is measured anew |
 | **THE WHOLE SET** | the ratio is at least 1.10, its lower bound reaches the level, and early play took place in more than half of the generations that could | [one new line](#after-a-pass-one-new-line) takes all of it at the next change of link |
@@ -151,7 +154,7 @@ The level is worked out in every window from its own ends; its median is 1.091, 
 | 4 pairs, quiet | 4 / 68 / 28% | 20 / 40 / 40% | 45 / 20 / 35% | 69 / 5 / 26% | 84 / 2 / 14% | 96 / 0 / 4% |
 | 3 pairs, quiet | 5 / 57 / 38% | 21 / 38 / 40% | 41 / 18 / 41% | 59 / 6 / 36% | 75 / 3 / 22% | 92 / 0 / 8% |
 
-The windows of the line's third link are all too short to be among them, so **hours with ends of 20 s are not covered by these tables.**
+**Hours with ends of 20 s, as in the line's third link, are hardly covered:** only 8 of the 117 and 13 of the 132 slower windows have such ends, and they overlap.
 
 **What the ratios of the [table above](#which-of-the-two-sets-is-played) are** [calculated]: the whole set gives 1.27 to 1.35 on a quiet machine if the trainer works beside play, and 1.09 to 1.13 if it stands still. In that case the word can be any of the
 three. The smaller set gives 1.04 to 1.07.
@@ -208,6 +211,8 @@ the parent that every start reads. The check before a launch looks for each of t
 | **the test: three pairs, or four** | **74 or 95 min** [calculated], with the smaller set 77 or 99; 100 at most | |
 | the word; the copies are deleted; the line goes on | 3 min, idle | |
 | **together, on a quiet machine** | **about 83 or 104 min** | |
+
+**With the smaller set expect three pairs:** four take 99 of the 100 minutes, so they fit only if nothing is slower than calculated. At a true ratio of 1.055 three pairs pass in 59% of the tests [calculated].
 
 ## After a pass: one new line
 
