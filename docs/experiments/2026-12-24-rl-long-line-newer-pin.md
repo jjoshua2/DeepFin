@@ -6,6 +6,9 @@
 
 **Note of 2026-12-26: the reading at A-975 is made, and the line goes on.** The nets 972–975 are 128.3 Elo [107.4, 149.2] stronger than the fork's 492–495 at 256 searches; the limit was +40. [The reading](#the-reading-at-a-975) stands at the end.
 
+**Note of 2026-12-27, before the reading at A-1455: from A-1335 on the line may go on as [LQ](2026-12-27-rl-long-line-whole-set.md)** (registered, not launched). LQ switches on everything that shortens a generation, and one part of it changes the recipe: every generation is played by the net of the one before the last. All else is LO's, also the
+reading at A-1455 with its limit of +30. If LQ is not ready when link 4 is sealed, link 5 runs here as it is. The way back to LO from A-1335 stands in LQ's record.
+
 **What this is about.** The scratch main line runs as [LM](2026-12-24-rl-long-line-compiled-forward.md), and LM's record allows no change on the way. Faster code that plays the very same games could therefore not come in without a new table each time. LO is that table once, and it says how later code comes in without another one.
 
 - **The recipe stays.** No change of the seeds, the searches, the openings, the window, the training or the net.

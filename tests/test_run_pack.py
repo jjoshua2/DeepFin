@@ -19,7 +19,7 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_pack, run_table, vm_checks, vn_checks
+from scripts import run_pack, run_table, vn_checks
 from scripts.run_pack import DriveGone, Packer, stays
 from scripts.tied_prepare import files, read, sha, tree, write
 from scripts.vm_control import EXIT_PAUSED, NS
@@ -848,16 +848,6 @@ def test_the_pages_of_a_file_leave_memory(tmp_path):
 # ── Real tiny links ────────────────────────────────────────────────────────
 
 
-def _inventory(src: Path, b: int) -> dict[str, str]:
-    """The real inventory (the tiny walks use one that asks for every file), without the 125-step snapshot that a tiny net has not."""
-    snapshot = f"gen_{b:04d}/train/snapshots/step_125/snapshot.json"
-    outputs = {k: v for k, v in vm_checks.TRAIN.items() if not k.startswith("snapshot")}
-    with patch.object(vm_checks, "TRAIN", outputs), patch.object(vm_checks, "sha", lambda p: "" if str(p).endswith(snapshot) else sha(p)):
-        items = vm_checks.inventory(src, b)
-    del items[snapshot]
-    return items
-
-
 @pytest.fixture(scope="module")
 def tiny(tmp_path_factory) -> Iterator[SimpleNamespace]:
     """Link 1 made three generations and link 2 one of its three, when it was paused."""
@@ -874,7 +864,7 @@ def tiny(tmp_path_factory) -> Iterator[SimpleNamespace]:
                 return 1, "no device\n"
             return vp_tiny.produce(run, line, g, rt._child, vp_tiny.vp_control.PHASE.with_name("rl_run_phase.py"))
 
-        with patch.object(run_table, "N_MIN", 1), rt.around(vp), patch.object(vn_checks, "inventory", _inventory):
+        with patch.object(run_table, "N_MIN", 1), rt.around(vp), patch.object(vn_checks, "inventory", rt.inventory):
             with rt.Walk(tmp, table, vp.run, link=1) as one:
                 assert one.start() == 0
                 said = one.recount()
@@ -885,7 +875,7 @@ def tiny(tmp_path_factory) -> Iterator[SimpleNamespace]:
 
 def test_what_stays_is_what_every_copy_of_a_lineage_holds(tiny):
     loop = tiny.one.run / "A/loop"
-    old = {k for k in _inventory(loop, 7) if k.startswith(("gen_0005", "gen_0006"))}
+    old = {k for k in rt.inventory(loop, 7) if k.startswith(("gen_0005", "gen_0006"))}
     ours = {str(p.relative_to(loop)) for g in (5, 6) for p in files(loop / f"gen_{g:04d}") if stays(str(p.relative_to(loop / f"gen_{g:04d}")))}
     assert ours - old == {"gen_0005/phase.json", "gen_0006/phase.json"}
     assert old <= ours

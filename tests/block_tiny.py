@@ -31,7 +31,7 @@ from unittest.mock import patch
 
 from chess_anti_engine.simple_rl import collect, phase_stamps, players_ahead
 from chess_anti_engine.utils import gpu_gate
-from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
+from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_checks, vn_control, vo_search, vp_values
 from scripts.simple_rl_collect_gates import content_digest
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
@@ -176,6 +176,7 @@ def stand_in() -> None:
     HELD.append(vp_tiny.replaced(w["n"]))
     HELD[0].__enter__()
     vp_values.DRIFT_PROBE, vo_search.SPREAD_MIN, vo_search.BEHIND_LEGACY_MIN = w["probe"], 1e-4, 0.0  # tests/test_run_goes_on.py says why
+    vn_checks.inventory = rt.inventory  # so that a link refuses a parent with a file that the real one would refuse
     run_table.N_MIN, run_table.load, run_table.check_record = 1, w["tables"].__getitem__, lambda *a: None
     run_checks.card_mib = lambda: CARD["memory.total"]
     if any("players_ahead" in (t.get("block") or {}) for t in w["tables"].values()):
@@ -397,34 +398,35 @@ def left(run: Path) -> list[int]:
 
 
 class World:
-    """The first link of ``table``, continued from the sealed tiny VP run, in a folder of its own."""
+    """The first link of ``table``, continued from the sealed tiny VP run, in a folder of its own. Or link ``link``, continued from the sealed link ``parent`` beside it, whose
+    table and the ones before it are ``known``."""
 
-    def __init__(self, at: Path, vp: SimpleNamespace, table: dict) -> None:
+    def __init__(self, at: Path, vp: SimpleNamespace, table: dict, *, parent: Path | None = None, link: int = 1, known: dict[str, dict] | None = None) -> None:
         self.at, self.line = at.resolve(), table["control"]
-        self.base = max(int(d.name[4:]) for d in (vp.run / self.line / "loop").glob("gen_*"))
+        self.base = max(int(d.name[4:]) for d in ((parent or vp.run) / self.line / "loop").glob("gen_*"))
         with patch.object(run_table, "N_MIN", 1), rt.around(vp):
-            self.walk = rt.Walk(self.at, table, vp.run, link=1)
+            self.walk = rt.Walk(self.at, table, parent or vp.run, link=link, known=known)
         self.run, self.permit = self.walk.run, self.walk.permit
         permit = {**read(self.permit), "gpu_python": sys.executable}
         self.permit.unlink()
         write(self.permit, permit)
-        here = self.at / "programs"
+        here = self.at / ("programs" if parent is None else f"programs-{self.run.name}")
         here.mkdir()
-        (self.at / "home").mkdir()
+        (self.at / "home").mkdir(exist_ok=parent is not None)
         self.file, self.card = here / "world.json", here / "card.json"
         shows(self.card)
         made = programs(here, supervisor=("stand_in", "walks"), conductor=("card", "holds"), job=("stand_in", "plays"))
         said = {"next_main_line": table["parent"]["line"], "owner_decides": [], "unread_arms": [],
                 "openings": ["openings/theirs.jsonl", sha(self.at / "bank/openings/theirs.jsonl")]}
         self.file.write_text(json.dumps({  # not sorted: the digest of a table goes by its order
-            "top": os.getpid(), "tables": {table["name"]: table}, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(self.at / "VSC/end.json"),
+            "top": os.getpid(), "tables": {**(known or {}), table["name"]: table}, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(self.at / "VSC/end.json"),
             "programs": made}))
         self.command = [sys.executable, "-IB", made["supervisor"]]
         self.env = {**os.environ, WORLD: str(self.file), "HOME": str(self.at / "home"), "CUDA_VISIBLE_DEVICES": "", "PYTORCH_NVML_BASED_CUDA_CHECK": "1",
                     run_ahead.SETTING: "2"}
         for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
             self.env.pop(name, None)
-        self.words, self.most = self.at / "said.txt", 900.0
+        self.words, self.most = here.with_name(here.name.replace("programs", "said") + ".txt"), 900.0
         self.words.touch()
 
     def has(self, **more: Any) -> None:
