@@ -44,6 +44,8 @@ def main() -> int:
     r = subprocess.run([sys.executable, "-m", "pytest", "--tb=short", "-p", "no:cacheprovider", "-m", "", test], cwd=ROOT, capture_output=True, text=True, check=False)
     lines = [x[:330] for x in r.stdout.splitlines() if x.startswith("E  ")]
     print("RESULT", name, "->", {0: "passes", 1: "fails"}.get(r.returncode, r.returncode), "|", " / ".join(lines[:2]))
+    if "lenient" in name:
+        print("\n".join(x[:260] for x in r.stdout.splitlines() if x.startswith(("E  ", "tests/", ">")))[-5000:])
     if r.returncode not in (0, 1) or not (lines or r.returncode == 0):
         print(r.stdout[-3000:], r.stderr[-1500:])
     return int((r.returncode == 0) != (name == "none"))

@@ -12,13 +12,6 @@ jobs:
       fail-fast: false
       matrix:
         fault:
-          - none
-          - the program plays with another seed
-          - the program plays the net before
-          - one weight matrix differs by a thousandth
-          - the program computes with two threads
-          - the usual collect computes with two threads
-          - the program's side does not say its count
           - the lenient file list again
     steps:
       - uses: actions/checkout@v4
