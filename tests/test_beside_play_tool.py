@@ -22,7 +22,6 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-import numpy as np
 import pytest
 
 from chess_anti_engine.utils import gpu_gate
@@ -1271,6 +1270,7 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
     from tests.simple_rl_helpers import quiet_stockfish
     from tests.test_collect_compiled_forward import _collect, _settings
 
+    _tells(collect, 'usual', monkeypatch)
     monkeypatch.setattr(collect, "_open_stockfish", quiet_stockfish)
     given, scripts, pin = tmp_path / "given", tmp_path / "bank/scripts", tmp_path / "pin"
     for d in (given, scripts, pin):
@@ -1292,7 +1292,7 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
         shutil.copyfile(source, scripts / name)
     # the pin of the rehearsal: this checkout, with an engine that says nothing
     (pin / "sitecustomize.py").write_text(f"import sys\nsys.path.append({str(ROOT)!r})\nfrom chess_anti_engine.simple_rl import collect\nfrom tests.simple_rl_helpers import quiet_stockfish\n"
-                                          "collect._open_stockfish = quiet_stockfish\n")
+                                          "collect._open_stockfish = quiet_stockfish\nfrom tests.test_beside_play_tool import _tells\n_tells(collect, 'program')\n")
     who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c", "commit.gpgsign=false"]
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "the pin"]):
         subprocess.run(["git", "-C", str(pin), *who, *args], check=True, capture_output=True)
@@ -1305,7 +1305,15 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
         return done.returncode, read(tmp_path / "known/answer.json"), done.stdout
 
     code, got, words = plays()
-    _says(tmp_path, given, digest, got)
+    before = torch.get_num_threads()
+    _say("RESULT", "same" if got["digest"] == digest else "OTHER", next((x.partition(":")[2].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")), "unknown"), "usual", digest[:8], "program", got["digest"][:8], "threads now", before)
+    for n in (1, 2):
+        torch.set_num_threads(n)
+        (tmp_path / f"twin{n}").mkdir()
+        shutil.copyfile(given / "net1.pt", tmp_path / f"twin{n}/net1.pt")
+        shutil.copyfile(given / "net2.pt", tmp_path / f"twin{n}/net2.pt")
+        _say("RESULT the usual way, same nets, players with", n, "thread(s):", usual(tmp_path / f"twin{n}")[0][:8])
+    torch.set_num_threads(before)
     if got["digest"] != digest:  # seen once in about 45 plays on GitHub (2026-12-27), and not in 240 twins of the usual collect. The next time says where, and which side is the odd one
         (tmp_path / "again").mkdir()
         cpu = next((x.partition(":")[2].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")), "unknown")
@@ -1652,49 +1660,21 @@ def test_the_two_settings_differ_in_the_set_only(bp, name):
     assert {k for k in lo["chain"] if lo["chain"][k] != today["chain"][k]} == {"links"}
 
 
-def _says(tmp_path, given, digest, got):
+def _say(*x):
+    with open(os.environ["SAID"], "a") as f:
+        print(*x, file=f, flush=True)
+
+
+def _tells(collect, who, monkeypatch=None):
     """This branch only."""
-    import os as _os
+    real = collect.proc_specs
 
-    import torch
-    cpu = next((x.partition(":")[2].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")), "unknown")
-    out = Path(_os.environ["SAID"]).open("a")
-    n = [torch.get_num_threads(), torch.get_num_interop_threads()]
-    print("PLAY", "same" if got["digest"] == digest else "OTHER", cpu, torch.backends.cpu.get_cpu_capability(), n, "usual", digest[:8], "program", got["digest"][:8], got["other_games_before"], file=out, flush=True)
-    if got["digest"] == digest:
-        return
-    from chess_anti_engine.replay.shard import load_shard_arrays
-    from chess_anti_engine.simple_rl import collect
-    from scripts.simple_rl_collect_gates import _shards, content_digest
-    from tests.test_collect_compiled_forward import _collect, _settings
+    def then(*a, **kw):
+        out = real(*a, **kw)
+        _say("SAYS", who, "players' threads", sorted({s.torch_threads for s in out}), {k: v for k, v in os.environ.items() if k.startswith(("OMP", "MKL", "DNNL", "ONEDNN", "ATEN", "KMP"))})
+        return out
 
-    def arrays(gen):
-        r = {}
-        for s in _shards(gen):
-            a, _ = load_shard_arrays(s, lazy=False, validate=True)
-            r |= {f"{s.name}/{k}": a[k] for k in a}
-            with np.load(s.with_name(s.name.replace(".zarr", ".meta.npz"))) as z:
-                r |= {f"{s.name}/meta/{k}": z[k] for k in z.files}
-        return {k: np.asarray(x) for k, x in r.items()}
-
-    again = []
-    for k in range(4):
-        folder = tmp_path / f"twin{k}"
-        folder.mkdir()
-        for g in (1, 2):
-            _, gen = _collect(folder, _settings(eval_chunk_rows=96, games=2), g)
-        again.append(content_digest(gen)["content_sha256"][:8])
-        same_net = [(folder / f"net{g}.pt").read_bytes() == (given / f"net{g}.pt").read_bytes() for g in (1, 2)]
-        print("  usual again", again[-1], "net files the same", same_net, file=out, flush=True)
-    a, b = arrays(given / "run/gen_0002/collect"), arrays(tmp_path / "known/K/gen_0002/collect")
-    for name in sorted(set(a) | set(b)):
-        x, y = a.get(name), b.get(name)
-        if x is None or y is None or x.shape != y.shape:
-            print("  ", name, None if x is None else x.shape, None if y is None else y.shape, file=out)
-        elif x.tobytes() != y.tobytes():
-            rows = np.flatnonzero((x != y).reshape(len(x), -1).any(1)) if x.ndim else []
-            far = float(np.abs(x.astype(np.float64) - y.astype(np.float64)).max()) if x.dtype.kind in "fiub" else None
-            print("  ", name, x.dtype, x.shape, "rows", list(rows[:8]), len(rows), "most", far, file=out)
-    for side, folder in (("usual", given / "run/gen_0002/collect"), ("program", tmp_path / "known/K/gen_0002/collect")):
-        print("  ", side, (folder / "games.jsonl").read_text()[:1500], file=out)
-    out.close()
+    if monkeypatch is None:
+        collect.proc_specs = then
+    else:
+        monkeypatch.setattr(collect, "proc_specs", then)
