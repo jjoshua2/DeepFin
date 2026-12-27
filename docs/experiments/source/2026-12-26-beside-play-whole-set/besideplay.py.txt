@@ -1079,7 +1079,8 @@ def check(a: argparse.Namespace) -> int:
         if known.get("pin") != env["PIN_SHA"]:
             waits.append("the known games were not played at this pin: give known.sh")
         elif known.get("same") is not True:
-            wrong.append(f"the known games were other games at this pin: digest {str(known.get('digest'))[:16]}. Nothing is launched before that is explained")
+            wrong.append(f"at this pin the known games were {'not played as asked' if known.get('digest') == known.get('known') else 'other games'}. Nothing is launched before that is "
+                         f"explained: {json.dumps(known, sort_keys=True)}")
         ready = newest(bank)
         if ready is None:
             wrong.append("no pair of links is ready: give prepare.sh first")
