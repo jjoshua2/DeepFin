@@ -21,7 +21,7 @@ from unittest.mock import patch
 
 import chess
 
-from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_chain, run_checks, run_control, run_table, vm_checks, vm_control, vn_control, vp_values
+from scripts import rl_run_phase, rl_vn_phase, run_ahead, run_chain, run_checks, run_control, run_table, vm_control, vn_control, vp_values
 from scripts.tied_prepare import sha, write
 from tests import vp_tiny
 
@@ -115,16 +115,6 @@ def _recounted(d: dict, last: bool) -> dict:
     if "closing" in d and not last:
         raise ValueError("a closing reading lets no link start")
     return d
-
-
-def inventory(src: Path, b: int) -> dict[str, str]:
-    """The real inventory (vp_tiny's asks for every file and refuses none), without the 125-step snapshot that a tiny net has not."""
-    snapshot = f"gen_{b:04d}/train/snapshots/step_125/snapshot.json"
-    outputs = {k: v for k, v in vm_checks.TRAIN.items() if not k.startswith("snapshot")}
-    with patch.object(vm_checks, "TRAIN", outputs), patch.object(vm_checks, "sha", lambda p: "" if str(p).endswith(snapshot) else sha(p)):
-        items = vm_checks.inventory(src, b)
-    del items[snapshot]
-    return items
 
 
 class around:

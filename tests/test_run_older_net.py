@@ -31,6 +31,7 @@ from scripts.tied_prepare import read, sha, write
 from scripts.vm_control import EXIT_PAUSED
 from tests import block_tiny as bt
 from tests import run_tiny as rt
+from tests import vp_tiny
 from tests.test_run_block import BEGINS, MEETS, SEALS, STARTS, WHOLE, Jobs
 from tests.test_run_block_line import LOST, _line, _loaded_ahead, _made
 from tests.test_run_block_line import vp as vp
@@ -766,10 +767,10 @@ def test_a_line_takes_the_set_at_a_change_of_link_goes_on_with_it_and_goes_back(
     assert third.verified()["seal"]
     fourth = _made(_next(third, vp, whole_set, 3, {"TO": old}), [0])
     loop, g = fourth.run / "A/loop", fourth.base + 3
-    assert f"gen_{g:04d}/collect/{run_block.PLAYERS_ENDED}" in rt.inventory(loop, g)
+    assert f"gen_{g:04d}/collect/{run_block.PLAYERS_ENDED}" in vp_tiny.inventory(loop, g)
     (stray := loop / f"gen_{g:04d}/collect/unknown.json").write_text("{}")
     with pytest.raises(ValueError, match="extra parent files"):
-        rt.inventory(loop, g)
+        vp_tiny.inventory(loop, g)
     stray.unlink()
     back = {**goes_on, "name": "TR", "parent": {"kind": "TQ-03", "line": "A", "chosen_by": "continues"}}
     last = _made(_next(fourth, vp, back, 1, {"TO": old, "TQ": whole_set}), [0])
