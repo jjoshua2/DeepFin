@@ -1262,7 +1262,8 @@ def test_only_the_known_games_played_as_asked_are_the_same(known):
 @pytest.mark.skipif(Path("/dev/dxg").exists(), reason="the program refuses a rehearsal where a card exists")
 def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkeypatch):
     """The real way on the processor: the programs are compiled, copied, and a tiny generation is played from the copy without helpers, sealed while its players end. Its content is
-    that of a collect that was made the usual way; and another known answer is said to be another."""
+    that of a collect that was made the usual way. Both compute with one thread, as every job of the line does: an Intel Xeon 6973P-C or 6975P-C rounds otherwise with two, and
+    the pytest process has two on CI."""
     import torch
 
     from chess_anti_engine.simple_rl import collect
@@ -1275,11 +1276,26 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
     for d in (given, scripts, pin):
         d.mkdir(parents=True)
 
+    said_threads, real_specs = {x: tmp_path / f"threads-{x}.txt" for x in ("usual", "cells")}, collect.proc_specs
+
+    def specs(*a: Any, **kw: Any) -> list[Any]:
+        out = real_specs(*a, **kw)
+        with said_threads["usual"].open("a") as f:
+            f.writelines(f"{s.torch_threads}\n" for s in out)
+        return out
+
+    monkeypatch.setattr(collect, "proc_specs", specs)
+
     def usual(folder: Path) -> tuple[str, int]:
-        """(digest, rows) of the second of two generations, made the usual way."""
-        for g in (1, 2):
-            stats, gen = _collect(folder, _settings(eval_chunk_rows=96, games=2), g)
-            shutil.copyfile(gen / "manifest.json", folder / f"manifest_{g}.json")
+        """(digest, rows) of the second of two generations, made the usual way, with the one thread that ``clocktest.py`` gives its cells."""
+        threads = torch.get_num_threads()
+        torch.set_num_threads(1)
+        try:
+            for g in (1, 2):
+                stats, gen = _collect(folder, _settings(eval_chunk_rows=96, games=2), g)
+                shutil.copyfile(gen / "manifest.json", folder / f"manifest_{g}.json")
+        finally:
+            torch.set_num_threads(threads)
         return content_digest(gen)["content_sha256"], stats["rows"]
 
     digest, rows = usual(given)
@@ -1289,9 +1305,11 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
     for name, source in (("known.py", SOURCE.with_name("known.py.txt")), ("besideplay.py", SOURCE),
                          ("clocktest.py", ROOT / "docs/experiments/source/2026-12-24-compiled-forward-clock/clocktest.py.txt")):
         shutil.copyfile(source, scripts / name)
-    # the pin of the rehearsal: this checkout, with an engine that says nothing
+    # the pin of the rehearsal: this checkout, with an engine that says nothing and a collect that says how many threads its players get
     (pin / "sitecustomize.py").write_text(f"import sys\nsys.path.append({str(ROOT)!r})\nfrom chess_anti_engine.simple_rl import collect\nfrom tests.simple_rl_helpers import quiet_stockfish\n"
-                                          "collect._open_stockfish = quiet_stockfish\n")
+                                          "collect._open_stockfish = quiet_stockfish\nreal = collect.proc_specs\ndef specs(*a, **kw):\n    out = real(*a, **kw)\n"
+                                          f"    with open({str(said_threads['cells'])!r}, 'a') as f:\n        f.writelines(f'{{s.torch_threads}}\\n' for s in out)\n    return out\n"
+                                          "collect.proc_specs = specs\n")
     who = ["-c", "user.name=a", "-c", "user.email=a@example.invalid", "-c", "commit.gpgsign=false"]
     for args in (["init", "-q"], ["add", "."], ["commit", "-qm", "the pin"]):
         subprocess.run(["git", "-C", str(pin), *who, *args], check=True, capture_output=True)
@@ -1304,7 +1322,8 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
         return done.returncode, read(tmp_path / "known/answer.json"), done.stdout
 
     code, got, words = plays()
-    if got["digest"] != digest:  # seen once in about 45 plays on GitHub (2026-12-27), and not in 240 twins of the usual collect. The next time says where, and which side is the odd one
+    assert {x: set(p.read_text().split()) for x, p in said_threads.items()} == {"usual": {"1"}, "cells": {"1"}}  # on any processor, not only on one that rounds otherwise
+    if got["digest"] != digest:
         (tmp_path / "again").mkdir()
         cpu = next((x.partition(":")[2].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")), "unknown")
         pytest.fail(f"on {cpu} ({torch.backends.cpu.get_cpu_capability()}): the usual collect made {digest}, and again {usual(tmp_path / 'again')[0]}; the program played {got}")

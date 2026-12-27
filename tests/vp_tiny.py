@@ -26,10 +26,10 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import rl_vn_phase, tied_phase_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search
+from scripts import rl_vn_phase, tied_phase_checks, vm_checks, vm_control, vn_checks, vn_control, vo_checks, vo_search
 from scripts import vp_checks, vp_continue, vp_control
 from scripts import vp_values as v
-from scripts.tied_prepare import files, read, sha, tree, write
+from scripts.tied_prepare import read, sha, tree, write
 
 REVISION = {"sha": "d" * 40, "dirty": False}
 SECOND = "e" * 40  # the revision of a run's second part
@@ -97,11 +97,13 @@ def calls_a_ply(stats: dict) -> float:
 
 
 def inventory(src: Path, b: int) -> dict[str, str]:
-    """Every file of the generations up to ``b``, and the two of the loop: the tiny parent has no 125-step snapshot, which the
-    real inventory asks for. As there, the receipt of ``b`` is not one of them."""
-    return {str(rel): sha(q) for q in files(src)
-            if str(rel := q.relative_to(src)) in ("probe.npz", "run_config.json")
-            or (rel.parts[0].startswith("gen_") and int(rel.parts[0][4:]) <= b and str(rel) != f"gen_{b:04d}/phase.json")}
+    """The real inventory, which refuses a parent with a file that it does not know, but for the 125-step snapshot that a tiny net has not."""
+    snapshot = f"gen_{b:04d}/train/snapshots/step_125/snapshot.json"
+    outputs = {k: v for k, v in vm_checks.TRAIN.items() if not k.startswith("snapshot")}
+    with patch.object(vm_checks, "TRAIN", outputs), patch.object(vm_checks, "sha", lambda p: "" if str(p).endswith(snapshot) else sha(p)):
+        items = vm_checks.inventory(src, b)
+    del items[snapshot]
+    return items
 
 
 @contextlib.contextmanager
