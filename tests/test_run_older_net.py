@@ -665,6 +665,18 @@ def test_players_that_wait_for_the_trainer_beside_them_make_the_same_bits(vp, co
         assert _stamped(w, k - 1, "first_update") < _stamped(w, k, "collect_first_move") < _stamped(w, k - 1, "receipt_written")
 
 
+def test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits(vp, control, tmp_path):
+    """Both together: the next players load when those before them have been seen to end, and begin after the trainer's first update. What the players say until their end
+    comes into the job's log, though it does not wait for them at its seal."""
+    w = _made(_older(vp, tmp_path / "w", 3, trainer_first=True, beside=True), [0])
+    assert _loaded_ahead(w) == [0, 2, 2]
+    assert _early(w) == [False, True, True]
+    assert {k: x for k, x in w.bits().items() if not k.endswith(run_block.PLAYERS_ENDED)} == control
+    assert [read(d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"] for d in w.generations()] == [{"0": 0, "1": 0}] * 3
+    for k in (0, 1):
+        assert _stamped(w, k, "first_update") < _stamped(w, k + 1, "collect_first_move")
+
+
 def test_players_that_never_hear_of_the_trainer_play_in_their_jobs_turn(vp, control, tmp_path):
     w = _older(vp, tmp_path / "w", 3, ahead={1: "loading", 2: "loading"}, trainer_first=True)
     w.has(deaf=True)

@@ -41,6 +41,9 @@ last generation fails.
       trainer_first     may be left out, as false. true: those players begin when the learn step beside them has made its first update, and with
                         their job if that is not heard of before its turn; the log and the end record say so then. Refused without older_net.
                         It changes no bit
+    seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
+                        last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
+                        generation as without it. With a compiled net it needs run_change.forward_helpers false
     chain               null for one run with a control and arms. Else the table describes one line that goes on over many runs:
                         ``lines`` holds the control alone, which keeps the letter parent.line, run_change has no setting of the
                         recipe and panel.order is []
