@@ -287,6 +287,9 @@ def test_a_folder_counts_as_filled_only_when_its_files_are_on_the_disk(tmp_path:
     assert cf.why_fill(folder) is not None
     with pytest.raises(FileNotFoundError):
         real(tmp_path / "not there")
+    monkeypatch.setattr(common.ctypes, "CDLL", lambda *_, **__: SimpleNamespace(syncfs=lambda _: -1))
+    with pytest.raises(OSError, match="syncfs"):
+        real(tmp_path)
 
 
 def test_when_the_programs_are_made_anew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
