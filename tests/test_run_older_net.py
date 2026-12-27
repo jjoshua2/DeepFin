@@ -26,7 +26,7 @@ import pytest
 
 from chess_anti_engine.simple_rl import phase_stamps
 from chess_anti_engine.simple_rl.phase_stamps import phase_tables
-from scripts import rl_run_phase, run_block, run_checks, run_control, run_table
+from scripts import rl_run_phase, run_block, run_checks, run_control, run_pack, run_table
 from scripts.tied_prepare import read, sha, write
 from scripts.vm_control import EXIT_PAUSED
 from tests import block_tiny as bt
@@ -726,6 +726,68 @@ def test_a_player_that_is_lost_while_it_loads_costs_only_the_early_play(vp, cont
     assert w.jobs()[1]["code"] == 0
 
 
+def _thinned(w: bt.World) -> None:
+    """What the packer deletes once the next link has its copy (run_pack.Packer.thinning): the large files of all generations of the link but the last two. The averaged nets of its last
+    ``NETS_KEPT`` stay for the readings. With the older net a resume of the next link needs one of them, too: the net that played the link's last generation is the third from the end."""
+    own = w.generations()
+    for d in own[:-2]:
+        for p in [p for p in d.rglob("*") if p.is_file() and not run_pack.stays(rel := str(p.relative_to(d)))
+                  and not (rel == "train/model_avg.pt" and d in own[-run_pack.NETS_KEPT:])]:
+            p.unlink()
+
+
+def _next(before: bt.World, vp: SimpleNamespace, table: dict, link: int, known: dict[str, dict]) -> bt.World:
+    """The link of ``table`` that goes on from the sealed one, beside it."""
+    w = bt.World(before.at, vp, table, parent=before.run, link=link, known=known)
+    if "block" in table:
+        w.has(meets={str(w.base + g): f"{w.base + g + 1}-early game" for g in range(1, table["lines"]["A"]["generations"])}, meets_at="last_update")
+    return w
+
+
+def test_a_line_takes_the_set_at_a_change_of_link_goes_on_with_it_and_goes_back(vp, tmp_path):
+    """As LQ goes on from LO (tests/test_long_line_whole_set_record.py): a link without the set, three with it, and one without it again. Each begins with the last net of the link
+    before it. The second one with the set is resumed when the first one has been thinned, and the third one's lineage goes through both. No link takes a parent with a file that
+    nobody knows."""
+    old = rt.changed({**rt.a_chain(vp.probe, n=2), "name": "TO", "run_change": {"collect_procs": 2}}, ("lines", "A", "limits", "measured_at", "line", "collect_procs"), 2)
+    (tmp_path / "w").mkdir()
+    first = _made(bt.World(tmp_path / "w", vp, old), [0])
+    goes_on = {**old, "base_settings": {**old["base_settings"], "collect_procs": 2}, "run_change": {}}
+    goes_on = rt.changed(goes_on, ("lines", "A", "limits", "measured_at", "fork", "collect_procs"), 2)
+    whole_set = {**goes_on, "name": "TQ", "parent": {"kind": "TO-01", "line": "A", "chosen_by": "continues"}, "seal_beside_ends": True,
+                 "block": {"generations": 3, "lanes": 1, "players_ahead": True, "older_net": True, "trainer_first": True}}
+    whole_set = rt.changed(whole_set, ("lines", "A", "generations"), 3)
+    second = _made(_next(first, vp, whole_set, 1, {"TO": old}), [0])
+    _nets(second)  # now: the thinning takes the shards that name the net
+    third = _next(second, vp, whole_set, 2, {"TO": old})
+    third.has(kills=[{"stage": "ended", "generation": third.base + 1, "who": "supervisor"}])
+    assert third.does("run") == LOST, third.said[-4000:]
+    _thinned(second)
+    assert third.resumes() == 0, third.said[-4000:]
+    assert third.verified()["seal"]
+    fourth = _made(_next(third, vp, whole_set, 3, {"TO": old}), [0])
+    loop, g = fourth.run / "A/loop", fourth.base + 3
+    assert f"gen_{g:04d}/collect/{run_block.PLAYERS_ENDED}" in rt.inventory(loop, g)
+    (stray := loop / f"gen_{g:04d}/collect/unknown.json").write_text("{}")
+    with pytest.raises(ValueError, match="extra parent files"):
+        rt.inventory(loop, g)
+    stray.unlink()
+    back = {**goes_on, "name": "TR", "parent": {"kind": "TQ-03", "line": "A", "chosen_by": "continues"}}
+    last = _made(_next(fourth, vp, back, 1, {"TO": old, "TQ": whole_set}), [0])
+    assert [w.base - first.base for w in (first, second, third, fourth, last)] == [0, 2, 5, 8, 11]
+    _nets(third)
+    _nets(fourth)
+    for w in (second, third, fourth):
+        assert run_block.older_net(read(w.run / "start.json"))
+    assert [_lost(w) for w in (second, third, fourth)] == [[], [(2, 0, False)], []]  # what the killed supervisor's next job had begun
+    assert _early(second) == _early(fourth) == [False, True, True]
+    assert "seal_beside_ends" not in (start := read(last.run / "start.json"))
+    assert "block" not in start
+    for w in (first, last):
+        for d in w.generations():
+            net = d.with_name(f"gen_{int(d.name[4:]) - 1:04d}") / "train/model_avg.pt"
+            assert run_checks.named_by_players(d / "collect") == [sha(net)]
+
+
 def test_every_shard_is_asked_which_net_played_it(whole, tmp_path):
     """The players' own word: not the plan's, and not one shard's for all."""
     collect = tmp_path / "collect"
@@ -752,7 +814,8 @@ def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
     known, real = {"TB": read(whole.file)["tables"]["TB"]}, run_checks.read
     with patch.object(run_table, "load", known.get), patch.object(run_table, "check_record", lambda *a: None), patch.object(run_table, "N_MIN", 1), rt.around(vp):
         checks = run_checks.of_run(whole.run)
-        nets = {g: whole.run / f"A/loop/gen_{g:04d}/train/model_avg.pt" for g in range(whole.base - 1, whole.base + 4)}
+        nets = {g: whole.run / f"A/loop/gen_{g:04d}/train/model_avg.pt" for g in range(whole.base, whole.base + 4)}
+        nets[whole.base - 1] = Path(read(whole.run / "start.json")["parent"]["lines"]["A"]["loop"]) / f"gen_{whole.base - 1:04d}/train/model_avg.pt"  # the link has no copy of it
         for g in range(1, 4):
             phase = checks.phase(whole.run, "A", whole.base + g)
             due = max(whole.base + g - 2, whole.base)

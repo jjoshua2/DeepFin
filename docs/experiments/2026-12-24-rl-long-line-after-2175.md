@@ -12,6 +12,14 @@
 - **The links have other names:** LP begins at `LO-11`, and a bridge at `LO-01`, `LO-05` or `LO-11`. If LO starts only at A-975, the numbers are one lower and the first bridge begins at `LM-03`.
 - **`parent.kind` of the tables below is changed by a dated amendment** once LO has sealed a generation. If LO plays with eight players, so are `base_settings.collect_procs` and both rows of `measured_at` for it.
 
+**Note of 2026-12-27, before the reading at A-1455: the line may go on as [LQ](2026-12-27-rl-long-line-whole-set.md) from A-1335,** with everything that shortens a generation and an older net at play. Then this holds here:
+
+- **The names.** `LQ` is now that table. So **the bridge is not called `LQ`, and form A is not called `LP`:** both come after it. Each takes the next free letters when it is claimed, `LR` first, by a dated amendment. The way back from LQ takes `LR` too, if it comes first.
+- **The parents.** The bridge from A-1455 begins at `LQ-01`. Form A and the bridge from A-2175 begin at `LQ-07`. If LQ starts only at A-1455 these are `LO-05` and `LQ-06`. The bridge from A-975 is not needed any more: that reading let the line go on.
+- **"Unchanged" means as the line then runs,** so with the whole set and the older net, unless the line has gone back before. The amendment has to name `block`, `seal_beside_ends` and `run_change.forward_helpers`, because the tables below do not have them, and a table that leaves them out goes back to LO's setting without saying so.
+- **The way in for blocks and for an older net**, which [the faster loops](#how-a-faster-loop-comes-in) ask of a table and a record of their own, is LQ's record.
+- The readings, their limits, the rules and the stages do not change.
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).

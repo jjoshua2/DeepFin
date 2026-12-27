@@ -1,7 +1,9 @@
 # Players without torch's compile helpers
 
-**BUILT, OFF; not run on the card (2026-12-26). The same programs run and the same games are played.** A chain's table can ask for it with `"run_change": {"forward_form": "lean16_compiled", "forward_helpers": false}`, a loop with
+**BUILT (2026-12-26). The same programs run and the same games are played.** A chain's table can ask for it with `"run_change": {"forward_form": "lean16_compiled", "forward_helpers": false}`, a loop with
 `--no-forward-helpers`. No table does. It stands by itself: it needs neither blocks nor players that load ahead or play early.
+
+**Note of 2026-12-27: it has run on the card, together with the settings of [the whole set](2026-12-26-beside-play-whole-set.md#the-reading), and that set passed.** No part of it was timed by itself. [`LQ`](2026-12-27-rl-long-line-whole-set.md) is the first table of the line that asks for it. What is said below about the card was written before.
 
 ## What was found
 

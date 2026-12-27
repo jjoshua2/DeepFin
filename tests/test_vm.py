@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts import vm_checks, vm_control
+from scripts.run_block import PLAYERS_ENDED
 from scripts.tied_prepare import sha, tree, write
 from tests import late_writer
 
@@ -378,11 +379,35 @@ def test_prepare_copies_the_boundary_with_its_state_and_never_links(tmp_path):
 
 
 @pytest.mark.usefixtures("winner")
-def test_parent_extra_file_at_the_boundary_is_refused(tmp_path):
+@pytest.mark.parametrize("stray", ["train/stray.pt", "collect/unknown.json", "collect/players_ended.json.tmp", "players_ended.json"])
+@pytest.mark.parametrize("ended", [False, True])
+def test_parent_extra_file_at_the_boundary_is_refused(tmp_path, stray, ended):
+    """Also beside the one file that a manifest does not name and that is known."""
     p = _parent(tmp_path)
-    _file(p.run / "M/loop/gen_0003/train/stray.pt", "x")
+    if ended:
+        _file(p.run / f"M/loop/gen_0003/collect/{PLAYERS_ENDED}", "ended")
+    vm_checks.inventory(p.run / "M/loop", 3)
+    _file(p.run / "M/loop/gen_0003" / stray, "x")
     with pytest.raises(ValueError, match="extra parent files"):
         vm_checks.inventory(p.run / "M/loop", 3)
+
+
+@pytest.mark.usefixtures("winner")
+def test_how_the_players_of_the_boundary_ended_is_part_of_the_copy(tmp_path):
+    """A collect that was sealed while its players ended has a file more. An older generation's is left out, as all that the continuation does not need."""
+    p = _parent(tmp_path)
+    for g in (2, 3):
+        _file(p.run / f"M/loop/gen_{g:04d}/collect/{PLAYERS_ENDED}", f"ended {g}")
+    assert {k for k in vm_checks.inventory(p.run / "M/loop", 3) if k.endswith(PLAYERS_ENDED)} == {f"gen_0003/collect/{PLAYERS_ENDED}"}
+    run = _vm_run(tmp_path, p)
+    vm_checks.prepare(run)
+    copy = run / f"V/loop/gen_0003/collect/{PLAYERS_ENDED}"
+    assert copy.read_text() == "ended 3"
+    assert not (run / f"V/loop/gen_0002/collect/{PLAYERS_ENDED}").exists()
+    vm_checks.verify_prepared(run)
+    copy.write_text("edited")
+    with pytest.raises(ValueError, match="changed input"):
+        vm_checks.verify_prepared(run)
 
 
 def _own_generation(run: Path, g: int, rev: str) -> None:

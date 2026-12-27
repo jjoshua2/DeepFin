@@ -1,6 +1,10 @@
 # The next generation's players begin while the trainer works
 
-**BUILT, OFF; not run on the card (2026-12-26). It changes the recipe: every generation is played by an older net.** A table can ask for it, no table does, and one that does not is as before.
+**BUILT. It changes the recipe: every generation is played by an older net.** A table can ask for it, and one that does not is as before.
+
+**Note of 2026-12-27: it has run on the card, together with four other settings, and [the set passed](2026-12-26-beside-play-whole-set.md#the-reading).** [`LQ`](2026-12-27-rl-long-line-whole-set.md) is the first table of the line that asks for it. `trainer_first` acted in all eight generations
+that began early. What is said below about the card was written before that. The older net's price in games is still not measured.
+
 It is the program that the word LEARNER BESIDE PLAY of the [card-sharing test](2026-12-24-share-card.md) would call for. That test has no word, and [a test of this program itself](2026-12-26-beside-play-on-the-card.md) takes its place. Its first launch is UNREAD, and [it is planned anew, together with the other settings](2026-12-26-beside-play-whole-set.md). Until that one has a word nothing here says that a line should use it.
 The [design of the second lane](2026-12-24-generations-in-blocks.md#the-second-lane-a-design-not-built) asks for a supervisor with two open requests. This setting does not need one: the job that is
 [started ahead](2026-12-25-players-load-ahead.md) today loads its players and waits, and here its players also play before its turn. It seals nothing before its turn.

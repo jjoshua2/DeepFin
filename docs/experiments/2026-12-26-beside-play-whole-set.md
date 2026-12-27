@@ -1,6 +1,9 @@
 # Everything that shortens a generation of the long line, switched on together and timed on the card
 
-**REGISTERED (2026-12-26), not launched.** It takes the place of [the repeat](2026-12-26-beside-play-again.md) of the test of players that begin beside the learn step, which is not launched any more: the program has changed since. The
+**THE WHOLE SET (2026-12-27): the ratio is 1.161 in blocks of twelve, between 1.143 and 1.180, over four quiet pairs.** That is at least the mark of 1.10, and the lower bound reaches its level of 1.098. [The reading](#the-reading) has the numbers,
+and a reason to expect only about 1.12 from the line. What follows is one new line, [`LQ`](2026-12-27-rl-long-line-whole-set.md).
+
+Registered on 2026-12-26, before the launch. It takes the place of [the repeat](2026-12-26-beside-play-again.md) of the test of players that begin beside the learn step, which is not launched any more: the program has changed since. The
 question is now whether **the whole set** pays for one change of the line. [If it passes](#after-a-pass-one-new-line), one new line takes all of it. If not, the line goes on as it is.
 The same test can time [a smaller set](#which-of-the-two-sets-is-played) in its place, the one without the older net.
 
@@ -340,4 +343,66 @@ Nothing to recover: the line's folders are only read. The set is off in every ta
 | `block.older_net` | `true` |
 | `block.trainer_first` | `true` |
 
-The reading will be added here.
+## The reading
+
+**THE WHOLE SET, by the rule above.** Run 1 went from 11:41 to 13:21 on 2026-12-27, in a gap of the line, with the whole set (`SET=BW`). The known games came before it, from 11:28 to 11:38. All of this section is measured where nothing else is said.
+
+| pair | a cycle of the new setting | a generation of today's, the mean of the neighbours | ratio in blocks of 12 | processors used by others |
+| --- | --- | --- | --- | --- |
+| 1 | 206.9 s | 240.2 s | 1.145 | 3.8 |
+| 2 | 203.9 s | 244.4 s | 1.179 | 3.7 |
+| 3 | 205.6 s | 247.3 s | 1.183 | 3.6 |
+| 4 | 214.8 s | 247.6 s | 1.138 | 3.8 |
+| **together** | | | **1.161 [1.143, 1.180]** | all four are quiet |
+
+| what the rule asks | read |
+| --- | --- |
+| a ratio of at least 1.10 | 1.161 |
+| a lower bound that reaches the level, worked out from these cells | 1.143, and the level is 1.098 |
+| early play in more than half of the generations that could | in 8 of 8 |
+| no first move before the first update of the trainer beside it | the first moves came 3.6 to 5.8 s after it |
+| at least three whole pairs, no failed job, no other job on the card | four; none; none |
+| the same net plays the same games and rows in both settings | generation 1216, the one that both settings played with the same net |
+| today's setting plays the line's own games in generation 1216 | in all eight generations, 1216 to 1223 |
+
+- **The known games: the first making of the programs gave other games, the second gave the same.** The rule allows three makings, so the answer is SAME (digest `0baa086c2a0444e8…`, 74,258 rows). The first making is kept in the test's folder. The two settings
+  themselves ran with the programs of the line's fourth link, and there the games were the line's own.
+- **Today's cells** took 240.2, 248.6, 246.0 and 249.1 s: 1.2% slower from pair to pair. The whole set has no limit for that, and it is far from the 10% that could make a pass by itself.
+- **The ends of today's players** took 1.6 to 5.3 s, so the level does not rest on one slow end. Without the older net the set would have given 1.076 [calculated: 1.062 for loading ahead, and 3.3 s of ends that the overlap hides].
+- **Memory:** the card held at most 14.0 GiB in the new setting and 8.6 in today's; the limit was 24. The machine always had 63 GiB or more free.
+
+**The card's readings.** 753 were taken, one about every five seconds. **94 of them took 5 s or more, the slowest 98 s.** For 37 to 53% of a cell's time the card owed an answer that came late, in both settings. No answer came too late for the program: nothing was
+stopped or lost by it. Why the driver answers so late is still not known.
+
+### What to expect from the line: about 1.12
+
+**This part was calculated after the reading and is no part of the word.** The rule takes the mean of the two cycles of a cell. They are not alike:
+
+| | first cycle | second cycle |
+| --- | --- | --- |
+| cells 1 to 4 | 197, 193, 195, 208 s | 217, 215, 216, 222 s |
+| the first update of the trainer after the seal of its own generation | 20 to 21 s | 42 to 47 s |
+
+The next crew waits for that first update, so the later it comes, the longer the cycle. The first generation of a block has read the older rows while it played. One that began early reads them only at its turn, and its trainer is later. **A block of twelve has one first
+cycle and ten later ones.** If those are all like the second one, the ratio in blocks of twelve is **1.124 [1.110, 1.137]** [calculated; that the later ones are like the second is likely and not measured]. The word would be the same: that is above the mark and above the level.
+
+| | by the rule, 1.161 | with ten later cycles, 1.124 |
+| --- | --- | --- |
+| saved over 840 generations at 261 s [calculated] | 8.4 h | 6.7 h |
+| the same after 2% more generations for the older net [calculated] | 7.4 h | 5.6 h |
+| the older net pays while it costs less than [calculated] | 7.3% of the growth, by the lower bound 5.8% | 4.2% of the growth, by the lower bound 3.1% |
+
+**The mistake is in the rule: the mean of a cell's two cycles gives the first one half of the weight, and in a block of twelve it has one eleventh.** It was not seen before the launch. The first block of twelve in the line shows the later cycles for the first time.
+
+### The probe, played just before
+
+The probe that [chooses the set](#which-of-the-two-sets-is-played) ran on the card on 2026-12-27 from 11:15. Its word is **THE TRAINER MUST COME FIRST.** Six players computed all the time. **Of six trainers that were made beside them each one waited, for 180 to 306 s, until the probe ended:**
+four without a query to the card, two with one. The one that was made with nobody beside it waited 1.4 s at most. The one that stood in place before the players came made 660 learn steps beside them, half of them within 0.17 s, the longest in 0.69 s. So `trainer_first` is needed,
+and it is enough for this, and the whole set was played.
+
+### What the reading does not show
+
+What [stands above](#what-this-does-not-show) still holds. Nothing here is about strength, the older net's price of 2% is still only calculated, and an hour and a half on one quiet day says nothing about the slow hours.
+
+**Sources:** `run.log` has the sha256 `179c0acbfe02b20249b3b0705cf0f0049ff0ebe8dc70b91ca6d8258eb92e6f16`, `decision.json` `4d085387e80fd3d0d8f1d89d754e88547df4c349647d6b51f9cc7a590c8a9534`, the probe's word `d549dce47d6a2ec7012b9f109bb2ce9a39a0d6a058627f49dd4458b1ff314240`.
+The program was `ac163f015`. The two links were deleted after the reading; their records, logs, statistics and manifests are kept.

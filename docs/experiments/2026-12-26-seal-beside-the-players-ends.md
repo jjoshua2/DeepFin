@@ -1,7 +1,9 @@
 # The collect is sealed while its players are still ending
 
-**BUILT, OFF; not run on the card (2026-12-26). The same games, rows and nets; only the wait moves.** A chain's table asks for it with `"seal_beside_ends": true`, and no table does. With a compiled net it needs `forward_helpers: false`
+**BUILT (2026-12-26). The same games, rows and nets; only the wait moves.** A chain's table asks for it with `"seal_beside_ends": true`, and no table did then. With a compiled net it needs `forward_helpers: false`
 ([players without torch's compile helpers](2026-12-26-players-without-compile-helpers.md)). It stands by itself: it needs neither blocks nor players that load ahead or play early.
+
+**Note of 2026-12-27: it has run on the card, together with the settings of [the whole set](2026-12-26-beside-play-whole-set.md#the-reading), and that set passed.** No part of it was timed by itself. [`LQ`](2026-12-27-rl-long-line-whole-set.md) is the first table of the line that asks for it. What is said below about the card was written before.
 
 ## Why
 
