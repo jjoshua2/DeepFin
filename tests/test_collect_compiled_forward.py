@@ -550,9 +550,9 @@ def test_a_collect_without_its_programs_stops_and_the_next_try_makes_them(tmp_pa
     assert [p["compiled_forward"]["from_disk"] for p in stats["procs"]] == [2]
 
 
-@pytest.mark.parametrize("alone", [True, False])
-def test_helpers_are_looked_for_before_the_first_game_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alone: bool) -> None:
-    """A whole generation earlier than after the last one."""
+@pytest.mark.parametrize(("fills", "helpers", "alone"), [(False, False, True), (True, False, False), (False, True, False)])
+def test_helpers_are_looked_for_before_the_first_game_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fills: bool, helpers: bool, alone: bool) -> None:
+    """A whole generation earlier than after the last one. Only of players that must have none: the process that fills the folder and players with helpers may make what is missing."""
     from torch._inductor import async_compile
 
     monkeypatch.setattr(async_compile, "_pool_set", {"a pool"})
@@ -561,10 +561,10 @@ def test_helpers_are_looked_for_before_the_first_game_too(tmp_path: Path, monkey
     monkeypatch.setattr(cf, "exact_answers", lambda *_: None)
     got: list[Any] = []
     monkeypatch.setattr(cf, "start", lambda *a: got.append(a[-1]) or {})
-    spec: Any = SimpleNamespace(settings=_settings(eval_chunk_rows=96, forward_helpers=False), checkpoint=str(_checkpoint(tmp_path / "net.pt", 1)), run_dir=str(tmp_path),
+    spec: Any = SimpleNamespace(settings=_settings(eval_chunk_rows=96, forward_helpers=helpers), checkpoint=str(_checkpoint(tmp_path / "net.pt", 1)), run_dir=str(tmp_path),
                                 openings=tuple({"line": x} for x in LINES))
     with pytest.raises(cf.NotCompiled, match="against --no-forward-helpers") if alone else contextlib.nullcontext():
-        collect_mod._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0), fills=not alone)
+        collect_mod._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0), fills=fills)
     assert got == [tmp_path / cf.CACHE if alone else None]
 
 

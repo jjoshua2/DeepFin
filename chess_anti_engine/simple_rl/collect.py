@@ -3193,7 +3193,9 @@ class Leaving:
                       f"{time.monotonic() - since:.0f} s after their last record", flush=True)
         now = time.monotonic()
         bad = [(int(p), code) for p, code in codes.items() if code]
-        if bad:
+        if bad:  # said first: a process that hangs in the driver does not end by a signal either, and the stop waits for it
+            print(f"[simple_rl] generation {self.specs[0].generation}: collect process(es) failed (proc, exit code): {bad}, {now - since:.0f} s after their last record. The others are stopped",
+                  flush=True)
             _stop_children(self.children)
         self._over()
         if bad:

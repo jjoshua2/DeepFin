@@ -96,13 +96,15 @@ def test_an_error_after_the_last_record_takes_the_seal_back(late, asks):
     assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
 
 
-def test_an_error_is_told_while_another_process_still_ends(late):
-    """As ``_run_procs`` does: whoever is left is stopped."""
-    leaving = collect_mod.Leaving()
+def test_an_error_is_told_while_another_process_still_ends(late, monkeypatch, capsys):
+    """As ``_run_procs`` does: whoever is left is stopped. The words come before that, because the stop waits for a process that hangs."""
+    leaving, stops, said = collect_mod.Leaving(), collect_mod._stop_children, []
+    monkeypatch.setattr(collect_mod, "_stop_children", lambda children: said.append(capsys.readouterr().out) or stops(children))
     _collect(late.at, "late", 2, leaving=leaving)
     leaving.children[1].kill()
     with pytest.raises(RuntimeError, match=r"\(proc, exit code\): \[\(1, -9\)\], after their last record"):
         leaving.gone()
+    assert "generation 1: collect process(es) failed (proc, exit code): [(1, -9)], " in said[-1]
     assert leaving.children[0].exitcode is not None
     assert not stage_done(late.gen)
 
@@ -141,6 +143,29 @@ def test_an_exception_of_the_caller_leaves_no_process(late):
     assert [c.exitcode in (None, 0) for c in leaving.children] == [False, False]
     assert said == [1]
     assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
+
+
+def test_the_last_words_of_players_that_were_started_ahead_are_passed_on_when_all_have_ended(tmp_path):
+    """They write into a file that is not the job's log (rl_run_phase._Words). What is due then comes once, and not at the seal, when one of them may still say something."""
+    specs: list[Any] = []
+    for p in (0, 1):
+        folder = tmp_path / f"collect/procs/{p:02d}"
+        folder.mkdir(parents=True)
+        (folder / collect_mod.PROC_DONE).write_text(json.dumps({"proc": p}))
+        (folder / collect_mod.ROW_STATS).write_text("{}")
+        specs.append(SimpleNamespace(proc=p, proc_dir=folder, generation=1))
+    said: list[str] = []
+    children: list[Any] = [SimpleNamespace(exitcode=0), SimpleNamespace(exitcode=None)]
+    leaving = collect_mod.Leaving()
+    crew = SimpleNamespace(children=children, part="theirs", passes_on=lambda: said.append("their last words"))
+    assert collect_mod._run_procs(specs, crew, leaving) == [{"proc": 0}, {"proc": 1}]
+    leaving.looks()
+    assert said == []
+    children[1].exitcode = 0
+    leaving.looks()
+    assert said == ["their last words"]
+    leaving.gone()
+    assert said == ["their last words"]
 
 
 @pytest.mark.parametrize("there", [(), (collect_mod.PROC_DONE,), (collect_mod.ROW_STATS,), (collect_mod.PROC_DONE, collect_mod.ROW_STATS)])

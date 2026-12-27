@@ -1,0 +1,29 @@
+# known.sh: does the program at the new pin play its known games with the settings of the set that must not change a game? About six minutes of the card, in the same gap as the test and
+# before launch.sh, which refuses without the answer. The last line of known.log says SAME or OTHER; known/answer.json says it to launch.sh. After other games it makes new programs and
+# plays again by itself, up to three times in all (18 minutes): a good program can give other games by chance, so only the third time is an OTHER.
+#   DRY=1    every check that touches no card, and the command; starts nothing
+# To stop it with everything it started:  kill -TERM -- -"$(cat <bank>/known.pid)"
+set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
+cd /tmp || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+DRY=${DRY:-}
+case $DRY in 1|"") ;; *) echo "DRY is 1 or not set, not '$DRY': nothing done"; exit 1;; esac
+unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
+PIN=$(val PIN) PY=$(val GPU_PYTHON)
+say() { echo "$(date '+%F %T') $*"; }
+stop() { if [ "$DRY" = 1 ]; then say "DRY: a real start refuses here: $*"; else say "not started: $*"; exit 1; fi; }
+exec 9>> "$B/run.lock"; flock -n 9 || { say "a launch, prepare.sh or known.sh is running"; exit 1; }
+[ ! -e "$B/HOLD" ] || stop "HOLD lies in the bank"
+[ -e "$(val LINE_HOLD)" ] || stop "the line is not held: run its gap.sh open first and wait for OPEN"
+(cd "$B" && sha256sum -c --quiet SHA256SUMS) || { say "a file is not the sealed one"; exit 1; }
+[ "$(git --no-optional-locks -C "$PIN" rev-parse HEAD)" = "$(val PIN_SHA)" ] || { say "$PIN is not at $(val PIN_SHA)"; exit 1; }
+[ -z "$(git --no-optional-locks -C "$PIN" status --porcelain)" ] || { say "$PIN has changes"; exit 1; }
+(cd "$PIN" && PYTHONPATH=$PIN "$PY" -B scripts/check_c_extensions_fresh.py --root "$PIN" --check-symbols --quiet) || { say "the extensions for $PY are not fresh"; exit 1; }
+command=("$PY" -B "$B/scripts/known.py" run --out "$B/known" --pin "$PIN")
+if [ "$DRY" = 1 ]; then say "DRY: starts nothing. The command:"; echo "  setsid nohup ${command[*]}"; exit 0; fi
+setsid nohup "${command[@]}" >> "$B/known.log" 2>&1 < /dev/null &   # it inherits the lock on descriptor 9 and holds it until it ends
+echo $! > "$B/known.pid"
+sleep 20
+kill -0 "$(cat "$B/known.pid")" 2> /dev/null || { say "it ended at once:"; tail -5 "$B/known.log"; exit 1; }
+say "started, pid $(cat "$B/known.pid"); the log is $B/known.log"
