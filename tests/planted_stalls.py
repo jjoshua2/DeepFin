@@ -79,7 +79,8 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("a player without its statistics is left", COLLECT, "return (spec.proc_dir / PROC_DONE).is_file() and (spec.proc_dir / ROW_STATS).is_file()", "return (spec.proc_dir / PROC_DONE).is_file()", [WRITTEN]),
         ("an exit code other than 0 passes", COLLECT, "bad = [(int(p), code) for p, code in codes.items() if code]", "bad = []", [BACK]),
         ("a bad end is told only after the last one", COLLECT, "if any(codes.values()) or not late:", "if not late:", [STOPS]),
-        ("the others are left when one ends badly", COLLECT, "        if bad:\n            _stop_children(self.children)\n", "", [STOPS]),
+        ("the others are left when one ends badly", COLLECT, "            _stop_children(self.children)\n        self._over()\n        if bad:\n", "        self._over()\n        if bad:\n", [STOPS]),
+        ("a bad end is not said before the stop", COLLECT, 'print(f"[simple_rl] generation {self.specs[0].generation}: collect process(es) failed', '(lambda *_, **__: None)(f"[simple_rl] generation {self.specs[0].generation}: collect process(es) failed', [STOPS]),
         ("nobody hears who is waited for", COLLECT, "if wait([c.sentinel for c in late], timeout=SAYS_EVERY_S):", "if wait([c.sentinel for c in late]):", [NAMES]),
         ("a single player with the loaded net is let in", COLLECT, "if leaving is not None and crew is None and settings.forward_form == compiled_forward.MODULE", "if False and settings.forward_form == compiled_forward.MODULE", [SINGLE]),
         ("the seal stays after such an end", COLLECT, '                os.replace(gen_dir / "manifest.json", gen_dir / PLAYERS_FAILED)\n', "                pass\n", [BACK]),
@@ -125,17 +126,18 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
 }
 
 
-def fails(test: str) -> tuple[bool, str]:
+def plays(test: str) -> tuple[int, str]:
+    """pytest's exit code: 0 all passed, 1 a test failed, and anything else is no answer (5: no such test ran)."""
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "-m", "", test], cwd=ROOT, capture_output=True, text=True, check=False)
-    return r.returncode == 1, r.stdout[-1500:]
+    return r.returncode, r.stdout[-1500:] + r.stderr[-500:]
 
 
 def main() -> int:
     chosen, bad = FAULTS[sys.argv[1]], []
     for test in sorted({t for *_, tests in chosen for t in tests}):
-        failed, said = fails(test)
-        print(f"without a fault: {'FAILS' if failed or ' passed' not in said else 'passes'}  {test}", flush=True)
-        if failed or " passed" not in said:
+        code, said = plays(test)
+        print(f"without a fault: {'passes' if code == 0 else f'NO PASS ({code})'}  {test}", flush=True)
+        if code != 0:
             print(said)
             return 2
     for name, file, there, fault, tests in chosen:
@@ -148,7 +150,8 @@ def main() -> int:
         path.write_text(text.replace(there, fault))
         try:
             for test in tests:
-                failed, said = fails(test)
+                code, said = plays(test)
+                failed = code == 1
                 last = next((x for x in reversed(said.splitlines()) if x.startswith(("FAILED", "ERROR"))), "")[:230]
                 print(f"{'seen' if failed else 'NOT SEEN'}: {name}: {test.rpartition('::')[2]} ({time.monotonic() - begun:.0f} s) {last}", flush=True)
                 if not failed:
