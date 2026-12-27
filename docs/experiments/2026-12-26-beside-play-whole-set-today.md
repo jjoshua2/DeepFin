@@ -1,6 +1,6 @@
 # Today's side of the test of everything that shortens a generation
 
-**REGISTERED (2026-12-26), not launched.** This file holds only the table of one of the two settings, because a record holds one table. The question, the rule and the reading are in
+**REGISTERED (2026-12-26), not launched.** This file holds only the table of today's setting, because a record holds one table. The question, the rule and the reading are in
 [the test's record](2026-12-26-beside-play-whole-set.md).
 
 The table is that of the long line, LO, for fifteen generations after its third link; at most eight are played. The line has no reading at that end, so the copy goes on in LO's chain, with its readings and its band. Its links are shorter than LO's, and so it
