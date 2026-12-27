@@ -40,10 +40,11 @@ from typing import Any
 
 SIDES = ("new", "today")  # in the order in which they play
 TODAY = "TW"
-# The new setting, by its table. ``mark``: the ratio that is asked for; ``least``: what its lower bound has to reach at the least (``level``); ``new_s``: a cell on a quiet machine
+# The new setting, by its table. ``mark``: the ratio that is asked for; ``least``: what its lower bound has to reach at the least (``level``); ``slower``: by how much today's cells may
+# grow slower from pair to pair, or a pass is none (None: that is only printed); ``new_s``: a cell on a quiet machine
 SETS: dict[str, dict[str, Any]] = {
-    "BW": {"older_net": True, "mark": 1.10, "least": 1.09, "new_s": 665.0, "good": "THE WHOLE SET", "bad": "NOT WITH THE OLDER NET", "helps": "begun early", "help": "early play"},
-    "BV": {"older_net": False, "mark": 1.04, "least": 1.00, "new_s": 725.0, "good": "WITHOUT THE OLDER NET", "bad": "NOT WORTH A CHANGE", "helps": "loaded ahead", "help": "loading ahead"}}
+    "BW": {"older_net": True, "mark": 1.10, "least": 1.09, "slower": None, "new_s": 665.0, "good": "THE WHOLE SET", "bad": "NOT WITH THE OLDER NET", "helps": "begun early", "help": "early play"},
+    "BV": {"older_net": False, "mark": 1.04, "least": 1.00, "slower": 0.06, "new_s": 725.0, "good": "WITHOUT THE OLDER NET", "bad": "NOT WORTH A CHANGE", "helps": "loaded ahead", "help": "loading ahead"}}
 PAIR = {"new": 3, "today": 2}  # generations of a cell; the new setting's blocks are as long. The first one of a cell is left out in both: a supervisor has just started
 LEAST, MOST = 3, 4  # pairs of cells
 BLOCK = 12  # generations of the block for which the ratio is worked out: that of the line, if it takes the setting
@@ -906,6 +907,15 @@ def level(kind: dict, pairs: list[dict]) -> float | None:
     return None if alone is None else round(max(kind["least"], alone / (1 - PRICE)), 4)
 
 
+def trend(cells: list[dict]) -> float | None:
+    """By which share today's setting grew slower from one pair to the next, by its first and its last whole cell; below 0 it grew faster. The first pair has no neighbour before it, and its
+    generation of today's comes after its new cycles: so a load that rises makes the new setting look better, and one that falls worse."""
+    today = [c for c in cells if c["side"] == "today"]
+    if len(today) < 2:
+        return None
+    return round((today[-1]["seconds"] / today[0]["seconds"]) ** (1 / (today[-1]["pair"] - today[0]["pair"])) - 1, 4)
+
+
 def of_the_machine(x: dict) -> bool:
     """Early play was not begun because the machine's memory was short while other jobs held much of it: that is no word about the setting."""
     return MACHINE_FULL.search(x["why"]) is not None and (x["others_gib"] or 0) > OTHERS_GIB
@@ -922,7 +932,7 @@ def word(f: dict) -> dict:
     kind, pairs, lost, left = SETS[f["set"]], f["pairs"], f["lost"], left_out(f["lost"])
     kept, new = [x for x in lost if x["pair"] not in left], [c for c in f["cells"] if c["side"] == "new" and c["pair"] not in left]
     (middle, bounds), mark, least = together(pairs), kind["mark"], level(kind, pairs)
-    out = {"ratio": middle, "bounds": bounds, "mark": mark, "level": least, "price": price(kind, pairs)}
+    out = {"ratio": middle, "bounds": bounds, "mark": mark, "level": least, "price": price(kind, pairs), "trend": trend(f["cells"])}
     other = [*f["data"]["wrong"], *(f"generation {x['generation']}: {x['why']}" for x in lost if ANOTHER_PLAN in x["why"])]
     if other:
         return {**out, "verdict": "NOT THE SAME DATA", "because": other}
@@ -947,6 +957,9 @@ def word(f: dict) -> dict:
         if 2 * sum(did) <= len(did):
             return {**out, "verdict": "NOT DECIDED", "because": [f"{says}: that is enough, but {kind['help']} took place in only {sum(did)} of {len(did)} generations, so it does not speak for this "
                                                                  f"set. {lack}"]}
+        if kind["slower"] is not None and (out["trend"] is None or out["trend"] > kind["slower"]):
+            return {**out, "verdict": "NOT DECIDED", "because": [f"{says}: that is enough, but today's cells grew slower by {out['trend'] or 0:.1%} from pair to pair, and more than {kind['slower']:.0%} can "
+                                                                 "make a pass by itself"]}
         few = sum(c["readings"] for c in new) < FEW_READINGS
         return {**out, "verdict": kind["good"], "because": [f"{says}: at least {mark:.2f}, and the lower bound at least {least:.3f}; {kind['help']} took place in {sum(did)} of {len(did)} generations", *([lack] if kept else []), *full.values(),
                                                             *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
@@ -1055,6 +1068,10 @@ def table(d: dict) -> list[str]:
     out += [f"pair {c['pair'] + 1}, {c['side']}: processors in use {c['machine']['own processors']} by the test and {c['machine']['other processors']} by others (at most "
             f"{c['machine']['most by others']}, mostly {c['machine']['largest other']}); disk {c['machine']['disk read MB/s']} MB/s read, {c['machine']['disk written MB/s']} written; some "
             f"process waited for a processor {c['machine']['waits for a processor']:.0%} of the time, for the disk {c['machine']['waits for the disk']:.0%}" for c in d["cells"] if "machine" in c]
+    if d["trend"] is not None:
+        grew, times = d["trend"], ", ".join(f"{c['seconds']:.0f}" for c in d["cells"] if c["side"] == "today")
+        out.append(f"today's cells took {times} s, {abs(grew):.1%} {'slower' if grew > 0 else 'faster'} from pair to pair. A load that rises makes the new setting look better, one that falls worse"
+                   + ("" if kind["slower"] is None else f"; with more than {kind['slower']:.0%} slower a pass is NOT DECIDED"))
     if x := d["price"]:
         most, surely = (None if s is None else f"as long as it costs less than {s:.1%} of the growth" if s > 0 else "at no price" for s in (x["pays_up_to"], x["surely_up_to"]))
         hidden = statistics.mean(p["hides"] * p["today_s"] for p in d["pairs"])

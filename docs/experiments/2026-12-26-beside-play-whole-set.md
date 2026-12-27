@@ -80,7 +80,8 @@ else, and the word is NOT THE SAME DATA. The one exception: today's setting itse
 - **A generation of today's:** the second of its cell, from check to check, as the line lives through it.
 - **A pair:** the mean cycle of a new cell, divided by the mean of its neighbours: today's cell after it and the one before. So a load that rises or falls steadily drops out. Only the first pair has one neighbour.
   Its counted generation of today's comes about 12 minutes after its new cycles, so a load that rises counts for the new setting: with 5 to 15% in each pair's time and no other scatter the whole set passes from a true ratio of 1.089 to 1.098 on, and with a load that falls by 5% only from 1.111 to 1.119 [calculated].
-  **The smaller set is moved more by it, because it saves less:** it passes from a true ratio of 1.028 to 1.030 on with a rise of 5%, from 1.017 to 1.020 with 10%, from 1.005 to 1.011 with 15%, and only from 1.051 to 1.053 with a fall of 5% [calculated].
+  **The smaller set is moved more by it, because it saves less.** Without any other scatter it passes from a true ratio of 1.028 to 1.030 on with a rise of 5%, from 1.017 to 1.020 with 10%, from 1.005 to 1.011 with 15%, and only from 1.051 to 1.053 with a fall of 5% [calculated].
+  Over the line's own quiet hours a set that saves nothing passes in about 5% of the tests without a drift, in 8 to 11% with a rise of 5% in each pair's time, and in 18 to 21% with one of 10% [calculated].
   So the word is read beside the times of today's cells, which the reading prints one by one.
 - **The ratio** is that of a block of twelve, the length that a line would use: `12 / (1 + 11 q)`, with `q` the pair's quotient. The first generation of a block has no early play and takes what it takes today.
 
@@ -114,6 +115,22 @@ older net pays,** by the ratio and by its lower bound, against the same set with
 **For the smaller set the mark is 1.04, and the lower bound has to reach 1.00.** It changes no game, so there is no price in strength. The test and the change of the line are paid from 1.034 on [calculated, [below](#what-a-saving-would-pay)].
 It has no early play; what has to have taken place in more than half of the generations is loading ahead.
 
+**A pass of the smaller set is NOT DECIDED if today's cells grew slower by more than 6% from pair to pair,** by the first and the last of them. The reading prints that trend for both sets. The limit was chosen before any launch, from the line's own quiet hours
+[calculated, the share of tests that pass with three pairs, and with four]:
+
+| | no limit | not more than 6% slower | not more than 6% slower or faster |
+| --- | --- | --- | --- |
+| saves nothing, no drift | 5%, 4% | 5%, 4% | 4%, 4% |
+| saves nothing, a rise of 5% | 11%, 8% | 9%, 7% | 9%, 7% |
+| saves nothing, a rise of 10% | 20%, 18% | 2%, 3% | 2%, 3% |
+| saves nothing, a rise of 15% | 28%, 27% | 1%, 0% | 1%, 0% |
+| a true 1.055, no drift | 59%, 69% | 58%, 68% | 53%, 67% |
+| a true 1.055, a rise of 5% | 74%, 81% | 50%, 62% | 49%, 62% |
+| a true 1.055, a fall of 5% | 42%, 52% | 42%, 52% | 20%, 30% |
+
+So a rise of 10% is caught, and where nothing drifts that costs next to no honest pass. A rise of 5% is not told from chance: without any drift the trend itself scatters by 4% from pair to pair with three pairs. **A load that falls ends no pass,** because it only makes one harder; it is printed.
+A false pass here costs a change of the line, a quarter of an hour, and no strength.
+
 | word | when | what follows |
 | --- | --- | --- |
 | **NOT THE SAME DATA** | another net played a generation than was due; or a generation that the same net played in both settings, 1216 at the least, has other games or rows in one than in the other; or, with the smaller set, another net plays a generation in one than in the other, unless today's setting has parted from the line's games by then; or 1216 has other games in today's setting than the line sealed; or early play was thrown away because the plan at the turn was another one | no line uses the set until the difference is explained here |
@@ -123,7 +140,7 @@ It has no early play; what has to have taken place in more than half of the gene
 | **NOT WITH THE OLDER NET** | the upper bound is below 1.10, or below the level where that is higher | `older_net` and `trainer_first` stay off and the line goes on as it is. The rest of the set was not timed by itself; whether it is worth a line is a decision of its own |
 | **NOT DECIDED** | anything else | the line goes on as it is, and this closes nothing. A repeat counts by itself |
 
-The first row that holds decides. **For the smaller set** read "loaded ahead" for "begun early". Its two words are **WITHOUT THE OLDER NET** (the ratio is at least 1.04, its lower bound at least 1.00, and most crews loaded ahead: one new line takes the
+The first row that holds decides. **For the smaller set** read "loaded ahead" for "begun early". Its two words are **WITHOUT THE OLDER NET** (the ratio is at least 1.04, its lower bound at least 1.00, most crews loaded ahead, and today's cells grew slower by at most 6% from pair to pair: one new line takes the
 smaller set) and **NOT WORTH A CHANGE** (the upper bound is below 1.04: the line goes on as it is).
 
 Four things are said beforehand:
@@ -151,10 +168,13 @@ The level is worked out in every window from its own ends; its median is 1.091, 
 
 | the smaller set: WITHOUT THE OLDER NET / NOT WORTH A CHANGE / NOT DECIDED | true ratio 1.00 | 1.02 | 1.04 | 1.055 | 1.07 | 1.10 |
 | --- | --- | --- | --- | --- | --- | --- |
-| 4 pairs, quiet | 4 / 68 / 28% | 20 / 40 / 40% | 45 / 20 / 35% | 69 / 5 / 26% | 84 / 2 / 14% | 96 / 0 / 4% |
-| 3 pairs, quiet | 5 / 57 / 38% | 21 / 38 / 40% | 41 / 18 / 41% | 59 / 6 / 36% | 75 / 3 / 22% | 92 / 0 / 8% |
+| 4 pairs, quiet | 4 / 68 / 28% | 20 / 40 / 40% | 45 / 20 / 35% | 68 / 5 / 26% | 83 / 2 / 15% | 95 / 0 / 5% |
+| 3 pairs, quiet | 5 / 57 / 38% | 21 / 38 / 40% | 40 / 18 / 42% | 58 / 6 / 37% | 74 / 3 / 23% | 89 / 0 / 11% |
 
 **Hours with ends of 20 s, as in the line's third link, are hardly covered:** only 8 of the 117 and 13 of the 132 slower windows have such ends, and they overlap.
+
+**The ends scatter too, and with them the whole set's level.** It rests on three or four generations of today's. In made-up hours in which ends are slow now and then, that turned up to 16% of the words, in both directions [calculated by the review]. So the
+reading prints the ends of every generation, and a word whose level rests on one slow end has to be read with that beside it.
 
 **What the ratios of the [table above](#which-of-the-two-sets-is-played) are** [calculated]: the whole set gives 1.27 to 1.35 on a quiet machine if the trainer works beside play, and 1.09 to 1.13 if it stands still. In that case the word can be any of the
 three. The smaller set gives 1.04 to 1.07.
@@ -212,7 +232,7 @@ the parent that every start reads. The check before a launch looks for each of t
 | the word; the copies are deleted; the line goes on | 3 min, idle | |
 | **together, on a quiet machine** | **about 83 or 104 min** | |
 
-**With the smaller set expect three pairs:** four take 99 of the 100 minutes, so they fit only if nothing is slower than calculated. At a true ratio of 1.055 three pairs pass in 59% of the tests [calculated].
+**With the smaller set expect three pairs:** four take 99 of the 100 minutes, so they fit only if nothing is slower than calculated. At a true ratio of 1.055 three pairs pass in 58% of the tests [calculated].
 
 ## After a pass: one new line
 

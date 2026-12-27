@@ -541,7 +541,7 @@ def _facts(*q: float, **more: Any) -> dict:
     """What the word is made of. ``q``: a cycle of the new setting divided by a generation of today's, for every pair."""
     q = q or (0.79, 0.77, 0.81)
     lost = [x["pair"] for x in more.get("lost", [])]
-    cells = [{"pair": i, "side": side, "readings": 800, "card_full_mib": 15000, "helped": [False] * (1 + min(2, lost.count(i))) + [True] * (2 - min(2, lost.count(i)))}
+    cells = [{"pair": i, "side": side, "seconds": 250.0, "readings": 800, "card_full_mib": 15000, "helped": [False] * (1 + min(2, lost.count(i))) + [True] * (2 - min(2, lost.count(i)))}
              for i in range(len(q)) for side in ("new", "today")]
     pairs = [{"pair": i, "q": x, "hides": 1.7 / 253} for i, x in enumerate(q)]  # the ends of a quiet hour
     return {"set": "BW", "stopped": None, "least": 3, "cells": cells, "pairs": pairs, "data": {"wrong": []}, "lost": [], "trouble": [], **more}
@@ -715,6 +715,23 @@ def test_a_load_that_rises_steadily_can_turn_the_word_near_the_mark(bp):
     assert GOOD not in {reads(1.069, x / 100) for x in range(16)}  # the ratio of the set without the older net
 
 
+@pytest.mark.parametrize(("today", "grew", "word"), [
+    ((250, 250, 250), 0.0, True), ((250, 300, 280), 0.0583, True), ((250, 250, 281), 0.0602, False), ((250, 200, 200), -0.1056, True),  # a load that falls only makes a pass harder
+    ((250, 255, 260, 297), 0.0591, True), ((250, 255, 260, 298), 0.0603, False)])
+def test_a_smaller_set_does_not_pass_beside_a_load_that_rises(bp, today, grew, word):
+    """By the first and the last of today's cells. For the whole set it is only printed."""
+    facts = _facts(*[0.94, 0.95, 0.945, 0.945][:len(today)], set="BV")
+    for c in facts["cells"]:
+        if c["side"] == "today":
+            c["seconds"] = float(today[c["pair"]])
+    d = bp.word(facts)
+    assert (d["trend"], d["verdict"]) == (grew, "WITHOUT THE OLDER NET" if word else "NOT DECIDED")
+    assert ("can make a pass by itself" in d["because"][0]) is not word
+    assert bp.word({**facts, "set": "BW", "pairs": _facts(*[0.8] * len(today))["pairs"]})["verdict"] == GOOD
+    assert bp.trend([c for c in facts["cells"] if c["pair"] in (0, 2)]) == round((today[2] / today[0]) ** 0.5 - 1, 4)  # a cell that is missing between them
+    assert bp.trend(facts["cells"][:2]) is None
+
+
 def test_the_ratio_is_that_of_a_block_of_twelve(bp):
     assert bp.ratio(1.0) == 1.0
     assert bp.ratio(200 / 250) == pytest.approx(12 * 250 / (250 + 11 * 200))
@@ -756,7 +773,7 @@ def test_without_the_older_net_both_settings_play_with_the_same_net(bp, tmp_path
     """``learned``: in which side the learn step of which generation ends on another net, and all after it. ``line``: the same of the line, against today's setting."""
     from scripts import simple_rl_collect_gates
 
-    older, sides, begins = bp.SETS[which]["older_net"], {}, {**{"new": 9, "today": 9}, **learned}
+    older, sides, begins = bp.SETS[which]["older_net"], {}, {"new": 9, "today": 9, **learned}
     begins["line"] = line.get("line", 9)
 
     def due(name: str, g: int) -> int:
@@ -1043,6 +1060,10 @@ def test_each_run_is_timed_by_its_own_words(bp, tmp_path):
     assert [c["hides_s"] for c in d["cells"]] == [3.0] * 6
     assert d["pairs"][0]["hides"] == round(3 / 262, 4)
     assert d["level"] == pytest.approx(bp.ratio(bp.share(1.062) - 3 / 262) / 0.98, abs=1e-3)
+    assert "today's cells took 262, 262, 262 s, 0.0% faster from pair to pair." in " ".join(bp.table(d))
+    assert "is NOT DECIDED" not in " ".join(bp.table(d))
+    assert "262 s, 7.0% slower from pair to pair" in " ".join(bp.table({**d, "set": "BV", "trend": 0.07, "price": None}))
+    assert "with more than 6% slower a pass is NOT DECIDED" in " ".join(bp.table({**d, "set": "BV", "price": None}))
     assert "So it pays as long as it costs less than 13.3% of the growth, and by the lower bound as long as it costs less than 13.3% of the growth." in " ".join(bp.table(d))
     assert "So it pays at no price, and by the lower bound at no price." in " ".join(bp.table({**d, "price": {"without_it": 1.25, "pays_up_to": -0.0097, "surely_up_to": -0.01}}))
     assert d["verdict"] == "DOES NOT FIT"  # the made-up reason of every generation, with little memory in other hands
