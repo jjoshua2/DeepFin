@@ -96,13 +96,15 @@ def test_an_error_after_the_last_record_takes_the_seal_back(late, asks):
     assert not (late.gen / collect_mod.PLAYERS_ENDED).exists()
 
 
-def test_an_error_is_told_while_another_process_still_ends(late):
-    """As ``_run_procs`` does: whoever is left is stopped."""
-    leaving = collect_mod.Leaving()
+def test_an_error_is_told_while_another_process_still_ends(late, monkeypatch, capsys):
+    """As ``_run_procs`` does: whoever is left is stopped. The words come before that, because the stop waits for a process that hangs."""
+    leaving, stops, said = collect_mod.Leaving(), collect_mod._stop_children, []
+    monkeypatch.setattr(collect_mod, "_stop_children", lambda children: said.append(capsys.readouterr().out) or stops(children))
     _collect(late.at, "late", 2, leaving=leaving)
     leaving.children[1].kill()
     with pytest.raises(RuntimeError, match=r"\(proc, exit code\): \[\(1, -9\)\], after their last record"):
         leaving.gone()
+    assert "generation 1: collect process(es) failed (proc, exit code): [(1, -9)], " in said[-1]
     assert leaving.children[0].exitcode is not None
     assert not stage_done(late.gen)
 

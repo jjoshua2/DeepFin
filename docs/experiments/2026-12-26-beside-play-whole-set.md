@@ -164,6 +164,14 @@ LO's own record allows newer code without a table, but not this: the set stands 
 
 **The way back,** before `LQ` has sealed a generation: LO's next link at LO's pin and permit, once `LQ`'s first link is closed or its folder moved. Afterwards: a table with a later name that goes on from `LQ`'s last sealed link without the set.
 
+## Tests
+
+In every test run, on the processor. Two tiny links with the settings of both tables are claimed, driven through two pairs by the program's own command, and read; the overlap and the wait for the trainer are on in one of them, the compiled net is not.
+The known games are rehearsed with a tiny compiled net: programs made anew, copied, played from the copy without helpers and sealed while the players end, with the content of a collect that was made the usual way. A launch without that answer, with other
+programs than the line's link has, or from another parent is refused. The two tables differ in the set and in nothing else, and go on from the line's third link by the program's own rule.
+
+The claim's own checks accepted both tables on the line's real second link, which stood in for the third while that one was still being made (2026-12-26) [tried].
+
 ## Recovery
 
 Nothing to recover: the line's folders are only read. The set is off in every table of the line.
