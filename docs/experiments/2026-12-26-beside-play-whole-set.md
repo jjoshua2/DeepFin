@@ -59,7 +59,9 @@ Three checks, and each can only stop the test:
 two neighbouring pairs share a cell). One command prints all of it and the word: `besideplay.py read --out <launch>`.
 
 **The mark is 1.10,** as in the tests before. **The lower bound has to reach 1.09,** where it was 1.084: that is what the set has to give before the older net is worth its price. Without that net the rest of the set gives 1.069 (loading ahead
-1.062 [measured, and worked out for twelve], the ends about 1.8 of 253 s [measured]), and the older net costs about 2% of the growth [calculated, not measured]: 1.069 / 0.98 = 1.091.
+1.062 [measured, and worked out for twelve], the ends about 1.8 of 253 s [measured]), and the older net costs about 2% of the growth: 1.069 / 0.98 = 1.091.
+
+**These 2% are only calculated. Nobody has measured in games what the older net costs,** and this test does not measure it either: it times generations and plays no net against another. If the true price is higher, a pass is worth less than the table [below](#what-a-saving-would-pay) says: at a ratio of 1.10 the gain is gone when the older net costs about 9% of the growth [calculated].
 
 | word | when | what follows |
 | --- | --- | --- |
@@ -98,7 +100,7 @@ players. That gives 1.09. `trainer_first` was built against it and has never run
 
 After the end of the line's fourth link, generation 1335, there are 840 generations left to A-2175. On a quiet machine they take 61 hours today, at the 261 s of the line's second link [calculated].
 
-| ratio | saved to A-2175 | after 2% more generations for the older net |
+| ratio | saved to A-2175 | after 2% more generations for the older net (that price is calculated, not measured) |
 | --- | --- | --- |
 | 1.02 | 1.5 h | about nothing |
 | **1.10, the mark** | 5.5 h | 4.4 h |
@@ -178,7 +180,8 @@ Nothing to recover: the line's folders are only read. The set is off in every ta
 
 ## What this does not show
 
-- **Nothing about strength.** That the older net costs about 2% of the growth is calculated.
+- **Nothing about strength.** That the older net costs about 2% of the growth is only calculated and was never measured in games. The first that can show it is the line itself with the set on, by its readings against its past growth, and only roughly:
+  one reading has an interval of about 21 Elo to either side, and 2% of the growth between two readings is about 1 to 3 Elo.
 - **Not what each part of the set saves,** and not whether the set without the older net would pay.
 - One or two hours on one day, beside the load that there was.
 - Not how a block of 12 or a link of 120 generations behaves. The ratio for 12 is calculated from cycles inside blocks of three.
