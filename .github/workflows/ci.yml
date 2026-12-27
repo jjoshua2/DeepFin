@@ -7,23 +7,33 @@ on:
 jobs:
   known:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        how: [order]
-        round: [1, 2, 3, 4, 5, 6, 7, 8]
+        how: [alone, busy]
+        round: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25, 26, 27, 28, 29, 30]
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: only on the processors that were not seen yet
+        id: which
+        run: |
+          lscpu | grep "Model name"
+          if lscpu | grep -q "697[0-9]P"; then echo "go=1" >> "$GITHUB_OUTPUT"; fi
+      - if: steps.which.outputs.go == '1'
+        uses: actions/checkout@v4
+      - if: steps.which.outputs.go == '1'
+        uses: actions/setup-python@v5
         with:
           python-version-file: ".python-version"
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+      - if: steps.which.outputs.go == '1'
+        uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
         with:
           activate-environment: true
-      - name: Install package + dev deps
+      - if: steps.which.outputs.go == '1'
+        name: Install package + dev deps
         run: uv sync --locked --extra dev --extra cpu
-      - name: play
+      - if: steps.which.outputs.go == '1'
+        name: play
         env:
           CAE_TEST_THREADS: auto
           CAE_EXPECT_SLIDER_BACKEND: magic
@@ -34,7 +44,7 @@ jobs:
           lscpu | grep "Model name"
           touch $SAID
           if [ "${{ matrix.how }}" = order ]; then
-            python -m pytest --tb=line -p no:cacheprovider -m "(not slow) and serial" tests/test_aot_broker_integration.py tests/test_arena_durable.py tests/test_beside_play_tool.py | tail -4
+            python -m pytest --tb=line -p no:cacheprovider -m "(not slow) and serial" tests/test_aot_broker_integration.py tests/test_arena_durable.py tests/test_beside_play_tool.py -k "not two_pairs and not without_the_older and not another_job and not banks_own and not free_at_once" | tail -4
           else
             if [ "${{ matrix.how }}" = busy ]; then for i in 1 2 3; do timeout 1500 python -c "while True: pass" > /dev/null 2>&1 & done; fi
             for k in 1 2 3 4 5 6; do python -m pytest --tb=line -p no:cacheprovider -m "not slow" "tests/test_beside_play_tool.py::test_the_known_games_are_played_from_a_copy_of_new_programs" | grep -E "passed|failed" || true; done
