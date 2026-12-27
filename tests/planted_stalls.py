@@ -33,7 +33,7 @@ STOPS, NAMES = f"{S}::test_an_error_is_told_while_another_process_still_ends", f
 SINGLE, NEXT = f"{S}::test_a_single_player_with_the_loaded_net_is_refused_before_any_work", f"{B}::test_the_supervisor_names_the_job_after_this_one_and_what_forbids_it"
 CREW = "tests/test_players_ahead.py::test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_anew"
 SYNCED = f"{C}::test_a_folder_counts_as_filled_only_when_its_files_are_on_the_disk"
-BOTH = f"{O}::test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits"
+LAST = f"{S}::test_the_last_words_of_players_that_were_started_ahead_are_passed_on_when_all_have_ended"
 
 T, WHOLE = "tests/test_beside_play_tool.py", "docs/experiments/source/2026-12-26-beside-play-whole-set/"
 TOOL, KNOWN, NEW, SMALLER = f"{WHOLE}besideplay.py.txt", f"{WHOLE}known.py.txt", "scripts/runs/bw.py", "scripts/runs/bv.py"
@@ -45,6 +45,7 @@ RISES, PRICED, ACTED, LOOKED, TIMED, SMALL, THRICE = (f"{T}::{x}" for x in (
     "test_the_level_rises_with_the_ends_that_the_overlap_hides", "test_the_reading_says_up_to_which_price_the_older_net_pays", "test_early_play_has_to_have_acted",
     "test_others_memory_is_read_when_players_can_be_refused", "test_each_run_is_timed_by_its_own_words", "test_the_set_without_the_older_net_by_the_same_tool",
     "test_other_games_are_an_answer_only_after_three_makings"))
+PARTS = f"{T}::test_without_the_older_net_both_settings_play_with_the_same_net"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
@@ -106,7 +107,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("helpers and the overlap together", TABLE, "check(not self.seal_beside_ends or self.run_change.get(\"forward_form\", \"module\") == ", "check(True or self.run_change.get(\"forward_form\", \"module\") == ", [ASKED]),
         ("a table with a single player and the overlap", TABLE, "check(not self.seal_beside_ends or self.run_change.get(\"forward_form\", \"module\") != ", "check(True or self.run_change.get(\"forward_form\", \"module\") != ", [ASKED]),
         ("the next crew may load at the seal", CONTROL, "run_block.PLAYERS_ENDED if run_block.seals_beside_ends(", "run_block.PLAYERS_ENDED if False and run_block.seals_beside_ends(", [NEXT]),
-        ("the ended players do not pass on what is due", COLLECT, "None if crew is None else crew.passes_on)", "None)", [BOTH]),
+        ("the ended players do not pass on what is due", COLLECT, "None if crew is None else crew.passes_on)", "None)", [LAST]),
         ("the trainer's crew never waits", CONDUCTOR, "run_block.trainer_first(start)  # whether", "False  # whether", [WAITS]),
     ],
     "whole": [
@@ -126,6 +127,11 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("nobody says when the players had ended", TOOL, 'ends = ((before or {}).get("ends") or {}).get("seconds", 0.0)', "ends = 0.0", [TIMED]),
         ("the smaller set is asked for early play", TOOL, '"early_s" if kind["older_net"] else "loading_s"', '"early_s"', [WAITED, SMALL]),
         ("the smaller set is due to the older net", TOOL, '2 if SETS[plan["set"]]["older_net"] else 1', "2", [SMALL]),
+        ("another net in the smaller set is not said", TOOL, "if g not in same and (g == first or not older)]", "if g not in same and g == first]", [PARTS]),
+        ("another net is excused though today's setting plays the line's games", TOOL, "if g != first and other and other[0] <= g]", "if g != first]", [PARTS]),
+        ("any other game of today's setting excuses another net", TOOL, "if g != first and other and other[0] <= g]", "if g != first and other]", [PARTS]),
+        ("a negative price", TOOL, 'if s > 0 else "at no price"', 'if s > -9 else "at no price"', [TIMED]),
+        ("nobody hears of the makings with other games", TOOL, 'if before := known.get("other_games_before"):', "if before := None:", [WAY]),
         ("only the first generation is compared", TOOL, "    for g in same:\n", "    for g in same[:1]:\n", [SMALL]),
         ("the line's first generation may be missing", TOOL, 'if rows["today"][0] and rows["today"][0] not in there:', "if False:", [PAIRS]),
         ("an unsealed generation of the line counts", TOOL, "/ f\"gen_{r['generation']:04d}/phase.json\").exists()]", "/ f\"gen_{r['generation']:04d}/collect/manifest.json\").exists()]", [PAIRS]),
@@ -145,7 +151,8 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("known games with programs that were made anew", KNOWN, " and as_asked and whole,", " and as_asked,", [ANSWER]),
         ("other games are an answer at once", KNOWN, "MAKINGS = 3 ", "MAKINGS = 1 ", [THRICE]),
         ("the same programs play again", KNOWN, 'for name in ("F", "K"):', 'for name in ("K",):', [THRICE]),
-        ("the driver keeps the making before", KNOWN, 'for name in ("fill", "known"):', 'for name in ("known",):', [THRICE]),
+        ("the driver keeps the making before", KNOWN, 'for name in ("fill.json", "known.json"):', 'for name in ("known.json",):', [THRICE]),
+        ("a making with other games is not kept", KNOWN, 'ct.say("other games: this making lies in", puts_away(d.out))', "pass", [THRICE]),
         ("games that were not played as asked are tried again", KNOWN, 'not said["same"] and said["as_asked"] and said["programs_from_disk_and_players_ended"]', 'not said["same"]', [THRICE]),
         ("the smaller set with the older net", SMALLER, '"players_ahead": True}', '"players_ahead": True, "older_net": True}', [SET]),
         ("the set without the wait for the trainer", NEW, ', "trainer_first": True', "", [SET]),
