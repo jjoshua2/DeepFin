@@ -61,6 +61,10 @@ line then takes all of it at a change of link. LQ is that line.
 1. Every generation but the block's first began early, and none says why not (`not_early` is empty).
 2. The audit names the net of g − 2 for each generation from the third on, and LO's last net for the first two.
 3. The later cycles, the third to the eleventh, are near 217 s. **If their median is above 235 s the set saves less than about 5%** [calculated], and the reason is looked for in the logs. Nothing is stopped for that.
+4. **The trainer came first:** the first move of each generation that began early lies after the first update of the trainer beside it. In the test it came 3.6 to 5.8 s after it, in 8 of 8 [measured]. Both stamps are in the jobs' logs (`collect_first_move`, `first_update`).
+   Every other part of the set is audited by the line itself. For `trainer_first` there is only this look.
+
+**`scripts/line_pace.py` cannot compare LO with LQ.** It counts a generation as quiet when an update of its trainer took at most 140 ms. Beside players it took 261 to 547 ms in the test, and 127 to 141 without them [measured]. So it would find no quiet generation in LQ.
 
 **The rule for the link:** the older net costs strength in every generation, but it saves time only in those that begin early. **If in link 1 fewer than half of the generations that could begin early did,** the line [goes back](#the-way-back) at the next change of link. Without a
 pause 110 of the 120 can. The supervisor's log and the receipts give the count and the reasons.
@@ -101,6 +105,7 @@ LO's record says what [a later pin](2026-12-24-rl-long-line-newer-pin.md#later-p
 | Today's forward plays its known games | the claim's identity collect | equal games |
 | Memory | the machine | 51 GiB free when players are to begin early. With less they play in their turn, and that generation saves nothing |
 | Room on the disk | the claim | the claim says what it needs |
+| The packer knows the new name | its command, `--name` | it names `LQ` beside the lines before it. Without that no link of LQ is packed or thinned, and LO's last link is not thinned either: about 70 GB a link |
 
 **The known games are asked again, although the test asked them:** LQ's program is not quite the test's (`ac163f015`). One file of it is repaired, [see below](#a-fault-that-was-found-before-the-start). No player runs that file, but the test's record says that another program has to play them, and that rule stays as it is.
 
@@ -122,9 +127,14 @@ LO's record says what [a later pin](2026-12-24-rl-long-line-newer-pin.md#later-p
 - **What:** a collect that is sealed beside its players' ends has one file more, `players_ended.json`. A claim copies the last generation of its parent, and it refuses a parent with a file that no manifest names. So nothing could have gone on from a link with the set.
 - **Why no test saw it:** the timing test made no link after a link with the set, and the tiny lines in the tests used a stand-in for that rule. It was found when a tiny line was made to walk through several links.
 - **The repair** (`scripts/vm_checks.py`): that one file is copied and bound by its digest, like all others. Any other unknown file is still refused.
-- **The tests:** the tiny lines use the real rule now. One of them goes from a link without the set through three with it and back to one without it, by the real claim, supervisor, jobs and recount.
+- **The tests:** all tiny lines use the real rule now (the follow-up of 2026-12-27; at first only those made by real processes and the packer's did). One of them goes from a link without the set through three with it and back to one without it, by the real claim, supervisor, jobs and recount.
   It plays without the compiled forward. That and `forward_helpers` go through a change of link and back in a tiny line of their own (`tests/test_run_goes_on.py`).
 - **Read for the same reason:** the other checks that the tiny lines replace. The real recipe check passes on the manifests of the test's last generation with the set [tried]. No second fault was found.
+
+### A test that failed, and why
+
+**The rehearsal of the known games failed once on GitHub before LQ was merged. The cause lay in the test and not in the program** (found by the reviewer, 2026-12-27). The test compares a usual collect with the games of the program. The one computed with two threads and the other with one, and on two kinds
+of processor (Intel Xeon 6973P-C and 6975P-C) that rounds differently. Both compute with one thread now, and the test compares the counts on every processor. The line was never touched by this: every job there gets one thread, and its net runs on the card.
 
 ## The way back
 

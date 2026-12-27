@@ -268,7 +268,7 @@ LO's own record allows newer code without a table, but not this: the set stands 
 ## Tests
 
 In every test run, on the processor. Two tiny links with the settings of both tables are claimed, driven through two pairs by the program's own command, and read; the overlap and the wait for the trainer are on in one of them, the compiled net is not. The same is done with the smaller set.
-The known games are rehearsed with a tiny compiled net: programs made anew, copied, played from the copy without helpers and sealed while the players end, with the content of a collect that was made the usual way. A launch without that answer, with other
+The known games are rehearsed with a tiny compiled net: programs made anew, copied, played from the copy without helpers and sealed while the players end, with the content of a collect that was made the usual way (since 2026-12-27 both with one thread, [why](2026-12-27-rl-long-line-whole-set.md#a-test-that-failed-and-why)). A launch without that answer, with other
 programs than the line's link has, or from another parent is refused. Each of the two sets differs from today's table in the set and in nothing else, and go on from the line's third link by the program's own rule.
 
 `parent.sh`'s search and the claim's own checks accepted all three tables on the line's real second link, which stood in for the third while that one was still being made (2026-12-26) [tried].

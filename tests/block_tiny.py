@@ -31,7 +31,7 @@ from unittest.mock import patch
 
 from chess_anti_engine.simple_rl import collect, phase_stamps, players_ahead
 from chess_anti_engine.utils import gpu_gate
-from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_checks, vn_control, vo_search, vp_values
+from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
 from scripts.simple_rl_collect_gates import content_digest
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
@@ -176,7 +176,6 @@ def stand_in() -> None:
     HELD.append(vp_tiny.replaced(w["n"]))
     HELD[0].__enter__()
     vp_values.DRIFT_PROBE, vo_search.SPREAD_MIN, vo_search.BEHIND_LEGACY_MIN = w["probe"], 1e-4, 0.0  # tests/test_run_goes_on.py says why
-    vn_checks.inventory = rt.inventory  # so that a link refuses a parent with a file that the real one would refuse
     run_table.N_MIN, run_table.load, run_table.check_record = 1, w["tables"].__getitem__, lambda *a: None
     run_checks.card_mib = lambda: CARD["memory.total"]
     if any("players_ahead" in (t.get("block") or {}) for t in w["tables"].values()):
