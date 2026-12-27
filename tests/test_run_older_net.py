@@ -814,7 +814,8 @@ def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
     known, real = {"TB": read(whole.file)["tables"]["TB"]}, run_checks.read
     with patch.object(run_table, "load", known.get), patch.object(run_table, "check_record", lambda *a: None), patch.object(run_table, "N_MIN", 1), rt.around(vp):
         checks = run_checks.of_run(whole.run)
-        nets = {g: whole.run / f"A/loop/gen_{g:04d}/train/model_avg.pt" for g in range(whole.base - 1, whole.base + 4)}
+        nets = {g: whole.run / f"A/loop/gen_{g:04d}/train/model_avg.pt" for g in range(whole.base, whole.base + 4)}
+        nets[whole.base - 1] = Path(read(whole.run / "start.json")["parent"]["lines"]["A"]["loop"]) / f"gen_{whole.base - 1:04d}/train/model_avg.pt"  # the link has no copy of it
         for g in range(1, 4):
             phase = checks.phase(whole.run, "A", whole.base + g)
             due = max(whole.base + g - 2, whole.base)
