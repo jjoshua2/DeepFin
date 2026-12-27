@@ -19,11 +19,12 @@ from unittest.mock import patch
 
 import pytest
 
-from scripts import run_pack, run_table, vn_checks
+from scripts import run_pack, run_table
 from scripts.run_pack import DriveGone, Packer, stays
 from scripts.tied_prepare import files, read, sha, tree, write
 from scripts.vm_control import EXIT_PAUSED, NS
 from tests import run_tiny as rt
+from tests import vp_tiny
 
 HOUR = 3600.0
 SMALL = {"collect/manifest.json", "collect/stats.json", "collect/games.jsonl", "collect/starts.txt", "collect/shards/shard_00000.meta.npz",
@@ -856,15 +857,13 @@ def tiny(tmp_path_factory) -> Iterator[SimpleNamespace]:
         table = rt.a_chain(vp.probe, n=3)
 
         def child(run: Path, line: str, g: int) -> tuple[int, str]:
-            from tests import vp_tiny
-
             if g == 9 and not (tmp / "paused").exists():
                 (tmp / "paused").touch()
                 (run / line / f"loop/gen_{g:04d}").mkdir()
                 return 1, "no device\n"
             return vp_tiny.produce(run, line, g, rt._child, vp_tiny.vp_control.PHASE.with_name("rl_run_phase.py"))
 
-        with patch.object(run_table, "N_MIN", 1), rt.around(vp), patch.object(vn_checks, "inventory", rt.inventory):
+        with patch.object(run_table, "N_MIN", 1), rt.around(vp):
             with rt.Walk(tmp, table, vp.run, link=1) as one:
                 assert one.start() == 0
                 said = one.recount()
@@ -875,7 +874,7 @@ def tiny(tmp_path_factory) -> Iterator[SimpleNamespace]:
 
 def test_what_stays_is_what_every_copy_of_a_lineage_holds(tiny):
     loop = tiny.one.run / "A/loop"
-    old = {k for k in rt.inventory(loop, 7) if k.startswith(("gen_0005", "gen_0006"))}
+    old = {k for k in vp_tiny.inventory(loop, 7) if k.startswith(("gen_0005", "gen_0006"))}
     ours = {str(p.relative_to(loop)) for g in (5, 6) for p in files(loop / f"gen_{g:04d}") if stays(str(p.relative_to(loop / f"gen_{g:04d}")))}
     assert ours - old == {"gen_0005/phase.json", "gen_0006/phase.json"}
     assert old <= ours
