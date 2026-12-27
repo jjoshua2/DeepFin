@@ -1,6 +1,6 @@
 name: CI
 
-# This branch only: pull requests 2224, 2226 and 2227 together, their tests, and faults planted one at a time that those tests must see.
+# This branch only: pull requests 2224, 2226, 2227 and 2228 together, their tests, and faults planted one at a time that those tests must see.
 on:
   workflow_dispatch:
 

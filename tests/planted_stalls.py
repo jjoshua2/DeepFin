@@ -1,4 +1,4 @@
-"""Faults planted one at a time in the changes of pull requests 2224, 2226 and 2227; the tests named beside each must fail. This branch only.
+"""Faults planted one at a time in the changes of pull requests 2224, 2226, 2227 and 2228; the tests named beside each must fail. This branch only.
 
     python -u tests/planted_stalls.py <group>
 """
@@ -32,6 +32,7 @@ LINE, ASKED, OTHERS = (f"{S}::{x}" for x in ("test_a_line_that_seals_beside_the_
 STOPS, NAMES = f"{S}::test_an_error_is_told_while_another_process_still_ends", f"{S}::test_it_names_whom_it_still_waits_for"
 SINGLE, NEXT = f"{S}::test_a_single_player_with_the_loaded_net_is_refused_before_any_work", f"{B}::test_the_supervisor_names_the_job_after_this_one_and_what_forbids_it"
 CREW = "tests/test_players_ahead.py::test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_anew"
+SYNCED = f"{C}::test_a_folder_counts_as_filled_only_when_its_files_are_on_the_disk"
 BOTH = f"{O}::test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
@@ -58,6 +59,8 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("a missing graph passes", FORWARD, 'if got["from_disk"] >= got["programs"] and not new:', "if not new:", [MISSING, AGAIN]),
         ("a missing kernel passes", FORWARD, 'if got["from_disk"] >= got["programs"] and not new:', 'if got["from_disk"] >= got["programs"]:', [MISSING]),
         ("only the names of the kernels' files are compared", FORWARD, "found.add((path, at.st_ino, at.st_mtime_ns))", "found.add((path, 0, 0))", [MISSING]),
+        ("nothing is synced before the folder counts", FORWARD, "    sync_file_system(folder)\n", "", [SYNCED]),
+        ("a sync that fails passes", "chess_anti_engine/simple_rl/common.py", "if libc.syncfs(fd) != 0:", "if libc.syncfs(fd) and False:", [SYNCED]),
         ("the folder still counts as filled", FORWARD, "    (folder / FILLED).unlink(missing_ok=True)\n", "", [MISSING, AGAIN, CREW]),
         ("the filling process may make none either", COLLECT, "not (fills or settings.forward_helpers)", "not settings.forward_helpers", [AGAIN, BEFORE]),
         ("players with helpers are refused too", COLLECT, "not (fills or settings.forward_helpers)", "not fills", [f"{C}::test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs"]),
