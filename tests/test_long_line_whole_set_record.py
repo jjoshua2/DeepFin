@@ -1,0 +1,152 @@
+"""docs/experiments/2026-12-27-rl-long-line-whole-set.md: LQ is LO with the set that the test on the card timed, and with nothing else; its links end where LO's do; its reading at A-1455 is
+LO's; and there is a way back. That its registered block is its table is tests/test_run_table_record.py's. A tiny line walks there and back in tests/test_run_older_net.py."""
+
+from __future__ import annotations
+
+import json
+import re
+import statistics
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from scripts import run_block, run_chain, run_checks, run_table
+from scripts.runs import lq
+
+DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
+RECORD = DOCS / "2026-12-27-rl-long-line-whole-set.md"
+TEST = DOCS / "2026-12-26-beside-play-whole-set.md"
+BEGINS, READ = 1335, ((975, 40.0), (1455, 30.0))  # where LQ goes on, and the two readings of the line with their limits
+
+
+def _link(name: str, base: int) -> dict[str, Any]:
+    return {"run": f"/o/{name}-20261231", "end_sha256": "e", "revision": "f" * 40, "claimed": 1, "base": base, "n": 120, "closed": None, "resignations": None}
+
+
+def _chain(*lq_links: int) -> dict[str, Any]:
+    """The line's chain with LO's four links, the reading at A-975, and so many links of LQ."""
+    lo = [_link(f"LO-{i:02d}", 855 + 120 * (i - 1)) for i in range(1, 5)]
+    mine = [_link(f"LQ-{i:02d}", BEGINS + 120 * (i - 1)) for i in lq_links]
+    return {"fork": {"run": "/o/VP-20261222", "base": 495}, "links": [*lo, *mine], "readings": [{"reading": 1, "generation": 975, "goes_on": True}]}
+
+
+def test_lq_is_lo_with_the_set_and_nothing_else():
+    lo, new, timed = (run_table.load(x) for x in ("LO", "LQ", "BW"))
+    given = {k for k in {*lo, *new} if lo.get(k) != new.get(k)}
+    assert given == {"name", "record", "parent", "run_change", "chain", "seal_beside_ends", "block"}
+    assert new["parent"] == {"kind": "LO-04", "line": "A", "chosen_by": "continues"}
+    assert {**new["chain"], "links": 11} == lo["chain"]
+    assert {**lo["run_change"], "forward_helpers": False} == new["run_change"] == timed["run_change"]
+    assert new["seal_beside_ends"] is timed["seal_beside_ends"] is True
+    assert new["block"] == {**timed["block"], "generations": 12}
+    assert set(new["block"]) == {"generations", "lanes", "players_ahead", "older_net", "trainer_first"}
+    assert [new["block"][k] for k in ("lanes", "players_ahead", "older_net", "trainer_first")] == [1, True, True, True]
+
+
+def test_its_links_end_where_los_do():
+    lo, new = (run_table.Table(run_table.load(x)) for x in ("LO", "LQ"))
+    assert lo.chain is not None
+    assert new.chain is not None
+    assert (n := new.lines["A"].n) == lo.lines["A"].n == 120
+    assert 855 + 4 * n == BEGINS
+    assert BEGINS + lq.LINKS * n == 855 + lo.chain.links * n == 2175
+    assert new.chain.links == lq.LINKS + 1  # with 7 the table is refused, because it has to have room for both readings
+    with pytest.raises(ValueError, match=r"chain\.readings: the last one is held at the end of link 8, and there are 7"):
+        run_table.Table({**run_table.load("LQ"), "chain": {**run_table.load("LQ")["chain"], "links": lq.LINKS}})
+    text = RECORD.read_text()
+    assert "| Links | 11 of 120 generations | 7 of 120, so both end at A-2175 |" in text
+    assert "**The permit of the line says 7 links; the table says 8.**" in text
+
+
+@pytest.mark.parametrize("name", ["LO-04", "LO-05"])
+def test_the_line_may_go_on_in_it(name):
+    """From A-1335, or from A-1455 by the amendment that the record provides for."""
+    new = run_table.load("LQ")
+    new = {**new, "parent": {**new["parent"], "kind": name}}
+    run_chain.goes_on(run_checks.Checks(run_table.load("LO"), int(name[-2:])), run_table.Table(new))
+    other = {**new, "chain": {**new["chain"], "days": 8}}
+    with pytest.raises(ValueError, match=r"the readings of LO go on in LQ, and these differ: \['days'\]"):
+        run_chain.goes_on(run_checks.Checks(run_table.load("LO"), 4), run_table.Table(other))
+
+
+def test_the_reading_at_1455_is_los_and_due_after_the_first_link():
+    lo, new = (run_table.Table(run_table.load(x)) for x in ("LO", "LQ"))
+    assert new.chain is not None
+    assert run_chain.due(_chain(), lo) is None  # none is held at the change
+    chain = _chain(1)
+    assert run_chain.generation(chain) == READ[1][0]
+    assert run_chain.due(chain, new) == 1
+    assert [x["least"] for x in new.chain.readings] == [least for _, least in READ]
+    assert run_chain.tables(chain) == ["LO", "LQ"]
+    after = {**_chain(*range(1, lq.LINKS + 1)), "readings": [{"reading": i + 1, "generation": g, "goes_on": True} for i, (g, _) in enumerate(READ)]}
+    assert (run_chain.generation(after), run_chain.due(after, new)) == (2175, None)  # the closing reading is LP's
+
+
+def test_which_net_plays():
+    """The first two generations of a link by the last net of the link before, every other by the one before the last."""
+    start = {"bases": {"A": BEGINS}, "block": run_table.load("LQ")["block"]}
+    assert [run_checks.net_of(start, "A", g) for g in range(1336, 1341)] == [1335, 1335, 1336, 1337, 1338]
+    assert run_block.older_net(start)
+    assert run_block.trainer_first(start)
+
+
+def test_the_way_back_is_a_table_that_the_code_takes():
+    new = run_table.load("LQ")
+    back = {**{k: v for k, v in new.items() if k not in ("block", "seal_beside_ends")}, "name": "LR", "parent": {**new["parent"], "kind": "LQ-03"},
+            "run_change": {**new["run_change"], "forward_helpers": True}}
+    t = run_table.Table(back)
+    run_chain.goes_on(run_checks.Checks(new, 3), t)
+    assert t.block is None
+    assert not t.seal_beside_ends
+    assert "LR" > "LQ" > "LO"
+    assert "no `block`, no `seal_beside_ends`, and `run_change` names `forward_form` as now and `forward_helpers: true`. Its name comes later in the alphabet than `LQ`, so `LR`." in RECORD.read_text()
+
+
+@pytest.mark.parametrize(("link", "generation"), [(1, 1455), (7, 2175)])
+@pytest.mark.parametrize("bridge", [False, True])
+def test_what_follows_can_begin_after_lq_under_a_later_name(link, generation, bridge):
+    """LP's form A and its bridge, by the note of 2026-12-27 in that record. The bridge is ``LP`` without readings and begins only below the limit."""
+    lp, new = run_table.load("LP"), run_table.load("LQ")
+    last = [None, 30.0] if bridge else [30.0, None]
+    table = {**lp, "name": "LR", "parent": {**lp["parent"], "kind": f"LQ-{link:02d}", "last_reading": last}, "chain": {**lp["chain"], **({"readings": []} if bridge else {})}}
+    ended = _chain(*range(1, link + 1))
+    if generation == 2175:
+        ended["readings"].append({"reading": 2, "generation": 1455, "goes_on": True})
+    d = {"run": ended["links"][-1]["run"], "generation": generation, "point": 29.9 if bridge else 30.0, **({"closing": True} if generation == 2175 else {"goes_on": not bridge})}
+    chain = run_chain.begun_anew(ended, run_table.Table(new), d, {}, run_table.Table(table))
+    assert (chain["fork"]["base"], chain["fork"]["tables"]) == (generation, ["LO", "LQ"])
+
+
+def _numbers(record: Path, start: str) -> list[float]:
+    """The numbers of the one table row that begins so, without its name."""
+    line, = [x.replace("*", "") for x in record.read_text().splitlines() if x.replace("*", "").startswith(f"| {start}")]
+    return [float(x) for x in re.findall(r"\d+(?:\.\d+)?", line.partition(start)[2])]
+
+
+def test_the_expected_times_follow_from_the_test():
+    """A block has one first cycle and ten later ones; the test's cells have one of each."""
+    first, later = (statistics.mean(x) for x in ((197, 193, 195, 208), (217, 215, 216, 222)))
+    assert "| cells 1 to 4 | 197, 193, 195, 208 s | 217, 215, 216, 222 s |" in TEST.read_text()
+    today = _numbers(RECORD, "A generation in LO's setting")[0]
+    assert today == pytest.approx(statistics.mean((240.2, 248.6, 246.0, 249.1)), abs=0.5)
+    assert _numbers(RECORD, "The first cycle of a block, seal to seal")[0] == pytest.approx(first, abs=0.6)
+    assert _numbers(RECORD, "Every later cycle")[0] == pytest.approx(later, abs=0.6)
+    block = today + first + 10 * later
+    assert _numbers(RECORD, "A generation in a block of twelve [calculated] |")[0] == pytest.approx(block / 12, abs=0.6)
+    assert _numbers(RECORD, "A block of twelve [calculated] |")[0] == pytest.approx(block / 60, abs=0.6)
+    assert _numbers(RECORD, "A link of 120")[-2:] == [pytest.approx(10 * block / 3600, abs=0.06), pytest.approx(120 * today / 3600, abs=0.06)]
+    slower = (today + first + 10 * 235) / 12
+    assert 1 - slower / today == pytest.approx(0.05, abs=0.006)  # "above 235 s the set saves less than about 5%"
+
+
+def test_the_verdict_of_the_test_is_the_one_that_leads_here():
+    text, index = TEST.read_text(), (DOCS / "README.md").read_text()
+    assert text.split("\n\n")[1].startswith("**THE WHOLE SET (2026-12-27): the ratio is 1.161 in blocks of twelve, between 1.143 and 1.180, over four quiet pairs.**")
+    ratios = [float(x.split("|")[4]) for x in text.splitlines() if re.match(r"\| \d \| 2\d\d\.\d s \| 2\d\d\.\d s \| 1\.\d{3} \|", x)]
+    assert ratios == [1.145, 1.179, 1.183, 1.138]
+    for i, (new, now) in enumerate(((206.9, 240.2), (203.9, 244.4), (205.6, 247.3), (214.8, 247.6))):
+        assert 12 / (1 + 11 * new / now) == pytest.approx(ratios[i], abs=0.002)
+    assert "(2026-12-26-beside-play-whole-set.md) — **THE WHOLE SET (2026-12-27): 1.161 in blocks of twelve [1.143, 1.180]" in index
+    assert "(2026-12-27-rl-long-line-whole-set.md) — **REGISTERED" in index
+    assert json.dumps(run_table.load("BW")["block"]["generations"]) == "3"  # the test's own table is as it was played

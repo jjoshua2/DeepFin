@@ -100,6 +100,7 @@ RECORD_TESTS = (
     "tests/test_hard_starts_extra_readings.py",
     "tests/test_hard_starts_replay_record.py",
     "tests/test_long_line_checks_record.py",
+    "tests/test_long_line_whole_set_record.py",
     "tests/test_nets_side_by_side_record.py",
     "tests/test_player_count_record.py",
     "tests/test_players_ahead_record.py",

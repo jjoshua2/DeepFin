@@ -1,6 +1,6 @@
 # The smaller set of the test of everything that shortens a generation: without the older net
 
-**REGISTERED (2026-12-26), not launched.** This file holds only the table of this set, because a record holds one table. The question, the rule and the reading are in [the test's record](2026-12-26-beside-play-whole-set.md), and so is
+**Not played: the whole set was, on 2026-12-27, and it passed.** This file holds only the table of this set, because a record holds one table. The question, the rule and the reading are in [the test's record](2026-12-26-beside-play-whole-set.md), and so is
 [when this set is played in place of the whole one](2026-12-26-beside-play-whole-set.md#which-of-the-two-sets-is-played).
 
 The table is that of the whole set without `older_net` and `trainer_first`. The players load while the trainer works, wait for the newest net and play with it. So no game changes and the recipe stays the line's own. `trainer_first` has no use here, because
