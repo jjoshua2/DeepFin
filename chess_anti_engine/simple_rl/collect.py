@@ -1611,7 +1611,8 @@ def players_need_gib(settings: CollectSettings, checkpoint: Path) -> float:
     return players_charge(settings, checkpoint)["need_gib"]
 
 
-def check_vram(settings: CollectSettings, checkpoint: Path | None = None, *, loaded: bool = False) -> dict[str, Any] | None:
+def check_vram(settings: CollectSettings, checkpoint: Path | None = None, *, loaded: bool = False,
+               playing: bool = False) -> dict[str, Any] | None:
     """Refuse before any work when K processes would not fit in usable GPU memory.
 
     Usable = min(free, VRAM_USABLE_FRACTION x total): past ~83% of the card the
@@ -1622,13 +1623,16 @@ def check_vram(settings: CollectSettings, checkpoint: Path | None = None, *, loa
     ``checkpoint``: the net the players will load. Where it and the settings are the measured ones
     (``compiled_players``), each player is charged what was measured, with a margin, on top of what the card
     holds at this moment, whoever holds it. ``loaded``: these players are on the card already (players_ahead.py), so only
-    the margin is asked for.
+    the margin is asked for. ``playing``: they compute already. Then there is nothing to refuse, and the card is not
+    asked: at work it may answer only when they have ended.
 
     With ``collect_devices`` each listed device is checked for the processes
     ``proc_device`` puts on it, and the record is ``{"devices": {device:
     record}}``; without it the record is the one-device record unchanged."""
     if not str(settings.device).startswith("cuda"):
         return None
+    if playing:
+        return {"loaded": True, "not_asked": "these players play already"}
     if settings.collect_devices:
         k = int(settings.collect_procs)
         return {"devices": {
@@ -3769,7 +3773,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     elif owner_trace is not None:
         raise ValueError("owner_trace needs collect_evaluator 'shared': a per-process collect has no owner to write it")
     vram = (check_shared_vram(settings) if shared else check_vram(settings, checkpoint) if crew is None
-            else check_vram(settings, checkpoint, loaded=True))
+            else check_vram(settings, checkpoint, loaded=True, playing=crew.part is not None))
     gen_dir = Path(gen_dir)
     run_dir = gen_dir.parent.parent
     k_procs = int(settings.collect_procs)

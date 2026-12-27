@@ -138,7 +138,10 @@ def card() -> None:
     foreign = _world().get("foreign")  # a process that the test started, and that nobody of this repository did
 
     def smi(args: Any) -> str:
-        return f"{read(here / 'card.json')[args[0].removeprefix('--query-gpu=')]}\n"
+        said = read(here / "card.json")
+        if said.get("hangs"):
+            raise subprocess.TimeoutExpired("nvidia-smi", gpu_gate._SMI_TIMEOUT_S)
+        return f"{said[args[0].removeprefix('--query-gpu=')]}\n"
 
     def ours(proc_root: Path) -> dict[int, tuple[int, int]]:
         table = processes(proc_root)
@@ -206,7 +209,8 @@ def walks() -> int:
 
 
 def holds() -> int:
-    """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it."""
+    """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it. The world's ``deaf``: it
+    never hears that a trainer has made its first update."""
     def gate(start: dict, share: bool = True) -> Any:
         g = read(Path(start["run"]) / "active.json")["label"].partition("-")[2]
         _at("gate", int(g), {"conductor": os.getpid(), "supervisor": os.getppid()})
@@ -221,7 +225,8 @@ def holds() -> int:
     real, opens = rl_run_block.gate, rl_run_block.writes_to
     if "kills" not in _world():
         return rl_run_block.main()
-    with patch.object(rl_run_block, "gate", gate), patch.object(rl_run_block, "writes_to", writes_to):
+    deaf = patch.object(rl_run_block, "UPDATED", re.compile(rb"never")) if _world().get("deaf") else contextlib.nullcontext()
+    with patch.object(rl_run_block, "gate", gate), patch.object(rl_run_block, "writes_to", writes_to), deaf:
         return rl_run_block.main()
 
 
@@ -279,12 +284,13 @@ def makes() -> int:
 def plays() -> int:
     """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
     on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
-    ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, and ``early game``, one of their games has ended. The world's
-    ``meets`` holds a job at its first update until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
+    ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, ``early game``, one of their games has ended, and ``unmarked``, at its
+    turn, when the mark of early play is gone from its folder. The world's
+    ``meets`` holds a job at its first update, or at its ``meets_at``, until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
     are told to play by another plan than the job finds at its turn."""
     real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
     here = int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
-    begins, part = rl_run_phase._plays_early, rl_run_phase._part
+    begins, part, real_unlink = rl_run_phase._plays_early, rl_run_phase._part, Path.unlink
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
@@ -293,7 +299,7 @@ def plays() -> int:
             real_gate(*a, **kw)
 
     def moment(stage: str, g: int) -> None:
-        if stage == "first_update" and (name := _world().get("meets", {}).get(str(g))) is not None:
+        if stage == _world().get("meets_at", "first_update") and (name := _world().get("meets", {}).get(str(g))) is not None:
             deadline = time.monotonic() + 300
             while not _met(name).exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
@@ -337,6 +343,11 @@ def plays() -> int:
         meets("plays")
         threading.Thread(target=first_game, daemon=True).start()
 
+    def unlink(path: Path, *a: Any, **kw: Any) -> None:
+        real_unlink(path, *a, **kw)
+        if path.name == run_block.EARLY:
+            moment("unmarked", here)
+
     def in_play(run: Path, line: str, g: int) -> None:
         games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
         while not (games.parent / "manifest.json").exists():
@@ -361,7 +372,7 @@ def plays() -> int:
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})  # for the command's check of its interpreter
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
             patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), patch.object(rl_run_phase, "_plays_early", plays_early), \
-            patch.object(players_ahead.Crew, "of", started):
+            patch.object(players_ahead.Crew, "of", started), patch.object(Path, "unlink", unlink):
         return rl_run_phase.main()
 
 
@@ -369,7 +380,7 @@ def plays() -> int:
 
 
 def shows(path: Path, **card: int) -> None:
-    """What nvidia-smi says from now on."""
+    """What nvidia-smi says from now on. ``hangs``: it gives no answer in time."""
     new = path.with_suffix(".new")
     new.write_text(json.dumps({**CARD, **{k.replace("_", "."): x for k, x in card.items()}}))
     new.replace(path)

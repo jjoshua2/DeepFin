@@ -36,6 +36,9 @@ checked before the job of g - 1 begins. So the players that have loaded ahead do
   - Early play that is not gone on with is never continued and never counted: whatever ended it, its folder is moved aside whole, after the processes that wrote there have
     ended, and the generation is played from its start, by the same net. That is so also when it begins a block, after a stop and at the beginning of a link.
   - A HOLD ends it, so that the card is free as soon as the generation that learns has come to its end.
+  - With ``block.trainer_first`` too, which changes no bit, they begin only when the learn step of g - 1 has made its first update. Then the trainer has its context and its
+    memory on the card, and the net that its snapshot is compared with. On 2026-12-26 trainers that were made beside players at work got theirs only when those had ended.
+  - While they play nobody of the run asks nvidia-smi: not the conductor at the turn, and not the collect that goes on with them. The card may answer only when they have ended.
   - What was thrown away stands in the logs and in the end record (``thrown_away``). It is in no job's time: it ran beside the job of the generation before.
 
 Here is the supervisor's side of it. No torch.
@@ -170,17 +173,30 @@ class Job:
 # ── Early play ─────────────────────────────────────────────────────────────
 
 
+NOT_EARLY = "not_early"  # in a job's ``*_AHEAD`` line and in the end record: why its players had loaded and not begun before its turn
+
+
 def older_net(start: dict) -> bool:
     """Whether this run's generations are played by the net of the one before the last, by its start record or its table."""
     return bool((start.get("block") or {}).get("older_net"))
 
 
+def trainer_first(start: dict) -> bool:
+    """Whether players that begin before their job's turn wait until the trainer beside them has made its first update."""
+    return bool((start.get("block") or {}).get("trainer_first"))
+
+
+def _unmade(folder: Path) -> Path:
+    """The place where a generation's folder gets its mark. One that was killed there left it, and nothing was played in it: it goes."""
+    new = folder.with_name(f".{folder.name}.new")
+    shutil.rmtree(new, ignore_errors=True)
+    return new
+
+
 def begins_early(folder: Path) -> None:
     """The folder of a generation whose job plays before its turn. There is none yet, and it is there only with its file: a resume knows it by that."""
     check(not os.path.lexists(folder), f"{folder.name} is there already")
-    new = folder.with_name(f".{folder.name}.new")
-    if new.is_dir():  # one that was killed here left it, and nothing was played in it
-        shutil.rmtree(new)
+    new = _unmade(folder)
     new.mkdir()
     write(new / EARLY, {"begun_ns": time.time_ns(), "pid": os.getpid()})
     os.rename(new, folder)
@@ -207,6 +223,7 @@ def early_folders(run: Path) -> list[Path]:
 def puts_away(run: Path, folder: Path, log: str) -> dict | None:
     """Moves what early play left in a generation's folder aside, whole. Nothing may still write there. ``log``: of the job that plays the generation anew, whose
     label and attempt name the new place. None: there is nothing. Else what is lost, for that log."""
+    _unmade(folder)
     if not os.path.lexists(folder):
         return None
     check(only_early(folder), f"{folder.name} holds more than early play")
@@ -296,6 +313,14 @@ def ahead(log: str, tag: str) -> int | None:
 def early_s(log: str, tag: str) -> float | None:
     """For how many seconds these players had played before their job's turn; None: they had not."""
     return (_line(log, f"{tag}_AHEAD") or {}).get("played_seconds")
+
+
+def not_early(log: str, tag: str) -> str | None:
+    """Why no player of this generation had begun before its job's turn. Empty: the log does not say it. None: one had, or the generation begins its block, where none can."""
+    said = _line(log, f"{tag}_AHEAD") or {}
+    if (place(log, tag) or {"index": 0})["index"] == 0 or "played_seconds" in said or said.get("thrown_away"):
+        return None
+    return said.get("why") or said.get(NOT_EARLY) or ""
 
 
 def not_used(log: str, tag: str) -> dict | None:

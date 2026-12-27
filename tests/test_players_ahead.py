@@ -164,7 +164,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
             stats, ahead = _next(before, at, crew=crew)
         assert not any(c.is_alive() for c in crew.children)
     assert ahead == now
-    assert asks == [{}, {"loaded": True}]  # the card's memory: what these players hold is not asked for again
+    assert asks == [{}, {"loaded": True, "playing": False}]  # the card's memory: what these players hold is not asked for again
     assert said["players"] == stats["loaded_ahead"] == 2
     records = [p["loaded_ahead"] for p in stats["procs"]]
     assert [r["net_sha256"] for r in records] == [sha256_file(before.nets[0])] * 2
@@ -343,6 +343,9 @@ def test_players_on_the_card_are_not_charged_a_second_time(monkeypatch: pytest.M
     assert [x.get("loaded") for x in (cold, ahead)] == [None, True]
     assert cold["usable_gib"] - cold["need_gib"] == pytest.approx(ahead["usable_gib"] - ahead["need_gib"])  # the same room is left
     limit = int(0.83 * total) - own * 3 // 2
+    monkeypatch.setattr(collect, "_gpu_memory", lambda *_a, **_k: pytest.fail("a card at work may answer only when these players have ended"))
+    assert collect.check_vram(settings, tmp_path, loaded=True, playing=True) == {"loaded": True, "not_asked": "these players play already"}
+    assert collect.check_vram(replace(settings, device="cpu"), tmp_path, loaded=True, playing=True) is None
     asks(limit + own, loaded=True)
     with pytest.raises(ValueError, match="GiB is usable"):
         asks(limit + own + 2, loaded=True)

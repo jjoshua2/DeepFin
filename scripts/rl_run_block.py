@@ -22,6 +22,7 @@ import argparse
 import contextlib
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -75,19 +76,24 @@ def says(**word: object) -> None:
 
 # ── The next job, ahead of its turn ────────────────────────────────────────
 
+UPDATED = re.compile(rb"^\[simple_rl\] stamp first_update .*\n", re.MULTILINE)  # simple_rl.phase_stamps
+NO_ANSWER_TRIES = 3  # so often the card is asked for its memory before a job is started ahead, when it does not answer in time
+
 
 class Ahead:
     """The job after the one that runs, started while that one learns; the processes of its collect load meanwhile (rl_run_phase.goes_ahead). ``why``: why it
     does not run. None: it does."""
 
-    def __init__(self, start: dict, job: dict) -> None:
-        """``job``: its label and command, ``after``, the file that seals the collect before its own, and ``unless``, the run's HOLD."""
+    def __init__(self, start: dict, job: dict, log: str) -> None:
+        """``job``: its label and command, ``after``, the file that seals the collect before its own, and ``unless``, the run's HOLD. ``log``: of the job before it, which
+        says when its trainer has made the first update."""
         self.start, self.job, self.supervisor = start, job, os.getppid()
         self.why: str | None = "the generation before it ended first"
-        self.tried = False
+        self.tries = NO_ANSWER_TRIES
         self.process: subprocess.Popen | None = None
         self.said: Any = None  # the file that keeps its words until its turn
         self.link: socket.socket | None = None
+        self.log, self.read, self.waits = log, 0, run_block.trainer_first(start)  # whether its players wait for that update
 
     def looks(self) -> None:
         """Called again and again while the job before it runs. Once the collect of that one is sealed its players have ended, so two crews never meet on
@@ -96,9 +102,16 @@ class Ahead:
             if self.why is None:
                 if (why := self.forbidden()) is not None:
                     self.ends(why)
-            elif not self.tried and os.path.exists(self.job["after"]):
-                self.tried = True
-                self.why = self.forbidden() or self.no_room()
+                elif self.waits and self.learns():
+                    self.waits = False
+                    self.tells(begin=True)
+            elif self.tries and os.path.exists(self.job["after"]):
+                self.tries -= 1
+                try:
+                    self.why = self.forbidden() or self.no_room()
+                    self.tries = 0
+                except subprocess.TimeoutExpired as exc:  # nobody knows yet whether there is room: asked again at the next look
+                    self.why = f"the card did not say how much of it is in use: {type(exc).__name__}: {exc}"
                 if self.why is None:
                     self.begins()
         except Exception as exc:
@@ -140,11 +153,23 @@ class Ahead:
             self.ends("another job was started ahead")
         return self.runs()
 
-    def goes(self, log: str) -> None:
-        """Its turn: it goes on in this log. One that has ended since is found by its exit code."""
+    def learns(self) -> bool:
+        """Whether the job before it has said since the last look that its first update is made."""
+        with open(self.log, "rb") as f:
+            f.seek(self.read)
+            new = f.read()
+        self.read += new.rfind(b"\n") + 1  # half a line is read again
+        return UPDATED.search(new) is not None
+
+    def tells(self, **word: Any) -> None:
+        """One that has ended since is found by its exit code."""
         assert self.link is not None
         with contextlib.suppress(OSError):
-            self.link.sendall(json.dumps({"log": log}).encode() + b"\n")
+            self.link.sendall(json.dumps(word).encode() + b"\n")
+
+    def goes(self, log: str) -> None:
+        """Its turn: it goes on in this log."""
+        self.tells(log=log)
 
     def words(self) -> bytes:
         """The end of what it said, for a log in which it did not say it. Marked, so that nobody reads it for the words of the job that made the generation."""
@@ -178,13 +203,23 @@ class Ahead:
 # ── The jobs ───────────────────────────────────────────────────────────────
 
 
-def looks(start: dict, made: int, status: str, waits: bool = False) -> tuple[str | None, dict]:
-    """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory."""
+def plays_already(job: dict) -> bool:
+    """Whether the players of this job have begun: they make their generation's folder first, with their mark in it (rl_run_phase._plays_early). A job that was started
+    ahead may have none that play: they still load or wait for the trainer beside them, or one was lost."""
+    return "folder" in job and run_block.only_early(Path(job["folder"]))
+
+
+def looks(start: dict, made: int, status: str, waits: bool = False, playing: bool = False) -> tuple[str | None, dict]:
+    """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. ``playing``: they play
+    already. Only then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
+    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all."""
     if made >= start["block"]["generations"]:
         return f"it has made its {made} generations", {}
     if status != "OK":
         return "the gate passed beside a foreign job, and each generation asks it anew", {}
     own = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}
+    if playing:
+        return gpu_gate.still_alone(asks=False)[0], {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": [], **own, "not_asked": "its players play already"}
     why, used = gpu_gate.still_alone(**own)
     return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own}
 
@@ -226,9 +261,14 @@ def alone_again(after: Ahead | None = None) -> bool:
     return True
 
 
-def cleared(job: dict, now: Ahead | None) -> bool:
+def its_own(job: dict, now: Ahead | None) -> Ahead | None:
+    """What was started ahead for this job, if it still runs."""
+    return now if now is not None and now.is_for(job) else None
+
+
+def cleared(job: dict, waited: Ahead | None) -> bool:
     """Whether this job can begin: it was started ahead and goes on, or there is no early play of its generation, or nobody is left who could still write to it."""
-    return (now is not None and now.is_for(job)) or not os.path.lexists(job["folder"]) or alone_again()
+    return waited is not None or "folder" not in job or not os.path.lexists(job["folder"]) or alone_again()
 
 
 def main() -> int:
@@ -249,10 +289,13 @@ def main() -> int:
         for made, line in enumerate(sys.stdin.buffer):
             job = json.loads(line)
             now, after = after, None
-            left = "folder" in job and not cleared(job, now)
+            waited = its_own(job, now)
+            left = not cleared(job, waited)
             require(made > 0 or not left, "processes are left that may still write into the generation's folder")
             if made:
-                over, seen = looks(start, made, passed.status, now is not None and now.runs())
+                over, seen = looks(start, made, passed.status, waited is not None, waited is not None and plays_already(job))
+                if waited is not None and (waited := its_own(job, now)) is None:  # lost during that look, which can last for two minutes
+                    left = not cleared(job, None)
                 over = over or ("what was started ahead has not ended" if left else None)
                 says(over=over)
                 if over:
@@ -261,14 +304,13 @@ def main() -> int:
             writes_to(job["log"])
             place = {"first": first, "index": made, "conductor": os.getpid()}
             words = f"RUN_BLOCK {json.dumps(place, sort_keys=True)}\nRUN_GPU {json.dumps(seen, sort_keys=True)}\n".encode()
-            waited = now if now is not None and now.is_for(job) else None
             if "next" in job:
                 if waited is None:
                     why = now.why if now is not None else "it begins a block" if not made else "nobody named it before its turn"
                     lost = run_block.puts_away(args.run, Path(job["folder"]), job["log"]) if "folder" in job else None
                     words += f"RUN_AHEAD {json.dumps({'why': why, **({} if lost is None else {'thrown_away': lost})})}\n".encode()
                 if job["next"] is not None and made + 1 < start["block"]["generations"] and passed.status == "OK":
-                    after = Ahead(start, job["next"])
+                    after = Ahead(start, job["next"], job["log"])
             os.write(1, words)  # all or none
             if waited is not None:
                 waited.goes(job["log"])
