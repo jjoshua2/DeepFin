@@ -55,8 +55,9 @@ lost, and its collect fills the folder in its turn and plays the games of a crew
 
 - **The refusal on the card.** There torch's count of the programs that it found was 7 of 7 for each player in 480 generations, and no kernel was added after the filling [measured], so it should not refuse a whole folder. That it
   sees a kernel being made is tested with a stand-in for triton, which the machines that run the tests do not have.
-- **A kernel that is found and cannot be read,** because its binary is gone or a file is empty, as a crash of the machine may leave it. By triton's code the player then ends with triton's own error [read, not run]. The folder still counts as
-  filled, so the next try would meet the same: somebody has to take `filled.json` away first. That is so with the helpers too, and was before this setting.
+- **A kernel that is found and cannot be read,** because its binary is gone or a file is empty. By triton's code the player then ends with triton's own error [read, not run], with the helpers too. The folder still counts as filled, so the next try
+  meets the same, and the second failure ends the run for good. **So `filled.json` has to be taken away before the first resume.** A crash of the machine could leave such a file, because torch and triton do not sync what they write. Since this
+  was found the file system is synced before `filled.json` is written, for all players. A folder that was filled by an older program has no such promise, but Linux writes what is older than half a minute to the disk by itself.
 - **The seconds it saves on the card.** The players' wait for their helpers goes, but it may only move. The end of a player holds the card too, and on the evening of 2026-12-26 a player without a helper also stood in the driver for minutes
   when it ended beside others that played (the identity collect of the line's third link, which runs the net uncompiled) [measured]. So in hours like those the setting alone may save nothing. On a quiet machine a crew is gone 1.8 s after its last
   game, helpers included [measured], so there is little to win at the end of play. At the start 192 processes fewer are started for each generation; what that saves is not measured.
