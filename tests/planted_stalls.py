@@ -36,10 +36,15 @@ SYNCED = f"{C}::test_a_folder_counts_as_filled_only_when_its_files_are_on_the_di
 BOTH = f"{O}::test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits"
 
 T, WHOLE = "tests/test_beside_play_tool.py", "docs/experiments/source/2026-12-26-beside-play-whole-set/"
-TOOL, KNOWN, NEW = f"{WHOLE}besideplay.py.txt", f"{WHOLE}known.py.txt", "scripts/runs/bw.py"
+TOOL, KNOWN, NEW, SMALLER = f"{WHOLE}besideplay.py.txt", f"{WHOLE}known.py.txt", "scripts/runs/bw.py", "scripts/runs/bv.py"
 WAITED, TOOK, WORD, PAIRS = (f"{T}::{x}" for x in ("test_a_generation_says_why_its_players_waited", "test_how_long_the_players_took_to_end", "test_the_rule_of_the_word", "test_two_pairs_and_a_card_that_answers_late"))
-WAY, TAKES, ANSWER, COPY, SET = (f"{T}::{x}" for x in ("test_what_is_in_the_way_of_a_launch", "test_the_programs_are_those_of_the_link_that_went_on_from_this_parent", "test_only_the_known_games_played_as_asked_are_the_same",
+WAY, FOUND, ANSWER, COPY, SET = (f"{T}::{x}" for x in ("test_what_is_in_the_way_of_a_launch", "test_the_parent_and_its_programs_are_found_without_a_name", "test_only_the_known_games_played_as_asked_are_the_same",
                                                       "test_the_known_games_are_played_from_a_copy_of_new_programs", "test_the_two_settings_differ_in_the_set_only"))
+
+RISES, PRICED, ACTED, LOOKED, TIMED, SMALL, THRICE = (f"{T}::{x}" for x in (
+    "test_the_level_rises_with_the_ends_that_the_overlap_hides", "test_the_reading_says_up_to_which_price_the_older_net_pays", "test_early_play_has_to_have_acted",
+    "test_others_memory_is_read_when_players_can_be_refused", "test_each_run_is_timed_by_its_own_words", "test_the_set_without_the_older_net_by_the_same_tool",
+    "test_other_games_are_an_answer_only_after_three_makings"))
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
@@ -69,7 +74,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("a sync that fails passes", "chess_anti_engine/simple_rl/common.py", "if libc.syncfs(fd) != 0:", "if libc.syncfs(fd) and False:", [SYNCED]),
         ("the folder still counts as filled", FORWARD, "    (folder / FILLED).unlink(missing_ok=True)\n", "", [MISSING, AGAIN, CREW]),
         ("the filling process may make none either", COLLECT, "not (fills or settings.forward_helpers)", "not settings.forward_helpers", [AGAIN, BEFORE]),
-        ("players with helpers are refused too", COLLECT, "not (fills or settings.forward_helpers)", "not fills", [f"{C}::test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs"]),
+        ("players with helpers are refused too", COLLECT, "not (fills or settings.forward_helpers)", "not fills", [BEFORE]),
         ("players without helpers make what is missing", COLLECT, "exact, folder if alone else None)", "exact, None)", [AGAIN, BEFORE]),
         ("nobody looks for helpers before the first game", COLLECT, "    if alone:\n        _demand_no_helpers()\n", "", [BEFORE]),
     ],
@@ -107,7 +112,21 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
     "whole": [
         ("nobody reads why players waited for the trainer", TOOL, ' or ahead.get("not_early"),', ",", [WAITED]),
         ("a late trainer is a failure", TOOL, ' or LATE_TRAINER in x["why"])]', ")]", [WORD]),
-        ("the level of the test before", TOOL, "MARK, LEVEL = 1.10, 1.09 ", "MARK, LEVEL = 1.10, 1.084 ", [WORD]),
+        ("the level of the test before", TOOL, '"mark": 1.10, "least": 1.09,', '"mark": 1.10, "least": 1.084,', [RISES]),
+        ("the level does not ask for the players' ends", TOOL, 'round(max(kind["least"], alone / (1 - PRICE)), 4)', 'kind["least"]', [RISES]),
+        ("the older net is free in the level", TOOL, "alone / (1 - PRICE)", "alone", [RISES]),
+        ("the overlap is said to hide more than the job's work", TOOL, 'min(end["seconds"], stamps["trainer_build_started"][-1] - clock["played"])', 'end["seconds"]', [TOOK]),
+        ("a ratio below the level is not refused", TOOL, "if bounds[1] < asked:", "if bounds[1] < mark:", [RISES]),
+        ("a pass without early play", TOOL, "if 2 * sum(did) <= len(did):", "if False:", [WORD]),
+        ("a pass does not say what was lost", TOOL, "*([lack] if kept else []), *full.values()", "*full.values()", [WORD]),
+        ("a wrong price", TOOL, '"pays_up_to": round(1 - alone / middle, 4)', '"pays_up_to": round(1 - 1 / middle, 4)', [PRICED, PAIRS]),
+        ("nobody asks whether trainer_first acted", TOOL, "if row[\"early_s\"] is not None and (late := not_behind_the_trainer(row, before)):", "if (late := None):", [PAIRS]),
+        ("a missing stamp passes for trainer_first", TOOL, "    if moved is None or trained is None:\n", "    if moved is None or trained is None:\n        return None\n    if False:\n", [ACTED]),
+        ("others' memory is looked up at the seal", TOOL, "sealed + ends + ADMISSION_S", "sealed + ADMISSION_S", [LOOKED]),
+        ("nobody says when the players had ended", TOOL, 'ends = ((before or {}).get("ends") or {}).get("seconds", 0.0)', "ends = 0.0", [TIMED]),
+        ("the smaller set is asked for early play", TOOL, '"early_s" if kind["older_net"] else "loading_s"', '"early_s"', [WAITED, SMALL]),
+        ("the smaller set is due to the older net", TOOL, '2 if SETS[plan["set"]]["older_net"] else 1', "2", [SMALL]),
+        ("only the first generation is compared", TOOL, "    for g in same:\n", "    for g in same[:1]:\n", [SMALL]),
         ("the line's first generation may be missing", TOOL, 'if rows["today"][0] and rows["today"][0] not in there:', "if False:", [PAIRS]),
         ("an unsealed generation of the line counts", TOOL, "/ f\"gen_{r['generation']:04d}/phase.json\").exists()]", "/ f\"gen_{r['generation']:04d}/collect/manifest.json\").exists()]", [PAIRS]),
         ("the players' ends are not kept", TOOL, 'd / "collect/players_ended.json", d / "train', 'd / "train', [PAIRS]),
@@ -115,11 +134,20 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("a launch without the known games at this pin", TOOL, 'if known.get("pin") != env["PIN_SHA"]:', "if False:", [WAY]),
         ("a launch after other known games", TOOL, 'elif known.get("same") is not True:', "elif False:", [WAY]),
         ("changed programs", TOOL, 'or tree(bank / "inputs/programs") != env.get("PROGRAMS_TREE"):', "or False:", [WAY]),
-        ("programs of a link from another end of the parent", TOOL, ' or start["parent"]["end_sha256"] != sha(parent / "end.json"):', ":", [TAKES]),
-        ("programs before the first seal", TOOL, 'if not (loop / f"gen_{base + 1:04d}/phase.json").exists():', "if False:", [TAKES]),
+        ("programs of a link from another end of the parent", TOOL, ' and given.get("end_sha256") == sha(old / "end.json")', "", [FOUND]),
+        ("any sealed link is the parent", TOOL, 'if p.name.rpartition("-")[0] in due and (p', "if (p", [FOUND]),
+        ("a refusal leaves the parent of before named", TOOL, "    sums.unlink(missing_ok=True)", "    sums.exists()", [FOUND]),
+        ("two claims with room for one", TOOL, "COPIES_GIB if newest(bank) is None and not a.launch else REST_GIB", "REST_GIB", [WAY]),
+        ("a launch of links that were made for the other set", TOOL, 'if made.get("set") != env.get("SET"):', "if False:", [WAY]),
+        ("programs before the first seal", TOOL, 'if not (loop / f"gen_{base + 1:04d}/phase.json").exists():', "if False:", [FOUND]),
         ("the known games with helpers", KNOWN, "forward_helpers=False)", "forward_helpers=True)", [COPY]),
         ("known games that were played otherwise", KNOWN, " and as_asked and whole,", " and whole,", [ANSWER]),
         ("known games with programs that were made anew", KNOWN, " and as_asked and whole,", " and as_asked,", [ANSWER]),
+        ("other games are an answer at once", KNOWN, "MAKINGS = 3 ", "MAKINGS = 1 ", [THRICE]),
+        ("the same programs play again", KNOWN, 'for name in ("F", "K"):', 'for name in ("K",):', [THRICE]),
+        ("the driver keeps the making before", KNOWN, 'for name in ("fill", "known"):', 'for name in ("known",):', [THRICE]),
+        ("games that were not played as asked are tried again", KNOWN, 'not said["same"] and said["as_asked"] and said["programs_from_disk_and_players_ended"]', 'not said["same"]', [THRICE]),
+        ("the smaller set with the older net", SMALLER, '"players_ahead": True}', '"players_ahead": True, "older_net": True}', [SET]),
         ("the set without the wait for the trainer", NEW, ', "trainer_first": True', "", [SET]),
         ("the set with helpers", NEW, '"forward_helpers": False', '"forward_helpers": True', [SET]),
     ],

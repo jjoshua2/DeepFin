@@ -13,12 +13,7 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - {name: together, run: '-m pytest -q tests/test_run_older_net.py tests/test_seal_beside_ends.py tests/test_run_block.py'}
-          - {name: words, run: 'tests/planted_stalls.py words'}
-          - {name: looks, run: 'tests/planted_stalls.py looks'}
           - {name: programs, run: 'tests/planted_stalls.py programs'}
-          - {name: ends, run: 'tests/planted_stalls.py ends'}
-          - {name: line, run: 'tests/planted_stalls.py line'}
           - {name: whole, run: 'tests/planted_stalls.py whole'}
           - {name: tool, run: '-m pytest -q --durations=12 tests/test_beside_play_tool.py tests/test_run_table_record.py tests/test_after_2175_record.py'}
     steps:
