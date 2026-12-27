@@ -1,5 +1,6 @@
 # known.sh: does the program at the new pin play its known games with the settings of the set that must not change a game? About six minutes of the card, in the same gap as the test and
-# before launch.sh, which refuses without the answer. The last line of known.log says SAME or OTHER; known/answer.json says it to launch.sh.
+# before launch.sh, which refuses without the answer. The last line of known.log says SAME or OTHER; known/answer.json says it to launch.sh. After other games it makes new programs and
+# plays again by itself, up to three times in all (18 minutes): a good program can give other games by chance, so only the third time is an OTHER.
 #   DRY=1    every check that touches no card, and the command; starts nothing
 # To stop it with everything it started:  kill -TERM -- -"$(cat <bank>/known.pid)"
 set -u
