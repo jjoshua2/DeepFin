@@ -45,7 +45,7 @@ RISES, PRICED, ACTED, LOOKED, TIMED, SMALL, THRICE = (f"{T}::{x}" for x in (
     "test_the_level_rises_with_the_ends_that_the_overlap_hides", "test_the_reading_says_up_to_which_price_the_older_net_pays", "test_early_play_has_to_have_acted",
     "test_others_memory_is_read_when_players_can_be_refused", "test_each_run_is_timed_by_its_own_words", "test_the_set_without_the_older_net_by_the_same_tool",
     "test_other_games_are_an_answer_only_after_three_makings"))
-PARTS = f"{T}::test_without_the_older_net_both_settings_play_with_the_same_net"
+PARTS, RISING = f"{T}::test_without_the_older_net_both_settings_play_with_the_same_net", f"{T}::test_a_smaller_set_does_not_pass_beside_a_load_that_rises"
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
@@ -126,10 +126,13 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("others' memory is looked up at the seal", TOOL, "sealed + ends + ADMISSION_S", "sealed + ADMISSION_S", [LOOKED]),
         ("nobody says when the players had ended", TOOL, 'ends = ((before or {}).get("ends") or {}).get("seconds", 0.0)', "ends = 0.0", [TIMED]),
         ("the smaller set is asked for early play", TOOL, '"early_s" if kind["older_net"] else "loading_s"', '"early_s"', [WAITED, SMALL]),
-        ("the smaller set is due to the older net", TOOL, '2 if SETS[plan["set"]]["older_net"] else 1', "2", [SMALL]),
+        ("the smaller set is due to the older net", TOOL, "2 if older else 1", "2", [SMALL]),
         ("another net in the smaller set is not said", TOOL, "if g not in same and (g == first or not older)]", "if g not in same and g == first]", [PARTS]),
         ("another net is excused though today's setting plays the line's games", TOOL, "if g != first and other and other[0] <= g]", "if g != first]", [PARTS]),
         ("any other game of today's setting excuses another net", TOOL, "if g != first and other and other[0] <= g]", "if g != first and other]", [PARTS]),
+        ("the smaller set passes beside a load that rises", TOOL, 'if kind["slower"] is not None and (', "if False and (", [RISING]),
+        ("a load that falls ends a pass", TOOL, 'out["trend"] > kind["slower"]', 'abs(out["trend"]) > kind["slower"]', [RISING]),
+        ("the trend of the whole time counts for one pair", TOOL, '(1 / (today[-1]["pair"] - today[0]["pair"]))', "1", [RISING]),
         ("a negative price", TOOL, 'if s > 0 else "at no price"', 'if s > -9 else "at no price"', [TIMED]),
         ("nobody hears of the makings with other games", TOOL, 'if before := known.get("other_games_before"):', "if before := None:", [WAY]),
         ("only the first generation is compared", TOOL, "    for g in same:\n", "    for g in same[:1]:\n", [SMALL]),
