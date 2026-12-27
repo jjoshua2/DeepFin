@@ -200,15 +200,15 @@ def opened(tmp_path, vp) -> Iterator[Test]:
 
 
 def test_two_pairs_and_a_card_that_answers_late(opened, bp):
-    """The driver's own readings take six seconds from the beginning. While the players of the second generation play early the program's readings hang too: that play is lost, the
-    block is over, and nothing is stopped."""
+    """The driver's own readings take six seconds from the beginning. From the first generation's play on the program's readings hang too: nobody can say whether there is room
+    for players beside its learn step, so the second one's do not play early, the block is over, and nothing is stopped."""
     t = opened
     sealed = t.runs["new"] / "A/loop/forward-cache/triton/kernel/__grp__a.json"
     assert read(sealed) == {"child_paths": {"a.so": str(sealed.with_name("a.so"))}}
     write_over(t.reads, {"memory.used": 9000, "utilization.gpu": 90, "slow_s": 6})
-    t.file.write_text(json.dumps({**read(t.file), "meets": {str(t.base + 1): "hangs"}}))  # the first generation does not learn before that: its end is the second one's turn
+    t.file.write_text(json.dumps({**read(t.file), "meets": {str(t.base + 1): "hangs"}, "meets_at": "collect_started"}))  # its play waits, so that nothing is sealed before that
     driver = t.begins()
-    t.until(lambda: t.met(f"{t.base + 2}-plays").exists(), driver)
+    t.until(lambda: any("RUN_GPU" in p.read_text() for p in (t.runs["new"] / "jobs").glob(f"A-{t.base + 1}_*.log")), driver)
     bt.shows(t.card, hangs=1)
     t.met("hangs").touch()
     t.until(lambda: "the block is over after 1 of" in (t.out / "new.txt").read_text(), driver)
@@ -231,7 +231,7 @@ def test_two_pairs_and_a_card_that_answers_late(opened, bp):
     (lost,) = d["lost"]
     assert (lost["generation"], lost["pair"]) == (t.base + 2, 0)
     assert bp.SLOW.search(lost["why"]), lost
-    assert lost["seconds"] > 0
+    assert lost["seconds"] is None  # nothing was thrown away
     assert lost["others_gib"] > 0
     first, second = d["pairs"]
     today = [c["seconds"] for c in d["cells"] if c["side"] == "today"]
@@ -902,7 +902,7 @@ def test_others_memory_is_read_when_players_can_be_refused(bp, tmp_path, held, w
 def test_the_words_that_name_a_refusal_are_the_programs_own(bp, monkeypatch, tmp_path):
     """The tool tells by them when others' memory counts."""
     room = {"free_mib": 10722, "usable_share": 0.9, "host_gib": 51}
-    x = rl_run_block.Ahead({"players_ahead": room}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "HOLD")})
+    x = rl_run_block.Ahead({"players_ahead": room}, {"label": "A-2", "argv": ["sleep", "600"], "after": str(tmp_path / "sealed"), "unless": str(tmp_path / "HOLD")}, str(tmp_path / "A-1.log"))
     monkeypatch.setattr(gpu_gate, "card_memory_mib", lambda: (3000, 32607))
     monkeypatch.setattr(rl_run_block.vn_control, "mem_available_kib", lambda: 39 << 20)
     assert x.no_room() == MEMORY

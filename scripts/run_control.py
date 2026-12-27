@@ -41,6 +41,7 @@ Exit 0 is the end seal, exit 75 a resumable stop, exit 13 a terminal stop. Nothi
 
 from __future__ import annotations
 
+import collections
 import contextlib
 import fcntl
 import functools
@@ -250,6 +251,7 @@ class Run(vp_control.Run):
                 self.ahead.end()
             self.end_block("the walk is at its end")
         if self.older:
+            out[run_block.NOT_EARLY] = [{"name": r["name"], "why": r[run_block.NOT_EARLY]} for r in self.trace if run_block.NOT_EARLY in r]
             out["thrown_away"] = run_block.thrown_away(self.run, {r["name"] for r in self.trace if r["code"] == 0 or r["recovered"] is not None})
         return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
 
@@ -268,8 +270,11 @@ class Run(vp_control.Run):
         try:
             return super().launch(request, log, reserve, need, *(() if popen is None else (popen,)))
         finally:
-            if self.older and (lost := run_block.not_used(log.read_text(errors="replace") if log.exists() else "", self.TAG)) is not None:
+            said = log.read_text(errors="replace") if self.older and log.exists() else ""
+            if (lost := run_block.not_used(said, self.TAG)) is not None:
                 self.thrown(request["label"], lost["seconds"], lost["why"], lost["to"])
+            if (why := run_block.not_early(said, self.TAG)) is not None:
+                print(f"{request['label']}: no player had begun before its turn: {why or 'its log does not say why'}", flush=True)
             if self.block is not None and not self.block.goes_on:
                 self.end_block(f"{request['label']} was refused, stopped or failed")
 
@@ -382,6 +387,9 @@ class Run(vp_control.Run):
                 early = self.trace[-1]["played_ahead_s"] = run_block.early_s(log_text, self.TAG)
                 check(early == read(stats).get("played_ahead", {}).get("seconds"),
                       f"players had played for {early} s before the turn of {spec['label']} by its log, and not by its sealed collect")
+                if (why := run_block.not_early(log_text, self.TAG)) is not None:  # the line pays for the older net, and got nothing for it here
+                    check(why != "", f"no player had begun before the turn of {spec['label']}, and its log does not say why")
+                    self.trace[-1][run_block.NOT_EARLY] = why
 
     def audit(self, spec: dict) -> dict:
         key = (run_ahead.audit, spec["line"], spec["generation"])
@@ -484,6 +492,8 @@ class Command:
     def recount(self, a: dict, seal: str) -> dict:
         out, checks = vp_control.recount(a, seal, self.Run), self.Run.CHECKS
         run = Path(a["run"])
+        if (late := read(run / "end.json").get(run_block.NOT_EARLY)) is not None:
+            out[run_block.NOT_EARLY] = {"times": len(late), "why": dict(collections.Counter(x["why"] for x in late))}
         if (lost := read(run / "end.json").get("thrown_away")) is not None:
             out["thrown_away"] = {"times": len(lost), "seconds": round(sum(x["seconds"] for x in lost), 1), "beside": "other jobs: in no job's time"}
         if checks.link is None:

@@ -135,6 +135,38 @@ only before a job starts and while one waits or plays early, and those cells beg
 
 It would give nothing away unless a learn step with its checks took longer than the play beside it. Two lanes need the big form; half 0 puts them at 1.02 times this setting.
 
+## When the card answers late
+
+On 2026-12-26 requests that change what a process holds on the card (a new context, more memory, the end of a process, a status query) waited up to some minutes in the machine's graphics driver, while programs that had
+everything went on computing. In the first launch of [the test on the card](2026-12-26-beside-play-again.md) two trainers that were made beside a crew at work took 196 and 304 s for it, against 2 s, and one snapshot
+stood 125 s where it loads the net before [measured]. What makes the driver so slow is not known. Two changes keep such an hour from costing the generation, and neither changes a bit.
+
+**Nobody of the run asks `nvidia-smi` while its own players play early.** The conductor's look at a turn and the collect's own look need an answer of the driver, and one that came too late ended the block and threw the
+early play away. Players that already play on the card have shown that there is room for them. The job's log says `"not_asked": "its players play already"` and `"memory_used_mib": null`. This belongs to `older_net`;
+without early play every look is as before. **It is left out only while players really play:** the conductor sees that by the folder which they make first. A crew that still loads, waits for the trainer or was lost is no
+reason not to ask.
+
+**What this look no longer sees.** The conductor still looks for processes of others that hold the card, which needs no answer of the driver. That finds every job inside this Linux system. A program of the Windows
+side has no process there, and only the memory shows it. If it takes much, the next look for room after a seal refuses early players from about 9.7 GiB in use on, and then the turn asks again. **One that takes about 1.6 to
+7 GiB stays unseen until the block ends** [both calculated, by the review]; with blocks of twelve that is most of an hour. Before, every turn looked. What it costs is speed, and memory that the test's own readings of the card
+would show; no bit changes.
+
+**`"trainer_first": true` in the block, a word of its own that needs `older_net`: the next crew loads, and plays its first batch when the learn step beside it has made its first update.** The conductor reads that from
+the learn step's own stamp and tells the crew. By then the trainer has its context and its memory, and it has already loaded the net that its snapshot and its end compare with. Without the word it loads that net where it
+is first needed, in the middle of play. If the update is not heard of before the turn, the crew has loaded ahead and plays in its turn. **Then the line pays for the older net and gets nothing for it, so it is said and
+counted:** the job's log and the supervisor's give the reason, the audit refuses a generation without early play whose log gives none, and the end record and every recount name how often it happened, and why (`not_early`).
+The same holds for early play that did not begin for any other reason. The conductor sends the word to every job that it has started ahead. One that has no players who could begin passes over it.
+
+| time after the seal of collect g, on a quiet machine | |
+| --- | --- |
+| the first update of learn step g | 21 to 23 s [measured in the line and in the test's quiet cells] |
+| the next crew has loaded | 25 to 27 s [measured] |
+| what the crew waits | 0 to 3 s of the 52 to 60 that early play saves [calculated] |
+
+It does not help against a driver that answers late when the players leave, or when the learn step's process ends beside play. **And neither of the two does anything for a line without early play:** there the trainer is made when nobody
+plays, and every look at the card stays as it is. What such a line loses at the end of its plays is another matter
+([players without torch's compile helpers](https://github.com/jjoshua2/DeepFin/pull/2225)).
+
 ## The proof on the processor
 
 A tiny net, and the real supervisor, conductor, jobs and players as processes that find, stop and outlive each other (`tests/block_tiny.py`, as for the blocks and the players that load ahead). Not real are the card
@@ -163,8 +195,14 @@ now: early play of a generation that a resume recovered is not lost; the log say
 without the flag. And one change that the reviewer did not ask for: when `nvidia-smi` does not answer in its 20 s, the conductor asks up to three times whether there is room for early players, not once. This also holds for
 players that only load ahead.
 
+**For the look that is left out and for `trainer_first`:** in every test run, three generations of the tiny line with the word have the control's nets and rows, each crew's first move lies after the first update and
+before the receipt of the learn step beside it, and a conductor that never hears of the trainer gives a line that plays in its turns, with the same bits, asks the card at each of them and counts them. A line that
+loses a player while it loads hears the word too, plays that generation in its turn and the next one early. A learn step that loads the net before first starts its updates from the
+same random state and writes the same files.
+
 ## Not checked
 
+- **`trainer_first` on the card.** That a trainer which is made before the crew plays is not held up later is read from two learn steps, not tested.
 - **Nothing of this has run on the card.** What a generation takes there comes from one half of one launch of the card-sharing test, whose crews and learn steps were the line's but whose order was the test's own.
   Before a link asks for it, one block of four has to run on copies on the card, as the design of the second lane wanted for its own form.
 - Whether the older rows are read in time. The reading starts at the turn, with some 45 s of play left, where today it has the whole play. What is not read by then is waited for before the learn step.

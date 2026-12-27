@@ -209,7 +209,8 @@ def walks() -> int:
 
 
 def holds() -> int:
-    """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it."""
+    """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it. The world's ``deaf``: it
+    never hears that a trainer has made its first update."""
     def gate(start: dict, share: bool = True) -> Any:
         g = read(Path(start["run"]) / "active.json")["label"].partition("-")[2]
         _at("gate", int(g), {"conductor": os.getpid(), "supervisor": os.getppid()})
@@ -224,7 +225,8 @@ def holds() -> int:
     real, opens = rl_run_block.gate, rl_run_block.writes_to
     if "kills" not in _world():
         return rl_run_block.main()
-    with patch.object(rl_run_block, "gate", gate), patch.object(rl_run_block, "writes_to", writes_to):
+    deaf = patch.object(rl_run_block, "UPDATED", re.compile(rb"never")) if _world().get("deaf") else contextlib.nullcontext()
+    with patch.object(rl_run_block, "gate", gate), patch.object(rl_run_block, "writes_to", writes_to), deaf:
         return rl_run_block.main()
 
 
@@ -284,7 +286,7 @@ def plays() -> int:
     on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
     ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, ``early game``, one of their games has ended, and ``unmarked``, at its
     turn, when the mark of early play is gone from its folder. The world's
-    ``meets`` holds a job at its first update until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
+    ``meets`` holds a job at its first update, or at its ``meets_at``, until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
     are told to play by another plan than the job finds at its turn."""
     real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
     here = int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
@@ -297,7 +299,7 @@ def plays() -> int:
             real_gate(*a, **kw)
 
     def moment(stage: str, g: int) -> None:
-        if stage == "first_update" and (name := _world().get("meets", {}).get(str(g))) is not None:
+        if stage == _world().get("meets_at", "first_update") and (name := _world().get("meets", {}).get(str(g))) is not None:
             deadline = time.monotonic() + 300
             while not _met(name).exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
