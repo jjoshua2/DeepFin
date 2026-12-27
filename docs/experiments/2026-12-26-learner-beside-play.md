@@ -1,7 +1,7 @@
 # The next generation's players begin while the trainer works
 
 **BUILT, OFF; not run on the card (2026-12-26). It changes the recipe: every generation is played by an older net.** A table can ask for it, no table does, and one that does not is as before.
-It is the program that the word LEARNER BESIDE PLAY of the [card-sharing test](2026-12-24-share-card.md) would call for. That test has no word, and [a test of this program itself](2026-12-26-beside-play-on-the-card.md) takes its place. Its first launch is UNREAD, and [it is planned anew](2026-12-26-beside-play-again.md). Until that one has a word nothing here says that a line should use it.
+It is the program that the word LEARNER BESIDE PLAY of the [card-sharing test](2026-12-24-share-card.md) would call for. That test has no word, and [a test of this program itself](2026-12-26-beside-play-on-the-card.md) takes its place. Its first launch is UNREAD, and [it is planned anew, together with the other settings](2026-12-26-beside-play-whole-set.md). Until that one has a word nothing here says that a line should use it.
 The [design of the second lane](2026-12-24-generations-in-blocks.md#the-second-lane-a-design-not-built) asks for a supervisor with two open requests. This setting does not need one: the job that is
 [started ahead](2026-12-25-players-load-ahead.md) today loads its players and waits, and here its players also play before its turn. It seals nothing before its turn.
 
@@ -138,7 +138,7 @@ It would give nothing away unless a learn step with its checks took longer than 
 ## When the card answers late
 
 On 2026-12-26 requests that change what a process holds on the card (a new context, more memory, the end of a process, a status query) waited up to some minutes in the machine's graphics driver, while programs that had
-everything went on computing. In the first launch of [the test on the card](2026-12-26-beside-play-again.md) two trainers that were made beside a crew at work took 196 and 304 s for it, against 2 s, and one snapshot
+everything went on computing. In the first launch of [the test on the card](2026-12-26-beside-play-on-the-card.md) two trainers that were made beside a crew at work took 196 and 304 s for it, against 2 s, and one snapshot
 stood 125 s where it loads the net before [measured]. What makes the driver so slow is not known. Two changes keep such an hour from costing the generation, and neither changes a bit.
 
 **Nobody of the run asks `nvidia-smi` while its own players play early.** The conductor's look at a turn and the collect's own look need an answer of the driver, and one that came too late ended the block and threw the

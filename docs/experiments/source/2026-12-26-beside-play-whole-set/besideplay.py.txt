@@ -1,5 +1,6 @@
-"""The long line's own program on the card, on copies: today's setting against players that begin while the trainer works, in pairs of short cells. The record and the rule:
-docs/experiments/2026-12-26-beside-play-again.md. The first launch (2026-12-26-beside-play-on-the-card.md) was played by an older form of this file. Runs with the Python that the line gives its supervisor (3.13, a torch without a card).
+"""The long line's own program on the card, on copies: today's setting against the whole set of settings that shorten a generation, in pairs of short cells. The set: players that
+begin while the trainer works, a collect that is sealed while its players still end, and players without torch's compile helpers. The record and the rule:
+docs/experiments/2026-12-26-beside-play-whole-set.md. The first launch (2026-12-26-beside-play-on-the-card.md) was played by an older form of this file. Runs with the Python that the line gives its supervisor (3.13, a torch without a card).
 
     besideplay.py opens --out O --pin W --revision S ...    claims both links and fills them, ready to go on. No card
     besideplay.py check --bank B [--launch]                 may prepare.sh, or a launch, start now? Prints what is in the way
@@ -7,6 +8,7 @@ docs/experiments/2026-12-26-beside-play-again.md. The first launch (2026-12-26-b
     besideplay.py ended --out O --driver PID --since NS     waits for the driver's end, then says how the card goes back, reads, and says the word
     besideplay.py read --out O                              reads a launch again
     besideplay.py lineage --pin W --parent P --out FILE     lists what every start of a link looks for in the parent's folder, for ``check``
+    besideplay.py programs --parent P --next N --to D       copies the compiled programs with which the line's next link plays
 
 **What plays is the program itself**: ``run_control.py resume`` with its conductor, jobs and players, as the line starts it. Only the claim of the two links is made by this
 file (``opens``), because of one rule of the claim that is right for the line and wrong for a test: a link is refused where another one already goes on from the same parent.
@@ -35,11 +37,11 @@ from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-NAMES = {"new": "BR", "today": "TR"}  # in the order in which they play
+NAMES = {"new": "BW", "today": "TW"}  # in the order in which they play
 PAIR = {"new": 3, "today": 2}  # generations of a cell; the new setting's blocks are as long. The first one of a cell is left out in both: a supervisor has just started
 LEAST, MOST = 3, 4  # pairs of cells
 BLOCK = 12  # generations of the block for which the ratio is worked out: that of the line, if it takes the setting
-MARK, LEVEL = 1.10, 1.084
+MARK, LEVEL = 1.10, 1.09  # the level: what the set without the older net would give, and 2% for that net
 T90 = {2: 3.078, 3: 1.886, 4: 1.638}  # for so many pairs: Student's t that is passed by chance once in ten times
 QUIET = {"start": 45.0, "I": 270.0, "new": 665.0, "today": 510.0}  # seconds on a quiet machine: a supervisor's start, an identity check, and the two cells
 OTHERS_MOST = 6.0  # processors that other jobs may use when a launch begins; a pair beside more of them is called loaded
@@ -63,6 +65,7 @@ HOLDER = re.compile(r"holds the GPU device(?:: pid \d+)? via fd \w+: (\S+)")  # 
 NOBODY = "the gate passed beside a foreign job"  # the conductor's words for every ``OK shared``. One that names somebody has ended the launch before
 ODD_REFUSALS = 4  # of one job, for another reason than a job of somebody else or a late answer; the program asks again after 20 s
 ANOTHER_PLAN = "it was played by another plan"
+LATE_TRAINER = "before the first update of the trainer"  # rl_run_phase's words: these players had loaded and waited, and play in their job's turn
 BEGINS = "it begins a block"
 NO_FAULT = re.compile(r"minutes are over$|with the line's play\.sh$")  # an end that has nothing to do with what was measured
 
@@ -612,6 +615,7 @@ def run(a: argparse.Namespace) -> int:
 # ── The reading ────────────────────────────────────────────────────────────
 
 STAMP = re.compile(r"^\[simple_rl\] stamp (\w+) generation=\d+ mono_ns=(\d+)", re.MULTILINE)
+PLAYED = re.compile(r"^\[simple_rl\] stamp collect_played generation=\d+ mono_ns=\d+ wall_ns=(\d+)", re.MULTILINE)
 
 
 def written(path: Path) -> list[str]:
@@ -644,16 +648,20 @@ def generation(side: dict, g: int, events: list[dict]) -> dict | None:
     waited = [tuple(float(x) for x in f) for f in re.findall(r"^\[trainer\] window_timing .*?train_time_s=([\d.]+) batch_prefetch_wait_s=([\d.]+)", log, re.MULTILINE)]
     reads = [float(a or b) for a, b in re.findall(r"copied on \d+ thread\(s\) in ([\d.]+) s|; ([\d.]+) s on its thread", log)]
     asked = min(r["begin"] for _, r in records) / 1e9  # with what the gate refused before, which costs the line its time too
+    ends = folder / "collect/players_ended.json"  # only of a collect that was sealed while its players were still ending
+    lasts = [p["started_at"] + p["wall_seconds"] for p in stats.get("procs", []) if "started_at" in p]  # by the machine's clock, as the stamps' second number
+    played = [int(x) / 1e9 for x in PLAYED.findall(log)]
     parts = {name: round(stamps[key][i] - begin, 1) for name, key, i in (
         ("first move", "collect_first_move", 0), ("played", "collect_played", -1), ("sealed", "collect_sealed", -1), ("first update", "first_update", 0),
         ("last update", "last_update", -1), ("receipt", "receipt_written", -1)) if key in stamps}
     return {"generation": g, "asked": asked, "begin": begin, "validated": seen[0], "job_s": round((record["end"] - record["begin"]) / 1e9, 1), "refused": sum(r["code"] == 8 for _, r in records),
             "other_tries": sum(r["code"] not in (0, 8) for _, r in records), "index": said(log, "RUN_BLOCK").get("index"), "early_s": ahead.get("played_seconds"),
-            "not_early": None if "played_seconds" in ahead else ahead.get("why"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
+            "not_early": None if "played_seconds" in ahead else ahead.get("why") or ahead.get("not_early"), "lost_s": (ahead.get("thrown_away") or {}).get("seconds"),
             "card_at_turn_mib": said(log, "RUN_GPU").get("memory_used_mib"), "parts": parts, "clock": clock,
             "learn_s": round(stamps["receipt_written"][-1] - clock["sealed"], 1) if "receipt_written" in stamps and "sealed" in clock else None,
             "trainer_made_in_s": round(stamps["trainer_built"][-1] - stamps["trainer_build_started"][-1], 1) if "trainer_built" in stamps else None,
             "loading_s": ahead.get("loading_seconds"), "trained_s": round(sum(x[0] for x in waited), 1), "waited_for_batches_s": round(sum(x[1] for x in waited), 1), "read_rows_s": reads, "rows": stats["rows"], "games": stats["games"],
+            "ends": {k: load(ends)[k] for k in ("seconds", "waited_seconds")} if ends.exists() else {"seconds": round(played[-1] - max(lasts), 1)} if played and lasts else None,
             "beside": beside(record.get("gpu") or {})}
 
 
@@ -726,17 +734,19 @@ def data(plan: dict, rows: dict[str, list[dict | None]]) -> dict:
         if one != two:
             wrong.append(f"generation {first} is played by the same net in both settings, and has other games or rows")
     if plan["sealed"]:
-        other = []
-        for row in filter(None, rows["today"]):
+        other, there = [], [r for r in filter(None, rows["today"]) if (Path(plan["sealed"]) / f"gen_{r['generation']:04d}/phase.json").exists()]  # the line may not have come so far
+        for row in there:
             theirs = Path(plan["sealed"]) / f"gen_{row['generation']:04d}/collect/manifest.json"
             if load(theirs)["outputs"]["games"]["sha256"] != sha(games("today", row["generation"]) / "games.jsonl"):
                 other.append(row["generation"])
-        if first in other:
+        if rows["today"][0] and rows["today"][0] not in there:
+            wrong.append(f"the line has not sealed generation {first}, so nobody can say whether today's setting plays its games")
+        elif first in other:
             wrong.append(f"today's setting played other games in generation {first} than the line sealed, from the same net")
         elif other:
             notes.append(f"today's setting played the line's own games up to generation {other[0] - 1}, and others from {other[0]} on: the card does not repeat every training")
-        elif rows["today"][-1]:
-            notes.append("today's setting played the line's own games in all generations")
+        elif there:
+            notes.append(f"today's setting played the line's own games in all {len(there)} generations that both have")
     return {"wrong": wrong, "played": played, "notes": notes}
 
 
@@ -850,7 +860,7 @@ def word(f: dict) -> dict:
     other = [*f["data"]["wrong"], *(f"generation {x['generation']}: {x['why']}" for x in lost if ANOTHER_PLAN in x["why"])]
     if other:
         return {**out, "verdict": "NOT THE SAME DATA", "because": other}
-    odd = [x for x in lost if not (SLOW.search(x["why"]) or NOBODY in x["why"] or only_looks(x["why"]) or NO_ROOM.search(x["why"]))]
+    odd = [x for x in lost if not (SLOW.search(x["why"]) or NOBODY in x["why"] or only_looks(x["why"]) or NO_ROOM.search(x["why"]) or LATE_TRAINER in x["why"])]
     enough = f["stopped"] and NO_FAULT.search(f["stopped"]) and len(pairs) >= f["least"]  # what was broken off is a pair more than the plan needs
     unread = [*([f["stopped"]] if f["stopped"] and not enough else []), *f["trouble"], *(f"generation {x['generation']} was not begun early: {x['why']}" for x in odd)]
     room = [x for x in kept if NO_ROOM.search(x["why"])]
@@ -865,17 +875,18 @@ def word(f: dict) -> dict:
     says = f"{middle:.3f}, between {bounds[0]:.3f} and {bounds[1]:.3f}"
     if middle >= MARK and bounds[0] >= LEVEL:
         few = sum(c["readings"] for c in new) < FEW_READINGS
-        return {**out, "verdict": "LEARNER BESIDE PLAY", "because": [f"{says}: at least {MARK:.2f}, and the lower bound at least {LEVEL}",
+        return {**out, "verdict": "THE WHOLE SET", "because": [f"{says}: at least {MARK:.2f}, and the lower bound at least {LEVEL}",
                                                                      *full.values(), *(["THE CARD'S MEMORY WAS HARDLY READ: look at it once before a line uses this"] if few else [])]}
     if bounds[1] < MARK:
-        return {**out, "verdict": "LOAD AHEAD ALONE", "because": [f"{says}: all of it below {MARK:.2f}", *(
-            [f"early play was lost {len(kept)} times for want of an answer, a name or room: this closes nothing, and the test may be repeated"] if kept else [])]}
+        return {**out, "verdict": "NOT WITH THE OLDER NET", "because": [f"{says}: all of it below {MARK:.2f}", *(
+            [f"early play was lost {len(kept)} times for want of an answer, a name, room or an early trainer: this closes nothing, and the test may be repeated"] if kept else [])]}
     return {**out, "verdict": "NOT DECIDED", "because": [f"{says}: the mark {MARK:.2f} or the level {LEVEL} lies between the bounds"]}
 
 
 FOLLOWS = {
-    "LEARNER BESIDE PLAY": "the line's next table may ask for blocks of 12 with players_ahead and older_net; its record must say that this changes the recipe",
-    "LOAD AHEAD ALONE": "the next table may ask for blocks of 12 with players_ahead, as run LA allowed; older_net stays off",
+    "THE WHOLE SET": "one new line, LQ, takes all of it at the next change of link: blocks of 12 with players_ahead, older_net and trainer_first, seal_beside_ends, forward_helpers false. Its record "
+                     "must say that the older net changes the recipe",
+    "NOT WITH THE OLDER NET": "older_net and trainer_first stay off, and the line goes on as it is. Whether the rest of the set is worth a line of its own is not measured here",
     "NOT DECIDED": "older_net stays off, and this closes nothing. A repeat counts by itself: its pairs are not added to these",
     "DOES NOT FIT": "older_net stays off until its memory is measured anew",
     "NOT THE SAME DATA": "no line uses it until the difference is explained in the record",
@@ -927,7 +938,7 @@ def keeps(plan: dict, to: Path) -> None:
         run_ = Path(side["run"])
         for p in [*run_.glob("*.json"), *run_.glob("jobs/*"), *run_.glob("attempts/*.json"),
                   *(q for g in range(side["base"] + 1, side["base"] + plan["most"] * plan["pair"][name] + 1) if (d := run_ / side["line"] / f"loop/gen_{g:04d}").exists()
-                    for q in (d / "phase.json", d / "collect/stats.json", d / "collect/manifest.json", d / "train/manifest.json"))]:
+                    for q in (d / "phase.json", d / "collect/stats.json", d / "collect/manifest.json", d / "collect/players_ended.json", d / "train/manifest.json"))]:
             if p.is_file():
                 new = to / run_.name / p.relative_to(run_)
                 new.parent.mkdir(parents=True, exist_ok=True)
@@ -968,6 +979,10 @@ def table(d: dict) -> list[str]:
             out.append(f"        after the seal before: {', '.join(f'{k} {x:.0f} s' for k, x in r.get('since_the_seal', {}).items()) or 'the first of its cell'}; from its own seal "
                        f"to its receipt {r['learn_s']} s, of them {r['trainer_made_in_s']} to make the trainer; the trainer waited {r['waited_for_batches_s']} of its {r['trained_s']} s for batches; "
                        f"older rows read in {r['read_rows_s']} s")
+            if r.get("ends"):
+                e = r["ends"]
+                out.append(f"        its players were gone {e['seconds']:.1f} s after " + (f"their last record, and the job waited {e['waited_seconds']:.1f} s of them" if "waited_seconds" in e else
+                           "the last game, and the job waited for all of it"))
     out += [f"  note: {x}" for x in d["data"]["notes"]]
     out += [f"  {x}" for x in d["in_use_by_nobody"]]
     out += [f"  early play lost: generation {x['generation']}: {x['why']}" + (f"; others held {x['others_gib']} GiB, so pair {x['pair'] + 1} is left out" if of_the_machine(x) else "")
@@ -1048,6 +1063,8 @@ def check(a: argparse.Namespace) -> int:
         wrong.append(f"the pin has other code than the reviewed program: {code}")
     if (bank / "HOLD").exists():
         waits.append("HOLD lies in the bank")
+    if not (bank / "inputs/programs").is_dir() or tree(bank / "inputs/programs") != env.get("PROGRAMS_TREE"):
+        wrong.append("inputs/programs does not hold the programs that parent.sh took from the line's next link: give parent.sh again")
     if shutil.disk_usage(bank).free < 60 << 30:
         wrong.append("less than 60 GiB are free on the disk")
     listed, parent = bank / "inputs/parent-files.txt", Path(env["PARENT"])
@@ -1058,6 +1075,11 @@ def check(a: argparse.Namespace) -> int:
         wrong.append(f"{len(gone)} of the {len(due)} files that every start looks for in {parent.name} are gone or others, first {gone[0]}: once the line's next link is sealed and "
                      "verified, the packer deletes them. The two tables go on from this link and from no other, so the test then needs new tables and a new record")
     if a.launch:
+        known = load(bank / "known/answer.json") if (bank / "known/answer.json").exists() else {}
+        if known.get("pin") != env["PIN_SHA"]:
+            waits.append("the known games were not played at this pin: give known.sh")
+        elif known.get("same") is not True:
+            wrong.append(f"the known games were other games at this pin: digest {str(known.get('digest'))[:16]}. Nothing is launched before that is explained")
         ready = newest(bank)
         if ready is None:
             wrong.append("no pair of links is ready: give prepare.sh first")
@@ -1113,6 +1135,31 @@ def lineage(a: argparse.Namespace) -> int:
     return 0
 
 
+def programs(a: argparse.Namespace) -> int:
+    """The compiled programs with which the line's next link plays, and which link that is. With them today's setting has to play that link's first generation once more, game by
+    game, at the new pin. So they are taken only when that generation is sealed, and only from a link that went on from this very parent."""
+    start, parent = load(a.next / "start.json"), a.parent.resolve()
+    if Path(start["parent"]["run"]).resolve() != parent or start["parent"]["end_sha256"] != sha(parent / "end.json"):
+        say(f"{a.next.name} did not go on from {parent.name}, but from {Path(start['parent']['run']).name}")
+        return 1
+    ((line, base),) = start["bases"].items()
+    loop = a.next.resolve() / line / "loop"
+    if not (loop / f"gen_{base + 1:04d}/phase.json").exists():
+        say(f"{a.next.name} has not sealed generation {base + 1} yet")
+        return 1
+    if not (loop / "forward-cache/filled.json").exists():
+        say(f"{a.next.name} has no whole folder of compiled programs")
+        return 1
+    new = a.to.with_name(a.to.name + ".new")
+    for old in (new, a.to):
+        if old.exists():
+            shutil.rmtree(old)
+    shutil.copytree(loop / "forward-cache", new)
+    new.replace(a.to)
+    print(f"LINE={loop}\nPROGRAMS={a.to}\nPROGRAMS_TREE={tree(a.to)}", flush=True)
+    return 0
+
+
 def newest(bank: Path) -> Path | None:
     """The newest prepared folder, if no launch has begun with it."""
     found = sorted((p for p in bank.glob("run-*") if p.name[4:].isdigit()), key=lambda p: int(p.name[4:]))
@@ -1133,6 +1180,9 @@ def main(argv: list[str] | None = None) -> int:
     g = sub.add_parser("lineage")
     for name in ("pin", "parent", "out"):
         g.add_argument(f"--{name}", type=Path, required=True)
+    r = sub.add_parser("programs")
+    for name in ("parent", "next", "to"):
+        r.add_argument(f"--{name}", type=Path, required=True)
     c = sub.add_parser("check")
     c.add_argument("--bank", type=Path, required=True)
     c.add_argument("--launch", action="store_true")
@@ -1147,7 +1197,7 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.action == "run" and not 0 < a.minutes <= MOST_MINUTES:
         raise SystemExit(f"--minutes is at most {MOST_MINUTES}, as registered")
-    done = {"opens": opens, "lineage": lineage, "check": check, "run": run, "ended": ended, "read": read}[a.action](a)
+    done = {"opens": opens, "lineage": lineage, "programs": programs, "check": check, "run": run, "ended": ended, "read": read}[a.action](a)
     return done if isinstance(done, int) else 0
 
 

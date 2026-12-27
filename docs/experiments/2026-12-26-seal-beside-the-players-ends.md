@@ -48,6 +48,6 @@ conductor is given the file of the ends to wait for, and not the manifest. The a
 
 ## Not checked
 
-- **Nothing of this has run on the card,** and the seconds above come from logs of jobs that waited.
+- **Nothing of this has run on the card** ([the test of the whole set](2026-12-26-beside-play-whole-set.md) will be the first), and the seconds above come from logs of jobs that waited.
 - **It cannot reach a line before a new link:** a link's program and table are fixed when it is claimed.
 - Ends that take longer than the preparation are still waited for: 124 s in the last 16 generations of the second link [calculated].

@@ -1,5 +1,7 @@
 # Players that begin beside the learn step, on the card again: in pairs that a drifting load cannot spoil
 
+**NOT LAUNCHED, AND REPLACED (2026-12-26)** by [the test of the whole set](2026-12-26-beside-play-whole-set.md): the program has changed since, and the line should change once for everything. No pair was played. What follows is the plan as it was registered.
+
 **REGISTERED (2026-12-26), not launched.** The first launch of [this test](2026-12-26-beside-play-on-the-card.md) is UNREAD: other projects' jobs slowed the machine, and the load changed from cell to cell. The question
 and the two settings are the same. New are the order of the cells, the way they are compared, the condition for a start, and a stop that comes as soon as the plan can no longer end in time. **This record stands by itself:**
 no time of the first launch goes into its word, and what is said of that launch here explains the plan and nothing else.
@@ -22,7 +24,7 @@ They differ in the block and in nothing else (a test holds that). The new settin
 played; it was read as 1.044 against blocks without it ([LA](2026-12-25-players-load-ahead.md) [measured]).
 
 Both links go on from the end of the line's second link, generation 1095, on copies. The line writes nothing for this and reads nothing of it. Every job, check, seal, start and stop is the program's own
-([source](source/2026-12-26-beside-play-on-the-card/besideplay.py.txt)). The compiled programs are those with which the line's second link plays. The line's third link compiles its own, so its games are not compared with these.
+(as it was registered: `git show 9e54d15ff:docs/experiments/source/2026-12-26-beside-play-on-the-card/besideplay.py.txt`; the file has since become [the next test's](source/2026-12-26-beside-play-whole-set/besideplay.py.txt)). The compiled programs are those with which the line's second link plays. The line's third link compiles its own, so its games are not compared with these.
 
 **The parent has no reading of its own at that end:** the line's next panel is due later. The two links therefore go on in the line's chain, as its third link does, with a permit that names no reading.
 

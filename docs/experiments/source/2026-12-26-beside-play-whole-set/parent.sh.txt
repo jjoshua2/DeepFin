@@ -1,0 +1,19 @@
+# parent.sh <sealed link of the line> <the link that went on from it>: names the parent from which the next launch goes on, by its end seal and by the list of the files that every
+# start of a copy looks for in it. From the second link, once that has sealed its first generation, it copies the compiled programs: with them today's setting must play that generation again.
+# A minute of processor and disk, no card; the line's folders are only read. The rest of this folder stays sealed by SHA256SUMS.
+# The test's two tables go on from one link of the line (parent.kind), so another one is refused here and changes nothing: that would be another test, with new tables and a new record.
+set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
+cd /tmp || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+P=${1:?the sealed link}; N=${2:?the link that went on from it}
+[ -f "$P/end.json" ] || { echo "$P has no end seal yet: nothing done"; exit 1; }
+[ -f "$N/start.json" ] || { echo "$N is no link of the line: nothing done"; exit 1; }
+exec 9>> "$B/run.lock"; flock -n 9 || { echo "a launch or prepare.sh is running: nothing done"; exit 1; }
+tool=("$(val CPU)" -I -B "$B/scripts/besideplay.py")
+"${tool[@]}" lineage --pin "$(val PIN)" --parent "$P" --out "$B/inputs/parent-files.txt" || { echo "NOT DONE: $P gave no list"; exit 1; }
+rm -f "$B/PARENT-SUMS"
+more=$("${tool[@]}" programs --parent "$P" --next "$N" --to "$B/inputs/programs") || { echo "$more"; echo "NOT DONE: $N gave no programs"; exit 1; }
+seal=$(sha256sum "$P/end.json") || exit 1
+printf 'PARENT=%s\nEND_SHA=%s\n%s\n' "$P" "${seal%% *}" "$more" > "$B/parent.env"
+cd "$B" && sha256sum parent.env inputs/parent-files.txt > PARENT-SUMS && echo "the parent is ${P##*/}, the programs are those of ${N##*/}"
