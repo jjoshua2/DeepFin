@@ -1263,6 +1263,8 @@ def test_only_the_known_games_played_as_asked_are_the_same(known):
 def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkeypatch):
     """The real way on the processor: the programs are compiled, copied, and a tiny generation is played from the copy without helpers, sealed while its players end. Its content is
     that of a collect that was made the usual way; and another known answer is said to be another."""
+    import torch
+
     from chess_anti_engine.simple_rl import collect
     from scripts.simple_rl_collect_gates import content_digest
     from tests.simple_rl_helpers import quiet_stockfish
@@ -1272,10 +1274,16 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
     given, scripts, pin = tmp_path / "given", tmp_path / "bank/scripts", tmp_path / "pin"
     for d in (given, scripts, pin):
         d.mkdir(parents=True)
-    for g in (1, 2):
-        stats, gen = _collect(given, _settings(eval_chunk_rows=96, games=2), g)
-        shutil.copyfile(gen / "manifest.json", given / f"manifest_{g}.json")
-    answer = {"digest": content_digest(gen)["content_sha256"], "rows": stats["rows"], "pin": "another"}
+
+    def usual(folder: Path) -> tuple[str, int]:
+        """(digest, rows) of the second of two generations, made the usual way."""
+        for g in (1, 2):
+            stats, gen = _collect(folder, _settings(eval_chunk_rows=96, games=2), g)
+            shutil.copyfile(gen / "manifest.json", folder / f"manifest_{g}.json")
+        return content_digest(gen)["content_sha256"], stats["rows"]
+
+    digest, rows = usual(given)
+    answer = {"digest": digest, "rows": rows, "pin": "another"}
     said = {"generations": [{"generation": 2, "net": "net2.pt", "manifest": "manifest_2.json", "previous_manifest": "manifest_1.json"}], "known": answer}
     write(given / "generations.json", said)
     for name, source in (("known.py", SOURCE.with_name("known.py.txt")), ("besideplay.py", SOURCE),
@@ -1296,7 +1304,11 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
         return done.returncode, read(tmp_path / "known/answer.json"), done.stdout
 
     code, got, words = plays()
-    assert (code, got["same"], got["digest"], got["other_games_before"]) == (0, True, answer["digest"], []), got
+    if got["digest"] != digest:  # seen once in about 45 plays on GitHub (2026-12-27), and not in 240 twins of the usual collect. The next time says where, and which side is the odd one
+        (tmp_path / "again").mkdir()
+        cpu = next((x.partition(":")[2].strip() for x in Path("/proc/cpuinfo").read_text().splitlines() if x.startswith("model name")), "unknown")
+        pytest.fail(f"on {cpu} ({torch.backends.cpu.get_cpu_capability()}): the usual collect made {digest}, and again {usual(tmp_path / 'again')[0]}; the program played {got}")
+    assert (code, got["same"], got["digest"], got["other_games_before"]) == (0, True, digest, []), got
     assert " SAME " in words.splitlines()[-1]
     assert got["ends"]["exit_codes"] == {"0": 0, "1": 0}
     listings = list((tmp_path / "known/K/forward-cache").rglob("filled.json"))
