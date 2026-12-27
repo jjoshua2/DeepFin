@@ -106,8 +106,11 @@ def empty_cache(folder: Path) -> None:
 
 
 def mark_filled(folder: Path, why: str, seconds: float) -> None:
-    from chess_anti_engine.simple_rl.common import write_json_atomic
+    """Every file and folder is on the disk before ``FILLED`` says so. Torch and triton sync nothing: after a crash of the machine an empty kernel could lie in a folder that counts as
+    filled, and every try to play would end at it."""
+    from chess_anti_engine.simple_rl.common import sync_file_system, write_json_atomic
 
+    sync_file_system(folder)
     write_json_atomic(folder / FILLED, {"key": cache_key(), "why": why, "seconds": round(seconds, 1),
                                         "mib": cache_bytes(folder) >> 20, "at": time.time()})
 
