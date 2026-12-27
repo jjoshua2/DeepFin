@@ -1,4 +1,4 @@
-"""Faults planted one at a time in the changes of pull requests 2224, 2226, 2227 and 2228; the tests named beside each must fail. This branch only.
+"""Faults planted one at a time in the changes of pull requests 2224, 2226, 2227 and 2228, and in the tool that times them together; the tests named beside each must fail. This branch only.
 
     python -u tests/planted_stalls.py <group>
 """
@@ -34,6 +34,12 @@ SINGLE, NEXT = f"{S}::test_a_single_player_with_the_loaded_net_is_refused_before
 CREW = "tests/test_players_ahead.py::test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_anew"
 SYNCED = f"{C}::test_a_folder_counts_as_filled_only_when_its_files_are_on_the_disk"
 BOTH = f"{O}::test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits"
+
+T, WHOLE = "tests/test_beside_play_tool.py", "docs/experiments/source/2026-12-26-beside-play-whole-set/"
+TOOL, KNOWN, NEW = f"{WHOLE}besideplay.py.txt", f"{WHOLE}known.py.txt", "scripts/runs/bw.py"
+WAITED, TOOK, WORD, PAIRS = (f"{T}::{x}" for x in ("test_a_generation_says_why_its_players_waited", "test_how_long_the_players_took_to_end", "test_the_rule_of_the_word", "test_two_pairs_and_a_card_that_answers_late"))
+WAY, TAKES, ANSWER, COPY, SET = (f"{T}::{x}" for x in ("test_what_is_in_the_way_of_a_launch", "test_the_programs_are_those_of_the_link_that_went_on_from_this_parent", "test_only_the_known_games_played_as_asked_are_the_same",
+                                                      "test_the_known_games_are_played_from_a_copy_of_new_programs", "test_the_two_settings_differ_in_the_set_only"))
 
 # name, file, what stands there, what stands there with the fault, the tests that must fail (each of them)
 FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
@@ -96,6 +102,25 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the next crew may load at the seal", CONTROL, "run_block.PLAYERS_ENDED if run_block.seals_beside_ends(", "run_block.PLAYERS_ENDED if False and run_block.seals_beside_ends(", [NEXT]),
         ("the ended players do not pass on what is due", COLLECT, "None if crew is None else crew.passes_on)", "None)", [BOTH]),
         ("the trainer's crew never waits", CONDUCTOR, "run_block.trainer_first(start)  # whether", "False  # whether", [WAITS]),
+    ],
+    "whole": [
+        ("nobody reads why players waited for the trainer", TOOL, ' or ahead.get("not_early"),', ",", [WAITED]),
+        ("a late trainer is a failure", TOOL, ' or LATE_TRAINER in x["why"])]', ")]", [WORD]),
+        ("the level of the test before", TOOL, "MARK, LEVEL = 1.10, 1.09 ", "MARK, LEVEL = 1.10, 1.084 ", [WORD]),
+        ("the line's first generation may be missing", TOOL, 'if rows["today"][0] and rows["today"][0] not in there:', "if False:", [PAIRS]),
+        ("an unsealed generation of the line counts", TOOL, "/ f\"gen_{r['generation']:04d}/phase.json\").exists()]", "/ f\"gen_{r['generation']:04d}/collect/manifest.json\").exists()]", [PAIRS]),
+        ("the players' ends are not kept", TOOL, 'd / "collect/players_ended.json", d / "train', 'd / "train', [PAIRS]),
+        ("the first player's end stands for the last one's", TOOL, "played[-1] - max(lasts)", "played[-1] - min(lasts)", [TOOK]),
+        ("a launch without the known games at this pin", TOOL, 'if known.get("pin") != env["PIN_SHA"]:', "if False:", [WAY]),
+        ("a launch after other known games", TOOL, 'elif known.get("same") is not True:', "elif False:", [WAY]),
+        ("changed programs", TOOL, 'or tree(bank / "inputs/programs") != env.get("PROGRAMS_TREE"):', "or False:", [WAY]),
+        ("programs of a link from another end of the parent", TOOL, ' or start["parent"]["end_sha256"] != sha(parent / "end.json"):', ":", [TAKES]),
+        ("programs before the first seal", TOOL, 'if not (loop / f"gen_{base + 1:04d}/phase.json").exists():', "if False:", [TAKES]),
+        ("the known games with helpers", KNOWN, "forward_helpers=False)", "forward_helpers=True)", [COPY]),
+        ("known games that were played otherwise", KNOWN, " and as_asked and whole,", " and whole,", [ANSWER]),
+        ("known games with programs that were made anew", KNOWN, " and as_asked and whole,", " and as_asked,", [ANSWER]),
+        ("the set without the wait for the trainer", NEW, ', "trainer_first": True', "", [SET]),
+        ("the set with helpers", NEW, '"forward_helpers": False', '"forward_helpers": True', [SET]),
     ],
 }
 

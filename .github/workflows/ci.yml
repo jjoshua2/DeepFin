@@ -19,6 +19,8 @@ jobs:
           - {name: programs, run: 'tests/planted_stalls.py programs'}
           - {name: ends, run: 'tests/planted_stalls.py ends'}
           - {name: line, run: 'tests/planted_stalls.py line'}
+          - {name: whole, run: 'tests/planted_stalls.py whole'}
+          - {name: tool, run: '-m pytest -q --durations=12 tests/test_beside_play_tool.py tests/test_run_table_record.py tests/test_after_2175_record.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
