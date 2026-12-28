@@ -3,6 +3,7 @@ does; what a table may ask, what a log must show, and the limits. The tiny line 
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
 import signal
@@ -18,6 +19,7 @@ from typing import Any
 import pytest
 
 from chess_anti_engine.simple_rl import held_memory
+from chess_anti_engine.simple_rl.phase_stamps import QUOTED
 from chess_anti_engine.utils import gpu_gate
 from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vn_control
 from scripts.tied_prepare import read, write
@@ -57,8 +59,11 @@ n, turn = int(sys.argv[1]), hears()
 players = [subprocess.Popen(['sleep', '600'], stdin=subprocess.DEVNULL) for _ in range(2)]
 tells(players=[p.pid for p in players])
 says = {**turn['begins'], 'plays': 1}
+def is_let_in():
+    print('gpu_gate: rl_run_phase: OK inherited', 'RUN_ADMITTED', sep=chr(10), flush=True)
+is_let_in()
 while True:
-    print('gpu_gate: rl_run_phase: OK inherited', 'RUN_ADMITTED', 'RUN_AHEAD ' + json.dumps({**says, 'players': 2}), sep=chr(10), flush=True)
+    print('RUN_AHEAD ' + json.dumps({**says, 'players': 2}), flush=True)
     exec(does('collects', n) or '')
     after, why = turn['next'], None
     if after is not None:
@@ -86,6 +91,8 @@ while True:
     turn, n = hears(), n + 1
     words = open(after['words']).read()
     writes_to(turn['log'])
+    is_let_in()
+    exec(does('admitted', n) or '')
     os.write(1, words.encode())
     tells(passed=len(words))
     says = {'plays': says['plays'] + 1, 'played_seconds': 1.5}
@@ -152,8 +159,8 @@ def test_one_job_makes_the_block_and_every_generation_has_a_log_of_its_own(stays
     card, asked = '"foreign": [], "memory_used_mib": {}, {}"status": "OK", "utilisation_pct": {}', '"not_asked": "its players play already", '
     assert first[-5:] == [f"RUN_GPU {{{card.format(3000, '', 0)}}}", "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", 'RUN_AHEAD {"why": "it begins a block", "plays": 1, "players": 2}', f"made 1 {pids[0]}"]
     assert second == [f"RUN_BLOCK {json.dumps(made[1].place, sort_keys=True)}", f"RUN_GPU {{{card.format('null', asked, 'null')}}}",
-                      "a player says something of 2", "between two", "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", 'RUN_AHEAD {"plays": 2, "played_seconds": 1.5, "players": 2}', f"made 2 {pids[0]}"]
-    assert third[2] == "a player says something of 3"
+                      "gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", "a player says something of 2", "between two", 'RUN_AHEAD {"plays": 2, "played_seconds": 1.5, "players": 2}', f"made 2 {pids[0]}"]
+    assert third[4] == "a player says something of 3"
     for r in made:
         b.walk.admission(r.text, 0)
     assert capsys.readouterr().out == "the block is over after 3 of at most 3 generations: it has made its 3 generations\n"  # and the last one is open until the walk ends
@@ -260,13 +267,39 @@ def test_whatever_ends_the_job_ends_its_players(stays, monkeypatch, how):
 
 
 def test_a_log_has_the_players_words_also_when_the_job_is_killed_before_it_brings_them(stays):
-    """And it says once what became of the players. The supervisor reads both: whether a first move was played, and how many had loaded."""
-    b = stays()
-    b.job("between", g1="tells = lambda **word: (link.sendall(json.dumps(word).encode() + b'\\n'), hears(), os.kill(os.getpid(), signal.SIGKILL))")
-    assert b.makes().code == 0
-    r = b.makes()
-    assert (r.code, r.place["index"]) == (-9, 1)
-    assert r.lines[2:] == ["a player says something of 2", "between two", 'RUN_AHEAD {"why": "the job ended before its players had loaded"}']
+    """And it says once what became of the players. The supervisor reads both: whether a first move was played, and how many had loaded. Before the gate has let the job in for this
+    generation nothing is its play: it is only quoted."""
+    dies = "os.kill(os.getpid(), signal.SIGKILL)"
+    for k, (stage, more) in enumerate((("between", {"g1": f"tells = lambda **word: (link.sendall(json.dumps(word).encode() + b'\\n'), hears(), {dies})"}), ("admitted", {"g2": dies}))):
+        b = stays()
+        b.job(stage, **more)
+        assert b.makes().code == 0
+        r = b.makes()
+        assert (r.code, r.place["index"]) == (-9, 1)
+        said = ["a player says something of 2", "between two"]
+        assert r.lines[2:] == [*(["gpu_gate: rl_run_phase: OK inherited", "RUN_ADMITTED", *said] if k else [f"{QUOTED}{x}" for x in said]),
+                               'RUN_AHEAD {"why": "the job ended before its players had loaded"}']
+
+
+def test_nobody_plays_on_beside_a_foreign_job(stays, tmp_path):
+    """The owner allows to share the card. Then every generation asks the gate anew, with players of its own."""
+    foreign = tmp_path / "foreign"
+    foreign.mkdir()
+    with Path(bt.DEVICE).open("w") as device:
+        other = subprocess.Popen(["sleep", "600"], cwd=foreign, env={}, stdout=device)
+    try:
+        b = stays(foreign=other.pid)
+        leave = b.at / "home" / gpu_gate.SHARING_FILE.removeprefix("~/")
+        leave.parent.mkdir(parents=True)
+        leave.write_text(f"{datetime.datetime.now().astimezone().date()}\nforeign={foreign}\n")
+        made = [b.makes() for _ in range(2)]
+        assert [json.loads(x.partition(" ")[2])["status"] for r in made for x in r.lines if x.startswith("RUN_GPU ")] == ["OK shared"] * 2
+        assert [(r.code, r.place["index"], r.said["plays"]) for r in made] == [(0, 0, 1)] * 2
+        assert not any("a player says something" in r.text for r in made)
+        assert not list(b.run.glob("gen-*"))
+    finally:
+        other.kill()
+        other.wait()
 
 
 def test_a_foreign_job_between_two_generations_ends_the_block(stays, capsys):
@@ -529,6 +562,20 @@ def test_players_that_may_not_go_on_are_ended_at_the_seal(kept, why):
                       "grown": "a memory limit: player 0: 1100 MiB more of the machine's memory than after the block's second generation, and 1024 are allowed"}[why]
     b.holds.takes()
     assert kept.began == []
+
+
+@pytest.mark.parametrize("where", ["_plays_early", "player_net"])
+@pytest.mark.parametrize("error", [RuntimeError("a player is gone"), OSError(28, "No space left on device"), ValueError("no such net")], ids=lambda e: type(e).__name__)
+def test_an_error_at_the_beginning_of_early_play_ends_the_players_and_not_the_generation_that_learns(kept, monkeypatch, where, error):
+    def fails(*_):
+        raise error
+
+    monkeypatch.setattr(rl_run_phase if where == "_plays_early" else rl_run_phase.run_checks, where, fails)
+    b = kept.block()
+    kept.says(why=None)
+    b.sealed(_phase(1))
+    b.holds.takes()
+    assert (b.ends, b.crew.ended, b.words) == (str(error), True, None)
 
 
 def test_what_the_trainer_holds_is_judged_at_the_next_seal(kept, monkeypatch):

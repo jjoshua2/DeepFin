@@ -89,6 +89,9 @@ def test_the_claim_refuses_games_that_could_not_begin_early(monkeypatch):
             else:
                 assert checks.players_ahead({}, {})["held_mib"] == 2000
                 assert checks.players_ahead({}, {})["host_gib"] == 20 + 7 + 2 * 3 + (6 if older else 0)
+    checks.t = SimpleNamespace(block={"generations": 12, "lanes": 1, "players_ahead": True, "older_net": True, "trainer_first": True, "trainer_holds": True, "stays": "at_seal"})
+    checks.players = lambda *_: {"A": (collect.CollectSettings(games=2, collect_procs=2), Path("net"))}
+    assert checks.players_ahead({}, {})["host_gib"] == 20 + 7 + 6  # asked before each play, when the players that stay hold theirs already
 
 
 def test_the_claim_charges_what_the_trainer_takes_beforehand(monkeypatch):

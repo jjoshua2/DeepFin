@@ -286,10 +286,10 @@ class Block:
         if why is None:
             from chess_anti_engine.simple_rl.collect import CollectSettings
 
-            net = Path(run_checks.player_net(phase.start, phase.loop, phase.line, phase.g + 1)["path"])
             try:
+                net = Path(run_checks.player_net(phase.start, phase.loop, phase.line, phase.g + 1)["path"])
                 _plays_early(phase, crew, phase.g + 1, CollectSettings(**phase.collect), net, self.next["words"])
-            except RuntimeError as exc:  # lost since that look: the trainer goes on
+            except (OSError, RuntimeError, ValueError) as exc:  # lost since that look, or a file that could not be made or read: the trainer goes on
                 why = str(exc)
         if why is not None:
             self.ends = why
@@ -403,10 +403,10 @@ def stays(run: Path, checks: run_checks.Checks, fd: int) -> int:
                 raise SystemExit(why)
             turn = _hears(link)
             writes_to(turn["log"])
+            gate(run, "--own-gpu" not in sys.argv, again=True)  # before the players' moves: a log with moves and without this is a loss that no resume takes
             words.passes_on(whole=False)
             crew.passes_on, block.words = words.passes_on, None
             print(f"RUN_AHEAD {json.dumps(crew.says(turn['log']), sort_keys=True)}", flush=True)
-            gate(run, "--own-gpu" not in sys.argv, again=True)  # before the next line: what is lost without it, and has a folder without that file, is the end of the run
             (run / line / f"loop/gen_{g:04d}" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn
 
 

@@ -289,7 +289,8 @@ def plays() -> int:
     """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
     on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
     ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, ``early game``, one of their games has ended, and ``unmarked``, at its
-    turn, when the mark of early play is gone from its folder. One that stays has no ``waits`` and no ``turn``, but is ``asked`` before its turn whether it goes on. The world's
+    turn, when the mark of early play is gone from its folder. One that stays has no ``waits`` and no ``turn``, but is ``asked`` before its turn whether it goes on, and
+    ``told`` that it is its turn, before the gate has ``let in`` this generation too. The world's
     ``meets`` holds a job at its first update, or at its ``meets_at``, until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
     are told to play by another plan than the job finds at its turn."""
     real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
@@ -301,9 +302,13 @@ def plays() -> int:
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
+        if kw.get("again"):
+            moment("told", here())
         with patch.dict(sys.modules):
             del sys.modules["torch"]
             real_gate(*a, **kw)
+        if kw.get("again"):
+            moment("let in", here())
 
     def moment(stage: str, g: int) -> None:
         if stage == _world().get("meets_at", "first_update") and (name := _world().get("meets", {}).get(str(g))) is not None:
