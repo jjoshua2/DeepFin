@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,15 @@ def writes_to(path: str) -> None:
 
 def says(**word: object) -> None:
     os.write(0, json.dumps(word).encode() + b"\n")
+
+
+def says_failed(exc: Exception) -> None:
+    """Tells the supervisor why this process fails, and where, before it ends anything. Between two jobs its own output goes nowhere, because the log of the last one is final;
+    the supervisor waits for the answer to its request then, and prints this as the reason of the block's end."""
+    at = " < ".join(f"{Path(x.filename).name}:{x.lineno} {x.name}" for x in reversed(traceback.extract_tb(exc.__traceback__)))
+    why = f"{gpu_gate.one_line(f'its conductor failed: {type(exc).__name__}: {exc}')} ({at})"
+    with contextlib.suppress(OSError):  # the supervisor has ended
+        says(over=why, why=why)
 
 
 # ── The next job, ahead of its turn ────────────────────────────────────────
@@ -361,6 +371,9 @@ def stays(start: dict, run: Path, status: str, seen: dict) -> None:
             says(code=code, goes_on=goes_on, why=kept.why)
             if not goes_on:
                 break
+    except Exception as exc:
+        says_failed(exc)
+        raise
     finally:
         if kept is not None:
             kept.ends()
@@ -493,6 +506,9 @@ def main() -> int:
             says(code=code, goes_on=goes_on)
             if not goes_on:
                 break
+    except Exception as exc:
+        says_failed(exc)
+        raise
     finally:
         for x in (now, after):
             if x is not None:

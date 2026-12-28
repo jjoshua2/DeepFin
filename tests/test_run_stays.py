@@ -6,9 +6,10 @@ from __future__ import annotations
 import datetime
 import json
 import os
+import re
+import shutil
 import signal
 import socket
-import shutil
 import subprocess
 import sys
 import time
@@ -353,6 +354,18 @@ def test_a_query_of_somebody_else_ends_no_block_and_begins_none(stays, capsys):
             if x is not None:
                 x.kill()
                 x.wait()
+
+
+def test_a_conductor_that_fails_says_why_before_it_ends_its_job(stays, monkeypatch, capsys):
+    """That end may take minutes, and the supervisor does not wait so long for an answer. The last job's log is final and stays as it is."""
+    monkeypatch.setattr(run_block, "ANSWER_S", 3)
+    b = stays(fails=1)
+    first = b.makes()
+    r = b.makes()
+    why = capsys.readouterr().out.partition("after 1 of at most 3 generations: ")[2].splitlines()[0]
+    assert re.fullmatch(r"its conductor failed: RuntimeError: made up, in two lines \(block_tiny\.py:\d+ looks < rl_run_block\.py:\d+ stays\)", why)
+    assert (first.code, r.code, r.place["first"], r.place["index"], r.said["cut"]) == (0, 0, "A-2", 0, why)
+    assert first.file.read_text() == first.text
 
 
 def test_three_blocks_in_a_row_that_end_at_a_memory_limit_are_said_loudly_and_stop_nothing(stays, capsys):

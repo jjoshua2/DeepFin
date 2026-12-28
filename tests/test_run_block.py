@@ -9,6 +9,7 @@ import datetime
 import io
 import json
 import os
+import re
 import signal
 import socket
 import subprocess
@@ -243,6 +244,28 @@ def test_a_conductor_that_is_lost_between_two_jobs_costs_a_pass_of_the_gate(benc
     assert (r.code, r.place["first"], r.place["index"]) == (0, "A-2", 0)
     assert lost.returncode == -signal.SIGKILL
     assert capsys.readouterr().out.startswith("the block is over after 1 of at most 3 generations: its conductor has ended")
+
+
+def test_a_conductor_that_fails_between_two_jobs_says_why(bench, capsys):
+    """Its own output goes nowhere then. The log of the job before is final and stays as it is."""
+    b = bench()
+    b.world.write_text(json.dumps({**read(b.world), "fails": 1}))
+    first = b.launch(ADMITTED)
+    r = b.launch(ADMITTED)
+    assert (first.code, r.code, r.place["first"], r.place["index"]) == (0, 0, "A-2", 0)
+    assert first.file.read_text() == first.text
+    assert re.fullmatch(r"the block is over after 1 of at most 3 generations: its conductor failed: RuntimeError: made up, in two lines "
+                        r"\(block_tiny\.py:\d+ looks < rl_run_block\.py:\d+ main\)\n", capsys.readouterr().out)
+
+
+def test_a_conductor_that_fails_beside_a_job_says_why(bench, capsys):
+    """As when it cannot open the log of a job that it has promised to start. The supervisor has no answer to wait for then, and hears it as the end of that job."""
+    b = bench()
+    assert b.launch(ADMITTED).code == 0
+    b.walk.playing = job = b.walk.block.begins("A-2", [sys.executable, "-c", ""], str(b.run / "jobs/none.log"))
+    assert (job.wait(), job.returncode) == (1, 1)
+    b.walk.end_block(b.walk.block.why)
+    assert "its conductor failed: FileNotFoundError: " in capsys.readouterr().out
 
 
 def test_a_conductor_without_its_supervisor_starts_nothing_more(bench):
