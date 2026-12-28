@@ -315,8 +315,19 @@ def plays() -> int:
             deadline = time.monotonic() + 300
             while not _met(name).exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
+        if _world().get("pauses") == [stage, g] and not _met("paused").exists():
+            _met("paused").write_text(str(time.time()))
+            Path(sys.argv[sys.argv.index("--run") + 1], "PAUSE").touch()
+            time.sleep(20)
         if "supervisor" in (pids := _parents()):
             _at(stage, g, {**pids, **({"player": crews[0].children[-1].pid} if crews else {})}, lose)
+
+    real_writes_to = players_ahead.writes_to
+
+    def writes_to(path: str) -> None:
+        if path.endswith(".log") and run_block.STAYING in started_with:
+            moment("turned", here())
+        real_writes_to(path)
 
     def lose(pid: int) -> None:
         _kill(pid)
@@ -357,12 +368,17 @@ def plays() -> int:
             due = part(*a)
             return replace(due, plan={**due.plan, "opening_cursor_before": "of another plan"})
 
+        if _world().get("early_fails") == g and not _met("failed early").exists():
+            _met("failed early").touch()
+            raise OSError(28, "No space left on device")
         with patch.object(rl_run_phase, "_part", another if _world().get("other_plan") == g else part):
             begins(before, crew, g, *a)
         meets("plays", g)
         threading.Thread(target=first_game, daemon=True).start()
 
     def unlink(path: Path, *a: Any, **kw: Any) -> None:
+        if path.name == run_block.EARLY and run_block.STAYING in started_with:
+            moment("unmarking", here())
         real_unlink(path, *a, **kw)
         if path.name == run_block.EARLY:
             moment("unmarked", here())
@@ -392,6 +408,7 @@ def plays() -> int:
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
             patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), patch.object(rl_run_phase, "_plays_early", plays_early), \
             patch.object(rl_run_phase, "_goes_on_with", goes_on), \
+            patch.object(players_ahead, "writes_to", writes_to), \
             patch.object(players_ahead.Crew, "of", started), patch.object(Path, "unlink", unlink):
         return rl_run_phase.main()
 
