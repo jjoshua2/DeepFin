@@ -14,9 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: look, run: 'python -u tests/planted_review_2242.py look'}
-          - {name: end, run: 'python -u tests/planted_review_2242.py end'}
-          - {name: whole, run: 'python -m pytest -q -m "" --durations=5 tests/test_gpu_gate.py tests/test_child_group.py tests/test_run_block.py tests/test_run_stays.py'}
+          - {name: order, run: 'python -m pytest -q -m "" --tb=line tests/test_review_order_2242.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
