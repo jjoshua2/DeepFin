@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -43,13 +44,16 @@ text = (ROOT / file).read_text()
 assert text.count(there) == 1, (file, text.count(there))
 (ROOT / file).write_text(text.replace(there, instead))
 compile((ROOT / file).read_text(), file, "exec")
-subprocess.run([sys.executable, "-m", "pytest", "-q", "-rP", "--tb=short", "--durations=0", "--durations-min=1", "--basetemp=walks", "--junitxml=out.xml", "tests/test_run_way_back.py"],
+subprocess.run([sys.executable, "-m", "pytest", "-q", "-rP", "--tb=short", "--durations=0", "--durations-min=1", "--junitxml=out.xml", "tests/test_run_way_back.py"],
                cwd=ROOT, check=False)
-for log in sorted((ROOT / "walks").rglob("jobs/*.log")):
+found = 0
+for log in sorted(Path(tempfile.gettempdir()).glob("pytest-of-*/pytest-0/**/jobs/*.log")):
     for line in log.read_text(errors="replace").splitlines():
         if line.startswith("PLANTED"):
-            print("FOUND", log.relative_to(ROOT), line[:200])
+            found += 1
+            print("FOUND", *log.parts[4:], line[:200])
 cases = list(ET.parse(ROOT / "out.xml").getroot().iter("testcase"))
-bad = {c.get("name") for c in cases if c.find("failure") is not None or c.find("error") is not None}
-print("FAILED", sorted(map(str, bad)), "WANTED", sorted(wanted))
-raise SystemExit(len(cases) != 2 or bad != wanted)
+bad = {c.get("name") for c in cases if c.find("failure") is not None}
+broken = {c.get("name") for c in cases if c.find("error") is not None}  # the line that they are compared with was not made
+print("FAILED", sorted(map(str, bad)), "WANTED", sorted(wanted), "NOT EVEN BEGUN", sorted(map(str, broken)), "PLANTED", found)
+raise SystemExit(len(cases) != 2 or bool(broken) or bad != wanted or (found == 2) is not bool(wanted))
