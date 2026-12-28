@@ -35,6 +35,11 @@ REPLACED, PAUSED = f"{J}test_players_that_are_lost_beside_the_trainer_or_at_the_
 STAGE = f"{J}test_a_loss_at_every_stage"
 AUDIT = "tests/test_trainer_holds.py::test_the_audit_wants_the_count_of_the_whole_learn_step_from_the_second_one_of_a_job_on"
 
+TOLD, C, TOOL = f"{J}test_a_loss_between_the_turn_and_the_gate_is_a_pause", "tests/test_job_stays_card_test.py::", "docs/experiments/source/2026-12-28-job-stays/staystest.py.txt"
+GATE = "            gate(run, \"--own-gpu\" not in sys.argv, again=True)  # before the players' moves: a log with moves and without this is a loss that no resume takes\n"
+WORDS_ON = "            words.passes_on(whole=False)\n"
+UNMARK = "            (run / line / f\"loop/gen_{g:04d}\" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn"
+
 # name, file, [(what stands there, what stands there with the fault)], the tests that must fail (each of them)
 Fault = tuple[str, str, list[tuple[str, str]], list[str]]
 FAULTS: dict[str, list[Fault]] = {
@@ -48,7 +53,7 @@ FAULTS: dict[str, list[Fault]] = {
         ("a job goes on with whatever is asked", CONDUCTOR, [("        if self.next is None or any(self.next[k] != job[k] for k in (\"label\", \"argv\")):\n", "        if self.next is None:\n")], [f"{NEXT}[other]"]),
         ("the job's answer is not heard", CONDUCTOR, [("                    return word[\"fits\"] and (self.why or word[\"fits\"])\n", "                    return None\n")], [f"{NEXT}[fits]"]),
         ("a foreign job between two generations is let be", CONDUCTOR, [("                if (over := over or kept.does_not_fit(job)) is not None:\n", "                if (over := kept.does_not_fit(job)) is not None:\n")], [FOREIGN]),
-        ("the words of a killed job are lost", CONDUCTOR, [("        out = b\"\" if self.said is None else os.pread(self.said.fileno(), 1 << 20, self.passed)\n", "        out = b\"\"\n")], [LOG]),
+        ("the words of a killed job are lost", CONDUCTOR, [("out, has = b\"\" if self.said is None else os.pread(self.said.fileno(), 1 << 20, self.passed), ", "out, has = b\"\", ")], [LOG]),
         ("the block has no end", CONDUCTOR, [("            kept.turn(job[\"log\"], job[\"next\"] if made + 1 < start[\"block\"][\"generations\"] and status == \"OK\" else None)\n", "            kept.turn(job[\"log\"], job[\"next\"])\n")], [WHOLE]),
         ("what is left of a word is lost", BLOCK, [("        self.heard = rest\n", "        self.heard = b\"\"\n")], [WORDS]),
     ],
@@ -76,13 +81,26 @@ FAULTS: dict[str, list[Fault]] = {
         ("the last players of a block stay", JOB, [("            if crew is not None:\n                crew.end()\n            return\n        now = ", "            return\n        now = ")], [f"{SEAL}[last]"]),
         ("a lost player is not found at the end of the generation", JOB, [("            self.ends = self.ends or (self.crew.lost() if self.next is not None else None)\n", "            pass\n")], [MADE]),
         ("any command will do", JOB, [("    if argv != [*sys.orig_argv[:at], str(g), *sys.orig_argv[at + 1:]]:\n", "    if False:\n")], [BECOMES]),
-        ("the folder is begun before the gate", JOB, [("            gate(run, \"--own-gpu\" not in sys.argv, again=True)  # before", "            pass  # before"),
-                                                     ("            (run / line / f\"loop/gen_{g:04d}\" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn\n",
-                                                      "            (run / line / f\"loop/gen_{g:04d}\" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn\n            __import__('time').sleep(3)\n            gate(run, \"--own-gpu\" not in sys.argv, again=True)\n")], [f"{STAGE}[job]"]),
         ("multiprocessing's helper writes into the first log", JOB, [("        _helper_keeps_no_log()\n", "        pass\n")], [f"{BITS}[at_seal]"]),
         ("requests are counted from the first update only", HELD, [("            out[\"asked_in_step\"] = {k: now[k] - self._begun[k] for k in now}\n", "            out[\"asked_in_step\"] = out[\"asked_since\"]\n")], [LATER]),
         ("the job outlives its conductor", JOB, [("    _child_reap_guard(int(os.environ[ENV_PASSED].partition(\":\")[0]))  # whatever ends the conductor ends this process\n    link = socket.socket(fileno=fd)\n    link.set_inheritable(False)\n    said = {k: sys.argv[sys.argv.index(k) + 1] for k in (\"--start-sha\", \"--line\", \"--generation\")}\n    start, line, g",
                                                   "    link = socket.socket(fileno=fd)\n    link.set_inheritable(False)\n    said = {k: sys.argv[sys.argv.index(k) + 1] for k in (\"--start-sha\", \"--line\", \"--generation\")}\n    start, line, g")], ["tests/test_run_stays.py::test_the_job_is_bound_to_its_conductor_before_anything_else"]),
+    ],
+    "turn": [
+        ("the players' words before the gate", JOB, [(GATE + WORDS_ON, WORDS_ON + GATE)], [f"{TOLD}[job]", f"{TOLD}[conductor]"]),
+        ("the gate after the mark is gone", JOB, [(GATE, ""), (UNMARK, UNMARK + "\n            __import__('time').sleep(3)\n" + GATE.rstrip("\n"))], [f"{TOLD}[job]"]),
+        ("what a job was not let in for is not quoted", CONDUCTOR, [("            out = quoted(out)\n", "            pass\n")], [LOG, f"{TOLD}[job]"]),
+        ("all that a lost job has not brought is quoted", CONDUCTOR, [("        if \"RUN_ADMITTED\" not in has.splitlines():\n", "        if True:\n")], [LOG]),
+        ("a file error at the beginning of early play goes up", JOB, [("            except (OSError, RuntimeError, ValueError) as exc:", "            except RuntimeError as exc:")],
+         [f"{R}test_an_error_at_the_beginning_of_early_play_ends_the_players_and_not_the_generation_that_learns"]),
+        ("players play on beside a foreign job", CONDUCTOR, [(" and status == \"OK\" else None)", " else None)")], [f"{R}test_nobody_plays_on_beside_a_foreign_job"]),
+        ("players that stay are charged again", CHECKS, [("(0 if there else k * PLAYER_HOST_GIB)", "k * PLAYER_HOST_GIB")], ["tests/test_run_older_net.py::test_the_claim_refuses_games_that_could_not_begin_early"]),
+        ("the job goes on with players that play by another plan", JOB, [("why = _becomes(after[\"argv\"], g) or _goes_on_with(checks.phase(run, line, g), crew)", "why = _becomes(after[\"argv\"], g)")],
+         [f"{J}test_players_that_were_told_another_plan_are_not_gone_on_with"]),
+    ],
+    "tool": [
+        ("the end of a play by the job's stamp", TOOL, [("""round(max(p["started_at"] + p["wall_seconds"] for p in stats["procs"]) - clock, 1)""", """round(max(stamps["collect_played"]), 1)""")], [f"{C}test_from_the_claim_to_the_word"]),
+        ("the stamps' clock for that of the records", TOOL, [("            clock = (s.wall_ns - s.mono_ns) / 1e9", "            clock = 0.0")], [f"{C}test_from_the_claim_to_the_word"]),
     ],
 }
 # A fault that must change nothing

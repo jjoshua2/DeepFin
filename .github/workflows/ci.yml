@@ -13,8 +13,18 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: bound, run: 'python -u tests/planted_job_stays.py "the job outlives its conductor"'}
-          - {name: card, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_card_test.py'}
+          - {name: card, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_card_test.py tests/test_run_stays.py tests/test_long_line_job_stays_record.py tests/test_child_env_guard.py tests/test_validation_runner.py'}
+          - {name: turn, run: 'python -u tests/planted_job_stays.py turn'}
+          - {name: tool, run: 'python -u tests/planted_job_stays.py tool'}
+          - {name: job, run: 'python -u tests/planted_job_stays.py job'}
+          - {name: conductor, run: 'python -u tests/planted_job_stays.py conductor'}
+          - {name: loss job, run: 'python -m pytest -q -m "" -k "loss and (job)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: loss conductor, run: 'python -m pytest -q -m "" -k "loss and (conductor)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: loss supervisor, run: 'python -m pytest -q -m "" -k "loss and (supervisor)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: loss all, run: 'python -m pytest -q -m "" -k "loss and all" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: loss player, run: 'python -m pytest -q -m "" -k "loss and (player)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: the others, run: 'python -m pytest -q -m "" -k "not loss" --durations=15 tests/test_job_stays.py'}
+          - {name: older, run: 'python -m pytest -q -m "" --durations=15 tests/test_run_older_net.py tests/test_players_stay.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
