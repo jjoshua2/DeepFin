@@ -396,6 +396,7 @@ def test_a_player_that_never_says_that_it_is_idle(before: SimpleNamespace, fresh
         with collect.Leaving() as leaving:
             collect.collect_generation(**_asks(before, at, FIRST + 1), crew=crew, leaving=leaving)
             assert stage_done(gen)
+            crew._over.clear()  # nobody need have looked between its last record and the seal, which took that record's folder away
             _does(at, p1=does)
             if does != "waits":
                 crew.children[1].join()
