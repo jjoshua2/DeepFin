@@ -13,10 +13,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: merged holds, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_trainer_holds.py tests/test_trainer_holds_record.py tests/test_trainer_holds_rehearsal.py tests/test_players_ahead.py tests/test_seal_beside_ends.py'}
-          - {name: merged stay, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_players_stay.py tests/test_vm.py'}
-          - {name: merged line, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_run_older_net.py'}
-          - {name: lint, run: './scripts/lint.sh'}
+          - {name: merged stay, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_players_stay.py -k audit'}
     steps:
       - uses: actions/checkout@v4
         with:

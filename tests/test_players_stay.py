@@ -552,6 +552,8 @@ def test_the_audit_wants_the_word_of_every_player_that_stays(tmp_path: Path, mon
     monkeypatch.setattr(run_checks.VpPhase, "train_check", lambda *_: {"passed": True})
     assert (run_block.PLAYERS_ENDED, run_block.PLAYERS_IDLE) == (collect.PLAYERS_ENDED, collect.PLAYERS_IDLE)
     (tmp_path / "collect").mkdir()
+    (tmp_path / "train").mkdir()
+    (tmp_path / "train/metrics.json").write_text('{"summary": {}}')  # of a trainer that took no memory beforehand
     phase, idle = _phase(tmp_path), tmp_path / "collect" / collect.PLAYERS_IDLE
 
     def says(name: str, x: Any) -> None:
