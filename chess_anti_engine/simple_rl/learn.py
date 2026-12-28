@@ -875,7 +875,6 @@ class OlderInputs(Protocol):
     def take_rows(self) -> dict[int, dict[Path, LoadedShard]]: ...
     def presentation_counts(self) -> tuple[dict[int, np.ndarray], int]: ...
     def histograms(self, presented: set[int]) -> dict[int, dict[str, Any]]: ...
-    def ledger_record(self) -> dict[str, Any] | None: ...
     def report(self) -> str: ...
 
 
@@ -3964,9 +3963,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                    counts={"updates": updates, "window_rows": sampler.n},
                    seeds={"train": seed, "global_seed_realised": global_seed, "base": settings.seed},
                    # ``ledger_read``: which way the counts of the earlier phases were read (presentation_ledger). Not in the summary,
-                   # which is the same either way.
+                   # which is the same either way. The kept tools of ended tests bring a ledger of their own, which says nothing of it.
                    extra={"generation": generation, "summary": summary,
-                          **({} if ahead is None else {"ledger_read": ahead.ledger_record()})})
+                          **({"ledger_read": said()} if (said := getattr(ahead, "ledger_record", None)) else {})})
     for r in snapshot_records:  # sealed: the resume files have no further use
         for name in _RESUME_FILES:
             (snapshot_dir(out_dir, r["update"]) / name).unlink(missing_ok=True)

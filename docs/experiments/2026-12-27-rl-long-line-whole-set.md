@@ -179,7 +179,7 @@ why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#
 | from the seal of a collect to the first update of its trainer | 46 s | 45.5 to 46.4 s | at most **28 s** |
 | from seal to seal | 238 s | 229 to 248 s | at most **225 s** |
 
-- **Both have to hold. The first one shows the repair,** because nothing else moved it by a second in five blocks. The second one also moves with the other jobs on the machine: two of the five blocks were at 229 and 230 s without the repair.
+- **Both have to hold. The first one shows the repair,** because nothing else moved it by a second in five blocks. The second one also moves with the other jobs on the machine: one of the five blocks was at 229 s without the repair.
 - If the first one holds and the second does not, the repair works and something else is slower; that is said here, and the pin stays.
 - **If the first one does not hold,** the ways in `ledger_read` say whether the answer was carried. If it was not, the pin goes back at the next change of link or is repaired. No generation is wrong for that: a record that cannot be carried on is counted, as before.
 - Neither median says anything about strength.
