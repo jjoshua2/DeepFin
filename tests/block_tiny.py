@@ -301,6 +301,8 @@ def plays() -> int:
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
+        if kw.get("again"):
+            moment("admitting", here())
         with patch.dict(sys.modules):
             del sys.modules["torch"]
             real_gate(*a, **kw)
@@ -310,8 +312,19 @@ def plays() -> int:
             deadline = time.monotonic() + 300
             while not _met(name).exists() and time.monotonic() < deadline:
                 time.sleep(0.02)
+        if _world().get("pauses") == [stage, g] and not _met("paused").exists():
+            _met("paused").write_text(str(time.time()))
+            Path(sys.argv[sys.argv.index("--run") + 1], "PAUSE").touch()
+            time.sleep(60)
         if "supervisor" in (pids := _parents()):
             _at(stage, g, {**pids, **({"player": crews[0].children[-1].pid} if crews else {})}, lose)
+
+    real_writes_to = players_ahead.writes_to
+
+    def writes_to(path: str) -> None:
+        if path.endswith(".log") and run_block.STAYING in started_with:
+            moment("turned", here())
+        real_writes_to(path)
 
     def lose(pid: int) -> None:
         _kill(pid)
@@ -387,6 +400,7 @@ def plays() -> int:
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
             patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), patch.object(rl_run_phase, "_plays_early", plays_early), \
             patch.object(rl_run_phase, "_goes_on_with", goes_on), \
+            patch.object(players_ahead, "writes_to", writes_to), \
             patch.object(players_ahead.Crew, "of", started), patch.object(Path, "unlink", unlink):
         return rl_run_phase.main()
 
