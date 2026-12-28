@@ -4,6 +4,7 @@
 """
 from __future__ import annotations
 
+import re
 import subprocess
 import sys
 import time
@@ -12,6 +13,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 T = "tests/test_players_stay.py"
 PLAYERS, COLLECT, COMPILED = (f"chess_anti_engine/simple_rl/{x}.py" for x in ("players_ahead", "collect", "compiled_forward"))
+STATE = "chess_anti_engine/selfplay/state.py"
 CHECKS, BLOCK, VM = "scripts/run_checks.py", "scripts/run_block.py", "scripts/vm_checks.py"
 EVERY = f"{T}::test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes"
 MODULE, LEAN = f"{EVERY}[module]", f"{EVERY}[lean16_compiled]"
@@ -28,9 +30,15 @@ COPY = "tests/test_vm.py::test_how_the_players_of_the_boundary_ended_is_part_of_
 
 TAKES = "        took = compiled_forward.takes(running, model)\n"
 ANSWERS = "    record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, folder if alone else None)\n"
+AGAIN = "    record = _own_network.__dict__.setdefault('said', None) or compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, folder if alone else None)\n" \
+    "    _own_network.__dict__['said'] = record\n"  # what it answered when it was started, ever after
 OTHER = '    if other:\n        raise NotCompiled(f"the running net did not'
 PLAYS = "        collect._play_proc(mine, checkpoint_sha256=own, ahead=Loaded(evaluator, record, plays))\n"
 GONE = "if c.exitcode is not None or s.proc in cut]"
+
+# A fault that must change nothing: every draw that makes a game comes from the game's own stream, and none from the one that its batch shares.
+SHARED = ("the stream that the batch shares runs on", COLLECT, [("                rng=np.random.default_rng(seed), stockfish=pool,\n",
+                                                                "                rng=_play_proc.__dict__.setdefault('r', np.random.default_rng(seed)), stockfish=pool,\n")], [MODULE])
 
 # name, file, [(what stands there, what stands there with the fault)], the tests that must fail (each of them)
 Fault = tuple[str, str, list[tuple[str, str]], list[str]]
@@ -38,17 +46,20 @@ FAULTS: dict[str, list[Fault]] = {
     "weights": [
         ("the running net keeps its weights", COMPILED, [("            t.copy_(new[k])\n", "            pass\n")], [LEAN, TENSOR]),
         ("and nobody compares", COMPILED, [("            t.copy_(new[k])\n", "            pass\n"), (OTHER, OTHER.replace("if other:", "if False:"))], [LEAN, TENSOR]),
-("and nobody asks for its answers either", COLLECT, [(TAKES, "        took = 30\n"), (ANSWERS, "    record = {'sizes': list(forward_sizes(settings))}\n")], [LEAN]),
+("and nobody asks for its answers either", COLLECT, [(TAKES, "        took = 30\n"), (ANSWERS, AGAIN)], [LEAN]),
         ("the net of the first part is played again", PLAYERS, [(PLAYS, "        first = locals().get('first', mine.checkpoint)\n        collect._play_proc(__import__('dataclasses').replace(mine, checkpoint=first), checkpoint_sha256=own, ahead=Loaded(evaluator, record, plays))\n")], [MODULE]),
         ("one comparison with the file is left out", COMPILED, [("    if other or not held:\n", "    if False:\n")], [FILE]),
         ("the file is not looked at", COLLECT, [('        compared["file"] = compiled_forward.as_in_the_file(model, Path(spec.checkpoint))\n', "        pass\n")], [MODULE, WAY, WAY_LEAN]),
         ("the running programs are not compared", COMPILED, [(OTHER, OTHER.replace("if other:", "if False:"))], [TENSOR]),
         ("the comparison takes two zeros for one", COMPILED, [("torch.equal(a.view(kind[a.element_size()]), b.view(kind[b.element_size()]))", "torch.equal(a, b)")], [BITS, f"{TENSOR}[the other zero]"]),
         ("the first tensors only", COMPILED, [("        other = [k for k, t in old.items() if not _same_bits(t, new[k])]\n", "        other = [k for k, t in list(old.items())[:5] if not _same_bits(t, new[k])]\n")], [TENSOR]),
-        ("the answers are not asked for again", COLLECT, [(ANSWERS, "    record = {'sizes': list(forward_sizes(settings))} if compared is not None else compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, None)\n")], [LEAN, WAY_LEAN]),
+("the answers are not asked for again", COLLECT, [(ANSWERS, AGAIN)], [LEAN]),
+        ("the answers are never asked for", COLLECT, [(ANSWERS, "    record = {} if compared is not None else compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, None)\n")], [WAY_LEAN]),
     ],
     "streams": [
-        ("the search's stream runs on", COLLECT, [("                rng=np.random.default_rng(seed), stockfish=pool,\n", "                rng=_play_proc.__dict__.setdefault('r', np.random.default_rng(seed)), stockfish=pool,\n")], [MODULE]),
+("each game's stream runs on", STATE, [("        self.game_rngs[i] = np.random.default_rng(\n            np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,)))\n",
+                                                "        self.game_rngs[i] = SelfplayState_streams.setdefault(index, np.random.default_rng(\n            np.random.SeedSequence(int(self.game_rng_base), spawn_key=(index,))))\n"),
+                                               ("def _unbound_game_rngs(", "SelfplayState_streams: dict = {}\n\n\ndef _unbound_game_rngs(")], [MODULE]),
         ("the games' streams are the first part's", COLLECT, [("game_rng_base=seed,", "game_rng_base=_play_proc.__dict__.setdefault('b', seed),")], [MODULE]),
         ("torch is seeded once", COLLECT, [("    torch.manual_seed(seed & 0xFFFFFFFF)  #", "    if ahead is None or ahead.plays < 2:\n        torch.manual_seed(seed & 0xFFFFFFFF)  #")], [WAY, WAY_LEAN]),
         ("the search calls run on", COLLECT, [("int(leaf_batch_counts()[0] - searches_before)", "int(leaf_batch_counts()[0])")], [MODULE]),
@@ -105,13 +116,17 @@ FAULTS: dict[str, list[Fault]] = {
 }
 
 
+NOTHING = {SHARED[0]}
+FAULTS["streams"].append(SHARED)
+
+
 def fails(test: str) -> tuple[bool, str]:
     """Whether the test fails, or hangs. One that is not found, or cannot be collected, is an error of this file or a fault too coarse to say anything."""
     try:
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "-m", "", test], cwd=ROOT, capture_output=True, text=True, check=False, timeout=420)
     except subprocess.TimeoutExpired:
         return True, "FAILED: it hangs"
-    return r.returncode == 1, r.stdout[-3000:]
+    return r.returncode == 1, r.stdout
 
 
 def main() -> int:
@@ -128,7 +143,7 @@ def main() -> int:
         failed, said = fails(test)
         print(f"without a fault: {'FAILS' if failed or '100%' not in said else 'passes'}  {test}", flush=True)
         if failed or "100%" not in said:
-            print(said)
+            print(said[-6000:])
             bad.append(f"without a fault: {test}")
     for name, file, edits, tests in chosen if not bad else ():
         path, begun = ROOT / file, time.monotonic()
@@ -139,12 +154,18 @@ def main() -> int:
         try:
             for test in tests:
                 failed, said = fails(test)
-                last = next((x for x in reversed(said.splitlines()) if x.startswith(("FAILED", "ERROR"))), "")[:230]
-                why = next((x for x in said.splitlines() if x.startswith("E  ")), "")[:200]
-                print(f"{'seen' if failed else 'NOT SEEN'}: {name}: {test.rpartition('::')[2]} ({time.monotonic() - begun:.0f} s) {why or last}", flush=True)
-                if not failed:
+                lines = said.splitlines()
+                if failed and any(x.startswith("ERROR ") for x in lines):
+                    failed, name = False, f"{name} (it breaks the setup)"
+                errors = [x[1:].strip()[:260] for x in lines if x.startswith("E  ")]
+                at = [x[:150] for x in lines if x.startswith("> ")]
+                inside = [x[:260] for x in lines if re.match(r"[\w.]*(Error|NotCompiled): ", x)]  # what ended a player
+                why = " | ".join([*at[-1:], *errors[:2], *inside[-1:]]) or next((x[:260] for x in reversed(lines) if x.startswith(("FAILED", "ERROR"))), "no reason found")
+                word = ("changes nothing, as it must" if not failed else "IT DOES CHANGE SOMETHING") if name in NOTHING else "seen" if failed else "NOT SEEN"
+                print(f"{word}: {name}: {test.rpartition('::')[2]} ({time.monotonic() - begun:.0f} s) {why if failed else ''}", flush=True)
+                if failed == (name in NOTHING):
                     bad.append(f"{name}: {test}")
-                    print(said)
+                    print(said[-3000:])
         finally:
             path.write_text(text)
     print(f"{len(chosen)} faults, not seen or not planted: {bad}")
