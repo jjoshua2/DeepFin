@@ -1,6 +1,6 @@
 # 2026-12-28 · LS · The long line goes on with one job for each block
 
-**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON.** A coordinator who did not write it starts the run.
+**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON or SHORT GO ON.** A coordinator who did not write it starts the run.
 
 **LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
 
@@ -30,17 +30,16 @@ About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed bef
 |---|---|---|
 | Blocks that ended early (`BLOCKS CUT SHORT`, `the block is over after` fewer than 12) | none in the first block | look at the reason. At a memory limit: the limits are looked at before the next link. If three of the first five blocks end early: back to LQ's table at the next change of link |
 | `asked_in_step` of the trainer in the `health` lines | 0 | named in the record. It changes no bit |
-| The median from seal to seal, third to eleventh cycle | at most 205 s, which is 1.1 times LQ's speed [calculated] | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
+| The median from seal to seal, third to eleventh cycle | at most 0.91 times that of LQ's last two blocks, with the driver [in the same state](2026-12-28-job-stays.md#the-state-of-the-driver) | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
 | The twelfth generation, played again by new processes | the same games and rows | the link is stopped, and the cause is found first |
 
-The last row needs six minutes of the card in the first gap that comes anyway. It falls away if card test 2 was played with twelve generations.
+**The last row is needed only after the word SHORT GO ON.** It costs six minutes of the card, in the first gap that comes anyway. After GO ON card test 2 has compared twelve generations already.
 
 ## Before the first claim
 
-1. Card test 2 has said GO ON, and somebody who did not write it has read it.
-2. The pull request is merged, and the line has a pin of that commit or a later one of main.
-3. At that pin the last generation of LQ is played again and gives its games, and two small generations are equal to those of LQ's pin, as for LQ's own change of pin.
-4. The new kit's watch looks for `BLOCKS CUT SHORT` in the driver's log.
+1. Card test 2 has said GO ON or SHORT GO ON, and somebody who did not write it has read it.
+2. **The line's pin is the very commit at which it said so,** and that commit is in main. The test has then made LQ's games, rows and nets at this pin, and no other proof of the pin is needed. With any other commit the proofs of LQ's own change of pin are due: known games on the card, and two small generations.
+3. The new kit's watch looks for `BLOCKS CUT SHORT` in the driver's log.
 
 ## The way back
 

@@ -1,5 +1,5 @@
-"""Card test 2 of the job that stays: the long line's own table with that switched on, after its first link, on a copy. The test plays the first generations of its first block, five
-or more. The line has made the same ones with a job for each, so its sealed files say what they must be. The record named below holds the rule."""
+"""Card test 2 of the job that stays: the long line's own table with that switched on, after its first link, on a copy. The test plays its first block.
+The line has made the same generations with a job for each, so its sealed files say what they must be. The record named below holds the rule."""
 
 from __future__ import annotations
 

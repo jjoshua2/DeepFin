@@ -155,7 +155,7 @@ SUPERVISOR: tuple[Loss, ...] = (
 ALL: tuple[Loss, ...] = (
     ("early game", 2, "all", LOST, None), ("receipt_written", 2, "all", LOST, None), ("unmarked", 4, "all", LOST, None), ("last_update", 4, "all", LOST, None))
 PLAYER: tuple[Loss, ...] = (
-    ("loading", 1, "player", None, None), ("in play", 2, "player", EXIT_PAUSED, (2, "failed")), ("plays", 4, "player", None, None), ("unmarked", 4, "player", None, None))
+    ("loading", 1, "player", None, None), ("in play", 2, "player", EXIT_PAUSED, (2, "failed")), ("unmarked", 3, "player", EXIT_PAUSED, (3, "failed")), ("plays", 4, "player", None, None))
 
 
 @pytest.mark.slow
@@ -175,10 +175,10 @@ def test_a_loss_at_every_stage(vp, four, tmp_path, kills):
 @pytest.mark.parametrize("order", run_block.STAYS)
 def test_four_generations_with_the_compiled_net(vp, tmp_path, order):
     """The first generation of a new set of programs has players of its own, which make them. Then the players that stay load them, and change the net in them in place."""
-    control = _control(vp, tmp_path / "c", 5, compiled=True)
-    w = _made(_stays(vp, tmp_path / "w", 5, order, compiled=True), [0])
+    control = _control(vp, tmp_path / "c", 4, compiled=True, helpers=False)
+    w = _made(_stays(vp, tmp_path / "w", 4, order, compiled=True, helpers=False), [0])
     assert _bits(w) == control
-    assert _places(w) == [(1, 0, None), *((2, k, k + 1) for k in range(4))]
+    assert _places(w) == [(1, 0, None), *((2, k, k + 1) for k in range(3))]
     (g, why), again = _cuts(w)
     assert (g, why) == (1, "the compiled programs are due to be made anew: there was none")
     assert again == (2, f"no players that stay: {why}")

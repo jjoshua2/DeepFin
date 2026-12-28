@@ -1,14 +1,14 @@
 # start.sh: card test 2 of the job that stays, with the copy that prepare.sh has made. The record holds the rule: docs/experiments/2026-12-28-job-stays.md.
 #   GAP=1            the line is held by us and nobody plays: its marker lies there. Without GAP=1 nothing starts
 #   DRY=1            every check that touches no card, and the command. Starts nothing, so it can be given while the line plays
-#   GENERATIONS=<n>  5 to 12, 5 if it is not given. The time limit is 20 minutes and 5 for each of them
+#   GENERATIONS=<n>  5 to 12, 12 if it is not given: a whole block of the line. The time limit is 20 minutes and 5 for each of them
 # The log ends with the word. The test ends by itself when the marker is touched or goes away, at HOLD in this folder, below 20 GiB of free memory, and at the time limit; the card is free
 # some seconds later. To stop it:  touch HOLD   or   kill -TERM "$(cat run.pid)"
 set -u
 B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
 cd /tmp || exit 1
 val() { sed -n "s/^$1=//p" "$B/pin.env"; }
-DRY=${DRY:-} GAP=${GAP:-} GENERATIONS=${GENERATIONS:-5}
+DRY=${DRY:-} GAP=${GAP:-} GENERATIONS=${GENERATIONS:-12}
 case $DRY$GAP in 1 | "" | 11) ;; *) echo "DRY and GAP are 1 or not set: nothing done"; exit 1 ;; esac
 case $GENERATIONS in [5-9] | 1[0-2]) ;; *) echo "GENERATIONS is 5 to 12: nothing done"; exit 1 ;; esac
 unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME

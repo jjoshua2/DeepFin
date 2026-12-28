@@ -7,10 +7,12 @@ its sealed files say what they must be. The record and the rule: docs/experiment
     staystest.py mark --marker M                               the state of the owner's marker
     staystest.py run --out O --marker M --was W --bank B --generations N --minutes T
                                                                the driver: the identity check and N generations. It ends with the card free, whatever ends it
-    staystest.py read --out O                                  reads a launch, also again, and says the word
+    staystest.py read --out O [--line FIRST:LAST]              reads a launch, also again, and says the word. FIRST:LAST: the line's generations whose pace it is compared with,
+                                                               in place of the last 24 before the launch
 
 What it shares with the test that led to the line's present setting it takes from that one's program, unchanged, in the pinned worktree (``besideplay.py.txt``).
-**Nothing here asks the card for anything:** a question of ours could stand beside the players at work like any other. What the players and the trainer hold they write down themselves.
+**Nothing here asks the card for anything:** a question of ours could stand beside the players at work like any other. What the players and the trainer hold they write down themselves,
+and who stands in the card's driver is read once a second from /proc (``Looks``).
 No command line names a folder of the line's links: a resume of that link would take it for one of its own and wait."""
 from __future__ import annotations
 
@@ -18,6 +20,7 @@ import argparse
 import importlib.util
 import json
 import os
+import re
 import shutil
 import statistics
 import sys
@@ -26,13 +29,16 @@ import time
 from importlib.machinery import SourceFileLoader
 from itertools import pairwise
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 SHARED = "docs/experiments/source/2026-12-26-beside-play-whole-set/besideplay.py.txt"
 GAP_S = 15.0  # the median from the last record of a play to the first moves of all players in the next one
 LATER_S = 20.0  # by so much more than the shortest cycle one is long that a request to the driver held up, and so much more than any later one the first learn step
-LEAST, MOST = 5, 12  # generations of a launch: with fewer there are no three gaps in which the trainer holds its memory, and a block of the line has twelve
+STAND_S = 3.0  # so long one thread stands in the driver before it is written down
+DRIVER = "dxg"  # so begin the names of the driver's functions in the kernel
+LEAST, MOST = 5, 12  # generations: a block of the line has twelve, and with fewer than five there are no three gaps in which the trainer holds its memory
+BROKEN_OFF = re.compile(r"^signal \d+$|was touched or taken away|^HOLD was laid|minutes are over$")  # by somebody, or by the clock: what is sealed then can still be read
+APART_S = 10.0  # the driver answers slowly when the players' first moves at the start of a block are farther apart
 ENDS_GIB = 20  # of the machine's memory: with less free the test ends
 FREE_GIB = 70  # before a launch: the players take up to 30, and the program wants 33 beside them
 COPY_GIB, REST_GIB = 125, 60  # of the disk, before the claim (it asks for 120) and before a launch
@@ -127,6 +133,32 @@ def pin_of(bank: Path) -> str:
 # ── The driver ─────────────────────────────────────────────────────────────
 
 
+class Looks:
+    """Once a second: in which function of the card's driver a thread of the test's processes stands. It sees every wait, also one that torch does not count, as for a program that the
+    card's own library loads when it is first used. A thread of its own, for the driver's clockwork (``bp.Drive.goes``)."""
+
+    def __init__(self, path: Path, processes: Any) -> None:
+        self.path, self.processes, self.done = path, processes, threading.Event()
+        self.thread = threading.Thread(target=self._looks, daemon=True)
+
+    def look(self) -> None:
+        now, stand, mine = time.monotonic(), {}, self.processes()
+        for pid in mine:
+            for task in Path(f"/proc/{pid}/task").glob("*/wchan"):
+                try:
+                    at = task.read_text().strip()
+                except OSError:
+                    continue
+                if at.startswith(DRIVER):
+                    stand[f"{pid}/{task.parent.name}"] = at
+        with self.path.open("a") as f:
+            f.write(json.dumps({"t": round(now, 2), "processes": len(mine), "in": stand}) + "\n")
+
+    def _looks(self) -> None:
+        while not self.done.wait(1.0):
+            self.look()
+
+
 def run(a: argparse.Namespace) -> int:
     out, plan = a.out.absolute(), json.loads((a.out / "plan.json").read_text())
     bp = shared(Path(plan["pin"]))
@@ -136,7 +168,7 @@ def run(a: argparse.Namespace) -> int:
 
         def __init__(self) -> None:
             super().__init__(out, 0, a.minutes, lambda: (0, 0))
-            self.card = SimpleNamespace(thread=threading.Thread(target=int), done=threading.Event())  # nobody asks the card
+            self.card = Looks(out / "driver.jsonl", lambda: bp.works_in(plan["sides"]["new"]))  # in place of the thread that asks the card
 
         def watched(self) -> None:
             if self.signals:
@@ -196,6 +228,8 @@ def holds(bp: Any, d: Path) -> dict[str, str]:
 
 def generation(bp: Any, side: dict, g: int, sealed: Path) -> dict | None:
     """What the program's own records say of one generation, and whether it is that of the line. None: it is not sealed."""
+    from chess_anti_engine.simple_rl import phase_stamps
+
     run_, name = Path(side["run"]), f"gen_{g:04d}"
     d = run_ / side["line"] / "loop" / name
     good = [p for p in sorted(run_.glob(f"jobs/{side['line']}-{g}_a*_*.json")) if bp.load(p)["code"] == 0]
@@ -203,8 +237,10 @@ def generation(bp: Any, side: dict, g: int, sealed: Path) -> dict | None:
         return None
     log, stats = good[-1].with_suffix(".log").read_text(errors="replace"), bp.load(d / "collect/stats.json")
     stamps: dict[str, list[float]] = {}
-    for what, at in bp.STAMP.findall(log):
-        stamps.setdefault(what, []).append(int(at) / 1e9)
+    pids = {}
+    for s in filter(None, map(phase_stamps.parse_line, log.splitlines())):
+        stamps.setdefault(s.phase, []).append(s.mono_ns / 1e9)
+        pids[s.phase if s.proc is None else str(s.proc)] = s.pid
     ahead, place, theirs = bp.said(log, "RUN_AHEAD"), bp.said(log, "RUN_BLOCK"), sealed / name
     ours = holds(bp, d)
     line = holds(bp, theirs) if (theirs / "phase.json").exists() else {}
@@ -212,8 +248,44 @@ def generation(bp: Any, side: dict, g: int, sealed: Path) -> dict | None:
             "differs": [k for k in ORDER if line and ours[k] != line[k]], "compared": bool(line), "games": stats["games"], "rows": stats["rows"],
             "at": {k: round(pick(stamps[s]), 1) for k, s, pick in (("first moves", "collect_first_move", max), ("played", "collect_played", max), ("sealed", "collect_sealed", max),
                                                                    ("first update", "first_update", min), ("receipt", "receipt_written", max)) if s in stamps},
+            "first of them": round(min(stamps["collect_first_move"]), 1), "job": pids["receipt_written"], "pids": {p: pid for p, pid in pids.items() if p.isdigit()},
             "players": {str(i): p["stays"] for i, p in enumerate(stats["procs"]) if p.get("stays")}, "trainer": bp.said(log, "RUN_HELD"),
             "asked": {k: x for k, x in bp.load(d / "train/metrics.json")["summary"].get("trainer_holds", {}).items() if k in ("asked_since", "asked_in_step")}}
+
+
+def stands(path: Path) -> list[dict]:
+    """Every thread that stood in the driver for ``STAND_S`` or longer: from when to when, and where at last. Two looks in a row have to find it there."""
+    begun: dict[str, list[Any]] = {}
+    out, before = [], 0.0
+    for look in [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []:
+        if look["t"] - before > 5:  # nobody looked in between
+            begun = {}
+        for who in [w for w in begun if w not in look["in"]]:
+            del begun[who]
+        for who, at in look["in"].items():
+            if who not in begun:
+                begun[who] = [{"pid": int(who.partition("/")[0]), "from": look["t"]}, False]
+            spell, known = begun[who]
+            spell |= {"to": look["t"], "in": at}
+            if not known and spell["to"] - spell["from"] >= STAND_S:
+                out.append(spell)
+                begun[who][1] = True
+        before = look["t"]
+    return out
+
+
+def stood(spells: list[dict], rows: list[dict]) -> tuple[list[str], list[str]]:
+    """In words: (who stood while the trainer or players could be at work beside it; who did before that, at the block's start). From the first trainer's first update to the last seal,
+    after which the players end."""
+    beside, start = [], []
+    for s in spells:
+        if not rows or s["from"] >= rows[-1]["at"]["sealed"]:
+            continue
+        seal = next((r for r in reversed(rows) if r["at"]["sealed"] <= s["from"]), None)
+        who = "the trainer" if s["pid"] == rows[0]["job"] else next((f"player {p}" for p, pid in rows[0]["pids"].items() if pid == s["pid"]), f"process {s['pid']}")
+        when = "in the first play" if seal is None else f"{s['from'] - seal['at']['sealed']:.0f} s after the seal of {seal['generation']}"
+        (beside if s["from"] >= rows[0]["at"]["first update"] else start).append(f"{who} stood {s['to'] - s['from']:.0f} s or more in {s['in']}, {when}")
+    return beside, start
 
 
 def asked(rows: list[dict]) -> list[str]:
@@ -246,7 +318,9 @@ def word(f: dict) -> tuple[str, str]:
     if broke := [f"{r['generation']}: {r['broke']}" for r in rows if r["broke"]]:
         return "THE BLOCK BROKE", "; ".join(broke)
     if f["stopped"] is not None or len(rows) < n:
-        return "UNREAD", f["stopped"] or f"only {len(rows)} of {n} generations are sealed"
+        n = len(rows)
+        if not BROKEN_OFF.search(f["stopped"] or "") or n < LEAST:
+            return "UNREAD", (f["stopped"] or f"only {n} of {f['wanted']} generations are sealed") + (f". The {n} sealed ones are the line's own" if n and all(r["compared"] for r in rows) else "")
     if missing := [r["generation"] for r in rows if not r["compared"]]:
         return "UNREAD", f"the line has no sealed files of {missing} to compare with"
     if [r["place"] for r in rows] != [[rows[0]["place"][0], i] for i in range(n)] or [r["plays"] for r in rows] != list(range(1, n + 1)):
@@ -256,21 +330,57 @@ def word(f: dict) -> tuple[str, str]:
         return "TOO MUCH MEMORY", f"carried on to the twelfth generation: {much}"
     gaps = f["gaps"]
     if (middle := statistics.median(gaps[1:])) > GAP_S:
-        return "TOO SLOW", f"the median gap is {middle:.1f} s, and {GAP_S:.0f} are the most"
+        return "TOO SLOW", f"the median gap is {middle:.1f} s, and {GAP_S:.0f} are the most" + ("; the driver answered slowly, so this closes nothing" if f["slow"] else "")
     first, *later = f["learns"]
     if f["asked"] and (max(gaps[1:]) > GAP_S or max(f["cycles"]) >= min(f["cycles"]) + LATER_S or first >= max(later) + LATER_S):
-        return "THEY ASK", f"{len(f['asked'])} requests to the driver beside players, and a gap, a cycle or the first learn step is longer than the others"
-    return "GO ON", f"{n} generations are the line's own, the median gap is {middle:.1f} s" + (f"; {len(f['asked'])} requests to the driver beside players held nothing up" if f["asked"] else "")
+        return "THEY ASK", f"{len(f['asked'])} requests to the driver or waits there beside players, and a gap, a cycle or the first learn step is longer than the others"
+    return "GO ON" if n == MOST else "SHORT GO ON", f"{n} generations are the line's own, the median gap is {middle:.1f} s" + (f"; {len(f['asked'])} requests to the driver or waits there beside players held nothing up" if f["asked"] else "")
 
 
 FOLLOWS = {
     "GO ON": "the line may take it at its next change of link, by the record of LS or LT",
-    "TOO SLOW": "the line stays as it is, until the record says where the seconds go",
+    "SHORT GO ON": "the same, and new processes play the twelfth generation of the line's first block again, and its memory is read before the second link",
+    "TOO SLOW": "the line stays as it is, until the record says where the seconds go. If the driver answered slowly: the same test once it is quick",
     "THEY ASK": "the line stays as it is, until whoever asked takes that memory before the players of the second generation begin",
     "TOO MUCH MEMORY": "the line stays as it is, until it is known what grows, or the limits are set anew by a dated amendment",
     "THE BLOCK BROKE": "the line stays as it is until the cause is found. If the trainer stood beside players at the beginning of its learn step: the same test with after_first_update",
     "NOT THE SAME DATA": "no line uses it until the difference is explained",
     "UNREAD": "it says nothing. prepare.sh and start.sh again, once the reason is gone"}
+
+
+def pace(bp: Any, plan: dict, before: float, asked_for: str | None) -> dict:
+    """The line's own cycles from seal to seal, without the first one of a block, and how far apart the first moves were at the start of each block: of the last 24 generations that ended
+    ``before`` this launch and after the last start of the computer, or of those that were ``asked_for``, whatever link they are in."""
+    from chess_anti_engine.simple_rl import phase_stamps
+
+    link, booted = Path(plan["sealed"]).parents[1], next(int(x.split()[1]) for x in Path("/proc/stat").read_text().splitlines() if x.startswith("btime "))
+    first, last = map(int, asked_for.split(":")) if asked_for else (0, 10**9)
+    found = {}
+    for at in {link, *link.parent.glob(f"{link.name.partition('-')[0]}-[0-9][0-9]-2*")}:
+        for p in at.glob("jobs/*-[0-9]*_a*_*.json"):
+            g = int(p.name.partition("_")[0].rpartition("-")[2])
+            if first <= g <= last and (asked_for or booted < p.stat().st_mtime < before) and bp.load(p)["code"] == 0:  # the record is written when its job has ended
+                found[g] = p.with_suffix(".log")
+    rows = {}
+    for g in sorted(found)[-24:]:
+        log = found[g].read_text(errors="replace")
+        stamps = [s for s in map(phase_stamps.parse_line, log.splitlines()) if s is not None]
+        moves, seal = ([s.mono_ns / 1e9 for s in stamps if s.phase == x] for x in ("collect_first_move", "collect_sealed"))
+        rows[g] = {**bp.said(log, "RUN_BLOCK"), "apart": max(moves) - min(moves), "sealed": seal[-1]}
+    cycles = [round(r["sealed"] - rows[g - 1]["sealed"], 1) for g, r in rows.items() if g - 1 in rows and r.get("index", 0) >= 2 and rows[g - 1]["conductor"] == r["conductor"]]
+    return {"generations": [min(rows), max(rows)] if rows else [], "cycles": cycles, "apart": [round(r["apart"], 1) for r in rows.values() if r.get("index") == 0]}
+
+
+def compared(f: dict) -> str:
+    """The cycles beside the line's, and whether anything may be said of the speed."""
+    line, state = f["line"], {True: "slowly", False: "quickly"}
+    if len(line["cycles"]) < 5 or not line["apart"] or not f["cycles"]:
+        return "NO WORD ON THE SPEED: fewer than five cycles of the line to compare with. read --line FIRST:LAST, once it has made two blocks more"
+    ours, theirs, slow = statistics.median(f["cycles"]), statistics.median(line["cycles"]), max(line["apart"]) > APART_S
+    said = f"a cycle takes {ours:.0f} s here and {theirs:.0f} in the line's {line['generations'][0]} to {line['generations'][1]}, where the first moves of a block were {line['apart']} s apart"
+    if slow != f["slow"]:
+        return f"NO WORD ON THE SPEED: {said}. The driver answered {state[f['slow']]} here and {state[slow]} there"
+    return f"{theirs / ours:.2f} times as fast from seal to seal: {said}. The driver answered {state[slow]} in both"
 
 
 def read(a: argparse.Namespace) -> int:
@@ -286,10 +396,14 @@ def read(a: argparse.Namespace) -> int:
         if (r := generation(bp, side, g, Path(plan["sealed"]))) is None:
             break
         rows.append(r)
-    f: dict[str, Any] = {"stopped": stopped, "wanted": n, "rows": rows, "asked": asked(rows),
+    beside, start = stood(stands(out / "driver.jsonl"), rows)
+    f: dict[str, Any] = {"stopped": stopped, "wanted": n, "rows": rows, "asked": [*asked(rows), *beside], "at the start": start,
+                         "apart": round(rows[0]["at"]["first moves"] - rows[0]["first of them"], 1) if rows else None, "line": pace(bp, plan, (out / "began").stat().st_mtime, a.line),
                          "gaps": [round(r["at"]["first moves"] - b["at"]["played"], 1) for b, r in pairwise(rows)],
                          "cycles": [round(r["at"]["sealed"] - b["at"]["sealed"], 1) for b, r in pairwise(rows)][1:],
                          "learns": [round(r["at"]["receipt"] - r["at"]["first update"], 1) for r in rows]}
+    f["slow"] = bool(start) or (f["apart"] or 0) > APART_S
+    f["speed"] = compared(f)
     f["word"], f["because"] = word(f)
     bp.write(out / "decision.json", f)
     bp.keeps({**plan, "sides": {"new": side}}, out / "evidence")
@@ -297,7 +411,11 @@ def read(a: argparse.Namespace) -> int:
         first = {p: {x: v[x] for x in ("anon_mib", "card_mib", "card_requests", "pinned_requests") if x in v} for p, v in {**r["players"], "trainer": r["trainer"]}.items()}
         print(f"generation {r['generation']}: place {r['place'][1]}, {'the same as the line' if r['compared'] and not r['differs'] else r['differs'] or 'NOT COMPARED'}; "
               + (f"gap {f['gaps'][k - 1]} s, " if k else "") + f"clock {r['at']}\n    {json.dumps(first, sort_keys=True)}")
-    print("\n".join([f"seconds from seal to seal, from the second generation on: {f['cycles']}; from the first update to the receipt: {f['learns']}", *f["asked"]]))
+    print("\n".join([f"seconds from seal to seal, from the second generation on: {f['cycles']}; from the first update to the receipt: {f['learns']}", *f["asked"],
+                     *(f"at the block's start, which is not judged: {x}" for x in start)]))
+    if rows:
+        print(f"THE DRIVER ANSWERED {'SLOWLY' if f['slow'] else 'QUICKLY'}: at the block's start the first moves were {f['apart']} s apart, and {len(start)} threads stood in it for {STAND_S:.0f} s or more\n"
+              + f["speed"])
     bp.say(f"{f['word']}: {f['because']} -> {FOLLOWS[f['word']]}")
     print(f"The copies must go, once this is written down: rm -r {out}/links", flush=True)
     return 0
@@ -354,6 +472,7 @@ def main(argv: list[str] | None = None) -> int:
     for name in ("mark", "run"):
         by[name].add_argument("--marker", type=Path, required=True)
     by["prepare"].add_argument("--dry", action="store_true", help="the claim's checks only: nothing is claimed or copied")
+    by["read"].add_argument("--line", metavar="FIRST:LAST")
     by["check"].add_argument("--launch", action="store_true")
     by["check"].add_argument("--look-s", type=float, default=60.0)
     by["run"].add_argument("--was", required=True)
