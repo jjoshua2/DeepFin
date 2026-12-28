@@ -13,9 +13,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: player, run: 'python -m pytest -q -m "" -k "loss and (player or job)" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: compiled at the seal, run: 'python -m pytest -q -m "" -k "compiled and at_seal" --durations=15 tests/test_job_stays.py'}
-          - {name: compiled after the update, run: 'python -m pytest -q -m "" -k "compiled and after" --durations=15 tests/test_job_stays.py'}
+          - {name: bound, run: 'python -u tests/planted_job_stays.py "the job outlives its conductor"'}
           - {name: card, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_card_test.py'}
     steps:
       - uses: actions/checkout@v4

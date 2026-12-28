@@ -82,7 +82,7 @@ FAULTS: dict[str, list[Fault]] = {
         ("multiprocessing's helper writes into the first log", JOB, [("        _helper_keeps_no_log()\n", "        pass\n")], [f"{BITS}[at_seal]"]),
         ("requests are counted from the first update only", HELD, [("            out[\"asked_in_step\"] = {k: now[k] - self._begun[k] for k in now}\n", "            out[\"asked_in_step\"] = out[\"asked_since\"]\n")], [LATER]),
         ("the job outlives its conductor", JOB, [("    _child_reap_guard(int(os.environ[ENV_PASSED].partition(\":\")[0]))  # whatever ends the conductor ends this process\n    link = socket.socket(fileno=fd)\n    link.set_inheritable(False)\n    said = {k: sys.argv[sys.argv.index(k) + 1] for k in (\"--start-sha\", \"--line\", \"--generation\")}\n    start, line, g",
-                                                  "    link = socket.socket(fileno=fd)\n    link.set_inheritable(False)\n    said = {k: sys.argv[sys.argv.index(k) + 1] for k in (\"--start-sha\", \"--line\", \"--generation\")}\n    start, line, g")], [f"{STAGE}[conductor]"]),
+                                                  "    link = socket.socket(fileno=fd)\n    link.set_inheritable(False)\n    said = {k: sys.argv[sys.argv.index(k) + 1] for k in (\"--start-sha\", \"--line\", \"--generation\")}\n    start, line, g")], ["tests/test_run_stays.py::test_the_job_is_bound_to_its_conductor_before_anything_else"]),
     ],
 }
 # A fault that must change nothing
@@ -99,7 +99,7 @@ def fails(test: str) -> tuple[bool, str]:
 
 
 def main() -> int:
-    chosen, bad = [f for k, group in FAULTS.items() if sys.argv[1] in (k, "plants") for f in group], []
+    chosen, bad = [f for k, group in FAULTS.items() for f in group if sys.argv[1] in (k, "plants", f[0])], []
     for name, file, edits, _ in chosen:
         text = (ROOT / file).read_text()
         if any(text.count(there) != 1 or there == fault for there, fault in edits):
