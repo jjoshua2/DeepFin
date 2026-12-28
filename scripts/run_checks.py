@@ -346,10 +346,11 @@ class Checks:
 
     def players_ahead(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
         """For players that load while the generation before theirs learns (scripts/rl_run_block.py), of a chain's one line. ``held_mib``: what they hold
-        on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players.
-        ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory that must be free before they start, so that the
-        supervisor's own floor is still free beside them and the learn step, and with an older net until these players have played."""
-        from chess_anti_engine.simple_rl import collect, players_ahead
+        on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players; with
+        ``trainer_holds`` also what that learn step takes beforehand. ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory
+        that must be free before they start, so that the supervisor's own floor is still free beside them and the learn step, and with an older net until these
+        players have played."""
+        from chess_anti_engine.simple_rl import collect, held_memory, players_ahead
         from scripts.vn_control import MEMORY_KIB
 
         (own, plays), = self.players(parent, table).values()
@@ -358,7 +359,8 @@ class Checks:
         check(not older or players_ahead.can_begin_early(own),
               "block.older_net: only games that start at the book's openings, against itself, can begin before their job's turn, and the older net would be for nothing")
         c, k = collect.players_charge(own, plays), int(own.collect_procs)
-        return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + LEARN_STEP_MIB)),
+        learns = LEARN_STEP_MIB + run_block.trainer_holds({"block": self.t.block}) * held_memory.HELD_MIB
+        return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + learns)),
                 "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB + older * EARLY_PLAY_HOST_GIB}
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
@@ -428,10 +430,14 @@ class RunPhase(VpPhase):
         return player_net(self.start, self.loop, self.line, self.g) if run_block.older_net(self.start) else super().actor()
 
     def train_check(self, games: dict) -> dict:
-        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals."""
+        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals. And what the
+        trainer says of the memory that it took beforehand."""
         if run_block.seals_beside_ends(self.start):
             self.players_came_to_their_end()
-        return super().train_check(games)
+        out = super().train_check(games)
+        if (held := self.held_by_the_trainer()) is not None:
+            out["lever"]["trainer_holds"] = held
+        return out
 
     def players_came_to_their_end(self) -> None:
         """Each ended with 0, or, where they stay for the next generation, has said that it is idle after this one."""
@@ -491,3 +497,20 @@ class RunPhase(VpPhase):
             self.collected["forward"] = {**{k: x for k, x in want.items() if x != OFF[k]}, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),
                                          "from_disk": min(m["from_disk"] for m in made)}
         return games
+
+    def held_by_the_trainer(self) -> dict | None:
+        """That it took memory of each kind beforehand if the run asks for that, and none if it does not. How often it asked the driver again after that goes into the
+        generation's row, which the supervisor prints for each one (``health``). Such a request may have waited beside players at work, but it changes no bit, so the
+        generation passes."""
+        from chess_anti_engine.simple_rl import held_memory
+
+        held = read(self.d / "train/metrics.json")["summary"].get("trainer_holds")
+        if not run_block.trainer_holds(self.start):
+            require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
+            return None
+        took = held or {}
+        asked = took.get("asked_since")
+        require(took.get("pinned_mib", 0) > 0 < took.get("small_mib", 0) and took.get("large_mib") == held_memory.LARGE_MIB
+                and isinstance(asked, dict) and set(asked) == {"card", "pinned"} and all(type(n) is int and n >= 0 for n in asked.values()),
+                f"line {self.line}: the trainer of generation {self.g} was to take its memory beforehand, and its record says {held}")
+        return {"asked_since": asked}

@@ -43,11 +43,13 @@ def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(mon
     monkeypatch.setattr(run_table, "N_MIN", 1)
     chain, block = rt.a_chain(), {"generations": 12, "lanes": 1}
     for flags in ({}, {"players_ahead": True}, {"players_ahead": True, "older_net": False}, {"older_net": False}, {"players_ahead": True, "older_net": True},
-                  {"players_ahead": True, "older_net": True, "trainer_first": True}, {"trainer_first": False}):
+                  {"players_ahead": True, "older_net": True, "trainer_first": True}, {"trainer_first": False}, {"trainer_holds": False},
+                  {"players_ahead": True, "older_net": True, "trainer_first": True, "trainer_holds": True}):
         table = run_table.Table({**chain, "block": {**block, **flags}})
         assert table.block == {**block, **flags}  # what is left out stays out, and with it every older table's digest
         assert run_block.older_net({"block": table.block}) is flags.get("older_net", False)
         assert run_block.trainer_first({"block": table.block}) is flags.get("trainer_first", False)
+        assert run_block.trainer_holds({"block": table.block}) is flags.get("trainer_holds", False)
     assert "`block.older_net`" in run_table.block({**chain, "block": {**block, "players_ahead": True, "older_net": True}})
     for flags in ({"older_net": True}, {"older_net": True, "players_ahead": False}):
         with pytest.raises(ValueError, match=r"block\.older_net needs block\.players_ahead"):
@@ -58,8 +60,15 @@ def test_a_table_may_ask_for_the_older_net_only_with_players_that_load_ahead(mon
     for flags in ({"trainer_first": True}, {"trainer_first": True, "players_ahead": True}, {"trainer_first": True, "players_ahead": True, "older_net": False}):
         with pytest.raises(ValueError, match=r"block\.trainer_first needs block\.older_net"):
             run_table.Table({**chain, "block": {**block, **flags}})
+    for flags in ({"trainer_holds": True}, {"trainer_holds": True, "players_ahead": True, "older_net": True},
+                  {"trainer_holds": True, "players_ahead": True, "older_net": True, "trainer_first": False}):
+        with pytest.raises(ValueError, match=r"block\.trainer_holds needs block\.trainer_first"):
+            run_table.Table({**chain, "block": {**block, **flags}})
+    with pytest.raises((ValueError, TypeError), match=r"block\.trainer_holds"):
+        run_table.Table({**chain, "block": {**block, "players_ahead": True, "older_net": True, "trainer_first": True, "trainer_holds": 1}})
     assert not run_block.older_net({})
     assert not run_block.older_net({"block": None})
+    assert not run_block.trainer_holds({"block": None})
 
 
 def test_the_claim_refuses_games_that_could_not_begin_early(monkeypatch):
@@ -80,6 +89,22 @@ def test_the_claim_refuses_games_that_could_not_begin_early(monkeypatch):
             else:
                 assert checks.players_ahead({}, {})["held_mib"] == 2000
                 assert checks.players_ahead({}, {})["host_gib"] == 20 + 7 + 2 * 3 + (6 if older else 0)
+
+
+def test_the_claim_charges_what_the_trainer_takes_beforehand(monkeypatch):
+    """With the margin that the collect puts on its players, like the rest of the learn step."""
+    from chess_anti_engine.simple_rl import collect, held_memory
+
+    monkeypatch.setattr(collect, "compiled_players", lambda *_: True)
+    monkeypatch.setattr(collect, "players_charge", lambda *_: {"per_proc_mib": 1000, "safety": 1.5})
+    checks: Any = object.__new__(run_checks.Checks)
+    checks.players = lambda *_: {"A": (collect.CollectSettings(games=2, collect_procs=2), Path("net"))}
+    block, asks = {"generations": 12, "lanes": 1, "players_ahead": True, "older_net": True, "trainer_first": True}, []
+    for more in ({}, {"trainer_holds": False}, {"trainer_holds": True}):
+        checks.t = SimpleNamespace(block={**block, **more})
+        asks.append(checks.players_ahead({}, {}))
+    assert asks[0] == asks[1] == {**asks[2], "free_mib": 1.5 * (2 * 1000 + run_checks.LEARN_STEP_MIB)}
+    assert asks[2]["free_mib"] - asks[0]["free_mib"] == 1.5 * held_memory.HELD_MIB == 2304
 
 
 def test_the_generation_alone_says_which_net_plays_it():
@@ -679,6 +704,21 @@ def test_players_that_wait_for_the_trainer_beside_them_make_the_same_bits(vp, co
     assert w.bits() == control
     for k in (1, 2):
         assert _stamped(w, k - 1, "first_update") < _stamped(w, k, "collect_first_move") < _stamped(w, k - 1, "receipt_written")
+
+
+def test_a_trainer_that_holds_its_memory_makes_the_same_bits(vp, control, tmp_path):
+    """It takes it in every generation, before the players beside it hear of its first update. The claim, the audit and the recount are those of a run that asks for it."""
+    w = _made(_older(vp, tmp_path / "w", 3, trainer_first=True, holds=True), [0])
+    assert read(w.run / "start.json")["block"]["trainer_holds"] is True
+    assert _early(w) == [False, True, True]
+    assert w.bits() == control
+    for d, j in zip(w.generations(), w.jobs(), strict=True):
+        assert read(d / "train/metrics.json")["summary"]["trainer_holds"]["asked_since"] == {"card": 0, "pinned": 0}
+        said = (w.run / f"jobs/{j['name']}.log").read_text().splitlines()
+        took, = (i for i, x in enumerate(said) if "the trainer holds memory for the rest of its phase" in x)
+        assert took < next(i for i, x in enumerate(said) if (s := phase_stamps.parse_line(x)) is not None and s.phase == "first_update")
+    health = [json.loads(x.removeprefix("health ")) for x in w.said.splitlines() if x.startswith("health ")]
+    assert [x["lever"]["trainer_holds"] for x in health] == [{"asked_since": {"card": 0, "pinned": 0}}] * 3
 
 
 def test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits(vp, control, tmp_path):
