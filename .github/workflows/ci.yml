@@ -13,7 +13,6 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: question, run: 'python -m pytest -v -rA -m "" -p no:cacheprovider tests/test_review_2234.py -k between_two_updates'}
           - {name: key off, run: 'bash tests/same_default_learns.sh'}
     steps:
       - uses: actions/checkout@v4

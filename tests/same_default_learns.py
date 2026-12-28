@@ -56,7 +56,7 @@ def same(a: Path, b: Path) -> int:
             with np.load(p) as x, np.load(q) as y:
                 assert _same({k: x[k] for k in x}, {k: y[k] for k in y}), name
         elif name.endswith(".json"):
-            x, y = (dict(leaves(json.loads(r.read_text()))) for r in (p, q))
+            x, y = (dict(leaves(json.loads(r.read_text().replace(str(at), "")))) for r, at in ((p, a), (q, b)))
             assert list(x) == list(y), (name, set(x) ^ set(y))
             for k in x:
                 if x[k] != y[k]:
