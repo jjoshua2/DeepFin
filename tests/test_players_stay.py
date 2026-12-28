@@ -732,7 +732,9 @@ def _phase(d: Path, stays: bool = True, **settings: Any) -> Any:
 def test_the_audit_wants_the_word_of_every_player_that_stays(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_checks.VpPhase, "train_check", lambda *_: {"passed": True})
     assert (run_block.PLAYERS_ENDED, run_block.PLAYERS_IDLE) == (collect.PLAYERS_ENDED, collect.PLAYERS_IDLE)
-    (tmp_path / "collect").mkdir()
+    for name in ("collect", "train"):
+        (tmp_path / name).mkdir()
+    (tmp_path / "train/metrics.json").write_text(json.dumps({"summary": {}}))  # the audit reads the trainer's own record after the players' words
     phase, idle = _phase(tmp_path), tmp_path / "collect" / collect.PLAYERS_IDLE
 
     def says(name: str, x: Any) -> None:
