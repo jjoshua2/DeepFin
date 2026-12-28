@@ -100,6 +100,9 @@ def carried(run_dir: Path, generation: int, settings: learn.TrainSettings, seale
         raise NotCarried("no phase came before")
     if settings.sample_with_replacement:
         raise NotCarried("rows are drawn with replacement, and no presentation is counted")
+    if settings.presentations > 2:  # TrainSettings.validate allows no more than two today
+        raise NotCarried(f"with {settings.presentations} presentations the learn step goes on from the counts of more than one earlier generation, and the record "
+                         f"of generation {before} gives its own alone")
     if sealed is None:
         raise NotCarried(f"nobody vouches for the record of generation {before}")
     try:

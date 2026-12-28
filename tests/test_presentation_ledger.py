@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -43,20 +44,20 @@ def _seal_collect(run: Path, g: int) -> None:
     (shards.parent / "manifest.json").write_text(json.dumps({"stage": "collect", "generation": g, "outputs": {"shards": input_ref(shards)}}))
 
 
-def _seal_train(run: Path, g: int) -> None:
+def _seal_train(run: Path, g: int, settings: TrainSettings = SETTINGS) -> None:
     """What ``learn.train_generation`` seals of a phase that presented the trained rows of ``g`` and of the generation before."""
     train = _train(run, g)
     train.mkdir()
-    window = learn.phase_generations(g, SETTINGS)
+    window = learn.phase_generations(g, settings)
     ids = np.asarray([(pg, r) for pg in window for r in np.flatnonzero(~learn.holdout_mask({"game_id": _games(pg)}, SETTINGS.holdout_frac))])
     np.savez(train / learn.PRESENTED, gen=ids[:, 0], row=ids[:, 1], sl_start=np.asarray(10 * (g - 1)), sl_end=np.asarray(10 * g))
     counts, _ = learn.presentation_counts(run, before_generation=g)
     for pg in window:
         counts.setdefault(pg, np.zeros(_games(pg).size, dtype=np.int64))
         np.add.at(counts[pg], ids[ids[:, 0] == pg, 1], 1)
-    histograms = learn.presentation_histograms(run, counts, holdout_frac=SETTINGS.holdout_frac, through_generation=g, presentations=2)
+    histograms = learn.presentation_histograms(run, counts, holdout_frac=SETTINGS.holdout_frac, through_generation=g, presentations=settings.presentations)
     (train / "manifest.json").write_text(json.dumps({
-        "stage": "train", "generation": g, "config": {"settings": learn.recorded_settings(SETTINGS)},
+        "stage": "train", "generation": g, "config": {"settings": learn.recorded_settings(settings)},
         "inputs": {"init_checkpoint": {"sha256": f"net {g - 1}"}, **{f"gen_{pg:04d}": input_ref(run / f"gen_{pg:04d}/collect/manifest.json") for pg in window}},
         "outputs": {"model": {"sha256": f"net {g}"}, "presented": input_ref(train / learn.PRESENTED)},
         "summary": {"presentation_histograms": histograms, "sl_cursor": [10 * (g - 1), 10 * g]}}, sort_keys=True))
@@ -185,6 +186,21 @@ def test_what_has_no_carried_answer_is_counted(run: Path) -> None:
     assert "drawn with replacement" in pl.read(run, LAST + 1, drawn, sealed=_sealed(run), carry=True).said["not_carried"]
 
 
+def test_where_the_learn_step_needs_the_counts_of_two_generations_they_are_counted(tmp_path: Path) -> None:
+    """With three presentations it adds to those of the last two, and a record gives only its own. ``TrainSettings.validate`` refuses three today."""
+    three = replace(SETTINGS, presentations=3)
+    for g in range(1, LAST + 2):
+        _seal_collect(tmp_path, g)
+        if g <= LAST:
+            _seal_train(tmp_path, g, three)
+    got = pl.read(tmp_path, LAST + 1, three, sealed=_sealed(tmp_path), carry=True)
+    assert got.said["way"] == "counted"
+    assert "with 3 presentations" in got.said["not_carried"]
+    assert [int(got.counts[g].max()) for g in (LAST - 1, LAST)] == [2, 1]
+    got = pl.read(tmp_path, LAST + 1, three, sealed=_sealed(tmp_path))
+    assert "with 3 presentations" in got.said["not_compared"]
+
+
 def test_presented_rows_that_are_not_the_sealed_ones_are_refused_as_before(run: Path) -> None:
     """Also a list that says the same in another order, which only its digest shows."""
     path = _train(run, LAST) / learn.PRESENTED
@@ -261,7 +277,9 @@ def test_the_learn_step_seals_the_same_either_way(run: Path) -> None:
 
 
 def test_a_file_that_changes_during_the_learn_step_costs_a_carried_ledger_the_count(run: Path) -> None:
-    """The step was given the counts of one generation, so it cannot make the other histograms from them."""
+    """The step was given the counts of one generation, so it cannot make the other histograms from them. What it was given before is not used again either: here
+    that has a wrong histogram, and the count does not."""
+    _edit(run, lambda m: m["summary"]["presentation_histograms"]["2"].update(histogram={"1": 18}))
     want, ahead = _sealed_by(run, None), _ahead(run, True)
     sidecar = sorted((run / f"gen_{LAST:04d}/collect/shards").glob("shard_*.meta.npz"))[0]
     assert _sealed_by(run, ahead, lambda: os.utime(sidecar, ns=(1, 1))) == want
@@ -276,6 +294,44 @@ def test_a_file_that_changes_before_the_learn_step_asks_is_read_again(run: Path)
     assert _sealed_by(run, ahead) == want
     assert (ahead.ledger_record() or {})["way"] == "carried"
     assert "ledger read again;" in ahead.report()
+
+
+@pytest.mark.parametrize("file", [
+    f"gen_{LAST:04d}/train/manifest.json", f"gen_{LAST:04d}/train/{learn.PRESENTED}", f"gen_{LAST - 1:04d}/train/manifest.json", f"gen_{LAST:04d}/collect/manifest.json",
+    f"gen_{LAST - 1:04d}/collect/manifest.json", f"gen_{LAST:04d}/collect/shards/shard_00000.meta.npz", f"gen_{LAST:04d}/collect/shards/shard_00001.meta.npz"])
+def test_a_carried_ledger_is_no_longer_current_once_a_file_that_it_was_read_from_changes(run: Path, file: str) -> None:
+    one = pl.read(run, LAST + 1, SETTINGS, sealed=_sealed(run), carry=True)
+    assert (one.carried, one.current()) == (True, True)
+    os.utime(run / file, ns=(1, 1))
+    assert not one.current()
+
+
+@pytest.mark.parametrize("file", ["manifest.json", learn.PRESENTED])
+def test_a_file_that_changes_right_after_it_was_read_makes_the_carried_ledger_old(run: Path, file: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """So the files' state is taken before the first is read. Taken later it would be the new file's, with the answer of the old one."""
+    path, sealed, whole = _train(run, LAST) / file, _sealed(run), Path.read_bytes
+
+    def read_bytes(p: Path) -> bytes:
+        data = whole(p)
+        if p == path:
+            os.utime(path, ns=(1, 1))
+        return data
+
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    one = pl.read(run, LAST + 1, SETTINGS, sealed=sealed, carry=True)
+    assert (one.carried, one.current()) == (True, False)
+
+
+def test_a_file_that_changes_right_after_the_count_makes_the_counted_ledger_old(run: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    count = learn.presentation_counts
+
+    def counts(*a: Any, **k: Any) -> Any:
+        out = count(*a, **k)
+        os.utime(_train(run, 1) / learn.PRESENTED, ns=(1, 1))
+        return out
+
+    monkeypatch.setattr(learn, "presentation_counts", counts)
+    assert not pl.counted(run, LAST + 1, SETTINGS).current()
 
 
 def test_carried_counts_are_not_used_for_a_generation_that_they_do_not_hold(run: Path) -> None:
