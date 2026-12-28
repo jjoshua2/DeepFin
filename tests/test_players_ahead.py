@@ -72,6 +72,11 @@ def test_a_net_that_the_programs_were_not_made_for_is_refused(seen: list[int], m
     with pytest.raises(cf.NotCompiled, match="does not run the compiled forward"):
         cf.takes(DirectGPUEvaluator(_net(5), device="cpu"), _net(6))
     cf.takes(running, _net(5))
+    bad: Any = _net(6)
+    with torch.no_grad():
+        bad.policy_own.underpromo.bias[0] = float("nan")
+    with pytest.raises(cf.NotCompiled, match=r"did not take the new weights: weights\.promo_b$"):
+        cf.takes(running, bad)
     monkeypatch.setattr(torch.Tensor, "copy_", lambda self, *_a, **_k: self)
     with pytest.raises(cf.NotCompiled, match="did not take the new weights"):
         cf.takes(running, _net(6))
