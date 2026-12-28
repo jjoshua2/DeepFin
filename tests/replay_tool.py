@@ -35,12 +35,17 @@ def layout(a: argparse.Namespace) -> int:
         raise SystemExit(f"{len(own)} links have sealed generation {g}")
     loop = own[0] / "A/loop"
     folder, before = loop / name / "collect", loop / f"gen_{g - 1:04d}/collect/manifest.json"
-    receipt, m = ct.load(loop / name / "phase.json"), ct.load(folder / "manifest.json")
-    net, openings = m["inputs"]["checkpoint"], m["inputs"]["train_openings"]
     programs = loop / "forward-cache"
-    for path, digest in ((folder / "manifest.json", receipt["collect_sha"]), (Path(net["path"]), net["sha256"]), (Path(openings["path"]), openings["sha256"])):
+
+    def must_be(path: Path, digest: str) -> None:
         if sha(path) != digest:
             raise SystemExit(f"{path} is not what was sealed")
+
+    must_be(folder / "manifest.json", ct.load(loop / name / "phase.json")["collect_sha"])
+    m = ct.load(folder / "manifest.json")
+    net, openings = m["inputs"]["checkpoint"], m["inputs"]["train_openings"]
+    must_be(Path(net["path"]), net["sha256"])
+    must_be(Path(openings["path"]), openings["sha256"])
     if not (programs / "filled.json").is_file():
         raise SystemExit("the link has no compiled programs")
     a.to.mkdir(parents=True)
