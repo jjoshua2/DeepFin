@@ -157,7 +157,7 @@ def test_the_last_words_of_players_that_were_started_ahead_are_passed_on_when_al
     said: list[str] = []
     children: list[Any] = [SimpleNamespace(exitcode=0), SimpleNamespace(exitcode=None)]
     leaving = collect_mod.Leaving()
-    crew = SimpleNamespace(children=children, part="theirs", passes_on=lambda: said.append("their last words"))
+    crew = SimpleNamespace(children=children, stays=False, part="theirs", passes_on=lambda: said.append("their last words"))
     assert collect_mod._run_procs(specs, crew, leaving) == [{"proc": 0}, {"proc": 1}]
     leaving.looks()
     assert said == []
