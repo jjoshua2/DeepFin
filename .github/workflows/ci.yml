@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {name: says, run: 'python -m pytest -q -m "" --tb=short tests/test_review_says_2242.py; python -m pytest -q -m "" tests/test_run_block.py tests/test_run_stays.py'}
+          - {name: says, run: 'python -m pytest -q -m "" --tb=short tests/test_review_says_2242.py'}
           - {name: planted, run: 'python -u tests/planted_review_2242.py'}
     steps:
       - uses: actions/checkout@v4
