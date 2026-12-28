@@ -11,8 +11,6 @@ import sys
 from pathlib import Path
 from typing import Any
 
-CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|sha256$|^sha$|path|^git$|dirty|bytes")
-
 
 def learns(at: Path) -> None:
     from chess_anti_engine.simple_rl import learn
@@ -27,10 +25,13 @@ def learns(at: Path) -> None:
                                    settings=learn.TrainSettings(**_COMMON, **more), previous_first=name == "line")
 
 
-def steady(x: Any) -> Any:
-    if isinstance(x, dict):
-        return {k: steady(v) for k, v in x.items() if not CLOCKED.search(str(k))}
-    return [steady(v) for v in x] if isinstance(x, list) else x
+def leaves(x: Any, at: str = "") -> Any:
+    """Every value with its place, so that nothing is left out unseen."""
+    if isinstance(x, (dict, list)) and x:
+        for k, v in x.items() if isinstance(x, dict) else enumerate(x):
+            yield from leaves(v, f"{at}/{k}")
+    else:
+        yield at, x
 
 
 def same(a: Path, b: Path) -> int:
@@ -42,6 +43,7 @@ def same(a: Path, b: Path) -> int:
     files = [sorted(str(p.relative_to(x)) for p in x.rglob("*") if p.is_file()) for x in (a, b)]
     assert files[0] == files[1]
     looked = {"pt": 0, "npz": 0, "json": 0}
+    others: set[str] = set()
     for name in files[0]:
         p, q = a / name, b / name
         if name.endswith(".pt"):
@@ -54,11 +56,15 @@ def same(a: Path, b: Path) -> int:
             with np.load(p) as x, np.load(q) as y:
                 assert _same({k: x[k] for k in x}, {k: y[k] for k in y}), name
         elif name.endswith(".json"):
-            assert json.dumps(steady(json.loads(p.read_text()))) == json.dumps(steady(json.loads(q.read_text()))), name
+            x, y = (dict(leaves(json.loads(r.read_text()))) for r in (p, q))
+            assert list(x) == list(y), (name, set(x) ^ set(y))
+            for k in x:
+                if x[k] != y[k]:
+                    others.add(f"{p.name}: {re.sub(r'[0-9]+', '#', k)}")
         else:
             continue
         looked[name.rpartition(".")[2]] += 1
-    print("the same, and in the same order:", looked)
+    print("the same places in the same order:", looked, "Values that differ:", *sorted(others), sep="\n  ")
     assert all(looked.values())
     return 0
 

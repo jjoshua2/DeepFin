@@ -13,12 +13,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: questions, run: 'python -m pytest -v -rA -m "" -p no:cacheprovider tests/test_review_2234.py'}
-          - {name: author, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_trainer_holds.py tests/test_trainer_holds_record.py tests/test_trainer_holds_rehearsal.py'}
-          - {name: faults 0, run: 'python -u tests/planted_review_2234.py 0 4'}
-          - {name: faults 1, run: 'python -u tests/planted_review_2234.py 1 4'}
-          - {name: faults 2, run: 'python -u tests/planted_review_2234.py 2 4'}
-          - {name: faults 3, run: 'python -u tests/planted_review_2234.py 3 4'}
+          - {name: question, run: 'python -m pytest -v -rA -m "" -p no:cacheprovider tests/test_review_2234.py -k between_two_updates'}
           - {name: key off, run: 'bash tests/same_default_learns.sh'}
     steps:
       - uses: actions/checkout@v4

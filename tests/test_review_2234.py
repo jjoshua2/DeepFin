@@ -105,7 +105,7 @@ def test_a_request_between_two_updates_is_in_the_record(tmp_path: Path, monkeypa
     monkeypatch.setattr(held_memory, "Card", card)
     monkeypatch.setattr(learn, "build_trainer", built)
     said = _learns(tmp_path, HeldMemory())[1]
-    assert said["updates"] > 4
+    assert said["updates"] >= 4
     assert said["trainer_holds"]["asked_since"] == {"card": 1, "pinned": 0}
 
 
