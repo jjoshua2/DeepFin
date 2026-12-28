@@ -2084,7 +2084,7 @@ class _Child:
                             SimpleNamespace(status=self.status))
         monkeypatch.setattr(common, "git_identity", lambda: self.git)
         monkeypatch.setattr(rl_vn_phase, "_controls", lambda run, label: seen.append(("supervisor", label)))
-        monkeypatch.setattr(rl_vn_phase, "produce", lambda phase, label, crew: seen.append(
+        monkeypatch.setattr(rl_vn_phase, "produce", lambda phase, label, crew, _block: seen.append(
             ("work" if crew is None else "a crew", label, type(phase).__name__, phase.SCHEMA, phase.PROCS, phase.SEARCHES, phase.lr, phase.prev.name)) or {"ok": 1})
         monkeypatch.setattr(vo_checks.VoPhase, "check_parent", lambda self: seen.append(("parent", self.prev.name)))
 
@@ -2196,7 +2196,7 @@ def test_the_supervisor_passes_skip_resume_files_only_for_a_run_that_holds_it(tm
     assert "--skip-resume-files" not in vo_control.Run.argv(sup, {"kind": "identity"})  # pyright: ignore[reportArgumentType]
 
     got: list = []
-    monkeypatch.setattr(rl_vn_phase, "produce", lambda phase, label, crew: got.append(phase.resume_files) or {"ok": 1})
+    monkeypatch.setattr(rl_vn_phase, "produce", lambda phase, label, crew, _block: got.append(phase.resume_files) or {"ok": 1})
 
     def launch(*flag: str) -> int:
         child.seen.clear()
