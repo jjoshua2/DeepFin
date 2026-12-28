@@ -29,7 +29,7 @@ def plays(*only: str) -> list[tuple[str, str]]:
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-m", "", "--tb=short", P, *only], cwd=ROOT, capture_output=True, text=True, check=False)
     found, name = [], None
     for x in r.stdout.splitlines():
-        if (m := re.match(r"_{3,} (test_\S+.*?) _{3,}$", x)) is not None:
+        if (m := re.match(r"_+ (test_.+?) _+$", x)) is not None:
             name = m[1]
         elif name is not None and x.startswith(("E  ", f"{P}:")):
             found.append((name, x[:210]))
