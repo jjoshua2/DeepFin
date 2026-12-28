@@ -360,8 +360,9 @@ class Checks:
               "block.older_net: only games that start at the book's openings, against itself, can begin before their job's turn, and the older net would be for nothing")
         c, k = collect.players_charge(own, plays), int(own.collect_procs)
         learns = LEARN_STEP_MIB + run_block.trainer_holds({"block": self.t.block}) * held_memory.HELD_MIB
+        there = run_block.players_stay({"block": self.t.block})  # players that stay are asked for before each play, and hold what they loaded already
         return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + learns)),
-                "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB + older * EARLY_PLAY_HOST_GIB}
+                "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + (0 if there else k * PLAYER_HOST_GIB) + older * EARLY_PLAY_HOST_GIB}
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
         """Free GPU memory a job needs beside a foreign one: the most that the collect demands of a line, and spare. With less a
@@ -508,9 +509,16 @@ class RunPhase(VpPhase):
         if not run_block.trainer_holds(self.start):
             require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
             return None
+
+        def counts(asked: Any) -> bool:
+            return isinstance(asked, dict) and set(asked) == {"card", "pinned"} and all(type(n) is int and n >= 0 for n in asked.values())
+
         took = held or {}
         asked = took.get("asked_since")
-        require(took.get("pinned_mib", 0) > 0 < took.get("small_mib", 0) and took.get("large_mib") == held_memory.LARGE_MIB
-                and isinstance(asked, dict) and set(asked) == {"card", "pinned"} and all(type(n) is int and n >= 0 for n in asked.values()),
+        require(took.get("pinned_mib", 0) > 0 < took.get("small_mib", 0) and took.get("large_mib") == held_memory.LARGE_MIB and counts(asked),
                 f"line {self.line}: the trainer of generation {self.g} was to take its memory beforehand, and its record says {held}")
-        return {"asked_since": asked}
+        # Of a job that stays: from its players' second generation on they compute from the beginning of the learn step, and it counts from there.
+        again = run_block.players_stay(self.start) and read(self.d / "collect/stats.json").get("stays", {}).get("plays", 1) > 1
+        whole = took.get("asked_in_step")
+        require(counts(whole) if again else whole is None, f"line {self.line}: the trainer of generation {self.g} was {'' if again else 'not '}the second or a later one of its job, and its record says {held}")
+        return {"asked_since": asked, **({} if whole is None else {"asked_in_step": whole})}

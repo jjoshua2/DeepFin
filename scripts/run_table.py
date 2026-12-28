@@ -31,6 +31,7 @@ from typing import Any
 if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from scripts import run_block
 from scripts.tied_matches import NODES  # the opponents that the panel can play, full-strength Stockfish at so many nodes
 from scripts.tied_prepare import check
 from scripts.vm_checks import GAMES  # a generation's, which the collect processes share evenly
@@ -193,7 +194,7 @@ class Table:
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
             check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players and how the network runs")
-        self.block: dict[str, int] | None = self._block(r)
+        self.block: dict[str, Any] | None = self._block(r)
         # Left out by every table before it, which keep their digests.
         self.seal_beside_ends: bool = r.take("seal_beside_ends", of=FLAG) if "seal_beside_ends" in r.table else False
         check(not self.seal_beside_ends or self.run_change.get("forward_form", "module") == "module" or not self.run_change.get("forward_helpers", True),
@@ -207,6 +208,10 @@ class Table:
             self.lines[x] = self._line(r, x)
         check(not self.seal_beside_ends or self.run_change.get("forward_form", "module") != "module" or all(x.settings["collect_procs"] > 1 for x in self.lines.values()),
               "seal_beside_ends: a single player with the loaded net plays in its job's own process, so there is no end to wait for")
+        if run_block.stays({"block": self.block}) is not None:
+            check(self.seal_beside_ends, "block.stays needs seal_beside_ends: a job that waits for its players until they are idle is one that seals before it waits")
+            check(all(x.settings["gumbel_leaf_cache_entries"] == 0 for x in self.lines.values()),
+                  "block.stays needs gumbel_leaf_cache_entries 0: players that stay change their net in place, and the cache would answer for the one before")
         self.arms = tuple(names[1:])
         if self.chain is not None:
             each = self.lines[self.control].n  # a reading is held at the first end of a link that is far enough
@@ -259,15 +264,18 @@ class Table:
             band=r.take("chain", "band", of=lambda x: isinstance(x, list) and len(x) == 2 and all(map(SHARE, x)) and 0.25 < x[0] < 0.5 < x[1] < 0.75))
 
     @staticmethod
-    def _block(r: Reader) -> dict[str, int] | None:
+    def _block(r: Reader) -> dict[str, Any] | None:
         """How many generations at most share one pass of the GPU gate, and in how many lanes they are made (scripts/run_block.py). A table may
         leave the group out: each generation then passes the gate for itself, as in every table before it, which keep their digests."""
         if "block" not in r.table:
             return None
         lanes = r.take("block", "lanes", of=lambda x: _whole(1)(x) and x <= 2)
         check(lanes == 1, "block.lanes: the second lane is not built. In one lane a generation begins when the one before it is sealed and checked")
-        out = {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
+        out: dict[str, Any] = {"generations": r.take("block", "generations", of=_whole(2)), "lanes": lanes}
         out |= {k: r.take("block", k, of=FLAG) for k in ("players_ahead", "older_net", "trainer_first", "trainer_holds") if k in r.group("block")}
+        if "stays" in r.group("block"):
+            out["stays"] = r.take("block", "stays", of=_one_of(*run_block.STAYS))
+            check(out.get("trainer_holds", False), "block.stays needs block.trainer_holds: a trainer that asks the driver for memory beside players who stay is answered when they rest, or later")
         check(not out.get("older_net") or out.get("players_ahead", False),
               "block.older_net needs block.players_ahead: only players that load ahead can play before their turn, and the older net is the price of that")
         check(not out.get("trainer_first") or out.get("older_net", False),

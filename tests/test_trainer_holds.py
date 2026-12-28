@@ -216,7 +216,7 @@ def test_it_is_taken_when_the_first_update_is_made_and_before_anybody_hears_of_i
 
 
 def test_a_process_that_learns_twice_takes_it_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """The requests are counted anew."""
+    """The requests are counted anew, in the later step from its beginning too."""
     cards: list[LearnsOnACard] = []
 
     def card(device: str) -> LearnsOnACard:
@@ -229,7 +229,7 @@ def test_a_process_that_learns_twice_takes_it_once(tmp_path: Path, monkeypatch: 
     asked = cards[0].asked()
     more = cards[0].block(3 << 30)  # what somebody else asks for between the two
     second = _learns(tmp_path / "2", held)[1]["trainer_holds"]
-    assert first == second
+    assert second == {**first, "asked_in_step": {"card": 0, "pinned": 0}}
     assert len(cards) == 1
     assert cards[0].asked() == {**asked, "card": asked["card"] + 1}
     assert capsys.readouterr().err.count("the trainer holds memory") == 1
@@ -443,3 +443,31 @@ def test_the_audit_wants_to_see_it_exactly_when_the_run_asks(tmp_path: Path, mon
                  {**took, "asked_since": {"card": 0}}, {**took, "asked_since": {"card": 0, "pinned": -1}}, {**took, "asked_since": {"card": None, "pinned": 0}}):
         with pytest.raises(ValueError, match="was to take its memory beforehand, and its record says"):
             says(asks, held)
+
+
+def test_the_audit_wants_the_count_of_the_whole_learn_step_from_the_second_one_of_a_job_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Players of a job that stays compute beside it from its beginning."""
+    from scripts import run_checks
+
+    monkeypatch.setattr(run_checks.VpPhase, "train_check", lambda *_: {"lever": {}})
+    phase: Any = object.__new__(run_checks.RunPhase)
+    phase.line, phase.g, phase.d, phase.PROCS = "A", 5, tmp_path, 2
+    phase.start = {"block": {"trainer_holds": True, "stays": "at_seal"}, "seal_beside_ends": True}
+    for name in ("train", "collect"):
+        (tmp_path / name).mkdir()
+    none = {"card": 0, "pinned": 0}
+    took = {"pinned_mib": 51.2, "pinned_blocks": 300, "small_mib": 200, "large_mib": 1024, "asked_since": none}
+
+    def says(plays: int, **more: Any) -> dict[str, Any]:
+        (tmp_path / "collect/stats.json").write_text(json.dumps({"stays": {"players": 2, "plays": plays}}))
+        (tmp_path / "collect/players_idle.json").write_text(json.dumps({"idle": {str(p): {"generation": 5, "plays": plays} for p in range(2)}}))
+        (tmp_path / "train/metrics.json").write_text(json.dumps({"summary": {"trainer_holds": {**took, **more}}}))
+        return phase.train_check({})["lever"]["trainer_holds"]
+
+    assert says(1) == {"asked_since": none}
+    assert says(2, asked_in_step={"card": 2, "pinned": 0}) == {"asked_since": none, "asked_in_step": {"card": 2, "pinned": 0}}
+    with pytest.raises(ValueError, match="was not the second or a later one of its job"):
+        says(1, asked_in_step=none)
+    for more in ({}, {"asked_in_step": None}, {"asked_in_step": {"card": 0}}, {"asked_in_step": {"card": 0, "pinned": -1}}):
+        with pytest.raises(ValueError, match="was the second or a later one of its job"):
+            says(3, **more)

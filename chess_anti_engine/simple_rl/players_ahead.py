@@ -94,13 +94,14 @@ class Loaded:
 
 def holds() -> dict[str, int]:
     """What this process holds: its memory, the part of it that no file backs, the most it ever had, and its open files. If it has opened the card, also what torch keeps
-    there and how often it has asked the driver for more."""
+    there and how often it has asked the driver for more memory, of the card and pinned."""
     status = dict(x.split(":", 1) for x in Path("/proc/self/status").read_text().splitlines())
     out = {name: int(status[k].split()[0]) >> 10 for name, k in (("rss_mib", "VmRSS"), ("anon_mib", "RssAnon"), ("peak_rss_mib", "VmHWM"))}
     out["files"] = len(os.listdir("/proc/self/fd"))
     torch = sys.modules["torch"]
     if torch.cuda.is_initialized():
-        out |= {"card_mib": torch.cuda.memory_reserved() >> 20, "card_requests": torch.cuda.memory_stats()["num_device_alloc"]}
+        out |= {"card_mib": torch.cuda.memory_reserved() >> 20, "card_requests": torch.cuda.memory_stats()["num_device_alloc"],
+                "pinned_requests": torch.cuda.host_memory_stats()["num_host_alloc"]}
     return out
 
 

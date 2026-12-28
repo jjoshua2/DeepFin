@@ -14,6 +14,8 @@ is lost while it waits, is started in its turn.
 
 With ``block.older_net`` its players do not wait: they play before its turn. What they have played is gone on with only by that job, at its turn. Else it is moved aside
 before the job is started in its turn, once nothing is left that could still write there (``cleared``), and the job's ``RUN_AHEAD`` line says so.
+
+With ``block.stays`` it starts one job for the whole block and gives it one turn after the other (``Staying``; the job's side of it is rl_run_phase.stays).
 """
 
 from __future__ import annotations
@@ -80,6 +82,20 @@ UPDATED = re.compile(rb"^\[simple_rl\] stamp first_update .*\n", re.MULTILINE)  
 NO_ANSWER_TRIES = 3  # so often the card is asked for its memory before a job is started ahead, when it does not answer in time
 
 
+def forbidden(unless: str, supervisor: int) -> str | None:
+    """Why no player may play before its job's turn: ``unless``, the run's HOLD, is there, the supervisor would start no job with the memory that is left, or it has ended."""
+    if os.path.lexists(unless):
+        return f"{Path(unless).name} lies beside the run"
+    if (free := vn_control.mem_available_kib()) < vn_control.MEMORY_KIB:
+        return f"only {free >> 20} GiB of the machine's memory are free, and the supervisor starts no job with less than {vn_control.MEMORY_KIB >> 20}"
+    return None if os.getppid() == supervisor else "the supervisor has ended"
+
+
+def quoted(said: bytes) -> bytes:
+    """The end of what others said, for a log in which they did not say it. Marked, so that nobody reads it for the words of the job that made the generation."""
+    return b"".join(QUOTED.encode() + x + b"\n" for x in said.splitlines()[-40:])
+
+
 class Ahead:
     """The job after the one that runs, started while that one learns; the processes of its collect load meanwhile (rl_run_phase.goes_ahead). ``why``: why it
     does not run. None: it does."""
@@ -120,11 +136,7 @@ class Ahead:
     def forbidden(self) -> str | None:
         """What also ends it while it waits. With less memory than that the supervisor pauses the run in place of starting a job, and what these players
         hold must never be the cause."""
-        if os.path.lexists(self.job["unless"]):
-            return f"{Path(self.job['unless']).name} lies beside the run"
-        if (free := vn_control.mem_available_kib()) < vn_control.MEMORY_KIB:
-            return f"only {free >> 20} GiB of the machine's memory are free, and the supervisor starts no job with less than {vn_control.MEMORY_KIB >> 20}"
-        return None if os.getppid() == self.supervisor else "the supervisor has ended"
+        return forbidden(self.job["unless"], self.supervisor)
 
     def no_room(self) -> str | None:
         """The learn step has only begun: what it may take is not in use yet."""
@@ -172,9 +184,7 @@ class Ahead:
         self.tells(log=log)
 
     def words(self) -> bytes:
-        """The end of what it said, for a log in which it did not say it. Marked, so that nobody reads it for the words of the job that made the generation."""
-        said = b"" if self.said is None else os.pread(self.said.fileno(), 1 << 20, 0)  # its processes write by the same offset
-        return b"".join(QUOTED.encode() + x + b"\n" for x in said.splitlines()[-40:])
+        return b"" if self.said is None else quoted(os.pread(self.said.fileno(), 1 << 20, 0))  # its processes write by the same offset
 
     def rest(self, log: Path) -> bytes:
         """For its log, when it has ended after its turn: what it did not bring there itself. One whose players had begun says how far it came (rl_run_phase._Words),
@@ -198,6 +208,162 @@ class Ahead:
     def mine(self) -> set[int]:
         """Its processes."""
         return set() if self.process is None else gpu_gate.descendants({self.process.pid}, gpu_gate.process_table(Path("/proc")))
+
+
+# ── One job that stays for the whole block ─────────────────────────────────
+
+FIT_S = 90  # for the job's answer whether it goes on: less than the supervisor waits for this process (run_block.ANSWER_S)
+
+
+class Staying:
+    """The job of a block with ``block.stays``. It asks before its players begin with a generation out of turn, and is told their turn when the supervisor asks for that generation.
+    While they play before it, this process looks after them, because the job itself is learning: whatever forbids their play ends them, and the job ends after the generation that it
+    learns.
+
+    What they say before the turn, and the job itself between two generations, goes into a file of this process, which outlives them. The job brings it into the generation's log."""
+
+    def __init__(self, start: dict, job: dict, begins: dict) -> None:
+        """``job``: the block's first generation. ``begins``: what its ``RUN_AHEAD`` line says of the block's beginning."""
+        self.start, self.supervisor, self.begins = start, os.getppid(), begins
+        self.files: list[Any] = []  # one for each generation that was named: they stay open, so that no two ever have one name (players_ahead.Crew.logs)
+        self.players: list[int] = []
+        self.next: dict | None = None  # the generation that they may begin with out of turn
+        self.early = False  # they play it
+        self.over: float | None = None  # since when their last records are there
+        self.why: str | None = None  # why the job ends before its block does
+        self.said, self.passed = None, 0  # the file of the generation that has its turn, and how far the job has brought that into the log
+        self.link, theirs = socket.socketpair()
+        self.words = run_block.Words(self.link)
+        with theirs:
+            self.process = subprocess.Popen(job["argv"], stdin=subprocess.DEVNULL, pass_fds=[theirs.fileno()], env={**os.environ, run_block.STAYING: str(theirs.fileno())})
+
+    def tells(self, **word: Any) -> None:
+        """One that has ended since is found by its exit code."""
+        with contextlib.suppress(OSError):
+            self.link.sendall(json.dumps(word).encode() + b"\n")
+
+    def does_not_fit(self, job: dict) -> str | None:
+        """Asked before the job gets its turn with a further generation: why it does not go on with that, or None. It looks after its players and draws the generation anew."""
+        if self.next is None or any(self.next[k] != job[k] for k in ("label", "argv")):
+            return self.why or "the job that stays was to go on with another generation"
+        self.tells(turn=True)
+        deadline = time.monotonic() + FIT_S
+        while (left := deadline - time.monotonic()) > 0 and not self.words.over:
+            if (word := self.words.next(left)) is not None:
+                if "fits" in word:
+                    return word["fits"] and (self.why or word["fits"])
+                self.hears(word)
+        return self.why or (f"the job that stays did not say within {FIT_S} s that it goes on" if left <= 0 else f"the job that stays has ended with {self.process.wait()}")
+
+    def turn(self, log: str, after: dict | None) -> None:
+        """Its turn, in this log. ``after``: the generation that its players may begin with meanwhile; None: they end with this one's play."""
+        self.said, self.passed = self.files[-1] if self.early else None, 0
+        self.next, self.early, self.over = after, False, None
+        if after is not None:
+            self.files.append(tempfile.TemporaryFile())  # noqa: SIM115
+        self.tells(log=log, next=None if after is None else {**after, "words": f"/proc/{os.getpid()}/fd/{self.files[-1].fileno()}"}, begins=self.begins)
+
+    def makes(self) -> tuple[int, bool]:
+        """Until its generation is made or it has ended: (its exit code, or 0; whether it waits for the next turn). A stop is answered by the job, as in ``plays``."""
+        stopped: list[int] = []
+        signal.signal(signal.SIGTERM, lambda signum, _: stopped.append(signum))
+        try:
+            while not self.words.over:
+                if (word := self.words.next(LOOK_S)) is not None:
+                    if word.get("made"):
+                        return 0, True
+                    self.hears(word)
+                elif not stopped:
+                    self.looks()
+            return self.process.wait(), False
+        finally:
+            signal.signal(signal.SIGTERM, signal.SIG_DFL)
+
+    def hears(self, word: dict) -> None:
+        if "players" in word:
+            self.players = word["players"]
+        elif "passed" in word:
+            self.passed = word["passed"]
+        elif "ends" in word:
+            self.why = self.why or word["ends"]
+        elif "asks" in word:  # may they begin?
+            assert self.next is not None
+            free, wants = vn_control.mem_available_kib() >> 20, self.start["players_ahead"]["host_gib"]
+            self.why = forbidden(self.next["unless"], self.supervisor) or (f"{free} GiB of the machine's memory are free, and {wants} are wanted" if free < wants else None)
+            self.early = self.why is None
+            self.tells(why=self.why)
+
+    def looks(self) -> None:
+        """After players that play before their turn."""
+        if not self.early or self.next is None or self.why is not None:
+            return
+        why = forbidden(self.next["unless"], self.supervisor)
+        if why is None and run_block.played_out(Path(self.next["folder"]), len(self.players)):
+            self.over = self.over or time.monotonic()
+            if time.monotonic() - self.over >= run_block.TRAINER_LATE_S:
+                why = f"the trainer was not done {run_block.TRAINER_LATE_S:.0f} s after the last record of the play beside it"
+        if why is not None:
+            self.why = why
+            table = gpu_gate.process_table(Path("/proc"))
+            for pid in self.players:
+                if pid in table and table[pid][1] == self.process.pid:  # still the job's child, which has not seen its end: so nobody else has this number
+                    os.kill(pid, signal.SIGKILL)
+
+    def rest(self, log: Path) -> bytes:
+        """For the log of a generation after which the job has ended: what it did not bring there itself, and quoted what was said of the next one. A job that the gate had not let in
+        yet for this generation has not played it: what its players said is quoted too."""
+        out, has = b"" if self.said is None else os.pread(self.said.fileno(), 1 << 20, self.passed), log.read_text(errors="replace")
+        if "RUN_ADMITTED" not in has.splitlines():
+            out = quoted(out)
+        if run_block.ahead(has, "RUN") is None:
+            out += b"RUN_AHEAD " + json.dumps({"why": "the job ended before its players had loaded", **self.begins}).encode() + b"\n"
+        return out + self.unsaid()
+
+    def unsaid(self) -> bytes:
+        return quoted(os.pread(self.files[-1].fileno(), 1 << 20, 0)) if self.early else b""
+
+    def ends(self) -> None:
+        """Its players end with it, by their own guard."""
+        if self.process.poll() is None:
+            self.process.kill()
+            self.process.wait()
+
+
+def stays(start: dict, run: Path, status: str, seen: dict) -> None:
+    """The jobs that the supervisor asks for, all made by one process. ``status``, ``seen``: of the gate's pass."""
+    kept: Staying | None = None
+    first = ""
+    try:
+        for made, line in enumerate(sys.stdin.buffer):
+            job = json.loads(line)
+            if kept is not None:
+                over, seen = looks(start, made, status, playing=True)
+                if (over := over or kept.does_not_fit(job)) is not None:
+                    says(over=over, said=kept.unsaid().decode(errors="replace"))  # for the log of whoever makes this generation
+                    break
+                says(over=None)
+            first = first or job["label"]
+            writes_to(job["log"])
+            place = {"first": first, "index": made, "conductor": os.getpid()}
+            os.write(1, f"RUN_BLOCK {json.dumps(place, sort_keys=True)}\nRUN_GPU {json.dumps(seen, sort_keys=True)}\n".encode())  # all or none
+            if kept is None:
+                lost, ended = run_block.puts_away(run, Path(job["folder"]), job["log"]), job.get("cut")
+                os.write(1, job.get("said", "").encode())
+                kept = Staying(start, job, {"why": "it begins a block", **({} if ended is None else {"cut": ended}), **({} if lost is None else {"thrown_away": lost})})
+            else:
+                kept.begins = {}
+            kept.turn(job["log"], job["next"] if made + 1 < start["block"]["generations"] and status == "OK" else None)
+            code, waits = kept.makes()
+            goes_on = waits or (code == 0 and kept.why is None and alone_again())
+            if not waits:
+                os.write(1, kept.rest(Path(job["log"])))
+            writes_to(os.devnull)  # the log is final
+            says(code=code, goes_on=goes_on, why=kept.why)
+            if not goes_on:
+                break
+    finally:
+        if kept is not None:
+            kept.ends()
 
 
 # ── The jobs ───────────────────────────────────────────────────────────────
@@ -283,6 +449,9 @@ def main() -> int:
     require(start["block"]["lanes"] == 1, "the second lane is not built")
     passed = gate(start, share=not args.own_gpu)
     seen, first = {"status": passed.status, **passed.readings}, None
+    if run_block.players_stay(start):
+        stays(start, args.run, passed.status, seen)
+        return 0
     now: Ahead | None = None
     after: Ahead | None = None
     try:

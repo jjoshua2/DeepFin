@@ -1,0 +1,38 @@
+# start.sh: card test 2 of the job that stays, with the copy that prepare.sh has made. The record holds the rule: docs/experiments/2026-12-28-job-stays.md.
+#   GAP=1            the line is held by us and nobody plays: its marker lies there. Without GAP=1 nothing starts
+#   DRY=1            every check that touches no card, and the command. Starts nothing, so it can be given while the line plays
+#   GENERATIONS=<n>  5 to 12, 12 if it is not given: a whole block of the line. The time limit is 20 minutes and 5 for each of them
+# The log ends with the word. The test ends by itself when the marker is touched or goes away, at HOLD in this folder, below 20 GiB of free memory, and at the time limit; the card is free
+# some seconds later. To stop it:  touch HOLD   or   kill -TERM "$(cat run.pid)"
+set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
+cd /tmp || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+DRY=${DRY:-} GAP=${GAP:-} GENERATIONS=${GENERATIONS:-12}
+case $DRY$GAP in 1 | "" | 11) ;; *) echo "DRY and GAP are 1 or not set: nothing done"; exit 1 ;; esac
+case $GENERATIONS in [5-9] | 1[0-2]) ;; *) echo "GENERATIONS is 5 to 12: nothing done"; exit 1 ;; esac
+unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
+CPU=$(val CPU) PIN=$(val PIN) MARKER=$(val MARKER)
+say() { echo "$(date '+%F %T') $*"; }
+stop() { if [ "$DRY" = 1 ]; then say "DRY: a real start refuses here: $*"; else say "not started: $*"; exit 1; fi; }
+TOOL=("$CPU" -I -B "$B/staystest.py")
+was=$("${TOOL[@]}" mark --marker "$MARKER")  # before every check, so that nothing between here and the start is missed
+exec 9>> "$B/run.lock"; flock -n 9 || { say "it runs already, or prepare.sh does"; exit 1; }
+(cd "$B" && sha256sum -c --quiet SHA256SUMS) || { say "a file does not match SHA256SUMS"; exit 1; }
+[ "$GAP" = 1 ] || stop "GAP=1 is not given: it says that the line is held by us, and that nobody plays"
+[ "$was" != none ] || stop "$(basename "$MARKER") does not lie there, so the line is not held"
+[ "$(git --no-optional-locks -C "$PIN" rev-parse HEAD 2> /dev/null)" = "$(val PIN_SHA)" ] && [ -z "$(git --no-optional-locks -C "$PIN" status --porcelain)" ] || { say "the pin is not at its commit, or has changes"; exit 1; }
+for p in "$(val GPU_PYTHON)" "$CPU"; do
+  (cd "$PIN" && PYTHONPATH=$PIN CUDA_VISIBLE_DEVICES='' "$p" -B scripts/check_c_extensions_fresh.py --root "$PIN" --check-symbols --quiet) || { say "the extensions for $p are not fresh"; exit 1; }
+done
+said=$("${TOOL[@]}" check --bank "$B" --launch) || stop "see below"
+echo "$said"
+NAME=$(sed -n 's/^ready: //p' <<< "$said"); OUT=$B/${NAME:-run-0}
+RUN=("${TOOL[@]}" run --bank "$B" --out "$OUT" --marker "$MARKER" --was "$was" --generations "$GENERATIONS" --minutes $((20 + 5 * GENERATIONS)))
+if [ "$DRY" = 1 ]; then say "DRY: starts nothing. The command:"; printf '%q ' setsid nohup "${RUN[@]}"; echo; exit 0; fi
+setsid nohup "${RUN[@]}" >> "$OUT.log" 2>&1 < /dev/null &  # it holds the lock on descriptor 9 until it ends, and looks at the marker before it starts anything
+driver=$!; echo $driver > "$B/run.pid"
+CUDA_VISIBLE_DEVICES='' setsid nohup nice -n 19 bash -c 'while kill -0 "$1" 2> /dev/null; do sleep 1; done; exec "${@:2}"' reads $driver "${TOOL[@]}" read --out "$OUT" >> "$OUT.log" 2>&1 < /dev/null 9>&- &
+sleep "${FIRST:-10}"
+kill -0 $driver 2> /dev/null || { say "it ended at once:"; tail -5 "$OUT.log"; exit 1; }
+say "started, pid $driver. The word will stand near the end of $OUT.log"

@@ -158,9 +158,10 @@ def sealed_before(phase: VnPhase) -> str:
     return phase.start["parent"]["lines"][phase.line]["train_manifest"]
 
 
-def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
+def produce(phase: VnPhase, label: str, crew: Any = None, block: Any = None) -> dict:
     """``phase.resume_files`` (False only from ``--skip-resume-files``): whether the learn step keeps its mid-phase
-    resume files. ``crew``: the processes that play, when they were started before this job's turn (``main``)."""
+    resume files. ``crew``: the processes that play, when they were started before this job's turn (``main``).
+    ``block``: of a job that stays (rl_run_phase.Block)."""
     from chess_anti_engine.simple_rl.collect import Leaving, _make_durable, collect_generation
     from chess_anti_engine.simple_rl.held_memory import HeldMemory
     from chess_anti_engine.simple_rl.learn import train_generation
@@ -186,6 +187,9 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         collect_generation(gen_dir=phase.d / "collect", generation=phase.g, checkpoint=Path(phase.actor()["path"]),
                            train_jsonl=Path(phase.start["train_jsonl"]), settings=c,
                            pause_markers=(Path(phase.start["pause"]),), crew=crew, **left)
+        if block is not None and crew is not None and leaving is not None:
+            leaving.gone()  # idle, and not ended
+            block.sealed(phase)
         looks = (lambda: None) if leaving is None else leaving.looks
         looks()
         _controls(phase.run, label)
@@ -199,7 +203,7 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                          prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,
                          resume_files=phase.resume_files, previous_first=run_block.trainer_first(phase.start),
-                         holds=HeldMemory() if run_block.trainer_holds(phase.start) else None, **waits)
+                         holds=(HeldMemory() if block is None else block.holds) if run_block.trainer_holds(phase.start) else None, **waits)
     try:
         result = phase.train_check(games)  # includes vn_checks.lever_live: the levers must have acted
     except Exception as exc:  # any failure of the check itself is a rejection, never a replay
@@ -233,7 +237,7 @@ def identity(run: Path, admit: Callable[[], None]) -> int:
 
 
 def main(checks: Any = vn_checks, phase_type: Callable[[Path, str, int], VnPhase] = VnPhase, admit: Callable[..., None] = gate,
-         doc: str | None = __doc__, *, exit_after_receipt: bool = False, crew: Any = None) -> int:
+         doc: str | None = __doc__, *, exit_after_receipt: bool = False, crew: Any = None, block: Any = None) -> int:
     """The child's command. A later run's child (scripts/rl_vo_phase.py) passes its own checks module, audit and
     gate, and shares everything else.
 
@@ -241,7 +245,8 @@ def main(checks: Any = vn_checks, phase_type: Callable[[Path, str, int], VnPhase
     printed, leave through ``exit_after_durable_outputs`` instead of the interpreter's teardown. Every other path,
     the identity job's included, returns as before.
 
-    ``crew``: the processes of this generation's collect, when they were started ahead of it (scripts/rl_run_phase.py)."""
+    ``crew``: the processes of this generation's collect, when they were started ahead of it (scripts/rl_run_phase.py). ``block``: what
+    a job that stays for further generations keeps (rl_run_phase.Block)."""
     require(sys.implementation.cache_tag == "cpython-310", "producer interpreter")
     from chess_anti_engine.simple_rl.common import git_identity
 
@@ -286,7 +291,7 @@ def main(checks: Any = vn_checks, phase_type: Callable[[Path, str, int], VnPhase
     if start.get("overlap_validation") is True:
         print(validated_before_use(run, label, phase.SCHEMA.split("_")[0]), flush=True)
     stamp("validation_passed", generation=generation)
-    print(json.dumps(produce(phase, label, crew), sort_keys=True, allow_nan=False), flush=True)
+    print(json.dumps(produce(phase, label, crew, block), sort_keys=True, allow_nan=False), flush=True)
     if exit_after_receipt:  # produce synced the generation and its receipt; the trainer closed its event file
         from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
 

@@ -150,6 +150,7 @@ def card() -> None:
         return {p: (x[0], 1) if p == foreign else x for p, x in table.items() if p in mine}
 
     vn_control.mem_available_kib = lambda: _world().get("memory_gib", 2**10) << 20
+    run_block.TRAINER_LATE_S = _world().get("late_s", run_block.TRAINER_LATE_S)
     gpu_gate.check = lambda tool, **kw: check(tool, env={k: x for k, x in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **kw)
     gpu_gate.process_table, gpu_gate._run_smi, gpu_gate.UTIL_SAMPLES = ours, smi, 1
     gpu_gate._gpu_devices = lambda dev_root: {DEVICE: os.stat(DEVICE).st_rdev}
@@ -288,18 +289,26 @@ def plays() -> int:
     """A job's command. Its moments are the phase stamps, and ``in play``: a game has ended and others go on. A job whose supervisor is gone has none: it goes
     on until its next look at its parents. One that was started ahead has three before those: ``loading``, its players have been started; ``waits``, they have loaded;
     ``turn``, it goes on. Where its players do not wait: ``plays``, they have been told what to play, ``early game``, one of their games has ended, and ``unmarked``, at its
-    turn, when the mark of early play is gone from its folder. The world's
+    turn, when the mark of early play is gone from its folder. One that stays has no ``waits`` and no ``turn``, but is ``asked`` before its turn whether it goes on, and
+    ``told`` that it is its turn, before the gate has ``let in`` this generation too. The world's
     ``meets`` holds a job at its first update, or at its ``meets_at``, until something has happened: {its generation: the name of ``_met``}. Its ``other_plan`` is the generation whose players
     are told to play by another plan than the job finds at its turn."""
     real, real_gate, turn, crew_of, crews = phase_stamps.format_stamp, rl_run_phase.gate, rl_run_phase.its_turn, players_ahead.Crew.of, []
-    here = int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
-    begins, part, real_unlink = rl_run_phase._plays_early, rl_run_phase._part, Path.unlink
+    begins, part, goes_on_with, real_unlink, started_with = rl_run_phase._plays_early, rl_run_phase._part, rl_run_phase._goes_on_with, Path.unlink, dict(os.environ)
+
+    def here() -> int:
+        """Its generation. A job that stays has another one after each turn."""
+        return int(sys.argv[sys.argv.index("--generation") + 1]) if "--generation" in sys.argv else 0
 
     def gate(*a: Any, **kw: Any) -> None:
         """A real job asks the gate before it loads torch, which the stand-ins here have done long ago."""
+        if kw.get("again"):
+            moment("told", here())
         with patch.dict(sys.modules):
             del sys.modules["torch"]
             real_gate(*a, **kw)
+        if kw.get("again"):
+            moment("let in", here())
 
     def moment(stage: str, g: int) -> None:
         if stage == _world().get("meets_at", "first_update") and (name := _world().get("meets", {}).get(str(g))) is not None:
@@ -314,28 +323,35 @@ def plays() -> int:
         if crews and pid == crews[0].children[-1].pid:
             crews[0].children[-1].join()  # it is gone before this job goes on
 
-    def started(*a: Any) -> Any:
-        crews.append(crew_of(*a))
+    def started(*a: Any, **kw: Any) -> Any:
+        crews.append(crew_of(*a, **kw))
         meets("loading")
         return crews[0]
 
-    def meets(stage: str) -> None:
-        _met(f"{here}-{stage}").write_text(json.dumps([os.getpid(), *(c.pid for c in crews[0].children)] if crews else [os.getpid()]))
-        moment(stage, here)
+    def meets(stage: str, g: int | None = None) -> None:
+        g = here() if g is None else g
+        _met(f"{g}-{stage}").write_text(json.dumps([os.getpid(), *(c.pid for c in crews[0].children)] if crews else [os.getpid()]))
+        moment(stage, g)
 
     def its_turn(link: Any, crew: Any = None) -> str:
         if crews:
             crews[0].lost()
         meets("waits")
         log = turn(link, crew)
-        moment("turn", here)
+        moment("turn", here())
         return log
+
+    def goes_on(phase: Any, crew: Any) -> Any:
+        """Of a job that stays: before it is told its turn."""
+        if run_block.STAYING in started_with:
+            meets("asked", phase.g)
+        return goes_on_with(phase, crew)
 
     def plays_early(before: Any, crew: Any, g: int, *a: Any) -> None:
         def first_game() -> None:
             while not any(p.stat().st_size for p in (before.loop / f"gen_{g:04d}/collect/procs").glob("*/games.jsonl")):
                 time.sleep(0.002)
-            meets("early game")
+            meets("early game", g)
 
         def another(*a: Any) -> Any:
             due = part(*a)
@@ -343,13 +359,13 @@ def plays() -> int:
 
         with patch.object(rl_run_phase, "_part", another if _world().get("other_plan") == g else part):
             begins(before, crew, g, *a)
-        meets("plays")
+        meets("plays", g)
         threading.Thread(target=first_game, daemon=True).start()
 
     def unlink(path: Path, *a: Any, **kw: Any) -> None:
         real_unlink(path, *a, **kw)
         if path.name == run_block.EARLY:
-            moment("unmarked", here)
+            moment("unmarked", here())
 
     def in_play(run: Path, line: str, g: int) -> None:
         games = run / f"{line}/loop/gen_{g:04d}/collect/procs"
@@ -375,6 +391,7 @@ def plays() -> int:
     host = SimpleNamespace(**{**vars(sys), "implementation": SimpleNamespace(cache_tag="cpython-310")})  # for the command's check of its interpreter
     with patch.object(phase_stamps, "format_stamp", stamped), patch.object(rl_vn_phase, "identity", identity), patch.object(rl_vn_phase, "sys", host), \
             patch.object(rl_run_phase, "gate", gate), patch.object(rl_run_phase, "its_turn", its_turn), patch.object(rl_run_phase, "_plays_early", plays_early), \
+            patch.object(rl_run_phase, "_goes_on_with", goes_on), \
             patch.object(players_ahead.Crew, "of", started), patch.object(Path, "unlink", unlink):
         return rl_run_phase.main()
 
@@ -540,10 +557,10 @@ class World:
 
 
 # Of a report: what a clock, a digest of a file, a path or the machine gives; and what says how a generation came to its compiled net and its players:
-# ``forward_fill``, when it compiled the net anew, ``loaded_ahead`` and ``played_ahead``, when its players had loaded or begun before its turn, and ``ledger_read``,
-# whether its learn step counted the earlier presentations or carried them on.
+# ``forward_fill``, when it compiled the net anew, ``loaded_ahead`` and ``played_ahead``, when its players had loaded or begun before its turn, ``stays``, that they had played
+# others before it, and ``ledger_read``, whether its learn step counted the earlier presentations or carried them on.
 CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha|"
-                     r"forward_fill|loaded_ahead|played_ahead|ledger_read", re.I)
+                     r"forward_fill|loaded_ahead|played_ahead|ledger_read|^stays$", re.I)
 
 
 def _report(p: Path) -> str:

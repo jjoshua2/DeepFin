@@ -72,6 +72,7 @@ NOT_PLAYED_TRIES = 3  # so many of them are pauses
 CONDUCTOR = "conductor"  # and for a job in a block that had finished when the block's conductor was lost
 SAY_EVERY_NS = 600 * NS
 LOOK_S = 5  # between two looks after the players
+LIMITED = 3  # so many blocks in a row that ended at a memory limit are worth a line of their own
 
 
 def recount_decision(run: Path, bank: Path, decision: Path, end_sha: str, kind: str, last: bool = False) -> dict:
@@ -97,6 +98,8 @@ class Run(vp_control.Run):
     GATE_WAIT_S = None
     block: run_block.Block | None = None  # the open one, whose conductor may start the next generation
     playing: run_block.Job | None = None  # the last job that a conductor was asked for
+    cut: str | None = None  # why the block before the next one ended early, where one job makes a block
+    limited = 0  # how many blocks in a row ended at a memory limit
 
     def __init__(self, si: dict, live: bool) -> None:
         super().__init__(run_chain.counted(si, Path(si["run"])), live)
@@ -253,6 +256,8 @@ class Run(vp_control.Run):
         if self.older:
             out[run_block.NOT_EARLY] = [{"name": r["name"], "why": r[run_block.NOT_EARLY]} for r in self.trace if run_block.NOT_EARLY in r]
             out["thrown_away"] = run_block.thrown_away(self.run, {r["name"] for r in self.trace if r["code"] == 0 or r["recovered"] is not None})
+        if run_block.players_stay(self.si):
+            out["cut_short"] = [{"name": r["name"], **{k: r[k] for k in ("cut", "no_players") if k in r}} for r in self.trace if "cut" in r or "no_players" in r]
         return {**out, "closed": run_close.entry(self.run)} if os.path.lexists(self.run / run_chain.CLOSED) else out
 
     def end_ahead(self) -> None:
@@ -276,7 +281,7 @@ class Run(vp_control.Run):
             if (why := run_block.not_early(said, self.TAG)) is not None:
                 print(f"{request['label']}: no player had begun before its turn: {why or 'its log does not say why'}", flush=True)
             if self.block is not None and not self.block.goes_on:
-                self.end_block(f"{request['label']} was refused, stopped or failed")
+                self.end_block(self.block.why or f"{request['label']} was refused, stopped or failed")
 
     # Players that play before their job's turn (scripts/run_block.py)
     @property
@@ -334,7 +339,11 @@ class Run(vp_control.Run):
             if isinstance(job, run_block.Job):
                 self.playing = job
                 return job
+            if self.block.said is not None:
+                more["said"] = self.block.said
             self.end_block(job)
+        if self.cut is not None:
+            more["cut"] = self.cut
         self.block = run_block.Block(run_block.argv(self.si, self.start_hash, "--own-gpu" in argv), **popen)
         self.playing = self.block.first(label, argv, log, **more)
         return self.playing
@@ -345,7 +354,7 @@ class Run(vp_control.Run):
         k = [j["label"] for j in self.plan].index(label)
         here, after = self.plan[k], next(iter(self.plan[k + 1:]), None)
         return None if after is None else {"label": after["label"], "argv": self.argv(after), "after": str(self.dest(here) / "collect" / (run_block.PLAYERS_ENDED if run_block.seals_beside_ends(self.si) else "manifest.json")),
-                                           "unless": str(self.marker)}
+                                           "unless": str(self.marker), **({"folder": str(self.dest(after))} if run_block.players_stay(self.si) else {})}
 
     def end_block(self, why: str) -> None:
         """Nothing is said of a block whose first job was refused: it made nothing, and ``waits`` speaks of the refusals. A line here for every
@@ -356,6 +365,11 @@ class Run(vp_control.Run):
             block.end()
             if not refused:
                 print(f"the block is over after {block.made} of at most {self.si['block']['generations']} generations: {why}", flush=True)
+                if run_block.players_stay(self.si):
+                    self.cut = why if block.made < self.si["block"]["generations"] else None
+                    self.limited = self.limited + 1 if why.startswith(run_block.LIMIT) else 0
+                    if self.limited and self.limited % LIMITED == 0:
+                        print(f"BLOCKS CUT SHORT: the last {self.limited} blocks ended at a memory limit. Nothing is stopped for that. The last one: {why}", flush=True)
 
     def admission(self, log_text: str, code: int) -> None:
         if "block" in self.si and run_block.told(log_text, self.TAG):
@@ -391,6 +405,19 @@ class Run(vp_control.Run):
                 if (why := run_block.not_early(log_text, self.TAG)) is not None:  # the line pays for the older net, and got nothing for it here
                     check(why != "", f"no player had begun before the turn of {spec['label']}, and its log does not say why")
                     self.trace[-1][run_block.NOT_EARLY] = why
+        if run_block.players_stay(self.si):
+            said = run_block.said_ahead(log_text, self.TAG)
+            self.trace[-1] |= {k: said[k] for k in ("cut", "no_players") if k in said}  # also of a job that made nothing: the block before it is over all the same
+            if done and stats.exists():
+                self.stayed(spec, at, said, read(stats).get("stays"))
+
+    @staticmethod
+    def stayed(spec: dict, at: dict, said: dict, stays: dict | None) -> None:
+        """In a run whose block is one job every generation is played by its players: the first of a block is their first, and so on. A generation without them is alone in its block, and its
+        log says why. ``said``: run_block.said_ahead; ``stays``: of the sealed collect."""
+        plays, why = said.get("plays"), said.get("no_players")
+        check((None if stays is None else stays["plays"]) == plays, f"the players of {spec['label']} say {stays}, and its log says {plays} generations")
+        check(plays == at["index"] + 1 if why is None else plays is None and at["index"] == 0, f"{spec['label']}, number {at['index']} of its block, is generation {plays} of its players: {why}")
 
     def audit(self, spec: dict) -> dict:
         key = (run_ahead.audit, spec["line"], spec["generation"])
@@ -499,6 +526,8 @@ class Command:
             out[run_block.NOT_EARLY] = {"times": len(late), "why": dict(collections.Counter(x["why"] for x in late))}
         if (lost := read(run / "end.json").get("thrown_away")) is not None:
             out["thrown_away"] = {"times": len(lost), "seconds": round(sum(x["seconds"] for x in lost), 1), "beside": "other jobs: in no job's time"}
+        if (cut := read(run / "end.json").get("cut_short")) is not None:
+            out["cut_short"] = {"times": len(cut), "why": dict(collections.Counter(x.get("cut") or x["no_players"] for x in cut))}
         if checks.link is None:
             return out
         si = run_chain.counted(read(run / "start.json"), run)

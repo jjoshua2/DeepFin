@@ -66,19 +66,25 @@ class HeldMemory:
         self._fields: list[int] = []  # the bytes of a full batch, field by field
         self._large_before = 0
         self._asked: dict[str, int] = {}
+        self._begun: dict[str, int] | None = None
         self.taken: dict[str, Any] | None = None
 
     def lets_go(self) -> None:
         """Before a learn step makes its trainer. If a ring still holds the trainer of the step before in this process, it goes now, and its memory on the card is ready for this one. Python's own
-        collector comes at some later moment, and until then the new trainer would ask the driver for that much more."""
+        collector comes at some later moment, and until then the new trainer would ask the driver for that much more. What the driver is asked for from here on counts for a learn step that
+        begins with all of its memory (``says``): others may compute on the card already."""
         gc.collect()
+        self._begun = None if self._card is None or self.taken is None else self._card.asked()
 
     def begins(self, device: str, rows: Mapping[str, Any], batch_size: int) -> None:
         """Before the first update of a learn step. ``rows``: the window that it trains on, packed or not."""
         if self._card is None:
             self._card = Card(device)
         own = [np.dtype(v.dtype).itemsize * math.prod(v.shape[1:]) for k, v in rows.items() if not str(k).startswith("_")]
-        self._fields = [b * int(batch_size) for b in own]
+        fields = [b * int(batch_size) for b in own]
+        if self.taken is not None and fields != self._fields:
+            raise ValueError("this learn step has batches of another size or with other fields than the one that the memory was taken for")
+        self._fields = fields
         self._large_before = self._card.large_blocks()[0]
 
     def takes(self) -> None:
@@ -108,10 +114,14 @@ class HeldMemory:
         self._asked = card.asked()
 
     def says(self) -> dict[str, Any]:
-        """For the record of the learn step: what was taken, and how often the driver was asked for more after the first update. Refused when nothing was taken."""
+        """For the record of the learn step: what was taken, and how often the driver was asked for more after the first update, and, when it was taken in an earlier step, in the whole of
+        this one (``asked_in_step``). Refused when nothing was taken."""
         if self._card is None or self.taken is None:
             raise RuntimeError("the trainer was to hold its memory, and took none: no first update was seen")
         now = self._card.asked()
-        since = {k: now[k] - self._asked[k] for k in now}
-        print(f"[simple_rl] requests to the driver since the first update: {json.dumps(since)}", file=sys.stderr, flush=True)
-        return {**self.taken, "asked_since": since}
+        out = {"asked_since": {k: now[k] - self._asked[k] for k in now}}
+        print(f"[simple_rl] requests to the driver since the first update: {json.dumps(out['asked_since'])}", file=sys.stderr, flush=True)
+        if self._begun is not None:
+            out["asked_in_step"] = {k: now[k] - self._begun[k] for k in now}
+            print(f"[simple_rl] requests to the driver in this whole learn step: {json.dumps(out['asked_in_step'])}", file=sys.stderr, flush=True)
+        return {**self.taken, **out}
