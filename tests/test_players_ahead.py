@@ -170,6 +170,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
     assert [r["net_sha256"] for r in records] == [sha256_file(before.nets[0])] * 2
     assert said["loading_seconds"] == max(r["loading_seconds"] for r in records) > 0
     assert "forward_fill" not in stats
+    assert not any("stays" in x for x in (stats, *stats["procs"], said))
     if before.settings.forward_form != cf.MODULE:
         assert [(p["compiled_forward"]["programs"], p["compiled_forward"]["from_disk"]) for p in stats["procs"]] == [(2, 2)] * 2  # all were found, while they still lay there
     words = log.read_text()
