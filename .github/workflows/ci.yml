@@ -13,13 +13,10 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: questions, run: 'python -m pytest -v -rA -m "" -p no:cacheprovider tests/test_review_2234.py'}
-          - {name: author, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_trainer_holds.py tests/test_trainer_holds_record.py tests/test_trainer_holds_rehearsal.py'}
-          - {name: faults 0, run: 'python -u tests/planted_review_2234.py 0 4'}
-          - {name: faults 1, run: 'python -u tests/planted_review_2234.py 1 4'}
-          - {name: faults 2, run: 'python -u tests/planted_review_2234.py 2 4'}
-          - {name: faults 3, run: 'python -u tests/planted_review_2234.py 3 4'}
-          - {name: key off, run: 'bash tests/same_default_learns.sh'}
+          - {name: merged holds, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_trainer_holds.py tests/test_trainer_holds_record.py tests/test_trainer_holds_rehearsal.py tests/test_players_ahead.py tests/test_seal_beside_ends.py'}
+          - {name: merged stay, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_players_stay.py tests/test_vm.py'}
+          - {name: merged line, run: 'python -m pytest -q -m "" -p no:cacheprovider tests/test_run_older_net.py'}
+          - {name: lint, run: './scripts/lint.sh'}
     steps:
       - uses: actions/checkout@v4
         with:

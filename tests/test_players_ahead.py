@@ -170,6 +170,7 @@ def test_they_play_what_processes_play_that_start_with_the_net(before: SimpleNam
     assert [r["net_sha256"] for r in records] == [sha256_file(before.nets[0])] * 2
     assert said["loading_seconds"] == max(r["loading_seconds"] for r in records) > 0
     assert "forward_fill" not in stats
+    assert not any("stays" in x for x in (stats, *stats["procs"], said))
     if before.settings.forward_form != cf.MODULE:
         assert [(p["compiled_forward"]["programs"], p["compiled_forward"]["from_disk"]) for p in stats["procs"]] == [(2, 2)] * 2  # all were found, while they still lay there
     words = log.read_text()
@@ -368,7 +369,7 @@ from tests.test_collect_compiled_forward import _settings
 
 if __name__ == "__main__":
     collect._open_stockfish = quiet_stockfish
-    crew = Crew.of(Path({run!r}) / "gen_0001/collect", 1, Path({net!r}), _settings(forward_form="module", eval_chunk_rows=96))
+    crew = Crew.of(Path({run!r}) / "gen_0001/collect", 1, Path({net!r}), _settings(forward_form="module", eval_chunk_rows=96), stays={stays!r})
     if {loaded!r}:
         assert crew.lost() is None
     print(*(c.pid for c in crew.children), flush=True)
@@ -377,10 +378,10 @@ if __name__ == "__main__":
 
 
 @contextlib.contextmanager
-def _driver(before: SimpleNamespace, tmp_path: Path, loaded: bool, then: str) -> Generator[tuple[subprocess.Popen[str], list[str]]]:
+def _driver(before: SimpleNamespace, tmp_path: Path, loaded: bool, then: str, stays: bool = False) -> Generator[tuple[subprocess.Popen[str], list[str]]]:
     """A process that has started a crew, and the pids of the crew's two."""
     program = tmp_path / "driver.py"
-    program.write_text(DRIVER.format(repo=str(REPO), run=str(before.root / "run"), net=str(before.nets[0]), loaded=loaded, then=then))
+    program.write_text(DRIVER.format(repo=str(REPO), run=str(before.root / "run"), net=str(before.nets[0]), loaded=loaded, then=then, stays=stays))
     driver = subprocess.Popen([sys.executable, str(program)], stdout=subprocess.PIPE, text=True)
     try:
         assert driver.stdout is not None
