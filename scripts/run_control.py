@@ -324,8 +324,10 @@ class Run(vp_control.Run):
     def puts_away(self, child: Any) -> None:
         """Where players may load ahead, the group of a block that goes on can hold the next job. That nothing of this one is left in it, the conductor has seen
         (rl_run_block.alone_again)."""
-        if not (isinstance(child, run_block.Job) and child.block.goes_on and self.si["block"].get("players_ahead")):
+        if not isinstance(child, run_block.Job):
             super().puts_away(child)
+        elif not (child.block.goes_on and self.si["block"].get("players_ahead")):
+            run_block.ends(child)
 
     def begin(self, label: str, argv: list[str], **popen: Any) -> run_block.Job:
         """The job in the open block, or in a new one when there is none or that one is over."""
@@ -358,11 +360,11 @@ class Run(vp_control.Run):
 
     def end_block(self, why: str) -> None:
         """Nothing is said of a block whose first job was refused: it made nothing, and ``waits`` speaks of the refusals. A line here for every
-        try would stand after that one, and whoever watches the end of the log would not see that the run waits for the GPU."""
+        try would stand after that one, and whoever watches the end of the log would not see that the run waits for the GPU. The reason stands there before anything is
+        ended, because that may take minutes, or fail."""
         if self.block is not None:
             block, self.block = self.block, None
             refused = block.made == 1 and self.playing is not None and self.playing.returncode == 8
-            block.end()
             if not refused:
                 print(f"the block is over after {block.made} of at most {self.si['block']['generations']} generations: {why}", flush=True)
                 if run_block.players_stay(self.si):
@@ -370,6 +372,7 @@ class Run(vp_control.Run):
                     self.limited = self.limited + 1 if why.startswith(run_block.LIMIT) else 0
                     if self.limited and self.limited % LIMITED == 0:
                         print(f"BLOCKS CUT SHORT: the last {self.limited} blocks ended at a memory limit. Nothing is stopped for that. The last one: {why}", flush=True)
+            block.end()
 
     def admission(self, log_text: str, code: int) -> None:
         if "block" in self.si and run_block.told(log_text, self.TAG):

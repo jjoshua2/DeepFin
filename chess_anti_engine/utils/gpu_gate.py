@@ -84,7 +84,9 @@ trusted from the variable) contains that pid as a strict ancestor other than ini
 ``OK inherited``. A forged or stale value, pid 1, or the process's own pid is ignored, and the full
 check runs. So it does for a child of a shared pass that states no need of its own: it may not share.
 A parent that starts its children one after the other, over half an hour, looks at the card again before each
-further one (:func:`still_alone`); ``scripts/rl_run_block.py`` does.
+further one (:func:`still_alone`); ``scripts/rl_run_block.py`` does. Only that look lets a query by the system's own
+``nvidia-smi`` be (:func:`card_query`): beside a card at work one holds the device until the driver answers, which took up to
+three minutes, and it computes nothing. The full check refuses it like any other holder, and its caller asks again.
 
 **No-GPU host.** With no ``/dev/dxg`` / ``/dev/nvidia*`` character device AND no ``nvidia-smi``
 on PATH, there is no GPU and so no job to protect: ``OK no-gpu`` (CI, CPU-only hosts). Either one
@@ -160,6 +162,9 @@ UTIL_SAMPLES = 5
 UTIL_LIMIT_PCT = 10  # refuse at >= this
 SETTLE_READINGS = 5  # of the memory in use, between two children of one launch (still_alone)
 FD_UNREADABLE_ALLOW = frozenset({"/usr/bin/ssh-agent", "/usr/bin/gpg-agent"})
+# What ``nvidia-smi`` may be asked for as a query that ends by itself (card_query): no loop, no subcommand such as dmon, no setting.
+QUERY_PROGRAM = "nvidia-smi"
+_QUERY_ARGUMENT = re.compile(r"--query-[a-z-]+=.+|--format=.+|--id=.+|-q|--query|-L|--list-gpus")
 # The gate's own CLI is a chess_anti_engine module but is not GPU work.
 _NOT_GPU_MODULES = frozenset({"chess_anti_engine.utils.gpu_gate"})
 _SMI_TIMEOUT_S = 20
@@ -648,10 +653,22 @@ def own_evidence(pdir: Path, argv: Sequence[str], table: Mapping[int, tuple[int,
     return None
 
 
+def card_query(pdir: Path, argv: Sequence[str], fd_stat: Callable[[Path], Any]) -> bool:
+    """Whether this process is the system's own ``nvidia-smi`` and only asks once. By the file that it runs, which is root's and which nobody else may write: a
+    program of the user's that has the name, or says it has, is none. Whatever cannot be read is no query."""
+    try:
+        name, file = os.readlink(pdir / "exe"), fd_stat(pdir / "exe")
+    except OSError:
+        return False
+    return (os.path.basename(name) == QUERY_PROGRAM and stat.S_ISREG(file.st_mode) and file.st_uid == 0 and not file.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
+            and all(_QUERY_ARGUMENT.fullmatch(a) for a in argv[1:]))
+
+
 def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | None = None,
-                    home: Path | None = None, foreign: list[str] | None = None) -> tuple[str | None, str, list[str]]:
+                    home: Path | None = None, foreign: list[str] | None = None, queries: list[str] | None = None) -> tuple[str | None, str, list[str]]:
     """(reason or None, what it saw, notes). While ``sharing`` is on, every foreign process that holds the device is named in
-    ``foreign``, the caller's list, and does not refuse; the scan goes on to the last process."""
+    ``foreign``, the caller's list, and does not refuse; the scan goes on to the last process. So is, in ``queries``, one that only
+    asks the card something (:func:`card_query`), for a caller that gives this list."""
     foreign = [] if foreign is None else foreign
     notes: list[str] = []
     rdevs = seams.gpu_rdevs() if seams.gpu_rdevs is not None else gpu_device_rdevs(seams.dev_root)
@@ -726,6 +743,9 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
                 return (f"cannot read fd {fd.name} of pid {p} ({shown[:120]}): {exc}; its GPU use cannot be checked",
                         "process scan: unreadable fds", notes)
             if stat.S_ISCHR(st.st_mode) and st.st_rdev in rdevs:
+                if queries is not None and card_query(pdir, argv, seams.fd_stat):
+                    queries.append(f"pid {p}: {one_line(shown)}")
+                    break
                 ok, own = shares(pdir, argv, f"holds the GPU device via fd {fd.name}")
                 if ok:
                     break
@@ -863,7 +883,7 @@ def check(
     return GateDecision(EXIT_REFUSED, "REFUSED", reasons=reasons, notes=notes)
 
 
-def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True) -> tuple[str | None, int | None]:
+def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True, queries: list[str] | None = None) -> tuple[str | None, int | None]:
     """For a launch that passed with ``OK``, holds the device and starts its children one after the other, before each further one:
     (why the card is no longer its own, or None; the memory in use in MiB).
 
@@ -872,7 +892,9 @@ def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True)
     may take a moment to come back, so a reading above the ceiling is taken again, a second later, up to ``SETTLE_READINGS`` times.
     ``own_mib``: the most that a child which already runs holds on the card (one that loads ahead of its turn).
     ``asks`` False: the process clause alone, which reads /proc, for a caller whose own children compute on the card. An
-    answer about the memory may come only when they have ended (WSL, 2026-12-26: after up to 203 s)."""
+    answer about the memory may come only when they have ended (WSL, 2026-12-26: after up to 203 s).
+    For the same reason a query of somebody else's may hold the device all that time. It is no reason; ``queries``, the caller's
+    list, names it."""
     seams = seams or Seams()
     home, left = seams.home if seams.home is not None else Path.home(), SETTLE_READINGS
     why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib) if asks else (None, "")
@@ -880,7 +902,8 @@ def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True)
         seams.sleep(1.0)
         why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib)
     if why is None:
-        why = probe_processes(seams, seams.pid if seams.pid is not None else os.getpid(), seams.uid if seams.uid is not None else os.getuid())[0]
+        why = probe_processes(seams, seams.pid if seams.pid is not None else os.getpid(), seams.uid if seams.uid is not None else os.getuid(),
+                              queries=[] if queries is None else queries)[0]
     return None if why is None else one_line(why), _seen_int(r"memory\.used ([0-9/]+) MiB", seen)
 
 

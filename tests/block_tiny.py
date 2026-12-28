@@ -154,6 +154,7 @@ def card() -> None:
     gpu_gate.check = lambda tool, **kw: check(tool, env={k: x for k, x in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **kw)
     gpu_gate.process_table, gpu_gate._run_smi, gpu_gate.UTIL_SAMPLES = ours, smi, 1
     gpu_gate._gpu_devices = lambda dev_root: {DEVICE: os.stat(DEVICE).st_rdev}
+    gpu_gate.QUERY_PROGRAM = _world().get("query", gpu_gate.QUERY_PROGRAM)  # another program of the system in its place: not every host has that one
 
 
 def alone() -> None:

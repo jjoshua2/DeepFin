@@ -23,7 +23,7 @@ from unittest.mock import patch
 import pytest
 
 from chess_anti_engine.simple_rl import phase_stamps
-from chess_anti_engine.utils import gpu_gate
+from chess_anti_engine.utils import child_group, gpu_gate
 from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vm_control, vn_control
 from scripts.run_checks import Checks
 from scripts.tied_prepare import read, sha, write
@@ -1160,7 +1160,7 @@ def test_a_table_may_ask_for_blocks_and_every_other_table_stays_as_it_is(monkeyp
 
 def test_a_conductor_looks_again_only_while_it_may_go_on(monkeypatch):
     looked: list[int] = []
-    monkeypatch.setattr(gpu_gate, "still_alone", lambda: looked.append(1) or (None, 3000))
+    monkeypatch.setattr(gpu_gate, "still_alone", lambda **how: looked.append(len(how["queries"])) or (None, 3000))
     start = {"block": {"generations": 3, "lanes": 1}}
     assert rl_run_block.looks(start, 2, "OK") == (None, {"status": "OK", "memory_used_mib": 3000, "utilisation_pct": None, "foreign": []})
     assert rl_run_block.looks(start, 3, "OK") == ("it has made its 3 generations", {})
@@ -1171,7 +1171,7 @@ def test_a_conductor_looks_again_only_while_it_may_go_on(monkeypatch):
 def test_a_conductor_does_not_ask_the_card_while_its_players_play(monkeypatch):
     """Only then. One that waits for its turn may have players that have not begun, and those hold their memory and are no reason not to ask. The look at the processes stays."""
     looked: list[dict[str, Any]] = []
-    monkeypatch.setattr(gpu_gate, "still_alone", lambda **how: looked.append(how) or ("somebody", None))
+    monkeypatch.setattr(gpu_gate, "still_alone", lambda queries, **how: looked.append(how) or ("somebody", None))
     start = {"block": {"generations": 3, "lanes": 1, "players_ahead": True}, "players_ahead": {"held_mib": 6384}}
     seen = {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": []}
     assert rl_run_block.looks(start, 1, "OK", waits=True, playing=True) == ("somebody", {**seen, "own_mib": 6384, "not_asked": "its players play already"})
@@ -1179,6 +1179,49 @@ def test_a_conductor_does_not_ask_the_card_while_its_players_play(monkeypatch):
     older = {**start, "block": {**start["block"], "older_net": True, "trainer_first": True}}
     assert rl_run_block.looks(older, 1, "OK", waits=True) == ("somebody", {**seen, "own_mib": 6384})
     assert looked == [{"asks": False}, {}, {"own_mib": 6384}]
+
+
+@pytest.mark.parametrize("playing", [False, True])
+def test_the_log_names_a_query_that_was_let_be(monkeypatch, playing):
+    monkeypatch.setattr(gpu_gate, "still_alone", lambda queries, **how: queries.append("pid 7: nvidia-smi") or (None, 3000))
+    why, seen = rl_run_block.looks({"block": {"generations": 3, "lanes": 1}}, 1, "OK", playing=playing)
+    assert (why, seen["queries"]) == (None, ["pid 7: nvidia-smi"])
+
+
+# ── The end of a block ─────────────────────────────────────────────────────
+
+
+def test_the_reason_is_said_before_anything_is_ended(bench, monkeypatch, capsys):
+    """An end that takes minutes, or fails, hides it from nobody."""
+    b, real = bench(), run_block.stop_child_group
+    assert b.launch(ADMITTED).code == 0
+    said: list[str] = []
+
+    def fails(*_: Any, **_how: Any) -> None:
+        said.append(capsys.readouterr().out)
+        raise child_group.ChildGroupAlive("the group is still running")
+
+    monkeypatch.setattr(run_block, "stop_child_group", fails)
+    with pytest.raises(child_group.ChildGroupAlive):
+        b.walk.end_block("a foreign job")
+    assert said == ["the block is over after 1 of at most 3 generations: a foreign job\n"]
+    real(b.walk.playing.block.process)
+
+
+def test_whatever_ends_a_block_gives_the_driver_its_time(bench, monkeypatch):
+    """The supervisor's end of a block, and its stop of a job in one. A job outside a block is stopped as ever."""
+    asked: list[dict[str, Any]] = []
+    for where in (run_block, vn_control):
+        real = where.stop_child_group
+        monkeypatch.setattr(where, "stop_child_group", lambda child, real=real, **how: asked.append(how) or real(child, **how))
+    b, its_time = bench(), {"kill_wait": run_block.ENDING_S}
+    assert b.launch(ADMITTED).code == 0
+    assert asked == [its_time]  # that nothing of the job is left
+    b.walk.end_block("the test ends it")
+    assert b.launch(ADMITTED + "import sys\nsys.exit(1)\n").code == 1
+    assert asked == [its_time] * 3
+    assert bench(block=False).launch(ADMITTED).code == 0
+    assert asked[3:] == [{}]
 
 
 def test_players_play_already_when_their_mark_lies_in_their_folder(tmp_path):

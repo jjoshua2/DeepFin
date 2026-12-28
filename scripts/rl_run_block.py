@@ -378,16 +378,16 @@ def plays_already(job: dict) -> bool:
 def looks(start: dict, made: int, status: str, waits: bool = False, playing: bool = False) -> tuple[str | None, dict]:
     """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. ``playing``: they play
     already. Only then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
-    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all."""
+    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all. A query of somebody else's by nvidia-smi is no
+    job (gpu_gate.card_query): it may hold the device until the players have ended. What was seen names it in ``queries``."""
     if made >= start["block"]["generations"]:
         return f"it has made its {made} generations", {}
     if status != "OK":
         return "the gate passed beside a foreign job, and each generation asks it anew", {}
-    own = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}
-    if playing:
-        return gpu_gate.still_alone(asks=False)[0], {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": [], **own, "not_asked": "its players play already"}
-    why, used = gpu_gate.still_alone(**own)
-    return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own}
+    own, queries = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}, list[str]()
+    why, used = gpu_gate.still_alone(asks=False, queries=queries) if playing else gpu_gate.still_alone(**own, queries=queries)
+    return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own, **({"not_asked": "its players play already"} if playing else {}),
+                 **({"queries": queries} if queries else {})}
 
 
 def plays(argv: list[str], job: subprocess.Popen | None = None, after: Ahead | None = None) -> int:

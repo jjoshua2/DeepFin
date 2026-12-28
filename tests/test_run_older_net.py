@@ -1065,7 +1065,7 @@ def test_a_hold_a_pause_and_a_player_that_hangs(vp, four, tmp_path):
     held.touch()
     w.until(lambda: "the block is over after 1 of at most 4 generations: TB-HOLD lies beside the run" in w.said, run)
     assert (w.folder(1) / "phase.json").exists()
-    assert not bt.left(w.run)
+    w.until(lambda: not bt.left(w.run), run)  # the reason is said before anything is ended
     marker.unlink()
     playing(3)
     (w.run / "PAUSE").touch()

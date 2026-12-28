@@ -8,6 +8,7 @@ import json
 import os
 import signal
 import socket
+import shutil
 import subprocess
 import sys
 import time
@@ -320,6 +321,38 @@ def test_a_foreign_job_between_two_generations_ends_the_block(stays, capsys):
     (b.run / "jobs/A-2_a00_0.log").unlink()
     r = b.makes()
     assert (r.code, r.said["cut"].split(":")[0]) == (0, "a process holds the GPU device")  # the refused try did not hide why
+
+
+def test_a_query_of_somebody_else_ends_no_block_and_begins_none(stays, capsys):
+    """It holds the device until the driver answers, which beside players at work took up to three minutes (card test 2, 2026-12-28). A program of the system without an argument stands
+    for nvidia-smi. A block's first look, the full gate, refuses it: there the supervisor waits and asks again."""
+    program = Path(shutil.which("cat") or "").resolve()
+    b = stays(most=5, query=program.name)
+    assert b.makes().code == 0
+    with Path(bt.DEVICE).open("w") as device:
+        asks = subprocess.Popen([str(program)], stdin=subprocess.PIPE, stdout=device)
+    job = None
+    try:
+        r = b.makes()
+        assert (r.code, r.place["index"], r.said["plays"]) == (0, 1, 2)
+        assert json.loads(next(x for x in r.lines if x.startswith("RUN_GPU ")).partition(" ")[2])["queries"] == [f"pid {asks.pid}: {program}"]
+        job = subprocess.Popen([sys.executable, "-c", f"import time\nf = open({bt.DEVICE!r})\nprint(flush=True)\ntime.sleep(60)"], stdout=subprocess.PIPE)
+        assert job.stdout is not None
+        job.stdout.readline()
+        assert b.makes().code == 8
+        assert f"after 2 of at most 5 generations: a process holds the GPU device: pid {job.pid}" in capsys.readouterr().out
+        job.kill()
+        job.wait()
+        b.n -= 1
+        (b.run / "jobs/A-3_a00_0.log").unlink()
+        r = b.makes()
+        assert (r.code, r.place) == (8, None)
+        assert f"REFUSED: a process holds the GPU device: pid {asks.pid}" in r.text
+    finally:
+        for x in (asks, job):
+            if x is not None:
+                x.kill()
+                x.wait()
 
 
 def test_three_blocks_in_a_row_that_end_at_a_memory_limit_are_said_loudly_and_stop_nothing(stays, capsys):
