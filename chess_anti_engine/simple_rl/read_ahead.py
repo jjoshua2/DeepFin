@@ -11,12 +11,17 @@ else, an error included, is left to the learn step, which then reads it itself e
 and raises what it would have raised. It writes nothing and draws no random number, so a kill or a resume leaves
 nothing behind.
 
+The ledger is counted from the records of all earlier phases. That is hidden while the games are played. Where they were
+played before (``carry``), the learn step would wait for it, and it is taken from the record of the phase before instead
+(``presentation_ledger``).
+
 Memory: the older generations' training fields, dense, for the length of the collect (1.9 GB for 66k rows). They move
 into the window as it is filled, so the learn step's own peak does not grow. With ``pack_window`` (the low-memory
 setting) the rows are not read ahead, only the ledger.
 """
 from __future__ import annotations
 
+import json
 import sys
 import threading
 import time
@@ -26,15 +31,12 @@ from typing import Any
 
 import numpy as np
 
-from chess_anti_engine.simple_rl import learn
+from chess_anti_engine.simple_rl import learn, presentation_ledger
 from chess_anti_engine.simple_rl.collect import LoadedShard, generation_shards, load_shard
 from chess_anti_engine.simple_rl.common import (
     COLLECT_REFERENCE,
-    MANIFEST,
     read_manifest,
-    resolve_collect_dir,
     sha256_tree,
-    stat_stamp,
 )
 
 
@@ -45,10 +47,14 @@ class _Stopped(Exception):
 class ReadAhead:
     """``with ReadAhead(run_dir, g, settings) as ahead: ahead.start(); collect; train_generation(..., ahead=ahead)``.
 
-    Leaving the block stops the thread and waits for it (at most one shard or the ledger)."""
+    Leaving the block stops the thread and waits for it (at most one shard or the ledger). ``sealed`` and ``carry`` are
+    ``presentation_ledger.read``'s: the digest of the train manifest of the generation before, and whether nothing hides a
+    count of the ledger from all records."""
 
-    def __init__(self, run_dir: Path, generation: int, settings: learn.TrainSettings) -> None:
+    def __init__(self, run_dir: Path, generation: int, settings: learn.TrainSettings, *, sealed: str | None = None,
+                 carry: bool = False) -> None:
         self.run_dir, self.generation, self.settings = Path(run_dir), int(generation), settings
+        self.sealed, self.carry = sealed, carry
         self.seconds = 0.0  # what the thread read for, i.e. what the learn step did not have to wait for
         # What the learn step took (``report``): generations whose rows it used and dropped, and the ledger.
         self.rows_used: list[int] = []
@@ -57,7 +63,8 @@ class ReadAhead:
         self._stop = threading.Event()
         self._thread: threading.Thread | None = None
         self._rows: dict[int, tuple[str, dict[Path, LoadedShard]]] = {}
-        self._ledger: tuple[list[Any], dict[int, np.ndarray], int, dict[int, dict[str, Any]]] | None = None
+        self._ledger: presentation_ledger.Ledger | None = None
+        self._given: presentation_ledger.Ledger | None = None  # the one whose counts the learn step has
 
     def __enter__(self) -> ReadAhead:
         return self
@@ -114,24 +121,11 @@ class ReadAhead:
                 shards[shard] = load_shard(shard, keys)
             self._rows[g] = (digest, shards)
 
-    def _ledger_stamp(self) -> list[Any]:
-        """Size, time and inode of every file the ledger is read from."""
-        out: list[Any] = []
-        for g in range(1, self.generation):
-            train = self.run_dir / f"gen_{g:04d}" / "train"
-            sidecars = sorted((resolve_collect_dir(self._collect(g)) / "shards").glob("shard_*.meta.npz"))
-            out += [(str(p), stat_stamp(p.stat()) if p.is_file() else None)
-                    for p in (train / MANIFEST, train / learn.PRESENTED, *sidecars)]
-        return out
-
     def _read_ledger(self) -> None:
         if self._stop.is_set():
             raise _Stopped
-        stamp = self._ledger_stamp()
-        counts, sl_cursor = learn.presentation_counts(self.run_dir, before_generation=self.generation)
-        histograms = {g: learn.presentation_histogram(self.run_dir, g, counts, holdout_frac=self.settings.holdout_frac)
-                      for g in range(1, self.generation)}
-        self._ledger = (stamp, counts, sl_cursor, histograms)
+        self._ledger = presentation_ledger.read(self.run_dir, self.generation, self.settings, sealed=self.sealed,
+                                                carry=self.carry)
 
     def check(self, run_dir: Path, generation: int, settings: learn.TrainSettings) -> None:
         """Refuse a learn step this was not started for."""
@@ -146,28 +140,44 @@ class ReadAhead:
         self.rows_used, self.rows_dropped = sorted(taken), sorted(set(rows) - set(taken))
         return taken
 
-    def _current_ledger(self) -> tuple[dict[int, np.ndarray], int, dict[int, dict[str, Any]]] | None:
+    def _current_ledger(self) -> presentation_ledger.Ledger | None:
         self._wait()
-        if self._ledger is None or self._ledger_stamp() != self._ledger[0]:
+        if self._ledger is None or not self._ledger.current():
             self.ledger_used = False
             return None
-        self.ledger_used = self.ledger_used is not False  # once read again, the step's other reads are too
-        return self._ledger[1:]
+        self.ledger_used = self.ledger_used is not False  # once read again, the report says so
+        return self._ledger
 
     def report(self) -> str:
         """One line for the learn step's log: what it took from the reading, which proves the reading acted."""
         dropped = f" (read again: {self.rows_dropped})" if self.rows_dropped else ""
         ledger = {True: "used", False: "read again", None: "not asked for"}[self.ledger_used]
         return (f"[simple_rl] generation {self.generation}: read during the collect: rows of generations "
-                f"{self.rows_used}{dropped}, ledger {ledger}; {self.seconds:.1f} s on its thread")
+                f"{self.rows_used}{dropped}, ledger {ledger}; {self.seconds:.1f} s on its thread; "
+                f"ledger {json.dumps(self.ledger_record(), sort_keys=True)}")
+
+    def ledger_record(self) -> dict[str, Any] | None:
+        """Which way the ledger was read that the learn step used, and why, for its manifest. None: it asked for none."""
+        return None if self._given is None else self._given.said
 
     def presentation_counts(self) -> tuple[dict[int, np.ndarray], int]:
         ledger = self._current_ledger()
-        if ledger is None:
-            return learn.presentation_counts(self.run_dir, before_generation=self.generation)
-        return ledger[0], ledger[1]
+        if ledger is None:  # the same again, here: it raises what the thread could only report
+            ledger = self._ledger = presentation_ledger.read(self.run_dir, self.generation, self.settings,
+                                                             sealed=self.sealed, carry=self.carry)
+        self._given = ledger
+        return ledger.counts, ledger.sl_cursor
 
     def histograms(self, presented: set[int]) -> dict[int, dict[str, Any]]:
-        """The histograms of the generations this phase did NOT present: their counts are what they were before it."""
+        """The histograms of the generations this phase did NOT present: their counts are what they were before it. What is
+        missing here the learn step makes from the counts that it was given, so of carried counts nothing may be missing."""
         ledger = self._current_ledger()
-        return {} if ledger is None else {g: h for g, h in ledger[2].items() if g not in presented}
+        if ledger is None:
+            if self._given is None or not self._given.carried:
+                return {}
+            ledger = presentation_ledger.counted(self.run_dir, self.generation, self.settings)
+            self._given.said["counted_at_the_end"] = True
+        if self._given is not None and self._given.carried and not presented <= {*self._given.counts, self.generation}:
+            raise RuntimeError(f"presentation ledger: generation {self.generation} presented rows of {sorted(presented)}, and "
+                               f"was given the counts of {sorted(self._given.counts)}")
+        return {g: h for g, h in ledger.histograms.items() if g not in presented}

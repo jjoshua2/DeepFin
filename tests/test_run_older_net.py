@@ -609,8 +609,22 @@ def _control(vp: SimpleNamespace, at: Path, n: int, **more: Any) -> dict[str, st
     assert _loaded_ahead(w) == [0] * n
     assert _early(w) == [False] * n
     assert read(w.run / "end.json")["thrown_away"] == []
+    assert _ledgers(w) == ["counted"] * n
     _nets(w)
     return w.bits()
+
+
+def _ledgers(w: bt.World) -> list[str]:
+    """Which way each generation's learn step read the presentations before it (simple_rl/presentation_ledger.py), by its sealed manifest and its job's log. All of them had the
+    record of the generation before to carry on from, or to compare with."""
+    out = []
+    for d, j in zip(w.generations(), [j for j in w.jobs() if j["code"] == 0 or j["recovered"]], strict=True):
+        said, before = read(d / "train/manifest.json")["ledger_read"], d.with_name(f"gen_{int(d.name[4:]) - 1:04d}") / "train/manifest.json"
+        assert said == {"way": said["way"], {"carried": "from", "counted": "equals"}[said["way"]]: {"generation": int(before.parts[-3][4:]), "manifest": sha(before)}}
+        assert f"ledger {json.dumps(said, sort_keys=True)}" in (w.run / f"jobs/{j['name']}.log").read_text()
+        assert "ledger_read" not in (d / "train/metrics.json").read_text()
+        out.append(said["way"])
+    return out
 
 
 def _early(w: bt.World) -> list[bool]:
@@ -638,6 +652,7 @@ def test_early_play_makes_the_bits_that_play_in_its_turn_makes(whole, control):
     assert _loaded_ahead(whole) == [0, 2, 2]
     assert _early(whole) == [False, True, True]
     assert _lost(whole) == []
+    assert _ledgers(whole) == ["counted", "carried", "carried"]
     _nets(whole)
     assert whole.bits() == control
     for j in whole.jobs()[1:]:
@@ -684,6 +699,7 @@ def test_players_that_never_hear_of_the_trainer_play_in_their_jobs_turn(vp, cont
     _made(w, [0])
     assert _loaded_ahead(w) == [0, 2, 2]
     assert _early(w) == [False] * 3
+    assert _ledgers(w) == ["counted"] * 3
     assert _lost(w) == []
     assert w.bits() == control
     late, jobs = "its turn came before the first update of the trainer beside it was heard of", w.jobs()
@@ -781,6 +797,9 @@ def test_a_line_takes_the_set_at_a_change_of_link_goes_on_with_it_and_goes_back(
         assert run_block.older_net(read(w.run / "start.json"))
     assert [_lost(w) for w in (second, third, fourth)] == [[], [(2, 0, False)], []]  # what the killed supervisor's next job had begun
     assert _early(second) == _early(fourth) == [False, True, True]
+    assert _ledgers(first) == _ledgers(last) == ["counted"] * 2  # the first generation of a link has the record of another link before it, copied
+    assert _ledgers(second) == _ledgers(fourth) == ["counted", "carried", "carried"]
+    assert _ledgers(third) == ["counted" if x is False else "carried" for x in _early(third)]
     assert "seal_beside_ends" not in (start := read(last.run / "start.json"))
     assert "block" not in start
     for w in (first, last):
