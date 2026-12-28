@@ -124,11 +124,11 @@ class Kit:
 
     def drives(self, *more: str) -> subprocess.Popen:
         """The command that start.sh gives, without its look at the checkout, which has changes while somebody works on it."""
-        was = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "mark", "--marker", str(self.marker)], env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        was = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "mark", "--marker", str(self.marker)], env=gpu_free_env(self.env), capture_output=True, text=True, check=True).stdout.strip()
         given = {"--minutes": "60", "--generations": str(N), "--ends-gib": "1", **dict(zip(more[::2], more[1::2], strict=True))}
         with (self.at / "driver.txt").open("ab") as to:
             return subprocess.Popen([sys.executable, "-B", str(self.at / "tool.py"), "run", "--bank", str(self.at), "--out", str(self.out), "--marker", str(self.marker), "--was", was,
-                                     *(x for pair in given.items() for x in pair)], env=self.env, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+                                     *(x for pair in given.items() for x in pair)], env=gpu_free_env(self.env), stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
 
     def ends(self, driver: subprocess.Popen, seconds: float = MOST_S) -> int:
         """Its exit code. Nothing of the run lives then."""
@@ -145,7 +145,7 @@ class Kit:
             driver.wait()
 
     def reads(self) -> dict:
-        done = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "read", "--out", str(self.out)], env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        done = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "read", "--out", str(self.out)], env=gpu_free_env(self.env), capture_output=True, text=True, timeout=MOST_S, check=False)
         assert done.returncode == 0, done.stderr[-3000:]
         self.table = done.stdout
         return read(self.out / "decision.json")
