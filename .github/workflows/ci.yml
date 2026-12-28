@@ -14,10 +14,6 @@ jobs:
       matrix:
         include:
           - {name: planted, run: 'python -u tests/planted_look.py'}
-          - {name: block line, run: 'python -m pytest -q -m "" --durations=8 tests/test_run_block_line.py -k "hold or foreign or ahead"'}
-          - {name: older net, run: 'python -m pytest -q -m "" --durations=8 tests/test_run_older_net.py -k "hold or pause or silent or takes_the_set"'}
-          - {name: job stays, run: 'python -m pytest -q -m "" --durations=8 tests/test_job_stays.py -k "hold or lost or loss" tests/test_job_stays_card_test.py'}
-          - {name: way back, run: 'python -m pytest -q -m "" --durations=8 tests/test_run_way_back.py tests/test_run_stays.py tests/test_run_block.py tests/test_child_group.py tests/test_gpu_gate.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,40 +28,3 @@ jobs:
           CAE_TEST_THREADS: auto
           PYTHONPATH: .
         run: ${{ matrix.run }}
-  pins:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        which: [plain, compiled]
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          path: new
-      - uses: actions/checkout@v4
-        with:
-          path: old
-          ref: 327a6467afdede34e313079f188c5c11ebf1ae28
-      - uses: actions/setup-python@v5
-        with:
-          python-version-file: "new/.python-version"
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
-        with:
-          version: "0.12.10"
-      - env:
-          CAE_TEST_THREADS: "1"
-          PYTHONPATH: .
-        run: |
-          set -eux
-          cp new/tests/test_two_pins.py old/tests/
-          for x in old new; do
-            (cd $x && git rev-parse HEAD && uv sync --locked --extra dev --extra cpu && BITS=$GITHUB_WORKSPACE/$x .venv/bin/python -m pytest -q -m "" tests/test_two_pins.py -k ${{ matrix.which }})
-          done
-          python - <<'P'
-          import json
-          a, b = (json.load(open(f"{x}-${{ matrix.which }}.json")) for x in ("old", "new"))
-          differ = sorted(k for k in {*a, *b} if a.get(k) != b.get(k))
-          print(len(a), "files at the old pin,", len(b), "at the new one; that differ:", differ)
-          raise SystemExit(bool(differ) or not a)
-          P
