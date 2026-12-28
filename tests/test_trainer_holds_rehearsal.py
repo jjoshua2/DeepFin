@@ -1,0 +1,234 @@
+"""The whole of card test 1 of the trainer that holds its memory, on the CPU, with a line of the smallest size, real learn steps and real players: it comes to its end by itself, and at
+once when it has to stop. Its rule and its record are in tests/test_trainer_holds_record.py."""
+from __future__ import annotations
+
+import json
+import os
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+import pytest
+
+from tests.test_catch_up_record import _load
+from tests.test_trainer_holds_record import SHORT
+
+REPO = Path(__file__).resolve().parents[1]
+# The test's program, not a record: a pull request that changes only .md records cannot break these tests, so they are not among scripts/validate.py's RECORD_TESTS.
+TOOL = REPO / "docs" / "experiments" / "source" / "2026-12-28-trainer-holds-its-memory" / "holdtest.py.txt"
+
+
+@pytest.fixture(scope="module")
+def tool() -> Any:
+    return _load("holdtest", TOOL)
+
+
+@pytest.fixture(scope="module")
+def made(tmp_path_factory: pytest.TempPathFactory, tool: Any) -> Path:
+    """Three generations of a line of the smallest size, played and learned by its own programs, and the inputs that the tool makes of the last two. Learned with one thread, as the tool's
+    processes learn: some processors round differently with two."""
+    import torch
+
+    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl.learn import TrainSettings, train_generation
+    from tests.simple_rl_helpers import quiet_stockfish, save_tiny_checkpoint
+    from tests.test_simple_rl_collect_procs import _openings
+
+    at = tmp_path_factory.mktemp("line")
+    loop, before, book = at / "loop", None, _openings(at)
+    (loop / "gen_0000").mkdir(parents=True)
+    net = save_tiny_checkpoint(loop / "gen_0000/model.pt")
+    play = collect.CollectSettings(device="cpu", games=16, concurrency=4, sims=8, max_plies=60, rows_per_shard=200, book_mix=(1.0,), collect_procs=2, seed=5, sf_labels=False)
+    learn = TrainSettings(device="cpu", batch_size=16, presentations=2, holdout_frac=0.1, seed=3, lr=1e-3, optimizer_state="continue", weight_average="ema", value_game_weighting="sqrt",
+                          trunk_grad_probe=True, probe_rows=16, snapshot_updates=(3,))
+    threads = torch.get_num_threads()
+    torch.set_num_threads(1)
+    for g in (1, 2, 3):
+        gen = loop / f"gen_{g:04d}"
+        with pytest.MonkeyPatch.context() as m:
+            m.setattr(collect, "_open_stockfish", quiet_stockfish)
+            collect.collect_generation(gen_dir=gen / "collect", generation=g, checkpoint=net, train_jsonl=book, settings=play)
+        train_generation(run_dir=loop, generation=g, init_checkpoint=before or net, prev_trainer_checkpoint=before, settings=learn, previous_first=True)
+        (gen / "phase.json").write_text("{}")
+        before, net = gen / "train/model.pt", gen / "train/model_avg.pt"
+    torch.set_num_threads(threads)
+    (loop / "forward-cache").mkdir()
+    (loop / "forward-cache/filled.json").write_text("{}")
+    args = at / "loop.arg"
+    args.write_text(f"--loop\n{loop}\n")
+    assert tool.main(["make", "--to", str(at / "inputs"), "--rate", "1000", "--from-disk", f"@{args}"]) == 0
+    theirs = at / "inputs/players/manifest.json"
+    many = json.loads(theirs.read_text())
+    # These games are over in a second. And no shard is written: its commit waits until the disk has everything, for longer than a learn step of the smallest size lasts, and a player that
+    # waits is not at work.
+    many["config"]["settings"].update(games=400, rows_per_shard=10**6)
+    theirs.write_text(json.dumps(many))
+    return at / "inputs"
+
+
+def test_the_inputs_give_the_batches_that_the_record_names(made: Path, tool: Any, tmp_path: Path) -> None:
+    from chess_anti_engine.simple_rl.learn import TrainSettings
+
+    known = json.loads((made / "known.json").read_text())
+    assert (known["generation"], known["players"]) == (3, 2)
+    with np.load(made / "whole/gen_0002/train/presented.npz") as z:
+        assert set(z["gen"]) == {2}  # which has shown rows of generation 1 as well
+    for name in ("short-490", *SHORT, "whole"):
+        batches = tool.planned(tool.place(tmp_path / name, made, 3), 3, TrainSettings(**known["settings"]))
+        assert batches[:12] == [16] * 12
+        assert len(batches) == (known["updates"] if name == "whole" else 13)
+        assert name == "whole" or batches[-1] == max(1, int(name[-3:]) * 16 // 512), name
+
+
+@pytest.fixture
+def starts(made: Path) -> Iterator[Any]:
+    """Starts the test with the record's command. What a test leaves behind when it fails ends with its conductor, so that nobody goes on computing."""
+    begun: list[subprocess.Popen[bytes]] = []
+
+    def start(out: Path, *more: str) -> subprocess.Popen[bytes]:
+        argv = ["setsid", "--wait", sys.executable, "-B", str(TOOL), "run", "--inputs", str(made), "--out", str(out), "--code", str(REPO), "--device", "cpu", "--scale", "0.1", "--least-gib", "1", *more]
+        begun.append(subprocess.Popen(argv, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+        return begun[-1]
+
+    yield start
+    for p in begun:
+        with p:
+            p.kill()  # nothing, when it has ended
+
+
+def _until(p: subprocess.Popen[bytes], done: Any) -> None:
+    last = time.monotonic() + 240
+    while not done():
+        assert p.poll() is None, p.communicate()[0].decode()
+        assert time.monotonic() < last
+        time.sleep(0.05)
+
+
+def test_a_rehearsal_with_real_learn_steps_and_real_players(starts: Any, made: Path, tmp_path: Path, tool: Any) -> None:
+    def state() -> dict[Path, tuple[int, int]]:
+        return {p: (p.stat().st_size, p.stat().st_mtime_ns) for p in made.rglob("*") if p.is_file()}
+
+    out, before = tmp_path / "run", state()
+    p = starts(out)
+    said = p.communicate(timeout=400)[0].decode()
+    print(*((out / f"logs/{x}.log").read_text()[-3000:] for x in ("trainer", "players")), said, sep="\n")  # pytest shows it when something fails
+    assert p.returncode == 0
+    assert said.splitlines()[-1].split(" ", 2)[2].startswith("GO ON -> ")
+    d = json.loads((out / "decision.json").read_text())
+    assert (d["same_net"], d["why"], d["left"], d["players_at_rest"]) == (True, None, [], "LET THROUGH")
+    assert [s["step"] for s in d["steps"]] == ["short-490", *SHORT, "whole"]
+    assert [s["last"] for s in d["steps"]][:-1] == [max(1, n * 16 // 512) for n in (490, 15, 110, 180, 300, 400, 510)]
+    assert (out / "logs/trainer.log").read_text().count("the trainer holds memory for the rest of its phase") == 1
+    assert [x["new"] for x in d["purpose"]] == [1] * 6
+    reserve = d["steps"][0]["parts"]["rebuild"]
+    assert reserve["pinned"] >= d["steps"][0]["holds"]["pinned_blocks"]  # torch's counts are read at every update and stamp
+    assert reserve["card"] > 8
+    assert (out / "logs/stacks.log").read_text().count("-- after first_update at ") == 8
+    assert all(s["resident_mib"] > 100 for s in d["steps"])
+    assert tool.of_session(p.pid) == []
+    assert state() == before  # so the same command can be given again
+
+
+STOPS = {"marker": "the owner's marker has changed", "hold": "HOLD was laid", "own_hold": "HOLD was laid", "signal": "signal 15", "trainer": "the trainer ended with -9", "memory": "GiB of the machine's memory are left",
+         "minutes": "minutes are over"}
+
+
+@pytest.mark.parametrize("how", STOPS)
+def test_it_ends_at_once_when_it_has_to(starts: Any, tmp_path: Path, tool: Any, how: str) -> None:
+    """With nobody left and no word. When the owner begins to play, the trainer and the players are at work. In the other cases the trainer has just begun."""
+    out, marker = tmp_path / "run", tmp_path / "MARKER"
+    hold = (out if how == "own_hold" else tmp_path) / "HOLD"
+    marker.touch()
+    p = starts(out, "--marker", str(marker), "--was", tool.mark_of(str(marker)), *([] if how == "own_hold" else ["--hold", str(hold)]), *{"memory": ["--least-gib", "1e6"], "minutes": ["--minutes", "0.05"]}.get(how, []))
+    begun = time.monotonic()
+    if how in ("marker", "hold", "own_hold", "signal", "trainer"):
+        _until(p, (out / "go").exists if how == "marker" else lambda: (out / "steps.jsonl").exists() and any(r["what"] == "starts" for r in tool.said(out)))
+        begun = time.monotonic()
+        assert tool.of_session(p.pid)
+        if how == "marker":
+            os.utime(marker)  # the owner's program touches one that lies there already
+        elif how.endswith("hold"):
+            hold.touch()
+        elif how == "signal":
+            os.kill(p.pid, signal.SIGTERM)
+        else:
+            trainer = next(r["pid"] for r in tool.said(out) if r["what"] == "starts")
+            assert os.getsid(trainer) == p.pid
+            os.kill(trainer, signal.SIGKILL)
+    said = p.communicate(timeout=60)[0].decode()
+    assert time.monotonic() - begun < 15
+    assert p.returncode == 1
+    assert "nobody of the test is left, and the card is free" in said
+    assert STOPS[how] in said
+    assert said.splitlines()[-1].split(" ", 2)[2].startswith("UNREAD"), said
+    assert tool.of_session(p.pid) == []
+
+
+def test_its_processes_end_when_the_conductor_is_killed(starts: Any, tmp_path: Path, tool: Any) -> None:
+    p = starts(tmp_path / "run")
+    _until(p, (tmp_path / "run/go").exists)
+    assert len(tool.of_session(p.pid)) >= 3
+    p.kill()
+    p.wait()
+    last = time.monotonic() + 10
+    while tool.of_session(p.pid) and time.monotonic() < last:
+        time.sleep(0.05)
+    assert tool.of_session(p.pid) == []
+
+
+def test_it_starts_only_as_the_first_process_of_a_session(tmp_path: Path) -> None:
+    """Whatever it starts is in its session, and that is how it finds them all at its end."""
+    p = subprocess.run([sys.executable, "-B", str(TOOL), "run", "--inputs", "none", "--out", str(tmp_path / "run"), "--code", str(REPO), "--device", "cpu"], capture_output=True, text=True, check=False)
+    assert p.returncode == 1
+    assert "not started: it has to be the first process of a session of its own (setsid" in p.stderr
+    assert not (tmp_path / "run").exists()
+
+
+def test_it_ends_its_own_session_and_nobody_else(tool: Any) -> None:
+    starts = "import subprocess, time; [subprocess.Popen(['sleep', '60']) for _ in range(2)]; print('there', flush=True); time.sleep(60)"
+    with subprocess.Popen(["sleep", "60"]) as other, subprocess.Popen([sys.executable, "-c", starts], stdout=subprocess.PIPE, start_new_session=True) as first:
+        assert first.stdout is not None
+        first.stdout.readline()
+        try:
+            assert len(tool.of_session(first.pid)) == 2
+            assert tool.ends_all(first.pid, 10) == []
+            assert (first.poll(), other.poll()) == (None, None)
+        finally:
+            first.kill()
+            other.kill()
+
+
+WAITS = """
+import threading, time
+
+def works(seconds):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        pass
+
+works(1)
+for _ in range(100):
+    time.sleep(0.01)  # looks again and again
+threading.Thread(target=works, args=(1.4,)).start()
+time.sleep(1.5)  # stands, though its process computes
+works(1)
+"""
+
+
+def test_a_process_that_waits_is_told_from_one_that_works(tool: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(tool, "STAND", 0.5)
+    with subprocess.Popen([sys.executable, "-c", WAITS]) as p:
+        stands = tool.Stands(p.pid, begun := time.monotonic())
+        while p.poll() is None:
+            stands.look(time.monotonic())
+            time.sleep(0.05)
+    assert len(stands.were) == 1
+    a, b, where = stands.were[0]
+    assert 1.2 < b - a < 1.8
+    assert "sleep" in where or where == "0"  # nought where the kernel does not say it
+    assert a - begun > 1.8

@@ -1,0 +1,875 @@
+"""Card test 1 of the trainer that holds its memory: does a trainer that stays in its process ask the graphics driver for nothing more, and does it ever wait beside six players at
+work? The plan, the limits and the words stand in docs/experiments/2026-12-28-trainer-holds-its-memory.md.
+
+    holdtest.py make --loop <a line's generations> --to <new folder>       the inputs, copied. No card, and the line's files are only read
+    setsid --wait holdtest.py run --inputs <folder> --out <new folder> --code <worktree>
+                                                                           the test. This process computes nothing on the card, so it can always end
+    holdtest.py read --out <folder>                                        the table and the word
+    holdtest.py left --out <folder>                                        who of the run is still there
+    holdtest.py mark --marker <file>                                       the owner's marker as it is, for run --was
+
+An argument that must not stand in a command line can stand in a file: @<file>, with one argument a line.
+
+The trainer writes a line before and after everything that can wait, with torch's own count of its requests to the driver. The conductor of the test looks from outside, ten times a
+second, whether the trainer's first thread has run at all, because a process that waits in the graphics driver cannot tell. When the conductor ends, for whatever reason, the kernel ends
+the others."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import ctypes
+import faulthandler
+import hashlib
+import json
+import os
+import random
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+import traceback
+from collections.abc import Callable, Iterable
+from dataclasses import replace
+from itertools import pairwise
+from pathlib import Path
+from typing import Any
+from unittest.mock import patch
+
+HERE = Path(__file__).resolve()
+FULL = 12                                  # full batches of a short learn step. Its snapshot comes after half of them
+SIZES = (15, 110, 180, 300, 400, 510)      # rows of the last batch of the six short learn steps, of 512
+FIRST = "short-490"                        # the one before them, which has the card for itself
+STEPS = (*(f"short-{n:03d}" for n in SIZES), "whole")  # beside players, in this order
+NEW = {"beside": (("pinned", 64), ("card", 1024)), "at rest": (("pinned", 128), ("card", 1280)), "later": (("pinned", 256), ("card", 1536))}  # MiB that torch never had in one piece
+GAMES = 8                                  # times the line's games of a generation. A player that has none left ends, and is not there when all have to rest
+
+# ---- the limits of the record. Seconds
+STAND = 3.0                                # the trainer's first thread does not run at all for so long: a wait
+LONG = 30.0                                # the waits of one learn step together, from which on they count
+SEVERAL = 2                                # so many learn steps with long waits are a finding, one is an accident
+LET_THROUGH = 20.0                         # a request beside players at rest
+PLAY = 160.0                               # a play of the line. With a learn step that is longer the trainer sets the pace
+AT_WORK = 0.25                             # a player that uses so much of a processor plays, and all but one must beside every learn step
+# ---- the plan
+FIRST_S, PLAYERS_S, REST_S, END_S = 240.0, 150.0, 60.0, 60.0  # the longest that each may take
+STUCK_S, BREAK_S = 60.0, 60.0              # a wait of so long beside players at work ends the play for a moment, at most for so long, so that the test can go on
+CONTROL_S = 20.0                           # so long a request on purpose may wait beside play before the players rest
+MINUTES, LEAST_GIB = 15.0, 15.0            # of the card, and of the machine's memory: with less the test ends, before the kernel chooses whom to end
+MIB = 1 << 20
+SIGNALS = (signal.SIGTERM, signal.SIGINT, signal.SIGHUP)
+
+
+def load(path: Path) -> Any:
+    return json.loads(path.read_text())
+
+
+def write(path: Path, data: Any) -> None:
+    path.with_suffix(".tmp").write_text(json.dumps(data, indent=1) + "\n")
+    path.with_suffix(".tmp").replace(path)
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while block := f.read(1 << 20):
+            h.update(block)
+    return h.hexdigest()
+
+
+def say(*words: object) -> None:
+    print(time.strftime("%F %T"), *words, flush=True)
+
+
+class Says:
+    """One line of JSON for each thing that happens, in a file that several processes may write."""
+
+    def __init__(self, out: Path, who: str) -> None:
+        self.file, self.who = (out / "steps.jsonl").open("a", buffering=1), who
+
+    def __call__(self, what: str, **more: Any) -> None:
+        self.file.write(json.dumps({"t": time.monotonic(), "who": self.who, "what": what, **more}) + "\n")
+
+
+def said(out: Path) -> list[dict[str, Any]]:
+    rows = []
+    for line in (out / "steps.jsonl").read_text().splitlines():
+        with contextlib.suppress(ValueError):  # the last line of a process that was ended
+            rows.append(json.loads(line))
+    return rows
+
+
+# ── A learn step ───────────────────────────────────────────────────────────
+
+
+def place(run: Path, inputs: Path, g: int) -> Path:
+    """The folder of a run in which this learn step can be made. The generation before and the rows are links to the inputs of its name."""
+    (run / f"gen_{g:04d}").mkdir(parents=True)
+    for link in (f"gen_{g - 1:04d}", f"gen_{g:04d}/collect"):
+        (run / link).symlink_to((inputs / run.name / link).resolve())
+    (run / "probe.npz").symlink_to((inputs / "probe.npz").resolve())
+    return run
+
+
+def learns(run: Path, g: int, settings: Any, **more: Any) -> dict[str, Any]:
+    """As a job of the line makes it."""
+    from chess_anti_engine.simple_rl import learn
+
+    net = run / f"gen_{g - 1:04d}/train/model.pt"
+    return learn.train_generation(run_dir=run, generation=g, init_checkpoint=net, prev_trainer_checkpoint=net, resume_files=False, previous_first=True,
+                                  settings=settings if run.name == "whole" else replace(settings, snapshot_updates=(FULL // 2,)), **more)
+
+
+def planned(run: Path, g: int, settings: Any) -> list[int]:
+    """How many rows each batch of this learn step would have. On the processor, and it ends before its net is used."""
+    from chess_anti_engine.simple_rl import learn
+
+    class Planned(Exception):
+        pass
+
+    rows: list[int] = []
+
+    def sampler(_rows: Any, batches: Any, **_: Any) -> None:
+        rows.extend(int(own.size) for own, _ in batches)
+        raise Planned
+
+    with patch.object(learn, "ScheduledSampler", sampler), contextlib.suppress(Planned):
+        learns(run, g, replace(settings, device="cpu"))
+    return rows
+
+
+# ── The inputs ─────────────────────────────────────────────────────────────
+
+
+class Slowly:
+    """Copies, and waits so long that the disk is left to the line. A file counts as 20 kB more than it holds."""
+
+    def __init__(self, rate: float) -> None:
+        self.rate, self.began, self.bytes, self.files = rate, time.monotonic(), 0, 0
+
+    def copy(self, source: str | Path, to: str | Path) -> str:
+        with open(source, "rb") as f, open(to, "xb") as g:
+            while block := f.read(1 << 20):
+                g.write(block)
+                self.wrote(len(block))
+        self.wrote(0, 1)
+        return str(to)
+
+    def wrote(self, size: int, files: int = 0) -> None:
+        self.bytes, self.files = self.bytes + size, self.files + files
+        if (ahead := (self.bytes + 20e3 * self.files) / self.rate - (time.monotonic() - self.began)) > 0.05:
+            time.sleep(ahead)
+
+
+def in_memory(path: Path) -> bool:
+    """Whether all of a file lies in the machine's memory, so that reading it leaves the disk alone."""
+    size = path.stat().st_size
+    if size == 0:
+        return True
+    libc = ctypes.CDLL(None, use_errno=True)
+    libc.mmap.restype, libc.mmap.argtypes = ctypes.c_void_p, (ctypes.c_void_p, ctypes.c_size_t, ctypes.c_int, ctypes.c_int, ctypes.c_int, ctypes.c_long)
+    fd, page = os.open(path, os.O_RDONLY), os.sysconf("SC_PAGESIZE")
+    try:
+        at = libc.mmap(None, size, 1, 1, fd, 0)  # PROT_READ, MAP_SHARED
+        pages = (ctypes.c_ubyte * -(-size // page))()
+        failed = libc.mincore(ctypes.c_void_p(at), ctypes.c_size_t(size), pages)
+        libc.munmap(ctypes.c_void_p(at), ctypes.c_size_t(size))
+    finally:
+        os.close(fd)
+    return not failed and all(x & 1 for x in pages)
+
+
+def newest(loop: Path) -> int:
+    """The last sealed generation whose predecessor lies beside it."""
+    sealed = {int(p.parent.name[4:]) for p in loop.glob("gen_*/phase.json")}
+    pairs = [g for g in sealed if g - 1 in sealed]
+    if not pairs:
+        raise SystemExit("no two sealed generations lie beside each other there")
+    return max(pairs)
+
+
+def ledger(to: Path, sealed: dict[str, Any], g: int, rows: Any, before: Path) -> None:
+    """The learn step of generation ``g``, of which only the net, the average and the rows that it showed of its own generation are needed: its record then names no older one."""
+    import numpy as np
+
+    to.mkdir(parents=True)
+    np.savez(to / "presented.npz", gen=np.full(rows.size, g, np.int32), row=rows.astype(np.int32), sl_start=np.asarray(0), sl_end=np.asarray(0), sl_rows=np.zeros(0, np.int64))
+    write(to / "manifest.json", {**sealed, "outputs": {**sealed["outputs"], "presented": {**sealed["outputs"]["presented"], "sha256": sha(to / "presented.npz")}}})
+    for name in ("model.pt", "weight_average_state.pt"):
+        (to / name).symlink_to(os.path.relpath(before / name, to))
+
+
+def last_of(name: str, settings: Any) -> int:
+    return max(1, int(name[-3:]) * int(settings.batch_size) // 512)
+
+
+def shorten(to: Path, name: str, g: int, settings: Any, sealed: dict[str, Any]) -> None:
+    """Two small generations from the front of the copies, for ``FULL`` full batches and a last one of as many rows as ``name`` says, when a full one has 512."""
+    import numpy as np
+
+    from chess_anti_engine.replay.shard import save_local_shard_arrays
+    from chess_anti_engine.simple_rl import collect, learn
+
+    rows, short = FULL * int(settings.batch_size) + last_of(name, settings), to / name
+    for i, want in ((g - 1, rows // 2), (g, rows - rows // 2)):
+        shard = collect.generation_shards(to / f"whole/gen_{i:04d}/collect")[0]
+        whole = collect.load_shard(shard, None)
+        trained = ~learn.holdout_mask(whole.meta, settings.holdout_frac)
+        n = int(np.searchsorted(np.cumsum(trained), want)) + 1
+        if int(trained[:n].sum()) != want:
+            raise SystemExit(f"{shard.name} of generation {i} has only {int(trained.sum())} rows to learn, and {want} are needed")
+        folder = short / f"gen_{i:04d}/collect/shards"
+        folder.mkdir(parents=True)
+        save_local_shard_arrays(folder / shard.name, arrs={**whole.declaration["metadata"], **{k: v[:n] for k, v in whole.arrays.items()}})
+        np.savez(folder / shard.name.replace(".zarr", ".meta.npz"), **{k: v[:n] if v.ndim else v for k, v in whole.meta.items()})
+        write(folder.parent / "manifest.json", {})
+        if i < g:
+            ledger(short / f"gen_{i:04d}/train", sealed, i, np.flatnonzero(trained[:n]), to / "before")
+
+
+def make(a: argparse.Namespace) -> int:
+    """The newest two sealed generations of the line, whole, with the net and the average that the second one's learn step began with; from them the short ones; and what the players of
+    the generation after them have: the line's book, its settings and the net that is due. Every digest that the line has sealed is compared, and each learn step is planned once. Of the
+    line's compiled programs only the place is noted, because most of their files are seldom read and do not lie in memory: the players copy them, and then the line is held."""
+    import numpy as np
+
+    from chess_anti_engine.simple_rl import learn
+
+    loop, to = Path(a.loop).resolve(), Path(a.to).resolve()
+    g, slowly = newest(loop), Slowly(1e6 * a.rate)
+    old, new = loop / f"gen_{g - 1:04d}", loop / f"gen_{g:04d}"
+    before, step, played = load(old / "train/manifest.json"), load(new / "train/manifest.json"), load(new / "collect/manifest.json")
+    book = played["inputs"]["train_openings"]
+    many = [p for d in (old, new) for p in sorted((d / "collect/shards").rglob("*")) if p.is_file()]
+    nets = [old / "train" / name for name in ("model.pt", "weight_average_state.pt", "model_avg.pt")]
+    cold = [p for p in (*nets, Path(book["path"]), *random.Random(g).sample(many, min(len(many), 400))) if not in_memory(p)]
+    if cold and not a.from_disk:
+        say(f"not made: {len(cold)} of the files that were looked at are not in the machine's memory any more, so the copy would read the line's disk. Again just after a generation was sealed")
+        return 1
+    to.mkdir(parents=True)
+    (to / "before").mkdir()
+    for p in nets[:2]:
+        slowly.copy(p, to / "before" / p.name)
+    for d in (old, new):
+        folder = to / "whole" / d.name / "collect"
+        folder.mkdir(parents=True)
+        slowly.copy(d / "collect/manifest.json", folder / "manifest.json")
+        shutil.copytree(d / "collect/shards", folder / "shards", copy_function=slowly.copy)
+    slowly.copy(loop / "probe.npz", to / "probe.npz")
+    (to / "players").mkdir()
+    slowly.copy(nets[2], to / "players/net.pt")
+    slowly.copy(new / "collect/manifest.json", to / "players/manifest.json")
+    slowly.copy(book["path"], to / "players/train.jsonl")
+    for path, digest in ((to / "before/model.pt", before["outputs"]["model"]["sha256"]), (to / "players/net.pt", before["outputs"]["model_avg"]["sha256"]),
+                         (to / "players/train.jsonl", book["sha256"])):
+        if sha(path) != digest:
+            raise SystemExit(f"{path.name} is not the sealed one")
+    with np.load(old / "train/presented.npz") as z:
+        ledger(to / f"whole/gen_{g - 1:04d}/train", before, g - 1, z["row"][z["gen"] == g - 1], to / "before")
+    settings = learn.TrainSettings(**step["config"]["settings"])
+    for name in (FIRST, *STEPS[:-1]):
+        shorten(to, name, g, settings, before)
+    with tempfile.TemporaryDirectory(dir=to) as at:
+        for name in (FIRST, *STEPS):
+            batches = planned(place(Path(at) / name, to, g), g, settings)
+            if len(batches) != (step["counts"]["updates"] if name == "whole" else FULL + 1) or name != "whole" and batches[-1] != last_of(name, settings):
+                raise SystemExit(f"{name}: {len(batches)} batches, the last one of {batches[-1:]} rows")
+            say(f"{name}: {len(batches)} batches, the last one of {batches[-1]} rows")
+    write(to / "known.json", {"generation": g, "average": step["outputs"]["model_avg"]["sha256"], "updates": step["counts"]["updates"], "settings": step["config"]["settings"],
+                              "players": played["config"]["settings"]["collect_procs"], "programs": str(loop / "forward-cache"), "sealed_at": step["git"]["sha"]})
+    say(f"made from generations {g - 1} and {g}: {slowly.bytes / 1e6:.0f} MB in {slowly.files} files, {time.monotonic() - slowly.began:.0f} s")
+    return 0
+
+
+# ── The processes on the card ──────────────────────────────────────────────
+
+
+def tied(a: argparse.Namespace) -> None:
+    """The kernel ends this process when the conductor is gone, and at the last moment of the test. Neither needs this process to run any code of its own."""
+    if ctypes.CDLL(None, use_errno=True).prctl(1, signal.SIGKILL) != 0:  # PR_SET_PDEATHSIG
+        raise OSError(ctypes.get_errno(), "prctl")
+    if os.getppid() != a.conductor:
+        raise SystemExit("the conductor was gone before this process began")
+    signal.signal(signal.SIGALRM, signal.SIG_DFL)
+    signal.setitimer(signal.ITIMER_REAL, max(0.05, a.until - time.monotonic()))
+
+
+def resident_mib() -> int:
+    return next(int(x.split()[1]) for x in Path("/proc/self/status").read_text().splitlines() if x.startswith("VmRSS")) // 1024
+
+
+def waits_for(flag: Path) -> None:
+    while not flag.exists():
+        time.sleep(0.05)
+
+
+def trainer(a: argparse.Namespace) -> None:
+    """One process and one HeldMemory for all learn steps, each of which makes a trainer of its own."""
+    tied(a)
+    inputs, out, says = Path(a.inputs), Path(a.out), Says(Path(a.out), "trainer")
+    known = load(inputs / "known.json")
+    g = int(known["generation"])
+    from chess_anti_engine.simple_rl import held_memory, learn
+    from chess_anti_engine.simple_rl.read_ahead import ReadAhead
+
+    if a.device == "cpu":  # a rehearsal, without a card
+        from tests.held_stand_in import LearnsOnACard
+
+        one = LearnsOnACard()
+        held_memory.Card = lambda _device: one  # type: ignore[assignment, misc]
+    stamp, build, holds, stacks = learn.stamp, learn.build_trainer, held_memory.HeldMemory(), (out / "logs/stacks.log").open("w")
+    card: held_memory.Card | None = None
+
+    def mark(name: str) -> None:
+        """Written at once, so that a step that never ends is seen too. When no other mark follows for some time, the calls in which the process is go to logs/stacks.log."""
+        says("mark", name=name, **({"card": 0, "pinned": 0} if card is None else card.asked()))
+        print(f"-- after {name} at {time.monotonic():.1f}", file=stacks, flush=True)
+        faulthandler.dump_traceback_later(2 * STAND, repeat=True, file=stacks)
+
+    def stamped(phase: str, **more: Any) -> None:
+        mark(phase)
+        stamp(phase, **more)
+
+    def built(*args: Any, **more: Any) -> Any:
+        nonlocal card
+        made = build(*args, **more)
+        card = card or held_memory.Card(a.device)
+        made.opt.register_step_post_hook(lambda *_: mark("update"))
+        return made
+
+    learn.stamp, learn.build_trainer = stamped, built
+    settings = replace(learn.TrainSettings(**known["settings"]), device=a.device)
+
+    def makes(name: str, run: Path | None = None, ahead: Any = None) -> None:
+        run = run or place(out / "learn" / name, inputs, g)
+        says("learn", at="begins", step=name, updates=int(known["updates"]) if name == "whole" else FULL + 1)
+        mark("begins")
+        done = learns(run, g, settings, ahead=ahead, holds=holds)
+        mark("ends")
+        made = run / f"gen_{g:04d}/train"
+        says("learn", at="ends", step=name, last=done["rows_per_optimizer_step"]["min"], holds=done["trainer_holds"], average=sha(made / "model_avg.pt"), resident_mib=resident_mib())
+        for p in [p for p in made.rglob("*.pt") if p.is_file()]:  # 0.4 GB
+            p.unlink()
+
+    def asks(when: str) -> None:
+        assert card is not None
+        for kind, mib in NEW[when]:
+            had = card.asked()[kind]
+            says("asks", at="begins", kind=kind, mib=mib, when=when)
+            begun = time.monotonic()
+            x = (card.pinned if kind == "pinned" else card.block)(mib * MIB)
+            says("asks", at="ends", kind=kind, mib=mib, when=when, s=round(time.monotonic() - begun, 3), new=card.asked()[kind] - had)
+            del x
+
+    makes(FIRST)
+    (out / "learned").touch()
+    whole = place(out / "learn/whole", inputs, g)
+    with ReadAhead(whole, g, settings) as ahead:  # while the players load. In the line it is read during the play before
+        ahead.start()
+        waits_for(out / "go")
+        for name in STEPS[:-1]:
+            makes(name)
+        makes("whole", whole, ahead)
+    faulthandler.cancel_dump_traceback_later()
+    asks("beside")
+    waits_for(out / "at-rest")
+    rested = time.monotonic()
+    asks("at rest")
+    time.sleep(max(0.0, rested + REST_S * a.scale / 2 - time.monotonic()))
+    asks("later")
+    says("done")
+    os._exit(0)  # as a job of the line: nothing is torn down
+
+
+def players(a: argparse.Namespace) -> None:
+    """The collect of the generation after the two that lie in the inputs, with the line's settings and more games. A marker lets its players rest where they are."""
+    tied(a)
+    inputs, run = Path(a.inputs), Path(a.out) / "players"
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+
+    if a.device == "cpu":  # a rehearsal, without a Stockfish
+        from tests.simple_rl_helpers import quiet_stockfish
+
+        collect._open_stockfish = quiet_stockfish
+    known = load(inputs / "known.json")
+    g = int(known["generation"]) + 1
+    names = dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed"))
+    settings = load_settings(argparse.Namespace(settings_json=str(inputs / "players/manifest.json"), **names))
+    before = run / f"gen_{g - 1:04d}/collect/manifest.json"
+    before.parent.mkdir(parents=True)
+    shutil.copyfile(inputs / "players/manifest.json", before)
+    before.with_name("games.jsonl").touch()  # the collect counts the openings that were played before, here none, which changes no game
+    shutil.copytree(known["programs"], run / "forward-cache")
+    collect.collect_generation(gen_dir=run / f"gen_{g:04d}/collect", generation=g, checkpoint=inputs / "players/net.pt", train_jsonl=inputs / "players/train.jsonl",
+                               settings=replace(settings, games=GAMES * int(settings.games)), pause_markers=(Path(a.out) / "rest",))
+
+
+# ── The conductor ──────────────────────────────────────────────────────────
+
+
+class Broken(Exception):
+    """The plan does not go on, for this reason."""
+
+
+class Late(Broken):
+    """Something that was waited for did not come."""
+
+
+def books(pid: int, first_thread: bool) -> tuple[int, ...] | None:
+    """What the kernel has counted for a process, or for its first thread: its ticks on a processor and how often it was put on one or off."""
+    at = Path(f"/proc/{pid}/task/{pid}" if first_thread else f"/proc/{pid}")
+    try:
+        ticks = (at / "stat").read_text().rpartition(")")[2].split()[11:13]
+        return (*map(int, ticks), *map(int, re.findall(r"ctxt_switches:\s+(\d+)", (at / "status").read_text())))
+    except (OSError, ValueError):
+        return None
+
+
+class Stands:
+    """The stretches in which a process's first thread did not run at all, each with the kernel's function in which it stood. A request that waits in the driver is one: a trainer of the line
+    that waited for 75 s was seen from outside to stand for 75 s, in dxgvmb_send_sync_msg [measured]. Computing is none."""
+
+    def __init__(self, pid: int, now: float) -> None:
+        self.pid, self.ran, self.since, self.last, self.where = pid, books(pid, True), now, now, ""
+        self.were: list[tuple[float, float, str]] = []
+
+    def look(self, now: float) -> float:
+        """For how long it has stood by now."""
+        ran = books(self.pid, True)
+        if ran != self.ran:
+            self.were += self.still()
+            self.ran, self.since, self.where = ran, now, ""
+        self.last = now
+        if now - self.since >= STAND and not self.where:
+            with contextlib.suppress(OSError):
+                self.where = Path(f"/proc/{self.pid}/wchan").read_text()
+        return now - self.since
+
+    def still(self) -> list[tuple[float, float, str]]:
+        """The stretch that lasted up to the last look, if it is a wait by now."""
+        return [(self.since, self.last, self.where)] if self.last - self.since >= STAND else []
+
+
+def of_session(sid: int) -> list[int]:
+    """The living processes of a session but for its first one. Each was started by the conductor or by one of its own."""
+    out = []
+    for p in Path("/proc").iterdir():
+        if p.name.isdigit() and int(p.name) != sid:
+            with contextlib.suppress(OSError, IndexError):
+                state, _, _, session = (p / "stat").read_text().rpartition(")")[2].split()[:4]
+                if int(session) == sid and state not in "ZX":
+                    out.append(int(p.name))
+    return out
+
+
+def kills(pid: int, sid: int) -> None:
+    """If it is still one of this session's: the number may have been given to another process since it was read."""
+    with contextlib.suppress(OSError):
+        fd = os.pidfd_open(pid)
+        try:
+            if os.getsid(pid) == sid:
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+
+
+def ends_all(sid: int, seconds: float) -> list[int]:
+    """Kills them, and names whoever is there after so long. A request that stands in the graphics driver keeps its process until it is answered."""
+    until = time.monotonic() + seconds
+    while there := of_session(sid):
+        for pid in there:
+            kills(pid, sid)
+        if time.monotonic() > until:
+            return there
+        time.sleep(0.2)
+    return []
+
+
+def mark_of(path: str) -> str:
+    """The owner's marker as it is: another one was laid, or it was touched again, when this changes."""
+    try:
+        s = os.stat(path)
+    except OSError:
+        return "none"
+    return f"{s.st_ino} {s.st_mtime_ns}"
+
+
+class Conductor:
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.a, self.out, self.says, self.scale = a, Path(a.out).resolve(), Says(Path(a.out), "conductor"), float(a.scale)
+        self.many = int(load(Path(a.inputs) / "known.json")["players"])
+        self.live: dict[str, subprocess.Popen[bytes]] = {}
+        self.may_end: dict[str, int] = {}  # who, and with which code
+        self.players: dict[int, int] = {}  # the pid of each
+        self.stands: Stands | None = None
+        self.until, self.looked = time.monotonic() + 60 * a.minutes, 0.0
+        self.read, self.rows = 0, []  # type: ignore[var-annotated]
+        # As the supervisor of a line starts its jobs, and with none of this shell's own settings.
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "MALLOC_", "GLIBC_TUNABLES", "TMPDIR"))}
+        self.env.update(PYTHONPATH=str(Path(a.code).resolve()), PYTHONDONTWRITEBYTECODE="1", OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0",
+                        **({"CUDA_VISIBLE_DEVICES": ""} if a.device == "cpu" else {}))
+
+    def starts(self, role: str) -> None:
+        a = self.a
+        argv = [sys.executable, "-B", str(HERE), role, "--inputs", str(Path(a.inputs).resolve()), "--out", str(self.out), "--device", a.device, "--scale", str(a.scale),
+                "--conductor", str(os.getpid()), "--until", str(self.until + 5)]
+        with (self.out / f"logs/{role}.log").open("w") as log:
+            self.live[role] = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT, env=self.env, cwd=a.code)
+        self.says("starts", role=role, pid=self.live[role].pid)
+
+    def look(self) -> None:
+        """Ten times a second: has anybody ended, does the trainer stand, and is there a reason to stop?"""
+        time.sleep(0.1)
+        now = time.monotonic()
+        if self.stands is not None:
+            self.stands.look(now)
+        for role, p in self.live.items():
+            if (code := p.poll()) is not None and code != self.may_end.get(role):
+                raise Broken(f"the {role} ended with {code}: logs/{role}.log")
+        if now > self.until:
+            raise Broken(f"the {self.a.minutes:g} minutes are over")
+        if self.a.marker and mark_of(self.a.marker) != self.a.was:
+            raise Broken("the owner's marker has changed: a game begins, or the card was given back")
+        if Path(self.a.hold or self.out / "HOLD").exists():
+            raise Broken("HOLD was laid")
+        if now > self.looked + min(1.0, self.scale):
+            self.looked = now
+            if (gib := next(int(x.split()[1]) for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable")) / MIB) < self.a.least_gib:
+                raise Broken(f"only {gib:.1f} GiB of the machine's memory are left")
+            if self.players:
+                self.says("work", ticks=[sum((books(pid, False) or (0, 0))[:2]) for _, pid in sorted(self.players.items())])
+        with (self.out / "steps.jsonl").open("rb") as f:
+            f.seek(self.read)
+            new = f.read()
+        whole = new[:new.rfind(b"\n") + 1]
+        self.read += len(whole)
+        self.rows += [json.loads(x) for x in whole.splitlines()]
+
+    def waits(self, until: Callable[[], bool], seconds: float, what: str) -> None:
+        last = time.monotonic() + seconds
+        while not until():
+            if time.monotonic() > last:
+                raise Late(f"{what} after {seconds:.0f} s")
+            self.look()
+
+    def has(self, what: str, **more: Any) -> bool:
+        return any(r["what"] == what and all(r.get(k) == v for k, v in more.items()) for r in self.rows)
+
+    def stood(self) -> float:
+        assert self.stands is not None
+        return self.stands.look(time.monotonic()) / self.scale
+
+    def all_rest(self) -> bool:
+        return len(list((self.out / "players").glob("gen_*/collect/procs/*/PAUSED"))) == self.many
+
+    def all_play(self) -> bool:
+        for m in re.finditer(r"stamp collect_first_move .*?pid=(\d+) proc=(\d+)/", (self.out / "logs/players.log").read_text(errors="replace")):
+            self.players[int(m[2])] = int(m[1])
+        return len(self.players) == self.many
+
+    def goes(self) -> None:
+        a, out = self.a, self.out
+        if a.device != "cpu":
+            from chess_anti_engine.utils import gpu_gate
+
+            gpu_gate.require_gpu_idle("trainer_holds")
+            self.env.update({k: v for k, v in os.environ.items() if k == gpu_gate.ENV_PASSED})
+            if "torch" in sys.modules:
+                raise Broken("the conductor has loaded torch")
+        self.look()
+        self.starts("trainer")
+        self.stands = Stands(self.live["trainer"].pid, time.monotonic())
+        self.waits((out / "learned").exists, FIRST_S, "the learn step that has the card for itself was not done")
+        self.starts("players")
+        self.waits(self.all_play, PLAYERS_S, "not every player had made a move")
+        (out / "go").touch()
+        while not self.has("asks", at="begins", when="beside"):
+            self.look()
+            if self.stood() > STUCK_S:
+                self.breaks()
+        asked = time.monotonic()
+        while not self.has("asks", at="ends", when="beside", kind="card") and time.monotonic() < asked + CONTROL_S * self.scale:
+            self.look()
+        (out / "rest").touch()
+        with contextlib.suppress(Late):  # a player that stands in the graphics driver itself says nothing. Then the rest is not read
+            self.waits(self.all_rest, BREAK_S / 2, "not every player rests")
+        self.says("rest", at="begins", all=self.all_rest())
+        self.may_end["trainer"] = 0
+        (out / "at-rest").touch()
+        rested = time.monotonic()
+        while time.monotonic() < rested + REST_S * self.scale:
+            self.look()
+        self.says("rest", at="ends")
+        # As the conductor of a line would: whoever rests is ended. A request that still stands may be answered then.
+        self.may_end["players"] = -signal.SIGKILL
+        for pid in (*self.players.values(), self.live["players"].pid):
+            kills(pid, os.getpid())
+        with contextlib.suppress(Late):
+            self.waits(lambda: self.has("done"), END_S, "the trainer was not done")
+
+    def breaks(self) -> None:
+        """A request has stood for a minute beside players at work. They rest until it is answered, and then play on. If it is not answered either way, only their end is left, and with it that of the test."""
+        self.says("break", at="begins")
+        (self.out / "rest").touch()
+        last, rest = time.monotonic() + BREAK_S * self.scale, False
+        while (stands := self.stood() > STUCK_S) and time.monotonic() < last:
+            self.look()
+            if not rest and (rest := self.all_rest()):
+                self.says("break", at="all rest")
+        self.says("break", at="ends")
+        if stands:
+            raise Broken("a request was not answered beside players at rest either" if rest else "a request was not answered, and not every player came to rest")
+        (self.out / "rest").unlink()
+
+    def ends(self, why: str | None) -> list[int]:
+        """On every way out."""
+        now = time.monotonic()
+        if self.stands is not None:
+            self.stands.look(now)
+        were = [] if self.stands is None else [*self.stands.were, *self.stands.still()]
+        there = ends_all(os.getpid(), END_S)
+        self.says("ends", why=why, over=now, stands=were, left=there)
+        return there
+
+
+def run(a: argparse.Namespace) -> int:
+    if os.getsid(0) != os.getpid():
+        raise SystemExit("not started: it has to be the first process of a session of its own (setsid), so that it can end everything that belongs to it")
+    out = Path(a.out)
+    out.mkdir(parents=True)
+    (out / "logs").mkdir()
+    code = subprocess.run(["git", "--no-optional-locks", "-C", a.code, "rev-parse", "HEAD"], capture_output=True, text=True, check=False).stdout.strip()
+    write(out / "conductor.json", {"pid": os.getpid(), "tool": sha(HERE), "code": code, "known": load(Path(a.inputs) / "known.json"), "device": a.device})
+    sys.path.insert(0, str(Path(a.code).resolve()))
+    c, why, begun = Conductor(a), None, time.monotonic()
+    signal.setitimer(signal.ITIMER_REAL, 60 * a.minutes + 5 * END_S)  # the kernel ends this process then, whatever it does, and with it the others
+
+    def stop(num: int, _frame: Any) -> None:
+        for s in SIGNALS:
+            signal.signal(s, signal.SIG_IGN)  # one is enough, and none disturbs the end
+        raise Broken(f"signal {num}")
+
+    for s in SIGNALS:
+        signal.signal(s, stop)
+    try:
+        c.goes()
+    except Broken as x:
+        why = str(x)
+    except SystemExit as x:
+        why = f"the GPU gate: {x}"
+    except Exception as x:
+        why = f"a fault of the conductor: {x!r}"
+        traceback.print_exc()
+    for s in SIGNALS:
+        signal.signal(s, signal.SIG_IGN)
+    there = c.ends(why)
+    say(f"ended after {time.monotonic() - begun:.0f} s{'' if why is None else ': ' + why}")
+    say(f"STILL THERE, so the card is not free: {there}" if there else "nobody of the test is left, and the card is free")
+    return read(a)
+
+
+# ── The reading ────────────────────────────────────────────────────────────
+
+
+PARTS = {"begins": "rows", "trainer_build_started": "rebuild", "first_update": "updates", "last batch": "last batch", "last_update": "readings"}  # by the mark that begins each
+BEFORE, AFTER = ("rows", "rebuild"), ("updates", "last batch", "readings")
+
+
+def parts(marks: list[dict[str, Any]], updates: int, over: float) -> dict[str, dict[str, Any]]:
+    """Of a learn step of so many updates: when each part began and ended, and torch's requests in it. A part that did not end lasted until the run was ``over``."""
+    edges, n = [], 0
+    for m in marks:
+        n += m["name"] == "update"
+        name = "last batch" if m["name"] == "update" and n == updates - 1 else m["name"]
+        if name in PARTS or name == "ends":
+            edges.append((PARTS.get(name), m))
+    out = {}
+    for k, (name, m) in enumerate(edges):
+        if name is not None:
+            end = edges[k + 1][1] if k + 1 < len(edges) else {**marks[-1], "t": over}
+            out[name] = {"from": m["t"], "to": end["t"], "card": end["card"] - m["card"], "pinned": end["pinned"] - m["pinned"]}
+    return out
+
+
+def facts(rows: list[dict[str, Any]], known: dict[str, Any]) -> dict[str, Any]:
+    """What the word is made of."""
+    ends = next((r for r in reversed(rows) if r["what"] == "ends"), None)
+    looked = ends is not None  # else nobody knows how long the trainer stood
+    ends = ends or {"why": "the conductor did not write its end", "over": rows[-1]["t"] if rows else 0.0, "stands": [], "left": []}
+    work, learned = [r for r in rows if r["what"] == "work"], []  # type: ignore[var-annotated]
+    for r in rows:
+        if r["what"] == "learn" and r["at"] == "begins":
+            learned.append((r, [], {}))
+        elif r["what"] == "mark":
+            learned[-1][1].append(r)
+        elif r["what"] == "learn":
+            learned[-1][2].update(r)
+    steps = []
+    for begun, marks, done in learned:
+        if not marks:  # ended between two lines
+            continue
+        p = parts(marks, begun["updates"], ends["over"])
+        first, last = marks[0]["t"], p[list(p)[-1]]["to"]
+        stood = {k: [(min(e, x["to"]) - max(s, x["from"]), where) for s, e, where in ends["stands"] if min(e, x["to"]) > max(s, x["from"])] for k, x in p.items()}
+        beside = [x for x in work if first <= x["t"] <= last]
+        a, b = (beside[0], beside[-1]) if len(beside) > 1 else (None, None)
+        steps.append({"step": begun["step"], "done": bool(done), "parts": {k: {"seconds": round(x["to"] - x["from"], 1), "waits": round(sum(s for s, _ in stood[k]), 1), "where": sorted({w for _, w in stood[k] if w}),
+                                                                                   "card": x["card"], "pinned": x["pinned"]} for k, x in p.items()},
+                      "players": [] if a is None or b is None else [round((y - x) / os.sysconf("SC_CLK_TCK") / max(0.05, b["t"] - a["t"]), 2) for x, y in zip(a["ticks"], b["ticks"], strict=True)],
+                      **{k: done.get(k) for k in ("average", "holds", "last", "resident_mib")}})
+
+    def of(s: dict[str, Any], names: Iterable[str], *what: str) -> float:
+        return sum(s["parts"][k][w] for k in names if k in s["parts"] for w in what)
+
+    # The reserve is taken with the first update of the first learn step, so of that one only what comes later counts. One that never ended stands where it was.
+    asked: dict[str, dict[str, int]] = {"before": {}, "after": {}}
+    for s in steps:
+        for where, names in (("before", () if s["step"] == FIRST else BEFORE), ("after", AFTER)):
+            stuck = not s["done"] and list(s["parts"])[-1] in names and s["parts"][list(s["parts"])[-1]]["waits"] >= LONG
+            if n := int(of(s, names, "card", "pinned")) + stuck:
+                asked[where][s["step"]] = n
+    long = {s["step"]: "before" if of(s, BEFORE, "waits") >= of(s, AFTER, "waits") else "after" for s in steps if s["step"] != FIRST and of(s, (*BEFORE, *AFTER), "waits") >= LONG}
+    asks = {(r["kind"], r["when"]): r for r in rows if r["what"] == "asks" and r["at"] == "begins"}
+    answers = {(r["kind"], r["when"]): r for r in rows if r["what"] == "asks" and r["at"] == "ends"}
+    rest = {r["at"]: r for r in rows if r["what"] == "rest"}
+    # How long a request stood beside players at rest: one for which they had to break off their play, those that were made in the rest, and one from before that was still open. All players
+    # must have said that they rest. While one of them has not, such a request may wait because that one computes, and nothing is known.
+    broke = [r for r in rows if r["what"] == "break"]
+    at_rest, breaks = [round(b["t"] - a["t"], 1) for a, b in pairwise(broke) if (a["at"], b["at"]) == ("all rest", "ends")], sum(r["at"] == "begins" for r in broke)
+    good = False
+    if len(rest) == 2 and rest["begins"]["all"]:
+        begins, over = rest["begins"]["t"], rest["ends"]["t"]  # after that the players are ended, and what a request does then says nothing about players at rest
+        at_rest += [round(min(e, over) - max(r["t"], begins), 1) for key, r in asks.items() if (e := answers.get(key, {"t": over})["t"]) > begins and r["t"] < over]
+        good = all((kind, when) in answers and answers[kind, when]["t"] <= over for when in ("at rest", "later") for kind, _ in NEW[when])
+    counted = {k for k, _ in answers} == {"card", "pinned"} and all(r["new"] == 1 for r in answers.values())
+    return {"why": ends["why"], "left": ends["left"], "looked": looked, "steps": steps, "asked": asked, "long": long, "breaks": breaks, "at_rest": at_rest,
+            "players_at_rest": "HELD UP" if max(at_rest, default=0.0) > LET_THROUGH else "LET THROUGH" if good else "NOT READ",
+            "players": known["players"], "counted": counted, "same_net": next((s["average"] == known["average"] for s in steps if s["step"] == "whole" and s["done"]), None),
+            "purpose": [{k: r[k] for k in ("when", "kind", "mib", "s", "new")} for r in answers.values()], "never_answered": [[k, when] for k, when in asks if (k, when) not in answers]}
+
+
+FOLLOWS = {
+    "GO ON": "players and trainer that stay are built, and the next play begins at the seal",
+    "FIRST UPDATE ONLY": "they are built, and the next play begins only after the trainer's first update",
+    "GO ON, REPAIR THE END": "they are built, and the next play begins at the seal. The request at the end is found meanwhile",
+    "FIND THE REQUEST": "nothing is built on this before it is known what waits. The table says where",
+    "OTHER NET": "the program does not do on the card what it should. No table asks for the key until that is explained",
+    "UNREAD": "no answer. The same command again",
+}
+
+
+def word(f: dict[str, Any]) -> dict[str, Any]:
+    """The rule of the record. The first line that fits gives the word."""
+    steps, notes, asked, long = {s["step"]: s for s in f["steps"] if s["done"]}, [], f["asked"], f["long"]  # type: ignore[var-annotated]
+    trouble = {k: bool(asked[k]) or sum(p == k for p in long.values()) >= SEVERAL for k in ("before", "after")}
+    for k in ("before", "after"):
+        if asked[k] and k not in long.values():
+            notes.append(f"requests {k} the first update and no long wait there: the count decides, because the same request can wait in another hour")
+        if trouble[k] and not asked[k]:
+            notes.append(f"long waits {k} the first update, and torch asked for nothing: something else waits, and no reserve repairs it")
+    if long and not any(trouble.values()):
+        notes.append(f"{next(iter(long))} waited long and asked for nothing: one such learn step is taken for an accident")
+    if "whole" in steps and (took := sum(p["seconds"] - p["waits"] for p in steps["whole"]["parts"].values())) > PLAY:
+        notes.append(f"the whole learn step took {took:.0f} s without its waits, longer than a play: the trainer sets the pace, and the calculated factor does not hold")
+    missing = [n for n in (FIRST, *STEPS) if n not in steps]
+    idle = [n for n in STEPS if n in steps and sum(x >= AT_WORK for x in steps[n]["players"]) < max(1, f["players"] - 1)]
+    if f["same_net"] is False:
+        w = "OTHER NET"
+    elif all(trouble.values()) or any(trouble.values()) and f["players_at_rest"] == "HELD UP":
+        w = "FIND THE REQUEST"  # whatever is missing, it cannot get better
+        notes.append("both before and after the first update" if all(trouble.values()) else "players at rest do not let a request through either")
+    elif missing or idle or not f["counted"] or not f["looked"]:
+        w = "UNREAD"
+        notes.append(f["why"] or (f"not learned: {', '.join(missing)}" if missing else f"the players were not at work beside {', '.join(idle)}" if idle else
+                                  "torch's counts did not rise by one with each request on purpose"))
+    elif not any(trouble.values()):
+        w = "GO ON"
+    elif trouble["after"] and not asked["after"]:
+        w = "FIND THE REQUEST"
+        notes.append("nobody knows whether this wait at the end is over when the players rest")
+    elif f["players_at_rest"] == "NOT READ":
+        w = "UNREAD"
+        notes.append("the players' rest could not be read, and the word hangs on it")
+    else:
+        w = "FIRST UPDATE ONLY" if trouble["before"] else "GO ON, REPAIR THE END"
+    return {**f, "trouble": trouble, "word": w, "notes": notes}
+
+
+def table(f: dict[str, Any]) -> Iterable[str]:
+    names = tuple(PARTS.values())
+    yield f"{'learn step':12}{'last':>5}  " + "".join(f"{k + ', s':>15}" for k in names) + f"{'waits, s':>10}{'asked before':>14}{'after':>7}   processors that each player used"
+    for s in f["steps"]:
+        p, alone = s["parts"], s["step"] == FIRST
+        asked = [sum(p[k]["card"] + p[k]["pinned"] for k in ks if k in p) for ks in (BEFORE, AFTER)]
+        yield (f"{s['step']:12}{s['last'] or '?':>5}  " + "".join(f"{p[k]['seconds'] if k in p else '-':>15}" for k in names) + f"{sum(x['waits'] for x in p.values()):10.1f}"
+               f"{'reserve' if alone else asked[0]:>14}{asked[1]:7}   {'alone' if alone else ' '.join(map(str, s['players']))}{'' if s['done'] else '   NEVER ENDED'}")
+        for k, x in p.items():
+            if x["waits"] or (x["card"] or x["pinned"]) and not (alone and k in BEFORE):
+                yield f"{'':19}{k}: waited {x['waits']:.1f} s{' in ' if x['where'] else ''}{', '.join(x['where'])}, asked {x['card']} times for memory of the card and {x['pinned']} times for pinned memory"
+    if f["steps"] and (h := f["steps"][0]["holds"]):
+        yield f"held: {h['pinned_mib']} MiB pinned in {h['pinned_blocks']} blocks, {h['small_mib']} + {h['large_mib']} MiB of the card, taken in {h['seconds']} s"
+    yield f"the trainer's process after each learn step: {' '.join(str(s['resident_mib'] or '?') for s in f['steps'])} MiB of the machine's memory"
+    for x in f["purpose"]:
+        yield f"asked on purpose, {x['when']}: {x['mib']} MiB {x['kind']}: {x['s']:.2f} s{'' if x['new'] == 1 else ', and torch had it already'}"
+    for kind, when in f["never_answered"]:
+        yield f"asked on purpose, {when}: {kind}: never answered"
+    if f["breaks"]:
+        yield f"the players had to break off their play {f['breaks']} times, because the trainer stood for {STUCK_S:.0f} s"
+    yield f"players at rest: {f['players_at_rest']}"
+
+
+def read(a: argparse.Namespace) -> int:
+    out = Path(a.out)
+    d = word(facts(said(out), load(out / "conductor.json")["known"]))
+    write(out / "decision.json", d)
+    for line in (*table(d), *d["notes"]):
+        print(line)
+    if d["left"]:
+        print("STILL THERE at the end:", d["left"])
+    say(d["word"], "->", FOLLOWS[d["word"]])
+    return int(d["word"] in ("UNREAD", "OTHER NET"))
+
+
+def left(a: argparse.Namespace) -> int:
+    there = of_session(int(load(Path(a.out) / "conductor.json")["pid"]))
+    print(f"STILL THERE: {there}" if there else "nobody of the test is left")
+    return int(bool(there))
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, fromfile_prefix_chars="@")
+    sub = p.add_subparsers(dest="what", required=True)
+    does = {x.__name__: x for x in (make, run, read, left, trainer, players)}
+    of = {x: sub.add_parser(x) for x in (*does, "mark")}
+    of["make"].add_argument("--loop", required=True)
+    of["make"].add_argument("--to", required=True)
+    of["make"].add_argument("--rate", type=float, default=20.0, help="MB a second at most")
+    of["make"].add_argument("--from-disk", action="store_true", help="also files that are not in memory any more: only while the line is held")
+    of["mark"].add_argument("--marker", required=True)
+    for x in ("run", "read", "left", "trainer", "players"):
+        of[x].add_argument("--out", required=True)
+    for x in ("run", "trainer", "players"):
+        of[x].add_argument("--inputs", required=True)
+        of[x].add_argument("--device", choices=("cuda", "cpu"), default="cuda", help="cpu: a rehearsal, with inputs of a tiny line on the CPU")
+        of[x].add_argument("--scale", type=float, default=1.0, help="of the plan's times, for a rehearsal")
+    of["run"].add_argument("--code", required=True)
+    of["run"].add_argument("--minutes", type=float, default=MINUTES)
+    of["run"].add_argument("--least-gib", type=float, default=LEAST_GIB)
+    of["run"].add_argument("--marker", default="", help="the owner's marker: any change of it ends the test")
+    of["run"].add_argument("--was", default="", help="what the command mark said before the checks")
+    of["run"].add_argument("--hold", default="", help="a file that ends the test when it appears (HOLD in the folder of --out)")
+    for x in ("trainer", "players"):
+        of[x].add_argument("--conductor", type=int, required=True)
+        of[x].add_argument("--until", type=float, required=True)
+    a = p.parse_args(argv)
+    if a.what == "mark":
+        print(mark_of(a.marker))
+        return 0
+    return does[a.what](a) or 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
