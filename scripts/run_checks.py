@@ -433,8 +433,7 @@ class RunPhase(VpPhase):
         """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals. And that the
         trainer took memory of each kind beforehand if the run asks for that, and none if it does not."""
         if run_block.seals_beside_ends(self.start):
-            codes = read(self.d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"]
-            require(codes == {str(p): 0 for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g} ended with {codes}")
+            self.players_came_to_their_end()
         out = super().train_check(games)
         held = read(self.d / "train/metrics.json")["summary"].get("trainer_holds")
         if run_block.trainer_holds(self.start):
@@ -443,6 +442,32 @@ class RunPhase(VpPhase):
         else:
             require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
         return out
+
+    def players_came_to_their_end(self) -> None:
+        """Each ended with 0, or, where they stay for the next generation, has said that it is idle after this one."""
+        plays = read(self.d / "collect/stats.json").get("stays", {}).get("plays")
+        if plays is None:
+            codes = read(self.d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"]
+            require(codes == {str(p): 0 for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g} ended with {codes}")
+            return
+        said = {p: [w["generation"], w["plays"]] for p, w in read(self.d / "collect" / run_block.PLAYERS_IDLE)["idle"].items()}
+        require(said == {str(p): [self.g, plays] for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g}, the {plays}. that they played, said that "
+                                                                            f"they were idle after [generation, how many]: {said}")
+
+    def players_stayed(self, stats: dict) -> bool:
+        """Whether the players had played the generation before too. Of players that stay: all of them do, only in a run that asks for it, each has compared its net with
+        the sealed file, and the running programs with that."""
+        own = [p.get("stays") for p in stats["procs"]]
+        if (stays := stats.get("stays")) is None:
+            require(not any(own), f"line {self.line}: players of generation {self.g} stayed, and its collect does not say so")
+            return False
+        require(run_block.players_stay(self.start), f"line {self.line}: the players of generation {self.g} stayed, which the run does not ask for")
+        require(stays["players"] == len(own) == self.PROCS and all(p is not None and p["plays"] == stays["plays"] for p in own),
+                f"line {self.line}: {stays} by the collect of generation {self.g}, and by its players {[p and p['plays'] for p in own]}")
+        due = {"file"} if self.collect.get("forward_form", OFF["forward_form"]) == OFF["forward_form"] else {"file", "programs"}
+        compared = [p["compared"] for p in own if p is not None]
+        require(all(set(c) == due and min(c.values()) > 0 for c in compared), f"line {self.line}: the players of generation {self.g} compared {compared} tensors, and {sorted(due)} are due")
+        return stays["plays"] > 1
 
     def collect_check(self) -> dict:
         """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is. And that all of
@@ -460,8 +485,9 @@ class RunPhase(VpPhase):
         ahead = [p["loaded_ahead"]["net_sha256"] for p in stats["procs"] if "loaded_ahead" in p]
         said = f"line {self.line}: {len(ahead)} players had loaded ahead, with the nets {ahead}"
         require(stats.get("loaded_ahead", 0) == len(ahead), f"{said}, and the collect says {stats.get('loaded_ahead', 0)}")
-        if ahead:  # with the net that the generation before played, or with the one that they play when that is there already
-            loaded = self.actor()["sha256"] if older else read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+        stayed = self.players_stayed(stats)
+        if ahead:  # with the net that the generation before played, or with the one that they play when that is there already. Those that have played the one before hold its net
+            loaded = self.actor()["sha256"] if older and not stayed else read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
             require("players_ahead" in self.start and ahead == [loaded] * self.PROCS, said)
         require(("played_ahead" in stats) <= bool(older and ahead), f"line {self.line}: players had played before their job's turn")
         want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}

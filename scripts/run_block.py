@@ -201,6 +201,12 @@ def _unmade(folder: Path) -> Path:
 
 
 PLAYERS_ENDED = "players_ended.json"  # collect.PLAYERS_ENDED: this module is read by programs that load no torch
+PLAYERS_IDLE = "players_idle.json"  # collect.PLAYERS_IDLE, of players that stay
+
+
+def players_stay(start: dict) -> bool:
+    """Whether the players of this run may play several generations in a row (players_ahead.Crew). No table can ask for it yet: the job that keeps them is not built."""
+    return bool((start.get("block") or {}).get("stays"))
 
 
 def seals_beside_ends(start: dict) -> bool:

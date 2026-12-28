@@ -342,11 +342,11 @@ class _Answers:
     """An evaluator that answers with a network of its own."""
 
     def __init__(self, net: Any) -> None:
-        self.net = net
+        self.model = net
 
     def evaluate_encoded(self, x: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
         with torch.no_grad():
-            out = self.net(torch.from_numpy(x))
+            out = self.model(torch.from_numpy(x))
         return inference._policy_output_full(out).float().numpy(), out["wdl"].float().numpy()
 
 
@@ -365,6 +365,16 @@ def _changed(name: str, by: float) -> Any:
     with torch.no_grad():
         fast.weights[name].mul_(by)
     return fast
+
+
+@pytest.mark.parametrize("bad", [float("nan"), float("inf")])
+def test_the_start_check_stops_a_bad_number_that_its_positions_do_not_use(monkeypatch: pytest.MonkeyPatch, bad: float) -> None:
+    """None of them has a promotion, so the answers are the same with it."""
+    fast = FastForward(_net())
+    with torch.no_grad():
+        fast.weights["promo_b"].view(-1)[0] = bad
+    with pytest.raises(cf.NotCompiled, match=r"numbers that are not finite, in weights\.promo_b:"):
+        _start(fast, monkeypatch)
 
 
 def test_the_start_check_passes_the_same_net_and_stops_another(monkeypatch: pytest.MonkeyPatch) -> None:

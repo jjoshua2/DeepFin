@@ -163,13 +163,34 @@ def compiled(model: Any, folder: Path) -> Any:
     return torch.compile(FastForward(model), dynamic=False, fullgraph=True)
 
 
-def takes(evaluator: Any, model: Any) -> None:
+def _same_bits(a: Any, b: Any) -> bool:
+    """Whether two tensors hold the same numbers, bit by bit. To ``torch.equal`` alone the two zeros are one number, and by the bits alone what is no number would do."""
+    import torch
+
+    kind = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+    return a.dtype == b.dtype and torch.equal(a, b) and torch.equal(a.view(kind[a.element_size()]), b.view(kind[b.element_size()]))
+
+
+def as_in_the_file(model: Any, checkpoint: Path) -> int:
+    """Raises unless every tensor of ``model``, which has just been loaded from ``checkpoint``, is the file's, bit by bit. Returns how many were compared."""
+    import torch
+
+    held = model.state_dict()
+    there = torch.load(checkpoint, map_location="cpu", weights_only=True, mmap=True)["model"]
+    with torch.no_grad():
+        other = [k for k, t in held.items() if k not in there or not _same_bits(t.cpu(), there[k].to(t.dtype))]
+    if other or not held:
+        raise RuntimeError(f"the net that was loaded is not the one in {checkpoint}: {', '.join(other) or 'it holds nothing'}")
+    return len(held)
+
+
+def takes(evaluator: Any, model: Any) -> int:
     """Give ``evaluator``'s compiled net, whose programs have run, the weights of ``model`` (a loaded net, search heads only) in place of its own.
 
     The programs, and the graphs that hold them, read the weights where they lie. So the values are written there and nothing is compiled or
     captured again. They are those that ``compiled`` would make of ``model`` here: made by the same code, on the same device, and compared one by one
-    after the copy. A net of another design is refused, because the programs hold the design. The evaluator then counts its replays from
-    0, as one that was just built does. ``start`` must follow, as after ``compiled``."""
+    after the copy, bit by bit. A net of another design is refused, because the programs hold the design. The evaluator then counts its replays from
+    0, as one that was just built does. ``start`` must follow, as after ``compiled``. Returns how many tensors were compared."""
     import torch
 
     from chess_anti_engine.model.fast_forward import FastForward
@@ -189,10 +210,21 @@ def takes(evaluator: Any, model: Any) -> None:
     with torch.no_grad():
         for k, t in old.items():
             t.copy_(new[k])
-    if other := [k for k, t in old.items() if not torch.equal(t, new[k])]:
+        other = [k for k, t in old.items() if not _same_bits(t, new[k])]
+    if other:
         raise NotCompiled(f"the running net did not take the new weights: {', '.join(other)}")
     if (graphs := getattr(evaluator, "_eager_graphs", None)) is not None:
         graphs.replays = 0
+    return len(old)
+
+
+def counts_anew(evaluator: Any) -> None:
+    """The evaluator of a process that plays another generation counts from where one stands that has been built for it: only its graphs are there already. Its
+    counters run on for as long as it lives (``cuda_graph_stats``), and each generation's record is to hold its own."""
+    evaluator._eager_relations_forwards = evaluator._chunked_forwards = evaluator._forward_chunks = 0
+    if (graphs := evaluator._eager_graphs) is not None:
+        graphs.replays, graphs.captures, graphs.recaptures = 0, len(graphs._graphs), 0
+        graphs.eager_over_max_rows = graphs.eager_over_max_graphs = 0
 
 
 def realised_form(model: Any) -> str:
@@ -285,9 +317,13 @@ def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -
 def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
           exact: tuple[np.ndarray, np.ndarray], only_from: Path | None = None) -> dict[str, Any]:
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
-    Raises when a program is missing, a number is not finite or the answers are too far off. ``only_from``: the folder of the programs, for a
+    Raises when a program is missing, a number is not finite or the answers are too far off. The net's own numbers are looked at, too: a bad one that these
+    positions do not use (a promotion's) would change no answer here. ``only_from``: the folder of the programs, for a
     process that is to make none itself. It ends at the first one that is not there, and the folder counts as not filled from then on."""
     t0, had = time.monotonic(), set() if only_from is None else _kernels(only_from)
+    net = evaluator.model
+    if bad := [k.removeprefix("_orig_mod.") for k, t in (*net.named_parameters(), *net.named_buffers()) if not t.isfinite().all()]:
+        raise NotCompiled(f"the net holds numbers that are not finite, in {', '.join(bad)}: its file is bad, or it does not fit fp16")
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
     for n in sizes:
