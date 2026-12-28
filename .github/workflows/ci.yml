@@ -39,8 +39,7 @@ jobs:
       - uses: actions/checkout@v4
         with:
           path: old
-          ref: 327a6467a
-          fetch-depth: 0
+          ref: 327a6467afdede34e313079f188c5c11ebf1ae28
       - uses: actions/setup-python@v5
         with:
           python-version-file: "new/.python-version"
