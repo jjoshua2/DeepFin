@@ -234,6 +234,13 @@ def holds() -> int:
         return sees(start, made, *a, **kw)
 
     real, opens, sees, rl_run_block.looks = rl_run_block.gate, rl_run_block.writes_to, rl_run_block.looks, looks
+    if _world().get("fails_after"):
+        def told(path: str) -> None:
+            if path == os.devnull:
+                raise RuntimeError("after the job")
+            opens(path)
+
+        rl_run_block.writes_to = told
     if "kills" not in _world():
         return rl_run_block.main()
     deaf = patch.object(rl_run_block, "UPDATED", re.compile(rb"never")) if _world().get("deaf") else contextlib.nullcontext()
