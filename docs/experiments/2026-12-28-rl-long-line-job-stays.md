@@ -59,7 +59,7 @@ About 22 hours of the card for 480 generations [calculated], where LQ takes abou
 
 Made before the first claim and before card test 2 had its word, after a second reader had looked at the kit.
 
-**The pin** is 3380432df, the merge of the pull request that built `stays`. Card test 2 runs at that commit. What follows changes the kit and this record, and no program.
+**The pin** ([since moved](#second-amendment-of-2026-12-28-the-pin)) is 3380432df, the merge of the pull request that built `stays`. Card test 2 runs at that commit. What follows changes the kit and this record, and no program.
 
 **The time (third row of the table) is read by `pace.py` in the kit,** in these words:
 
@@ -77,6 +77,15 @@ Made before the first claim and before card test 2 had its word, after a second 
 **The way back after that is registered:** [`LU`](2026-12-28-rl-long-line-back.md), after `LS-01`.
 
 **The room:** the claim wants about 141 GiB, and about 155 are forecast at A-1695 [both calculated]. So the 20 GB of copies of card test 2 go before the change.
+
+## Second amendment of 2026-12-28: the pin
+
+[Run-1 of card test 2](2026-12-28-job-stays.md#run-1-unread) is UNREAD. Its block was cut, most likely by another program's question to the card, and the end of that block failed. Both are repaired.
+
+- **The pin is no longer 3380432df, but the commit of run-2:** the merge of the pull request with the repairs. "Before the first claim" holds for that one.
+- **What changed in the program** since 3380432df: the look between two generations, the end of a block, the parent in the test's own table, and the table `LU`.
+- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log.
+- **Until the card is free after a block's end it may now take up to four minutes,** when a player stands in the driver. The supervisor then says how long it took.
 
 ## Registered values
 
