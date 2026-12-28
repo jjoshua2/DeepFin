@@ -1,6 +1,7 @@
 # A trainer that holds its memory: does it ever wait beside players at work?
 
 **REGISTERED on 2026-12-28, not launched. The key `trainer_holds` is built, and off by default.** No table of the long line asks for it before the test below has given its word.
+The test may run in the gap after the line's reading at A-1455, with [three more limits on the word GO ON](#amendment-of-2026-12-28-three-limits-on-go-on-fixed-before-any-card-result).
 
 Every number here says whether it was measured, calculated or guessed.
 
@@ -82,6 +83,21 @@ setsid --wait holdtest.py run --inputs INPUTS --out NEW_FOLDER --code PINNED_WOR
 
 **A second word says what players at rest do:** HELD UP if a request beside them was not answered within 20 s, LET THROUGH if each of the four was, and NOT READ in every other case: not all six rested, or the minute was over before the last answer. Lines 6 and 7 rest on it: in both, a trainer waits beside players that stay, and it goes on only if they let it through when they rest.
 If they hold it up, they have to be ended and new ones have to load, which costs more than the whole step gains [calculated]. After GO ON it says whether a later conductor must end resting players when a trainer is stuck.
+
+### Amendment of 2026-12-28: three limits on GO ON, fixed before any card result
+
+An [independent review](https://github.com/jjoshua2/DeepFin/pull/2234#issuecomment-8146281079) found that the program can say GO ON although waits remain: when one learn step waited long before its first update and another one after it, each is taken for an accident.
+It also found that the program measures correctly and keeps every line. So the test may run with the program of commit `63feebe89`, in the gap after the line's reading at A-1455 on 12-28.
+
+The limits below were fixed on 12-28 before anything of this test had run on the card. That program does not know them. Whoever reads the run applies them, from its table and its `decision.json`.
+
+**GO ON counts as UNREAD if one of these holds:**
+
+- **Two or more learn steps waited long,** wherever their waits lie. These are the ones under `long` in `decision.json`.
+- **The waits below that limit add up to more than 60 s:** those of all learn steps with the key on that are not under `long`, together. The key is on in all eight.
+- **A learn step with the key on takes more than 150 s without its waits.** The learn steps of the line's first link took about 100 s [measured].
+
+**UNREAD then means:** somebody who did not write the test reads the run again, and the test is repeated in a later gap if that is needed. It never means GO ON. Every other word of the program stands.
 
 ### When requests and seconds disagree
 
