@@ -1,0 +1,23 @@
+# prepare.sh: makes the copy on which card test 2 plays: finds the link of the line that table ST goes on from, claims a link of ST and fills it. About 5 minutes of disk and processor,
+# 17 GB. Nothing opens the card, so it can be given while the line plays. One start uses one copy up.
+#   DRY=1    only the claim's own checks, in a folder that is deleted again: nothing is claimed or copied
+set -u
+B=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd) || exit 1  # before the next line: this file may have been named by a relative path
+cd /tmp || exit 1
+val() { sed -n "s/^$1=//p" "$B/pin.env"; }
+DRY=${DRY:-}; case $DRY in 1 | "") ;; *) echo "DRY is 1 or not set: nothing done"; exit 1 ;; esac
+unset CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CUDA_VISIBLE_DEVICES CHESS_ANTI_ENGINE_LIVE_CONFIG GPU_IDLE_BASELINE GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE PYTHONPATH PYTHONHOME
+CPU=$(val CPU)
+say() { echo "$(date '+%F %T') $*"; }
+exec 9>> "$B/run.lock"; flock -n 9 || { say "a test or another prepare.sh is running"; exit 1; }
+(cd "$B" && sha256sum -c --quiet SHA256SUMS) || { say "a file does not match SHA256SUMS"; exit 1; }
+"$CPU" -I -B "$B/staystest.py" check --bank "$B"; code=$?
+[ $code = 0 ] || { [ $code = 3 ] && [ "$DRY" = 1 ]; } || { say "nothing prepared"; exit 1; }
+last=$(find "$B" -maxdepth 1 -name 'run-[0-9]*' -printf '%f\n' | sed 's/^run-//' | sort -n | tail -1); last=${last:-0}
+if [ -e "$B/run-$last/plan.json" ] && [ ! -e "$B/run-$last/began" ]; then say "run-$last is ready and unused: start.sh"; exit 0; fi
+OUT=$B/run-$((last + 1)); more=()
+[ "$DRY" != 1 ] || { OUT=$(mktemp -d)/dry; more=(--dry); }
+"$CPU" -I -B "$B/staystest.py" prepare --bank "$B" --out "$OUT" "${more[@]}" 9>&-; code=$?
+if [ "$DRY" = 1 ]; then rm -rf "${OUT:?}"; rmdir "$(dirname "$OUT")"; say "DRY: the checks ended with $code"; exit $code; fi
+[ $code = 0 ] || { say "NOT READY: $OUT is not whole. Delete it before the next try, it may hold 17 GB"; exit 1; }
+say "${OUT##*/} is ready: start.sh takes it"

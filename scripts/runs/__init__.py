@@ -45,6 +45,11 @@ last generation fails.
                         for, so that it need not ask beside players at work. The claim charges it, and the audit wants to see it in every
                         generation's record. Refused without trainer_first. It changes no bit. How often a trainer asked after that stands
                         in the generation's health line, and it should be 0
+      stays             may be left out: every generation is a job of its own. "at_seal" or "after_first_update": one job makes the whole block,
+                        with the same players and with a trainer that takes its memory once. It says when the players begin with the next
+                        generation; the first learn step of a block has the second order in both cases, because its trainer has no memory
+                        yet. Refused without trainer_holds, without seal_beside_ends and with a leaf cache. It changes no bit. The end
+                        record says under cut_short which blocks ended early, and why
     seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
                         last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
                         generation as without it. With a compiled net it needs run_change.forward_helpers false

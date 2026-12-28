@@ -1,0 +1,311 @@
+"""Card test 2 of the job that stays (docs/experiments/2026-12-28-job-stays.md): its own commands on a tiny line, from the claim of the copy to the word, with real supervisors, conductors,
+jobs and players (tests/block_tiny.py). And the rule of the word, on made-up numbers."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from chess_anti_engine.utils import gpu_gate
+from scripts import run_ahead, run_block, run_table
+from scripts.runs import lq, st
+from scripts.tied_prepare import read, sha, write
+from tests import block_tiny as bt
+from tests import run_tiny as rt
+from tests import vp_tiny
+from tests._child_env import gpu_free_env
+from tests.test_catch_up_record import _load
+from tests.test_run_block_line import _made
+from tests.test_run_block_line import vp as vp
+from tests.test_run_older_net import _older
+
+ROOT = Path(__file__).resolve().parents[1]
+RECORD = ROOT / "docs/experiments/2026-12-28-job-stays.md"
+SOURCE = ROOT / "docs/experiments/source/2026-12-28-job-stays"
+OPENER = '''import sys
+
+sys.path.insert(0, {root!r})
+if sys.argv[1] == "prepare":
+    from tests import block_tiny
+
+    block_tiny.stand_in()
+    from scripts import tied_control
+
+    tied_control.native_inventory = lambda root: {{}}  # the test's checkout has the extensions of one Python only
+from tests.test_catch_up_record import _load
+tool = _load("staystest", __import__("pathlib").Path({tool!r}))
+tool.FREE_GIB = 1
+sys.exit(tool.main())
+'''
+MOST_S = 900.0
+N = 5
+
+
+@pytest.fixture(scope="module")
+def tool() -> Any:
+    return _load("staystest", SOURCE / "staystest.py.txt")
+
+
+@pytest.fixture(scope="module")
+def line(vp, tmp_path_factory) -> bt.World:
+    """The link that the line made after the parent, with a job and new players for each generation."""
+    w = _older(vp, tmp_path_factory.mktemp("line") / "w", N)
+    w.has(memory_gib=21, meets={})
+    return _made(w, [0])
+
+
+class Kit:
+    """The test's folder, as a person has it."""
+
+    def __init__(self, at: Path, vp: SimpleNamespace, line: bt.World) -> None:
+        self.at = at.resolve()
+        chain = rt.changed({**rt.a_chain(vp.probe, n=N + 2), "run_change": {"collect_procs": 2}}, ("lines", "A", "limits", "measured_at", "line", "collect_procs"), 2)
+        table = {**chain, "name": "ST", "block": {**st.TABLE["block"], "generations": N + 2}, "seal_beside_ends": True}  # the block would go on after the test's last generation
+        here, bank, self.links = self.at / "programs", self.at / "bank", self.at / "links"
+        for d in (bank / "openings", self.at / "VSC", here, self.at / "home", self.links):
+            d.mkdir(parents=True)
+        (self.at / "VSC/end.json").write_text("{}")
+        (bank / "openings/next.jsonl").write_text(rt.BOOK)
+        (bank / "openings/theirs.jsonl").write_text(rt.THEIRS)
+        write(self.at / "like.json", {"bank": str(bank), "gpu_python": sys.executable, "vsc": str(self.at / "VSC")})
+        self.theirs = self.at / "onward"
+        shutil.copytree(line.run, self.theirs, symlinks=True)
+        (self.theirs / "A/loop/forward-cache/triton/kernel").mkdir(parents=True)
+        write(self.theirs / "A/loop/forward-cache/triton/kernel/__grp__a.json", {"child_paths": {"a.so": "/the/line's/own/a.so"}})
+        write(self.theirs / "A/loop/forward-cache/filled.json", {"key": {}})
+        for link in (vp.run, self.theirs):
+            (self.links / link.name).symlink_to(link)
+        self.file, card, self.marker = here / "world.json", here / "card.json", self.at / "LINE-HOLD"
+        bt.shows(card)
+        made = bt.programs(here, supervisor=("stand_in", "walks"), conductor=("card", "holds"), job=("stand_in", "plays"))
+        said = {"next_main_line": "A", "owner_decides": [], "unread_arms": [], "openings": ["openings/theirs.jsonl", sha(bank / "openings/theirs.jsonl")]}
+        self.file.write_text(json.dumps({"top": os.getpid(), "tables": {"ST": table}, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(self.at / "VSC/end.json"),
+                                         "programs": made, "kills": []}))
+        self.env = gpu_free_env({**os.environ, bt.WORLD: str(self.file), "HOME": str(self.at / "home"), run_ahead.SETTING: "2", "FIRST": "1"})
+        for name in (gpu_gate.ENV_ALLOW, gpu_gate.ENV_PASSED, gpu_gate.ENV_TEST):
+            self.env.pop(name, None)
+        (self.at / "tool.py").write_text((SOURCE / "staystest.py.txt").read_text())
+        (self.at / "staystest.py").write_text(OPENER.format(root=str(ROOT), tool=str(self.at / "tool.py")))
+        for name in ("prepare.sh", "start.sh"):
+            text = (SOURCE / f"{name}.txt").read_text()
+            shutil.copyfile(SOURCE / f"{name}.txt", self.at / name)
+            assert "staystest.py" in text
+        self.pin = {"SET": "ST", "PIN": ROOT, "PIN_SHA": vp_tiny.REVISION["sha"], "LINKS": self.links, "LIKE": self.at / "like.json", "CARD_MIB": bt.CARD["memory.total"], "MARKER": self.marker,
+                    "CPU": sys.executable, "GPU_PYTHON": sys.executable}
+        (self.at / "pin.env").write_text("".join(f"{k}={x}\n" for k, x in self.pin.items()))
+        (self.at / "SHA256SUMS").write_text(f"{sha(self.at / 'pin.env')}  pin.env\n")
+        self.out, self.run, self.base, self.table = self.at / "run-1", self.at, 0, ""
+
+    def gives(self, name: str, code: int, **more: str) -> str:
+        done = subprocess.run(["bash", str(self.at / name)], env={**self.env, **more}, capture_output=True, text=True, timeout=MOST_S, check=False)
+        assert done.returncode == code, done.stdout + done.stderr
+        return done.stdout
+
+    def prepared(self) -> None:
+        self.gives("prepare.sh", 0)
+        plan = read(self.out / "plan.json")
+        plan["sides"]["new"]["env"] = {k: self.env[k] for k in (bt.WORLD, "HOME", "CUDA_VISIBLE_DEVICES", "PYTORCH_NVML_BASED_CUDA_CHECK", run_ahead.SETTING)}
+        (self.out / "plan.json").unlink()
+        write(self.out / "plan.json", plan)
+        self.run, self.base = Path(plan["sides"]["new"]["run"]), plan["sides"]["new"]["base"]
+
+    def drives(self, *more: str) -> subprocess.Popen:
+        """The command that start.sh gives, without its look at the checkout, which has changes while somebody works on it."""
+        was = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "mark", "--marker", str(self.marker)], env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        given = {"--minutes": "60", "--generations": str(N), **dict(zip(more[::2], more[1::2], strict=True))}
+        with (self.at / "driver.txt").open("ab") as to:
+            return subprocess.Popen([sys.executable, "-B", str(self.at / "tool.py"), "run", "--bank", str(self.at), "--out", str(self.out), "--marker", str(self.marker), "--was", was,
+                                     *(x for pair in given.items() for x in pair)], env=self.env, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+
+    def ends(self, driver: subprocess.Popen, seconds: float = MOST_S) -> int:
+        """Its exit code. Nothing of the run lives then."""
+        try:
+            code = driver.wait(seconds)
+            assert not bt.left(self.run)
+            return code
+        finally:
+            for pid in sorted(gpu_gate.descendants({driver.pid, *bt.left(self.run)}, gpu_gate.process_table(Path("/proc")))) if driver.returncode is None or bt.left(self.run) else ():
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+            driver.wait()
+
+    def reads(self) -> dict:
+        done = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "read", "--out", str(self.out)], env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        assert done.returncode == 0, done.stderr[-3000:]
+        self.table = done.stdout
+        return read(self.out / "decision.json")
+
+
+@pytest.fixture
+def kit(tmp_path, vp, line) -> Kit:
+    (tmp_path / "t").mkdir()
+    return Kit(tmp_path / "t", vp, line)
+
+
+def test_from_the_claim_to_the_word(kit):
+    """Five generations of one block, on a copy: the line's own, by its sealed files. Then a sealed game of the line is another one."""
+    (kit.at / "HOLD").touch()
+    assert "NOT YET: HOLD lies" in kit.gives("prepare.sh", 1)
+    assert "the claim's checks accept the permit" in kit.gives("prepare.sh", 0, DRY="1")
+    (kit.at / "HOLD").unlink()
+    assert not kit.out.exists()
+    kit.prepared()
+    listing = kit.run / "A/loop/forward-cache/triton/kernel/__grp__a.json"
+    assert read(listing) == {"child_paths": {"a.so": str(listing.with_name("a.so"))}}
+    assert "run-1 is ready and unused" in kit.gives("prepare.sh", 0)
+    kit.marker.touch()
+    driver = kit.drives()
+    assert kit.ends(driver) == 0, (kit.at / "driver.txt").read_text()[-4000:]
+    d = kit.reads()
+    assert (d["word"], d["stopped"], d["asked"]) == ("GO ON", None, []), d["because"]
+    assert [(r["place"][1], r["plays"], r["differs"], r["compared"]) for r in d["rows"]] == [(i, i + 1, [], True) for i in range(N)]
+    assert len({r["place"][0] for r in d["rows"]}) == 1
+    assert (len(d["gaps"]), len(d["cycles"])) == (N - 1, N - 2)
+    assert all(set(r["players"]) == {"0", "1"} and r["trainer"]["anon_mib"] > 0 for r in d["rows"])
+    assert sorted(p.name for p in (kit.run / "A/loop").glob(f"gen_*{kit.base + N + 1}")) == []  # the hold ended the players before they began with a sixth one
+    assert (kit.out / "evidence" / kit.run.name / f"A/loop/gen_{kit.base + N:04d}/collect/stats.json").exists()
+    assert f"rm -r {kit.out}/links" in kit.table
+    games = kit.theirs / f"A/loop/gen_{kit.base + 3:04d}/collect/games.jsonl"
+    games.write_bytes(games.read_bytes() + b"\n")
+    d = kit.reads()
+    assert (d["word"], d["because"]) == ("NOT THE SAME DATA", f"other than the line's own in generation {kit.base + 3}: games")
+
+
+def _until(there: Callable[[], bool], driver: subprocess.Popen) -> None:
+    deadline = time.monotonic() + MOST_S
+    while not there():
+        assert driver.poll() is None
+        assert time.monotonic() < deadline
+        time.sleep(0.05)
+
+
+def test_it_ends_itself_and_the_card_is_free(kit):
+    """When the owner's marker is touched while one generation learns and the next one plays; and at once at HOLD, with too little memory, when the marker goes and when the time is over."""
+    kit.prepared()
+    kit.marker.touch()
+    for why, more, does in (("HOLD was laid", (), (kit.at / "HOLD").touch), ("the test ends below 1000000 GiB", ("--ends-gib", "1000000"), lambda: None), ("minutes are over", ("--minutes", "0.001"), lambda: None),
+                            ("LINE-HOLD was touched", (), kit.marker.unlink)):
+        driver = kit.drives(*more)
+        does()
+        assert kit.ends(driver, 120) == 1
+        assert why in read(kit.out / "stopped.json")["why"]
+        for name in ("began", "stopped.json"):
+            (kit.out / name).unlink()
+        (kit.run / "PAUSE").unlink()
+        (kit.at / "HOLD").unlink(missing_ok=True)
+    kit.marker.touch()
+    driver = kit.drives()
+    _until((kit.run / f"A/loop/gen_{kit.base + 2:04d}").exists, driver)
+    os.utime(kit.marker)
+    began = time.monotonic()
+    assert kit.ends(driver, 120) == 1
+    assert time.monotonic() - began < 60
+    d = kit.reads()
+    assert (d["word"], len(d["rows"])) == ("UNREAD", 1)
+    assert "LINE-HOLD was touched or taken away" in d["because"]
+
+
+def test_what_a_start_refuses(kit):
+    assert "nothing done" in kit.gives("start.sh", 1, DRY="yes")
+    assert "GENERATIONS is 5 to 12" in kit.gives("start.sh", 1, GENERATIONS="4")
+    assert "GAP=1 is not given" in kit.gives("start.sh", 1)
+    assert "LINE-HOLD does not lie there" in kit.gives("start.sh", 1, GAP="1")
+    kit.marker.touch()
+    assert "the pin is not at its commit" in kit.gives("start.sh", 1, GAP="1")  # vp_tiny's commit is none
+    (kit.at / "pin.env").write_text("")
+    assert "does not match SHA256SUMS" in kit.gives("start.sh", 1, GAP="1")
+    assert not list(kit.at.glob("run-*"))
+
+
+# ── The word ───────────────────────────────────────────────────────────────
+
+
+def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[float, ...] = (180.0, 181.0, 182.0), **more: Any) -> dict[str, Any]:
+    def row(k: int) -> dict[str, Any]:
+        held = {"anon_mib": 3000 + 10 * k, "card_mib": 900, "card_requests": 40, "pinned_requests": 7}
+        return {"generation": 1456 + k, "place": [77, k], "plays": k + 1, "broke": None, "differs": [], "compared": True, "players": {str(p): dict(held) for p in range(6)},
+                "trainer": {"anon_mib": 8000, "card_mib": 7600}, "asked": {"asked_since": dict(none), **({"asked_in_step": dict(none)} if k else {})}}
+
+    none = {"card": 0, "pinned": 0}
+    return {"stopped": None, "wanted": 5, "rows": [row(k) for k in range(5)], "gaps": list(gaps), "cycles": list(cycles), "learns": [110.0, 100.0, 101.0, 102.0, 95.0], "asked": [], **more}
+
+
+@pytest.mark.parametrize(("does", "says", "why"), [
+    (lambda f: None, "GO ON", "the median gap is 10.0 s"),
+    (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0]), "TOO SLOW", "the median gap is 15.1 s, and 15 are the most"),
+    (lambda f: f.update(gaps=[90.0, 15.0, 15.0, 80.0]), "GO ON", "15.0 s"),
+    (lambda f: f.update(asked=["x"]), "GO ON", "1 requests to the driver beside players held nothing up"),
+    (lambda f: f.update(asked=["x"], gaps=[9.0, 9.0, 9.0, 15.1]), "THEY ASK", "a gap, a cycle or"),
+    (lambda f: f.update(asked=["x"], cycles=[180.0, 200.0, 181.0]), "THEY ASK", "a gap, a cycle or"),
+    (lambda f: f.update(asked=["x"], learns=[122.0, 100.0, 101.0, 102.0, 95.0]), "THEY ASK", "the first learn step is longer"),
+    (lambda f: f.update(learns=[222.0, 100.0, 101.0, 102.0, 95.0]), "GO ON", ""),
+    (lambda f: f.update(cycles=[180.0, 230.0, 181.0]), "GO ON", ""),  # nobody asked, so nothing says that a request was the reason
+    (lambda f: f["rows"][3].update(differs=["games", "rows"]), "NOT THE SAME DATA", "generation 1459: games, rows"),
+    (lambda f: (f["rows"][1].update(differs=["net"]), f.update(stopped="signal 15")), "NOT THE SAME DATA", "1457: net"),
+    (lambda f: f["rows"][2].update(broke="the trainer is late"), "THE BLOCK BROKE", "1458: the trainer is late"),
+    (lambda f: f["rows"][4].update(place=[78, 0]), "THE BLOCK BROKE", "(78, 0, 5)"),
+    (lambda f: f["rows"][4].update(plays=1), "THE BLOCK BROKE", "(77, 4, 1)"),
+    (lambda f: f.update(stopped="the 45 minutes are over"), "UNREAD", "minutes are over"),
+    (lambda f: f["rows"].pop(), "UNREAD", "only 4 of 5"),
+    (lambda f: f["rows"][4].update(compared=False), "UNREAD", "no sealed files of [1460]"),
+    # 308 MiB more in three generations are 1,027 in the ten from the second to the twelfth, and 307 are 1,023
+    (lambda f: f["rows"][4]["players"]["2"].update(anon_mib=3010 + 308), "TOO MUCH MEMORY", "player 2: 1027 MiB more of the machine's memory"),
+    (lambda f: f["rows"][4]["players"]["2"].update(anon_mib=3010 + 307), "GO ON", ""),
+    (lambda f: f["rows"][4]["trainer"].update(card_mib=7600 + 615), "TOO MUCH MEMORY", "the trainer: 2050 MiB more of the card's")])
+def test_the_rule_of_the_word(tool, does, says, why):
+    f = _facts()
+    does(f)
+    word, because = tool.word(f)
+    assert word == says, because
+    assert why in because
+    assert word in tool.FOLLOWS
+
+
+def test_who_asked_the_driver_beside_players(tool):
+    """What the players asked for in their first play, and the trainer up to its first update, was asked for with nobody else at work."""
+    rows = _facts()["rows"]
+    assert tool.asked(rows) == []
+    for r in rows[1:]:
+        r["players"]["4"]["pinned_requests"] = 9
+    rows[0]["asked"]["asked_since"]["pinned"] = 3
+    rows[3]["asked"]["asked_in_step"]["card"] = 1
+    assert tool.asked(rows) == ["generation 1456: the trainer asked 3 times for pinned memory after its first update", "generation 1459: the trainer asked 1 times for card memory",
+                                "generation 1457: player 4 asked 2 times for pinned memory"]
+
+
+# ── Tables and record ──────────────────────────────────────────────────────
+
+
+def test_the_tests_table_is_the_lines_with_the_job_that_stays():
+    new = run_table.load("ST")
+    assert {k for k in {*lq.TABLE, *new} if lq.TABLE.get(k) != new.get(k)} == {"name", "record", "parent", "chain", "lines", "block"}
+    assert new["block"] == {**lq.TABLE["block"], "trainer_holds": True, "stays": "at_seal"}
+    assert new["parent"] == {"kind": "LQ-01", "line": "A", "chosen_by": "continues"}
+    assert {**new["chain"], "links": lq.TABLE["chain"]["links"]} == lq.TABLE["chain"]
+    assert {**new["lines"]["A"], "generations": 120} == lq.TABLE["lines"]["A"]
+    assert new["lines"]["A"]["generations"] > 12  # with its last one the link would be sealed for good
+
+
+def test_the_record_says_what_the_tool_does(tool):
+    text = RECORD.read_text()
+    words = re.findall(r"^\| \*\*([A-Z ]+)\*\* \|", text, re.MULTILINE)
+    assert words == ["NOT THE SAME DATA", "THE BLOCK BROKE", "UNREAD", "TOO MUCH MEMORY", "TOO SLOW", "THEY ASK", "GO ON"]
+    assert set(words) == set(tool.FOLLOWS)
+    for said in (f"at most {tool.GAP_S:.0f} s", f"{tool.LATER_S:.0f} s or more longer than the shortest", f"below {tool.ENDS_GIB} GiB", f"{tool.FREE_GIB} GiB",
+                 f"{run_block.PLAYER_MORE_MIB:,} MiB for one player, {run_block.PLAYERS_MORE_MIB:,} for all of them and {run_block.TRAINER_MORE_MIB:,} for the trainer",
+                 f"{run_block.TRAINER_LATE_S:.0f} s after the last record"):
+        assert said in text, said

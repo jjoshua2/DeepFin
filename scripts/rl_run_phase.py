@@ -14,11 +14,15 @@ started then, with the same checks in the same order, and its collect hands the 
 
 With ``block.older_net`` their net is there already, and they do not wait: they play before the turn (``_plays_early``). At the turn the job draws everything
 anew from the sealed files and goes on with them if it is the same; else it puts their play aside, says so in its log and plays the generation itself.
+
+With ``block.stays`` it is the job of every generation of its block (``stays``): the conductor gives it one turn after the other, and its players and what its trainer
+holds of the card's memory stay. Each generation is made by the same checks in the same order, from the sealed files, by a trainer of its own.
 """
 from __future__ import annotations
 
 import contextlib
 import functools
+import gc
 import importlib
 import json
 import os
@@ -47,13 +51,13 @@ if TYPE_CHECKING:
     from chess_anti_engine.simple_rl.players_ahead import Crew, Part
 
 
-def gate(run: Path, share: bool = True, identity: bool = False) -> None:
+def gate(run: Path, share: bool = True, identity: bool = False, again: bool = False) -> None:
     """VP's admission under this tool's name and markers. ``share``: False asks for the card alone. ``identity``: for the identity collect,
     which may need more memory than the run's own generations. A generation inside a block (scripts/run_block.py) inherits the pass of its
-    parent, the block's conductor, which has written what was seen of the card."""
-    require("torch" not in sys.modules, "torch already imported")
+    parent, the block's conductor, which has written what was seen of the card. ``again``: the same process does so for a further generation, and has loaded torch since."""
     start, passed = read(run / "start.json"), os.environ.get(ENV_PASSED)
     inside = "block" in start and passed is not None and not identity
+    require("torch" not in sys.modules or (again and inside and run_block.players_stay(start)), "torch already imported")
     require(not {ENV_ALLOW, ENV_TEST}.intersection(os.environ) and (passed is None or inside), "fresh GPU check required")
     need = start["shared_need_mib"] if share else None
     if need is not None and identity:
@@ -106,12 +110,12 @@ def _part(phase: Any, folder: Path, g: int, settings: Any, net: Path) -> Part:
                       pause_markers=(Path(phase.start["pause"]),))
 
 
-def _plays_early(before: Any, crew: Crew, g: int, settings: Any, net: Path) -> None:
-    """The players begin with generation ``g``, before its job's turn. ``before``: the generation before it, whose collect is sealed. Nothing is checked or
-    sealed here: all that comes of it is worth nothing until ``_goes_on_with`` has compared it at the turn."""
+def _plays_early(before: Any, crew: Crew, g: int, settings: Any, net: Path, words: str | None = None) -> None:
+    """The players begin with generation ``g``, before its job's turn. ``before``: the generation before it, whose collect is sealed. ``words``: where they write from now on, if
+    not where they do. Nothing is checked or sealed here: all that comes of it is worth nothing until ``_goes_on_with`` has compared it at the turn."""
     folder = before.loop / f"gen_{g:04d}"
     run_block.begins_early(folder)
-    crew.begins(_part(before, folder, g, settings, net))
+    crew.begins(_part(before, folder, g, settings, net), words)
 
 
 def _goes_on_with(phase: Any, crew: Crew) -> str | None:
@@ -128,10 +132,11 @@ class _Words:
     the conductor hears how far, and brings the rest if the job cannot (rl_run_block.Ahead.rest). Made just before the players begin: what is there by then
     belongs to the log in any case, and what they say from there on only if the job goes on with them. Else it is quoted, so that nobody takes their moves for the job's."""
 
-    def __init__(self, link: socket.socket) -> None:
+    def __init__(self, link: socket.socket, path: str | None = None) -> None:
+        """``path``: of a job that stays, the file for its next generation, in which nothing stands yet."""
         sys.stdout.flush()
         sys.stderr.flush()
-        self.link, self.file, self.at = link, os.dup(1), 0
+        self.link, self.file, self.at = link, os.dup(1) if path is None else os.open(path, os.O_RDONLY), 0
         self.before = os.fstat(self.file).st_size
 
     def begins_the_log(self) -> None:
@@ -230,10 +235,187 @@ def goes_ahead(run: Path, checks: run_checks.Checks, fd: int) -> Generator[Crew 
         yield crew
 
 
+class Block:
+    """What a job that stays keeps from one generation of its block to the next, and what it does between them. rl_vn_phase.produce calls ``sealed``, and the trainer calls
+    ``holds.takes`` at its first update."""
+
+    def __init__(self, link: socket.socket, order: str) -> None:
+        from chess_anti_engine.simple_rl.held_memory import HeldMemory
+
+        begins = self._begins
+
+        class Holds(HeldMemory):
+            def takes(self) -> None:
+                super().takes()
+                begins()
+
+        self.link, self.at_seal = link, order == "at_seal"
+        self.holds = Holds()
+        self.crew: Crew | None = None
+        self.next: dict[str, Any] | None = None  # the generation that the players begin with before its turn
+        self.words: _Words | None = None  # what they say of it until then
+        self.ends: str | None = None  # why the job ends after this generation, though its block does not
+        self.phase: Any = None  # the generation that has its turn, once its collect is sealed; None: its players have no leave to go on
+        self.held: dict[int, dict[str, Any]] = {}  # {how many generations were made: what the players and the trainer held after that}
+
+    def sealed(self, phase: Any) -> None:
+        """The collect of ``phase`` is sealed, and its players are idle. They end here if nothing is left for them."""
+        crew = self.crew
+        if crew is None or self.next is None:
+            if crew is not None:
+                crew.end()
+            return
+        now = self.held.setdefault(crew.turn, {})
+        now |= {str(p): x for p, x in crew.idle.items()}
+        self.ends = crew.unfit() or run_block.grown(self.held.get(2, {}), {**now, **{k: x for k, x in self.held.get(crew.turn - 1, {}).items() if k == "trainer"}})
+        if self.ends is not None:
+            crew.end()
+            return
+        self.phase = phase
+        if self.at_seal and self.holds.taken is not None:  # the first trainer has nothing yet, and would ask for all of it beside them
+            self._begins()
+
+    def _begins(self) -> None:
+        """The players begin with the next generation, unless they have, or the conductor forbids it."""
+        phase, crew, self.phase = self.phase, self.crew, None
+        if phase is None or crew is None or self.next is None:
+            return
+        if (why := crew.unfit()) is None:
+            self.link.sendall(json.dumps({"asks": self.next["label"]}).encode() + b"\n")
+            why = _hears(self.link)["why"]
+        if why is None:
+            from chess_anti_engine.simple_rl.collect import CollectSettings
+
+            net = Path(run_checks.player_net(phase.start, phase.loop, phase.line, phase.g + 1)["path"])
+            try:
+                _plays_early(phase, crew, phase.g + 1, CollectSettings(**phase.collect), net, self.next["words"])
+            except RuntimeError as exc:  # lost since that look: the trainer goes on
+                why = str(exc)
+        if why is not None:
+            self.ends = why
+            crew.end()
+            return
+        self.words = _Words(self.link, self.next["words"])
+
+    def made(self) -> None:
+        """The generation has its receipt."""
+        from chess_anti_engine.simple_rl.players_ahead import holds
+
+        gc.collect()
+        trainer = holds()
+        if self.crew is not None:
+            self.held.setdefault(self.crew.turn - (self.words is not None), {})["trainer"] = trainer
+            self.ends = self.ends or (self.crew.lost() if self.next is not None else None)
+        print(f"RUN_HELD {json.dumps(trainer, sort_keys=True)}", flush=True)
+
+
+def _helper_keeps_no_log() -> None:
+    """multiprocessing's own helper process begins with the first players and lives as long as this one. It would write its last words into the log that was open then, the first
+    generation's, which is final long before."""
+    from multiprocessing import resource_tracker
+
+    from chess_anti_engine.simple_rl.players_ahead import writes_to
+
+    mine = os.dup(1), os.dup(2)
+    writes_to(os.devnull)
+    resource_tracker.ensure_running()
+    for fd, own in enumerate(mine, 1):
+        os.dup2(own, fd)
+        os.close(own)
+
+
+def _becomes(argv: list[str], g: int) -> str | None:
+    """This process is the job of this command from here on: its checks compare that with what the supervisor has asked for (vn_control.require_parent). Why it cannot be, or
+    None: another command than its own but for the generation, which must be ``g``."""
+    at = sys.orig_argv.index("--generation") + 1
+    if argv != [*sys.orig_argv[:at], str(g), *sys.orig_argv[at + 1:]]:
+        return "the job that stays was asked for another command than its own with the next generation"
+    sys.argv = argv[len(argv) - len(sys.argv):]
+    sys.orig_argv = argv
+    return None
+
+
+def stays(run: Path, checks: run_checks.Checks, fd: int) -> int:
+    """The job of a block with ``block.stays``; ``fd``: its link to the conductor (rl_run_block.Staying). It makes one generation after the other as ``rl_vn_phase.main`` does for one."""
+    from chess_anti_engine.simple_rl.common import exit_after_durable_outputs
+    from chess_anti_engine.stockfish.uci import _child_reap_guard
+
+    _child_reap_guard(int(os.environ[ENV_PASSED].partition(":")[0]))  # whatever ends the conductor ends this process
+    link = socket.socket(fileno=fd)
+    link.set_inheritable(False)
+    said = {k: sys.argv[sys.argv.index(k) + 1] for k in ("--start-sha", "--line", "--generation")}
+    start, line, g = read(run / "start.json"), said["--line"], int(said["--generation"])
+    order = run_block.stays(start)
+    if order is None or sha(run / "start.json") != said["--start-sha"]:
+        raise ValueError("this run lets no job stay")
+    turn = _hears(link)
+    gate(run, "--own-gpu" not in sys.argv)
+    from chess_anti_engine.simple_rl import compiled_forward
+    from chess_anti_engine.simple_rl.collect import CollectSettings
+    from chess_anti_engine.simple_rl.players_ahead import Crew, writes_to
+
+    phase, block, why = checks.phase(run, line, g), Block(link, order), None
+    settings = CollectSettings(**phase.collect)
+    if settings.forward_form != compiled_forward.MODULE:  # as in ``goes_ahead``
+        why = compiled_forward.why_fill(phase.loop / compiled_forward.CACHE)
+    if why is not None:
+        why = f"the compiled programs are due to be made anew: {why}"
+    else:
+        _helper_keeps_no_log()
+        block.crew = Crew.of(phase.prev / "collect", g - 1, Path(phase.actor()["path"]), settings, stays=True)
+    with block.crew or contextlib.nullcontext():
+        if block.crew is not None and (why := block.crew.lost()) is not None:
+            block.crew.end()
+            block.crew = None
+        if block.crew is None:  # this generation is played by processes that start for it, and the next block tries again
+            block.ends, says = f"no players that stay: {why}", {"no_players": why}
+        else:
+            link.sendall(json.dumps({"players": [c.pid for c in block.crew.children]}).encode() + b"\n")
+            says = block.crew.says(turn["log"])
+        print(f"RUN_AHEAD {json.dumps({**turn['begins'], **says}, sort_keys=True)}", flush=True)
+        while True:
+            block.next = turn["next"] if block.crew is not None else None
+            rl_vn_phase.main(checks, checks.phase, lambda share=True: None, __doc__, crew=block.crew, block=block)  # it has passed the gate
+            block.made()
+            if block.next is None or block.ends is not None:
+                if turn["next"] is not None:
+                    link.sendall(json.dumps({"ends": block.ends}).encode() + b"\n")
+                if block.crew is not None:
+                    block.crew.end()
+                exit_after_durable_outputs(0)
+            # Between two generations: the log of the one that is made is final when the conductor hears of it.
+            log, after, words, crew = turn["log"], block.next, block.words, block.crew
+            assert crew is not None
+            assert words is not None
+            writes_to(after["words"])
+            link.sendall(json.dumps({"made": log}).encode() + b"\n")
+            try:
+                while "turn" not in _hears(link, crew):
+                    pass
+            except SystemExit as exc:  # a player is lost, or the conductor
+                with contextlib.suppress(OSError):
+                    link.sendall(json.dumps({"ends": str(exc)}).encode() + b"\n")
+                raise
+            g += 1
+            why = _becomes(after["argv"], g) or _goes_on_with(checks.phase(run, line, g), crew)
+            link.sendall(json.dumps({"fits": why}).encode() + b"\n")
+            if why is not None:
+                raise SystemExit(why)
+            turn = _hears(link)
+            writes_to(turn["log"])
+            words.passes_on(whole=False)
+            crew.passes_on, block.words = words.passes_on, None
+            print(f"RUN_AHEAD {json.dumps(crew.says(turn['log']), sort_keys=True)}", flush=True)
+            gate(run, "--own-gpu" not in sys.argv, again=True)  # before the next line: what is lost without it, and has a folder without that file, is the end of the run
+            (run / line / f"loop/gen_{g:04d}" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn
+
+
 def main() -> int:
     require("--run" in sys.argv[:-1], "no --run")
     run = Path(sys.argv[sys.argv.index("--run") + 1])
     checks, fd = run_checks.of_run(run), os.environ.pop(run_block.LINK, None)
+    if (kept := os.environ.pop(run_block.STAYING, None)) is not None:
+        return stays(run, checks, int(kept))
     if fd is not None:
         with goes_ahead(run, checks, int(fd)) as crew:
             return rl_vn_phase.main(checks, checks.phase, lambda share=True: None, __doc__, exit_after_receipt=True, crew=crew)

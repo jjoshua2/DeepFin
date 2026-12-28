@@ -1,0 +1,126 @@
+# 2026-12-28 · LS · The long line goes on with one job for each block
+
+**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON.** A coordinator who did not write it starts the run.
+
+**LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
+
+**Why it needs a name of its own:** every permit and every link hold the digest of their table, and links of one name have one table. So a new key comes in as LQ came in after LO, at a change of link, by a new table that `continues`.
+
+| | LQ | LS |
+|---|---|---|
+| Starts from | A-1335 | **A-1695,** the last generation of LQ's link 3 |
+| Links | 7 of 120 generations | 4 of 120 in the permit, so both end at A-2175. The table says 8, as LQ's does |
+| The net that plays generation g | g − 2 | the same |
+| The closing reading: 2,172–2,175 minus 1,452–1,455, +30 | after link 7 | after link 4 |
+| Everything else, with every rule and amendment in LQ's record | | the same |
+
+**If it is not ready when A-1695 is sealed, nothing waits.** LQ's link 4 starts by itself. The line can then change at A-1815, with [`LT`](2026-12-28-rl-long-line-job-stays-later.md): the same table after `LQ-04`, with 3 links in its permit. Only one of the two is ever claimed.
+
+## Hypothesis, control and yardstick
+
+**Hypothesis:** the line makes 1.23 to 1.27 times as many generations a day [calculated], and the same ones.
+
+**The control for the time** is LQ's last link before the change, by the same command. **For the strength none is needed:** the games are those that LQ would have played.
+
+### The first block
+
+About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed beforehand:**
+
+| what | must be | otherwise |
+|---|---|---|
+| Blocks that ended early (`BLOCKS CUT SHORT`, `the block is over after` fewer than 12) | none in the first block | look at the reason. At a memory limit: the limits are looked at before the next link. If three of the first five blocks end early: back to LQ's table at the next change of link |
+| `asked_in_step` of the trainer in the `health` lines | 0 | named in the record. It changes no bit |
+| The median from seal to seal, third to eleventh cycle | at most 205 s, which is 1.1 times LQ's speed [calculated] | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
+| The twelfth generation, played again by new processes | the same games and rows | the link is stopped, and the cause is found first |
+
+The last row needs six minutes of the card in the first gap that comes anyway. It falls away if card test 2 was played with twelve generations.
+
+## Before the first claim
+
+1. Card test 2 has said GO ON, and somebody who did not write it has read it.
+2. The pull request is merged, and the line has a pin of that commit or a later one of main.
+3. At that pin the last generation of LQ is played again and gives its games, and two small generations are equal to those of LQ's pin, as for LQ's own change of pin.
+4. The new kit's watch looks for `BLOCKS CUT SHORT` in the driver's log.
+
+## The way back
+
+- **Before LS has sealed a generation:** LQ's link 4 is claimed from A-1695, at LQ's pin and under its permit, as LQ's record says for LO. A link of LS that got further than its claim is closed first.
+- **After that:** a table that `continues` from LS's last sealed link and has LQ's `block`, so without `trainer_holds` and `stays`. Its name comes later in the alphabet: `LU`. No game changes by that either. A test takes this way.
+- **In the middle of a link** there is none, and none is needed: a block that ends early goes on with a new one.
+
+## What ends LS
+
+What ends LQ, by LQ's record: a reading below its limit, the last link of the permit, the nine days from LL's first claim (2027-01-01 at 06:09), `LS-REVOKED`, or a stop that `close` does not allow.
+
+## Budget and recovery
+
+About 22 hours of the card for 480 generations [calculated], where LQ takes about 29. Every link's end seal is a point to go back to. A `play.sh` in the middle of a block loses the generation in progress and the early play beside it, as in LQ.
+
+## Registered values
+
+They stand in `scripts/runs/ls.py`.
+
+| value | registered |
+| --- | --- |
+| `name` | `"LS"` |
+| `record` | `"docs/experiments/2026-12-28-rl-long-line-job-stays.md"` |
+| `smoke_waived` | `true` |
+| `parent.kind` | `"LQ-03"` |
+| `parent.line` | `"A"` |
+| `parent.chosen_by` | `"continues"` |
+| `base_settings.sims` | `100` |
+| `base_settings.fast_sims` | `16` |
+| `base_settings.collect_procs` | `6` |
+| `base_settings.gumbel_leaf_cache_entries` | `0` |
+| `base_settings.resign_threshold` | `-0.93` |
+| `base_settings.value_search_weight` | `0.0` |
+| `run_change.forward_form` | `"lean16_compiled"` |
+| `run_change.forward_helpers` | `false` |
+| `chain.links` | `8` |
+| `chain.days` | `9` |
+| `chain.readings` | `[{"generations": 480, "least": 40.0}, {"generations": 480, "least": 30.0}]` |
+| `chain.band` | `[0.45, 0.58]` |
+| `control` | `"A"` |
+| `lines.A.generations` | `120` |
+| `lines.A.change` | `{}` |
+| `lines.A.limits.measured_at.fork.sims` | `100` |
+| `lines.A.limits.measured_at.fork.fast_sims` | `16` |
+| `lines.A.limits.measured_at.fork.collect_procs` | `6` |
+| `lines.A.limits.measured_at.fork.gumbel_leaf_cache_entries` | `0` |
+| `lines.A.limits.measured_at.fork.resign_threshold` | `-0.93` |
+| `lines.A.limits.measured_at.fork.value_search_weight` | `0.0` |
+| `lines.A.limits.measured_at.line.sims` | `100` |
+| `lines.A.limits.measured_at.line.fast_sims` | `16` |
+| `lines.A.limits.measured_at.line.collect_procs` | `6` |
+| `lines.A.limits.measured_at.line.gumbel_leaf_cache_entries` | `0` |
+| `lines.A.limits.measured_at.line.resign_threshold` | `-0.93` |
+| `lines.A.limits.measured_at.line.value_search_weight` | `0.0` |
+| `lines.A.limits.calls.least` | `0.8` |
+| `lines.A.limits.calls.most` | `1.25` |
+| `lines.A.limits.full_visits_min` | `0.95` |
+| `value_drift` | `null` |
+| `disk.floor_gib` | `40` |
+| `disk.claim_min_gib` | `120` |
+| `panel.book.file` | `"openings_ll/panel_2400.jsonl"` |
+| `panel.book.sha256` | `"6b2e1c6921f4988fbc523626cf14ca913efeaaf7f8667341c0895907e015f5c4"` |
+| `panel.ladder` | `["n512", "n768", "n1024", "n1536", "n2048", "n3072", "n4096"]` |
+| `panel.start_rungs.100` | `"n768"` |
+| `panel.start_rungs.256` | `"n1536"` |
+| `panel.pilot_chunks` | `[16, 17]` |
+| `panel.order` | `[]` |
+| `seal_beside_ends` | `true` |
+| `block.generations` | `12` |
+| `block.lanes` | `1` |
+| `block.players_ahead` | `true` |
+| `block.older_net` | `true` |
+| `block.trainer_first` | `true` |
+| `block.trainer_holds` | `true` |
+| `block.stays` | `"at_seal"` |
+
+## The start
+
+Not yet.
+
+## Verdict
+
+Open.

@@ -44,6 +44,18 @@ checked before the job of g - 1 begins. So the players that have loaded ahead do
   - While they play nobody of the run asks nvidia-smi: not the conductor at the turn, and not the collect that goes on with them. The card may answer only when they have ended.
   - What was thrown away stands in the logs and in the end record (``thrown_away``). It is in no job's time: it ran beside the job of the generation before.
 
+With ``block.stays``, which changes no bit either, the block is one job: a process that is the trainer of all its generations and keeps their players
+(chess_anti_engine/simple_rl/players_ahead.py). For the supervisor nothing changes. Each generation has its request, its log, its record, its seal and its receipt,
+and is checked before the next one gets its turn. The conductor (``rl_run_block.Staying``) hands the job one turn after the other, and the job takes the command line
+that comes with it for its own: from then on its checks compare that one with the supervisor's request.
+
+  - ``at_seal``: the next generation's play begins as soon as the collect is sealed and its players are idle. In the first learn step of a block nobody has the trainer's memory
+    yet, so there it begins after the first update, as in ``trainer_first``. ``after_first_update``: so in every generation.
+  - The players end with the last collect of the block or of the run, before its learn step. They end too, and the block ends with the generation that learns, when a HOLD lies beside
+    the run, when the machine has less memory free than the supervisor wants for a job, when one of them is lost or late, when they or the trainer have grown beyond a limit (``grown``),
+    and when the trainer is not done ``TRAINER_LATE_S`` after the last record of their play. The next generation then begins a block with new players, and its ``RUN_AHEAD`` line and
+    the end record say why (``cut``, ``cut_short``).
+
 Here is the supervisor's side of it. No torch.
 """
 
@@ -69,12 +81,41 @@ TOOL = "rl_run_block"
 INHERITED = ("OK inherited",)  # the gate's word for a job inside a block
 ANSWER_S = 120  # the conductor's look at the card takes a second, and at most four of nvidia-smi's own limits
 LINK = "RUN_STARTED_AHEAD"  # in the environment of a job that was started ahead of its turn: the descriptor of its link to the conductor
+STAYING = "RUN_STAYS"  # the same of a job that stays for its whole block
+STAYS = ("at_seal", "after_first_update")  # when its players begin with the next generation
 EARLY = "early.json"  # in a generation's folder as long as all that is there was played before its job's turn
 PUT_AWAY = "early"  # the folder in the run that takes early play that was not gone on with
 SILENT_S, LOADING_S = 120, 300  # ``silent``: a player at play, and one that has not begun
+TRAINER_LATE_S = 60.0  # so long after the last record of a play the players of a job that stays rest beside a trainer that is not done
+# By so much more memory than after the block's second generation one player, all of them, or the trainer may hold, of the machine's and of the card's.
+# To be confirmed by card test 2 (docs/experiments/2026-12-28-job-stays.md).
+PLAYER_MORE_MIB, PLAYERS_MORE_MIB, TRAINER_MORE_MIB = 1024, 2048, 2048
+LIMIT = "a memory limit"  # so begins the reason of a block that ended for that
 
 
 # ── The processes ──────────────────────────────────────────────────────────
+
+
+class Words:
+    """What comes over a socket: JSON, one word a line."""
+
+    def __init__(self, link: socket.socket) -> None:
+        self.link, self.heard, self.over = link, b"", False  # ``over``: the other end is closed
+
+    def next(self, wait: float = 0) -> dict | None:
+        """None: there is none within ``wait`` seconds, or the other end is closed."""
+        while b"\n" not in self.heard and not self.over and select.select([self.link], [], [], wait)[0]:
+            try:
+                more = self.link.recv(4096)
+            except ConnectionResetError:
+                more = b""
+            self.over = not more
+            self.heard += more
+        word, end, rest = self.heard.partition(b"\n")
+        if not end:
+            return None
+        self.heard = rest
+        return json.loads(word)
 
 
 def argv(start: dict, start_sha: str, alone: bool) -> list[str]:
@@ -94,28 +135,18 @@ class Block:
 
     def __init__(self, command: list[str], **popen: Any) -> None:
         self.link, theirs = socket.socketpair()
-        self.heard = b""
+        self.words = Words(self.link)
         self.made = 0  # the jobs that it was given
         self.goes_on = False  # it waits for the next one
+        self.why: str | None = None  # why it does not, if its conductor has said so
+        self.said: str | None = None  # what the players of a job that stays had said of a generation that it did not go on with
         with theirs:
             popen["stdin"] = theirs
             self.process = subprocess.Popen(command, **popen)
 
     def hears(self, wait: float = 0) -> dict | None:
         """The conductor's next word. None: there is none within ``wait`` seconds, or it has ended."""
-        while b"\n" not in self.heard and select.select([self.link], [], [], wait)[0]:
-            try:
-                more = self.link.recv(4096)
-            except ConnectionResetError:
-                more = b""
-            if not more:
-                return None
-            self.heard += more
-        word, end, rest = self.heard.partition(b"\n")
-        if not end:
-            return None
-        self.heard = rest
-        return json.loads(word)
+        return self.words.next(wait)
 
     def _asks(self, label: str, command: list[str], log: str, more: dict) -> None:
         self.goes_on = False
@@ -136,6 +167,7 @@ class Block:
         except OSError:
             return "its conductor has ended"
         word = self.hears(ANSWER_S)
+        self.said = (word or {}).get("said") or None
         if word is None or word["over"] is not None:
             return "its conductor has ended, or does not answer" if word is None else word["over"]
         self.made += 1
@@ -162,7 +194,7 @@ class Job:
         """The job's exit code, once its conductor waits for the next one: nothing is left of the job then. Of a conductor that does not
         go on, only when it has been reaped, with its whole group; its own code stands in when it said none of the job."""
         while self.code is None and (word := self.block.hears()) is not None:
-            self.code, self.block.goes_on = word.get("code"), word.get("goes_on", False)
+            self.code, self.block.goes_on, self.block.why = word.get("code"), word.get("goes_on", False), word.get("why")
         ended = self.block.process.returncode
         return self.code if self.code is not None and (self.block.goes_on or ended is not None) else ended
 
@@ -205,9 +237,32 @@ PLAYERS_ENDED = "players_ended.json"  # collect.PLAYERS_ENDED: this module is re
 PLAYERS_IDLE = "players_idle.json"  # collect.PLAYERS_IDLE, of players that stay
 
 
+def stays(start: dict) -> str | None:
+    """When the players of a job that stays for its block begin with the next generation, one of ``STAYS``; None: every generation has a job of its own."""
+    return (start.get("block") or {}).get("stays")
+
+
 def players_stay(start: dict) -> bool:
-    """Whether the players of this run may play several generations in a row (players_ahead.Crew). No table can ask for it yet: the job that keeps them is not built."""
-    return bool((start.get("block") or {}).get("stays"))
+    """Whether the players of this run may play several generations in a row (players_ahead.Crew)."""
+    return stays(start) is not None
+
+
+def grown(second: dict[str, dict], now: dict[str, dict]) -> str | None:
+    """Which limit is passed, or None. Both: {a player's number, or ``trainer``: what it holds (players_ahead.holds)}, after the block's second generation and now. What is
+    missing in one of them is not compared."""
+    for kind, where in (("anon_mib", "of the machine's memory"), ("card_mib", "of the card's")):
+        more = {p: now[p].get(kind, 0) - second[p].get(kind, 0) for p in second if p in now}
+        players = {p: x for p, x in more.items() if p != "trainer"}
+        for who, x, most in (*((f"player {p}", x, PLAYER_MORE_MIB) for p, x in players.items()), ("the players together", sum(players.values()), PLAYERS_MORE_MIB),
+                             ("the trainer", more.get("trainer", 0), TRAINER_MORE_MIB)):
+            if x > most:
+                return f"{LIMIT}: {who}: {x} MiB more {where} than after the block's second generation, and {most} are allowed"
+    return None
+
+
+def played_out(folder: Path, players: int) -> bool:
+    """Whether each player of an unsealed collect has written its last record."""
+    return len(list((folder / "collect/procs").glob("*/done.json"))) == players
 
 
 def seals_beside_ends(start: dict) -> bool:
@@ -349,6 +404,12 @@ def not_used(log: str, tag: str) -> dict | None:
     """Of the early play that this job did not go on with: {"why": ..., "seconds": ..., "to": the folder in the run}. None: there was none."""
     said = _line(log, f"{tag}_AHEAD") or {}
     return {"why": said["why"], **said["thrown_away"]} if said.get("thrown_away") else None
+
+
+def said_ahead(log: str, tag: str) -> dict:
+    """All that the log says of the generation's players at its turn. In a run whose block is one job also ``cut``, why the block before this one ended early (missing: it did not, or
+    nobody knows it any more), and ``no_players``, why none stay."""
+    return _line(log, f"{tag}_AHEAD") or {}
 
 
 def told(log: str, tag: str) -> bool:

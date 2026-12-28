@@ -1,0 +1,373 @@
+"""Card test 2 of the job that stays (table ST): one block of the long line's own program on the card, on a copy. The line has made the same generations with a job for each, so
+its sealed files say what they must be. The record and the rule: docs/experiments/2026-12-28-job-stays.md.
+
+    staystest.py prepare --bank B --out O [--dry]              finds the sealed link that ST goes on from and the one that the line made after it, claims a link of ST and
+                                                               fills it, ready to go on. Nothing opens the card, so the line can play meanwhile
+    staystest.py check --bank B [--launch]                     what is in the way of a prepare, or of a launch
+    staystest.py mark --marker M                               the state of the owner's marker
+    staystest.py run --out O --marker M --was W --bank B --generations N --minutes T
+                                                               the driver: the identity check and N generations. It ends with the card free, whatever ends it
+    staystest.py read --out O                                  reads a launch, also again, and says the word
+
+What it shares with the test that led to the line's present setting it takes from that one's program, unchanged, in the pinned worktree (``besideplay.py.txt``).
+**Nothing here asks the card for anything:** a question of ours could stand beside the players at work like any other. What the players and the trainer hold they write down themselves.
+No command line names a folder of the line's links: a resume of that link would take it for one of its own and wait."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import shutil
+import statistics
+import sys
+import threading
+import time
+from importlib.machinery import SourceFileLoader
+from itertools import pairwise
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+SHARED = "docs/experiments/source/2026-12-26-beside-play-whole-set/besideplay.py.txt"
+GAP_S = 15.0  # the median from the last record of a play to the first moves of all players in the next one
+LATER_S = 20.0  # by so much more than the shortest cycle one is long that a request to the driver held up, and so much more than any later one the first learn step
+LEAST, MOST = 5, 12  # generations of a launch: with fewer there are no three gaps in which the trainer holds its memory, and a block of the line has twelve
+ENDS_GIB = 20  # of the machine's memory: with less free the test ends
+FREE_GIB = 70  # before a launch: the players take up to 30, and the program wants 33 beside them
+COPY_GIB, REST_GIB = 125, 60  # of the disk, before the claim (it asks for 120) and before a launch
+ORDER = ("games", "rows", "net", "average")
+
+
+def shared(pin: Path) -> Any:
+    """The earlier test's program, told of this one's table."""
+    loader = SourceFileLoader("besideplay", str(pin / SHARED))
+    spec = importlib.util.spec_from_loader("besideplay", loader)
+    assert spec is not None
+    bp = importlib.util.module_from_spec(spec)
+    loader.exec_module(bp)
+    bp.TODAY = "ST"  # its ``parent`` asks both of its tables for the link that they go on from
+    if str(pin) not in sys.path:
+        sys.path.insert(0, str(pin))
+    return bp
+
+
+def mark(marker: Path) -> str:
+    """The owner's marker as it is now. play.sh touches it also when it lies there, and back.sh takes it away."""
+    try:
+        s = marker.stat()
+    except FileNotFoundError:
+        return "none"
+    return f"{s.st_ino}-{s.st_mtime_ns}"
+
+
+# ── The link ───────────────────────────────────────────────────────────────
+
+
+def prepare(a: argparse.Namespace) -> int:
+    """Claims the link as the line's driver would, copies the parent into it and lays the compiled programs there. It is then a run whose supervisor was paused before its first job."""
+    bank, out = a.bank.absolute(), a.out.absolute()
+    pin = Path(pin_of(bank))
+    bp = shared(pin)
+    if code := bp.parent(argparse.Namespace(bank=bank)):
+        return code
+    env = bp.named(bank)
+    from scripts import run_checks, run_control, run_table, vn_control
+    from scripts import tied_control as tc
+
+    class Opens(run_control.Command):
+        """The program's claim without ``run_chain.may_claim``, which looks at the folder beside the run: the line has gone on from this parent already, and a test beside it would stand
+        in the way of the line's own next claim. So this link lies in a folder of its own."""
+
+        def only_a_claim(self, a: dict) -> None:
+            self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
+            self.Run.CHECKS.say_hours(a["parent"])
+
+    def copies(si: dict, kind: Any) -> int:
+        """In place of the walk over the jobs, whose first one needs the card: its second step, which needs none."""
+        kind(si, True).prepared()
+        return vn_control.EXIT_PAUSED
+
+    run_checks.card_mib = lambda: int(env["CARD_MIB"])  # nvidia-smi would open the card, and the line may play
+    vn_control.execute, dry = copies, a.dry
+    if dry:
+        vn_control.open_run = lambda *_: vn_control.EXIT_PAUSED  # everything that a claim looks at comes before this
+    line, like, table = Path(env["LINE"]), bp.load(Path(env["LIKE"])), run_table.Table(run_table.load("ST"))
+    assert table.chain is not None
+    links, permits = out / "links", out / "permits"
+    links.mkdir(parents=True)
+    permits.mkdir()
+    run = links / f"ST-01-{time.strftime('%Y%m%d')}"
+    bp.write(permits / "ST-line.json", {"line": "ST", "table": table.digest, "revision": env["PIN_SHA"], "folder": str(links), "links": table.chain.links, "days": table.chain.days,
+                                        "skipped": [], "repinned": [], "goes_on_unread": []})
+    bp.write(permits / "ST-01.json", {
+        **{k: like[k] for k in ("bank", "gpu_python", "vsc")}, "native": tc.native_inventory(pin), "revision": env["PIN_SHA"], "run": str(run),
+        "line_permit": {"file": str(permits / "ST-line.json"), "sha256": bp.sha(permits / "ST-line.json")},
+        "parent": {"run": env["PARENT"], "end_sha256": env["END_SHA"], "decision": bp.load(line.parents[1] / "start.json")["parent"].get("decision")}})  # what the line went on by
+    this, permit = Opens(), permits / "ST-01.json"
+    asked = this.authorization(permit, bp.sha(permit))
+    code = this.claim(asked, this.canonical("run", str(permit), bp.sha(permit)))
+    if dry and code == vn_control.EXIT_PAUSED:
+        bp.say(f"the claim's checks accept the permit; generations {asked['n']} from {asked['bases']}, block {asked.get('block')}")
+        return 0
+    if code != vn_control.EXIT_PAUSED or not (run / "prepared.json").exists():
+        raise SystemExit(f"the link was not opened: {code}")
+    bp.bring(Path(env["PROGRAMS"]), run / table.control / "loop/forward-cache")
+    side = {"run": str(run), "permit": str(permit), "command": [sys.executable, "-IB", str(run_control.CONTROL)], "hold": str(links / "ST-HOLD"), "env": {}, "line": table.control,
+            "base": asked["bases"][table.control]}
+    bp.write(out / "plan.json", {"sides": {"new": side}, "pin": env["PIN"], "parent": env["PARENT"], "end_sha": env["END_SHA"], "sealed": str(line)})
+    bp.say(f"{run.name} is open, from generation {side['base']}")
+    return 0
+
+
+def pin_of(bank: Path) -> str:
+    return next(x.partition("=")[2] for x in (bank / "pin.env").read_text().splitlines() if x.startswith("PIN="))
+
+
+# ── The driver ─────────────────────────────────────────────────────────────
+
+
+def run(a: argparse.Namespace) -> int:
+    out, plan = a.out.absolute(), json.loads((a.out / "plan.json").read_text())
+    bp = shared(Path(plan["pin"]))
+
+    class Drive(bp.Drive):
+        """The identity check, then the block, by the program's own ``resume``."""
+
+        def __init__(self) -> None:
+            super().__init__(out, 0, a.minutes, lambda: (0, 0))
+            self.card = SimpleNamespace(thread=threading.Thread(target=int), done=threading.Event())  # nobody asks the card
+
+        def watched(self) -> None:
+            if self.signals:
+                raise bp.Stopped(f"signal {self.signals[0]}")
+            if mark(a.marker) != a.was:
+                raise bp.Stopped(f"{a.marker.name} was touched or taken away: somebody wants the card")
+            if os.path.lexists(a.bank / "HOLD"):
+                raise bp.Stopped("HOLD was laid into the test's folder")
+            if time.monotonic() > self.until:
+                raise bp.Stopped(f"the {self.minutes:g} minutes are over")
+            if (free := bp.free_mib()) < a.ends_gib * 1024:
+                raise bp.Stopped(f"{free} MiB of the machine's memory are free, and the test ends below {a.ends_gib} GiB")
+
+        def steps(self) -> None:
+            self.step("new", "I", 0)
+            self.step("new", "new", a.generations)
+
+    bp.write(out / "plan.json", {**plan, "most": 1, "pair": {"new": a.generations}})
+    with (out / "began").open("x") as f:
+        f.write(f"{time.strftime('%F %T')}\n")
+    bp.say(f"start {out.name}: {a.generations} generations, at most {a.minutes:g} minutes")
+    return 0 if Drive().goes() is None else 1
+
+
+# ── The reading ────────────────────────────────────────────────────────────
+
+
+def net(path: Path) -> str:
+    """A digest of what a file of torch holds: two files with the same content differ in their bytes."""
+    import hashlib
+
+    import torch
+
+    h = hashlib.sha256()
+
+    def add(x: Any) -> None:
+        if isinstance(x, dict):
+            for k in sorted(x, key=repr):
+                h.update(repr(k).encode())
+                add(x[k])
+        elif isinstance(x, (list, tuple)):
+            for v in x:
+                add(v)
+        else:
+            h.update(f"{x.dtype} {tuple(x.shape)}".encode() + x.contiguous().numpy().tobytes() if torch.is_tensor(x) else repr(x).encode())
+
+    add(torch.load(path, map_location="cpu", weights_only=False))
+    return h.hexdigest()
+
+
+def holds(bp: Any, d: Path) -> dict[str, str]:
+    """What a sealed generation is, by its content: the games, their rows, the net with the optimizer's state, and the averaged net, which plays."""
+    from scripts.simple_rl_collect_gates import content_digest
+
+    return {"games": bp.sha(d / "collect/games.jsonl"), "rows": str(content_digest(d / "collect")["content_sha256"]), "net": net(d / "train/model.pt"), "average": net(d / "train/model_avg.pt")}
+
+
+def generation(bp: Any, side: dict, g: int, sealed: Path) -> dict | None:
+    """What the program's own records say of one generation, and whether it is that of the line. None: it is not sealed."""
+    run_, name = Path(side["run"]), f"gen_{g:04d}"
+    d = run_ / side["line"] / "loop" / name
+    good = [p for p in sorted(run_.glob(f"jobs/{side['line']}-{g}_a*_*.json")) if bp.load(p)["code"] == 0]
+    if not good or not (d / "phase.json").exists():
+        return None
+    log, stats = good[-1].with_suffix(".log").read_text(errors="replace"), bp.load(d / "collect/stats.json")
+    stamps: dict[str, list[float]] = {}
+    for what, at in bp.STAMP.findall(log):
+        stamps.setdefault(what, []).append(int(at) / 1e9)
+    ahead, place, theirs = bp.said(log, "RUN_AHEAD"), bp.said(log, "RUN_BLOCK"), sealed / name
+    ours = holds(bp, d)
+    line = holds(bp, theirs) if (theirs / "phase.json").exists() else {}
+    return {"generation": g, "place": [place.get("conductor"), place.get("index")], "plays": stats.get("stays", {}).get("plays"), "broke": ahead.get("cut") or ahead.get("no_players"),
+            "differs": [k for k in ORDER if line and ours[k] != line[k]], "compared": bool(line), "games": stats["games"], "rows": stats["rows"],
+            "at": {k: round(pick(stamps[s]), 1) for k, s, pick in (("first moves", "collect_first_move", max), ("played", "collect_played", max), ("sealed", "collect_sealed", max),
+                                                                   ("first update", "first_update", min), ("receipt", "receipt_written", max)) if s in stamps},
+            "players": {str(i): p["stays"] for i, p in enumerate(stats["procs"]) if p.get("stays")}, "trainer": bp.said(log, "RUN_HELD"),
+            "asked": {k: x for k, x in bp.load(d / "train/metrics.json")["summary"].get("trainer_holds", {}).items() if k in ("asked_since", "asked_in_step")}}
+
+
+def asked(rows: list[dict]) -> list[str]:
+    """Every request to the driver that somebody made while players could be at work: in words, by generation. The players', of the card and pinned, after their first play; the
+    trainer's in the whole of every learn step but its first, and in that one from its first update on, when it has its memory and the players begin beside it."""
+    out = [f"generation {r['generation']}: the trainer asked {n} times for {k} memory{'' if i else ' after its first update'}" for i, r in enumerate(rows)
+           for k, n in r["asked"].get("asked_in_step" if i else "asked_since", {}).items() if n > 0]
+    for before, r in pairwise(rows):
+        for p, x in r["players"].items():
+            more = {k: x.get(f"{k}_requests", 0) - before["players"].get(p, {}).get(f"{k}_requests", 0) for k in ("card", "pinned")}
+            out += [f"generation {r['generation']}: player {p} asked {n} times for {k} memory" for k, n in more.items() if n > 0]
+    return out
+
+
+def at_the_twelfth(rows: list[dict]) -> dict[str, dict[str, int]]:
+    """What each would hold after the twelfth generation if it went on growing as from the second one to the last [calculated]."""
+    (first, last), out = ({**r["players"], "trainer": r["trainer"]} for r in (rows[1], rows[-1])), {}
+    for who in first.keys() & last.keys():
+        out[who] = {k: round(first[who][k] + max(0, last[who].get(k, 0) - first[who][k]) * (MOST - 2) / (len(rows) - 2)) for k in ("anon_mib", "card_mib") if k in first[who]}
+    return out
+
+
+def word(f: dict) -> tuple[str, str]:
+    """The word and why, by the record's rule. ``f``: ``stopped``, ``wanted``, ``rows``."""
+    from scripts import run_block
+
+    rows, n = f["rows"], f["wanted"]
+    if other := [f"{r['generation']}: {', '.join(r['differs'])}" for r in rows if r["differs"]]:
+        return "NOT THE SAME DATA", f"other than the line's own in generation {'; '.join(other)}"
+    if broke := [f"{r['generation']}: {r['broke']}" for r in rows if r["broke"]]:
+        return "THE BLOCK BROKE", "; ".join(broke)
+    if f["stopped"] is not None or len(rows) < n:
+        return "UNREAD", f["stopped"] or f"only {len(rows)} of {n} generations are sealed"
+    if missing := [r["generation"] for r in rows if not r["compared"]]:
+        return "UNREAD", f"the line has no sealed files of {missing} to compare with"
+    if [r["place"] for r in rows] != [[rows[0]["place"][0], i] for i in range(n)] or [r["plays"] for r in rows] != list(range(1, n + 1)):
+        return "THE BLOCK BROKE", f"conductor and place in the block, and which play of its players: {[(*r['place'], r['plays']) for r in rows]}"
+    second = {**rows[1]["players"], "trainer": rows[1]["trainer"]}
+    if (much := run_block.grown(second, at_the_twelfth(rows))) is not None:
+        return "TOO MUCH MEMORY", f"carried on to the twelfth generation: {much}"
+    gaps = f["gaps"]
+    if (middle := statistics.median(gaps[1:])) > GAP_S:
+        return "TOO SLOW", f"the median gap is {middle:.1f} s, and {GAP_S:.0f} are the most"
+    first, *later = f["learns"]
+    if f["asked"] and (max(gaps[1:]) > GAP_S or max(f["cycles"]) >= min(f["cycles"]) + LATER_S or first >= max(later) + LATER_S):
+        return "THEY ASK", f"{len(f['asked'])} requests to the driver beside players, and a gap, a cycle or the first learn step is longer than the others"
+    return "GO ON", f"{n} generations are the line's own, the median gap is {middle:.1f} s" + (f"; {len(f['asked'])} requests to the driver beside players held nothing up" if f["asked"] else "")
+
+
+FOLLOWS = {
+    "GO ON": "the line may take it at its next change of link, by the record of LS or LT",
+    "TOO SLOW": "the line stays as it is, until the record says where the seconds go",
+    "THEY ASK": "the line stays as it is, until whoever asked takes that memory before the players of the second generation begin",
+    "TOO MUCH MEMORY": "the line stays as it is, until it is known what grows, or the limits are set anew by a dated amendment",
+    "THE BLOCK BROKE": "the line stays as it is until the cause is found. If the trainer stood beside players at the beginning of its learn step: the same test with after_first_update",
+    "NOT THE SAME DATA": "no line uses it until the difference is explained",
+    "UNREAD": "it says nothing. prepare.sh and start.sh again, once the reason is gone"}
+
+
+def read(a: argparse.Namespace) -> int:
+    out, plan = a.out.absolute(), json.loads((a.out / "plan.json").read_text())
+    bp, side, n = shared(Path(plan["pin"])), plan["sides"]["new"], plan["pair"]["new"]
+    if bp.works_in(side):  # a driver that was killed leaves its supervisor
+        bp.say("the driver left processes: they are ended")
+        if left := bp.leaves_the_card(side, bp.say):
+            bp.say(f"THE CARD IS NOT FREE: processes {left} live on after a kill")
+    stopped = bp.load(out / "stopped.json")["why"] if (out / "stopped.json").exists() else "the driver left no last word: it was killed"
+    rows = []
+    for g in range(side["base"] + 1, side["base"] + n + 1):
+        if (r := generation(bp, side, g, Path(plan["sealed"]))) is None:
+            break
+        rows.append(r)
+    f: dict[str, Any] = {"stopped": stopped, "wanted": n, "rows": rows, "asked": asked(rows),
+                         "gaps": [round(r["at"]["first moves"] - b["at"]["played"], 1) for b, r in pairwise(rows)],
+                         "cycles": [round(r["at"]["sealed"] - b["at"]["sealed"], 1) for b, r in pairwise(rows)][1:],
+                         "learns": [round(r["at"]["receipt"] - r["at"]["first update"], 1) for r in rows]}
+    f["word"], f["because"] = word(f)
+    bp.write(out / "decision.json", f)
+    bp.keeps({**plan, "sides": {"new": side}}, out / "evidence")
+    for k, r in enumerate(rows):
+        first = {p: {x: v[x] for x in ("anon_mib", "card_mib", "card_requests", "pinned_requests") if x in v} for p, v in {**r["players"], "trainer": r["trainer"]}.items()}
+        print(f"generation {r['generation']}: place {r['place'][1]}, {'the same as the line' if r['compared'] and not r['differs'] else r['differs'] or 'NOT COMPARED'}; "
+              + (f"gap {f['gaps'][k - 1]} s, " if k else "") + f"clock {r['at']}\n    {json.dumps(first, sort_keys=True)}")
+    print("\n".join([f"seconds from seal to seal, from the second generation on: {f['cycles']}; from the first update to the receipt: {f['learns']}", *f["asked"]]))
+    bp.say(f"{f['word']}: {f['because']} -> {FOLLOWS[f['word']]}")
+    print(f"The copies must go, once this is written down: rm -r {out}/links", flush=True)
+    return 0
+
+
+# ── Before a launch ────────────────────────────────────────────────────────
+
+
+def check(a: argparse.Namespace) -> int:
+    """0: nothing is in the way. 3: only what waits for a person or for the hour. 1: something is wrong."""
+    bank, wrong, waits = a.bank.absolute(), [], []
+    pin = Path(pin_of(bank))
+    bp = shared(pin)
+    env = bp.named(bank)
+    if (bank / "HOLD").exists():
+        waits.append("HOLD lies in the test's folder")
+    room, free = REST_GIB if a.launch else COPY_GIB, shutil.disk_usage(bank).free >> 30
+    if free < room:
+        waits.append(f"{free} GiB are free on the disk, and {room} are wanted")
+    if a.launch:
+        ready = bp.newest(bank)
+        if ready is None:
+            wrong.append("no link is ready: prepare.sh")
+        else:
+            made = bp.load(ready / "plan.json")
+            due = [x.split(" ", 1) for x in (bank / "inputs/parent-files.txt").read_text().splitlines()]
+            if gone := [x for size, x in due if not bp.same_size(Path(made["parent"]) / x, int(size))]:
+                wrong.append(f"{len(gone)} of the {len(due)} files that every start looks for in the parent are gone, first {gone[0]}: the line's packer has thinned it")
+            if [made["parent"], made["end_sha"], made["pin"]] != [env["PARENT"], env["END_SHA"], env["PIN"]]:
+                wrong.append(f"{ready.name} was made for another parent or pin: rm -r {ready}, and prepare.sh again")
+            print(f"ready: {ready.name}")
+        if os.nice(0):
+            wrong.append(f"this shell runs at nice {os.nice(0)}, and the players would too: start it at 0, as the line does")
+        if bp.free_mib() < FREE_GIB * 1024:
+            waits.append(f"{bp.free_mib() >> 10} GiB of the machine's memory are free, and {FREE_GIB} are wanted")
+        was = bp.seen([])
+        time.sleep(a.look_s)
+        load = bp.between(was, bp.seen([]))
+        print(f"others: {load['others']:.1f} processors, mostly {load['largest']}; {load['gib']:.0f} GiB")
+        if load["others"] > bp.OTHERS_MOST:
+            waits.append(f"other jobs use {load['others']:.1f} processors, and at most {bp.OTHERS_MOST:g} are allowed")
+    print("\n".join([*(f"WRONG: {x}" for x in wrong), *(f"NOT YET: {x}" for x in waits)] or ["nothing is in the way"]), flush=True)
+    return 1 if wrong else 3 if waits else 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter, allow_abbrev=False)
+    sub = p.add_subparsers(dest="action", required=True)
+    by = {name: sub.add_parser(name) for name in ("prepare", "check", "mark", "run", "read")}
+    for name in ("prepare", "check", "run"):
+        by[name].add_argument("--bank", type=Path, required=True)
+    for name in ("prepare", "run", "read"):
+        by[name].add_argument("--out", type=Path, required=True)
+    for name in ("mark", "run"):
+        by[name].add_argument("--marker", type=Path, required=True)
+    by["prepare"].add_argument("--dry", action="store_true", help="the claim's checks only: nothing is claimed or copied")
+    by["check"].add_argument("--launch", action="store_true")
+    by["check"].add_argument("--look-s", type=float, default=60.0)
+    by["run"].add_argument("--was", required=True)
+    by["run"].add_argument("--generations", type=int, required=True)
+    by["run"].add_argument("--minutes", type=float, required=True)
+    by["run"].add_argument("--ends-gib", type=float, default=ENDS_GIB)
+    a = p.parse_args(argv)
+    if a.action == "mark":
+        print(mark(a.marker))
+        return 0
+    if a.action == "run" and not LEAST <= a.generations <= MOST:
+        raise SystemExit(f"--generations is {LEAST} to {MOST}")
+    return {"prepare": prepare, "check": check, "run": run, "read": read}[a.action](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

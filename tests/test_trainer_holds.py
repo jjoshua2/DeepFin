@@ -216,7 +216,7 @@ def test_it_is_taken_when_the_first_update_is_made_and_before_anybody_hears_of_i
 
 
 def test_a_process_that_learns_twice_takes_it_once(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    """The requests are counted anew."""
+    """The requests are counted anew, in the later step from its beginning too."""
     cards: list[LearnsOnACard] = []
 
     def card(device: str) -> LearnsOnACard:
@@ -229,7 +229,7 @@ def test_a_process_that_learns_twice_takes_it_once(tmp_path: Path, monkeypatch: 
     asked = cards[0].asked()
     more = cards[0].block(3 << 30)  # what somebody else asks for between the two
     second = _learns(tmp_path / "2", held)[1]["trainer_holds"]
-    assert first == second
+    assert second == {**first, "asked_in_step": {"card": 0, "pinned": 0}}
     assert len(cards) == 1
     assert cards[0].asked() == {**asked, "card": asked["card"] + 1}
     assert capsys.readouterr().err.count("the trainer holds memory") == 1
