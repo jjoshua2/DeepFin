@@ -247,13 +247,13 @@ def test_a_conductor_that_is_lost_between_two_jobs_costs_a_pass_of_the_gate(benc
 
 
 def test_a_conductor_that_fails_between_two_jobs_says_why(bench, capsys):
-    """Its own output goes nowhere then. The log of the job before is final and stays as it is."""
+    """Its own output goes nowhere then: the log of the job before is final. Here it ends by itself and has the time to write there; a supervisor stops it once it has its word."""
     b = bench()
     b.world.write_text(json.dumps({**read(b.world), "fails": 1}))
     first = b.launch(ADMITTED)
-    r = b.launch(ADMITTED)
-    assert (first.code, r.code, r.place["first"], r.place["index"]) == (0, 0, "A-2", 0)
-    assert first.file.read_text() == first.text
+    why = b.walk.block.begins("A-2", [sys.executable, "-c", ""], str(b.run / "jobs/A-2_a00_0.log"))
+    assert (first.code, b.walk.block.process.wait(60), first.file.read_text()) == (0, 1, first.text)
+    b.walk.end_block(why)
     assert re.fullmatch(r"the block is over after 1 of at most 3 generations: its conductor failed: RuntimeError: made up, in two lines "
                         r"\(block_tiny\.py:\d+ looks < rl_run_block\.py:\d+ main\)\n", capsys.readouterr().out)
 
