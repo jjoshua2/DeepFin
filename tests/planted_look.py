@@ -15,6 +15,9 @@ CALLS, LETS, HIDES = "test_what_only_calls_itself_a_query_is_a_holder_like_any_o
 REAL, FOREIGN, AGAIN = "test_a_query_of_somebody_else_ends_no_block_and_begins_none", "test_a_foreign_job_between_two_generations_ends_the_block", "test_a_launch_looks_at_the_card_again_between_its_children"
 WAITS, TIME, SAID, NAMES = ("test_a_block_waits_for_players_that_stand_in_the_driver_and_nobody_else_does", "test_whatever_ends_a_block_gives_the_driver_its_time",
                             "test_the_reason_is_said_before_anything_is_ended", "test_the_log_names_a_query_that_was_let_be")
+STAYS, BETWEEN, BESIDE = "test_a_conductor_that_fails_says_why_before_it_ends_its_job", "test_a_conductor_that_fails_between_two_jobs_says_why", "test_a_conductor_that_fails_beside_a_job_says_why"
+SAYS = "    except Exception as exc:\n        says_failed(exc)\n        raise\n"
+KEPT, NOW = "    finally:\n        if kept is not None:\n            kept.ends()\n", "    finally:\n        for x in (now, after):\n"
 QUERY = "    return (os.path.basename(name) == QUERY_PROGRAM and stat.S_ISREG(file.st_mode) and file.st_uid == 0 and not file.st_mode & (stat.S_IWGRP | stat.S_IWOTH)\n"
 # name, file, what stands there, what stands there with the fault, tests that must fail
 FAULTS = [
@@ -33,6 +36,11 @@ FAULTS = [
     ("the end of a block has it not", BLOCK, "            ends(self.process)\n", "            stop_child_group(self.process)\n", [TIME]),
     ("the stop of a job has it not", CONTROL, "            run_block.ends(child)\n", "            super().puts_away(child)\n", [TIME]),
     ("the reason comes after the end", CONTROL, "            if not refused:\n                print(", "            block.end()\n            if not refused:\n                print(", [SAID]),
+    ("a conductor whose job stays fails without a word", CONDUCTOR, SAYS + KEPT, KEPT, [STAYS]),
+    ("any other conductor does", CONDUCTOR, SAYS + NOW, NOW, [BETWEEN, BESIDE]),
+    ("it says so after it has ended its job", CONDUCTOR, SAYS + KEPT, SAYS.replace("        says", "        if kept is not None:\n            kept.ends()\n        says") + KEPT, [STAYS]),
+    ("a failure beside a job has no reason", CONDUCTOR, "says(over=why, why=why)", "says(over=why)", [BESIDE]),
+    ("it writes into the log that is final", CONDUCTOR, "            writes_to(os.devnull)  # the log is final\n            says(code=code, goes_on=goes_on)\n", "            says(code=code, goes_on=goes_on)\n", [BETWEEN]),
 ]
 FILES = ["tests/test_gpu_gate.py", "tests/test_child_group.py", "tests/test_run_block.py", "tests/test_run_stays.py"]
 del QUERY
