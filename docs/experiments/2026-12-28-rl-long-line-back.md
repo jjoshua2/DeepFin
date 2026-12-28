@@ -13,6 +13,8 @@
 
 **After a later link of LS** `parent.kind` becomes `LS-02` or `LS-03`, and the permit has 2 links or 1. **If the line went on in `LT` in place of LS,** it becomes `LT-01` or `LT-02`. Either way by a dated amendment of table and record, before the claim.
 
+**If LS's link stops for good before A-1815 and is closed,** the way is open there too: LU goes on from its last sealed generation, with the same games, rows and nets as a line that never had `stays` [the reviewer's walk, on the same branch]. The start, the number of links and the end are then others than here, and a dated amendment of table and record fixes them before the claim.
+
 ## When
 
 - **What decides** stands in LS's record: "The first block", its amendment, and "What ends LS". Nothing of that is judged anew here.
@@ -23,8 +25,11 @@
 
 ## Before the first claim
 
-1. **A pin that has this table.** LS's pin, 3380432df, has not: it is older. The best one is the commit of main that brings this table, as long as no other program file differs there from LS's pin.
-   With any other commit, or if one does, somebody who did not write it reads the list of the program files that differ from LS's pin. If one of them plays, trains or judges, the proofs of LQ's change of pin are due: known games on the card, and two small generations.
+1. **A pin that has this table.** LS's pin, 3380432df, has not: it is older. The best one is the commit of main that brings this table, as long as no other program file differs there from LS's pin. Then no new proof is needed, because both that LQ's record asks for are there:
+   - **Known games on the card, by new processes:** the first play of card test 2's block, at LS's pin. So this rests on its word, GO ON or SHORT GO ON, without which there is no LS either.
+   - **Small generations with LQ's block at both pins:** card test 2 has not made them, for it has LS's block. The reviewer of the pull request that brings this table has, on GitHub's machines: three generations at LQ's pin 327a6467a and at 8a0fba460, which differs from LS's pin in no program file but this table. By the plain forward all 45 files were equal by content, and with the compiled net without helpers, as LQ has it, all 51 [measured; branch `checks/2240-review`].
+
+   With any other commit, or if another program file differs, somebody who did not write it reads the list of the program files that differ from LS's pin. If one of them plays, trains or judges, the same two proofs are due for the new pin.
 2. **A permit of its own** (LU, that pin, the links above), and `LS-REVOKED` beside the links, so that LS claims nothing any more.
 3. **A kit** made from LS's, as that was made from LQ's: names, `AFTER`, the pins of the links before, the packer's names.
 4. **The room** that a claim wants, about 141 GiB. The kit's `DRY=1 change.sh` says it.

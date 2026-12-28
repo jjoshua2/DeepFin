@@ -28,9 +28,9 @@ About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed bef
 
 | what | must be | otherwise |
 |---|---|---|
-| Blocks that ended early (`BLOCKS CUT SHORT`, `the block is over after` fewer than 12) | none in the first block | look at the reason. At a memory limit: the limits are looked at before the next link. If three of the first five blocks end early: back to LQ's table at the next change of link |
+| Blocks that ended early (`BLOCKS CUT SHORT`, `the block is over after` fewer than 12). An end by a game, a hold or a person's stop [is none](#amendment-of-2026-12-28-the-first-block-and-the-way-back) | none in the first block | look at the reason. At a memory limit: the limits are looked at before the next link. If three of the first five blocks end early: back to LQ's table at the next change of link |
 | `asked_in_step` of the trainer in the `health` lines | 0 | named in the record. It changes no bit |
-| The median from seal to seal, third to eleventh cycle | at most 0.91 times that of LQ's last two blocks, with the driver [in the same state](2026-12-28-job-stays.md#the-state-of-the-driver); [how it is read](#amendment-of-2026-12-28-the-first-block-and-the-way-back) | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
+| The median from seal to seal, third to eleventh cycle | at most 0.91 times that of LQ's last two blocks, with the driver [in the same state](2026-12-28-job-stays.md#the-state-of-the-driver); [how it is read](#amendment-of-2026-12-28-the-first-block-and-the-way-back) | the line goes on, because no generation is wrong. If the first five whole blocks are all above it: back at the next change of link, unless LS is more than 10 % slower than card test 2 was and the cause is found and removed by then |
 | The twelfth generation, played again by new processes | the same games and rows | the link is stopped, and the cause is found first |
 
 **The last row is needed only after the word SHORT GO ON.** It costs six minutes of the card, in the first gap that comes anyway. After GO ON card test 2 has compared twelve generations already.
@@ -66,9 +66,11 @@ Made before the first claim and before card test 2 had its word, after a second 
 - It is the median of the third to the eleventh cycle from seal to seal, for each whole block of LS.
 - It is held against the mean of the same median of LQ's last two whole blocks in which the driver was quick, which means at most 255 s. LS's block fits at 0.91 of that or less.
 - **One block above the limit says nothing.** LS's own cycles cannot show the state of the driver, because the mark of 255 s is one for LQ.
-- **If the first five whole blocks are all above it,** card test 2's own cycles decide what that means. LS is more than 10 % slower than the test was: then the driver or something new costs the time, not the setting, and that is looked for first. Otherwise the setting gains too little: back at the next change of link.
+- **If the first five whole blocks are all above it,** one comparison decides what follows: the mean of their five medians, against the median of card test 2's third to eleventh cycle, or of those among them that the test made.
+  - **At most 1.10 times the test's:** the setting gains too little. Back at the next change of link.
+  - **More than that:** the driver or something new costs the time, not the setting. The cause is looked for until the next change of link. **If it is not found and removed by then: back.** If it is, it is written here with its evidence, and the next five whole blocks are read against 0.91 again. If all five are above it, LS goes back at the change of link after them, whatever the cause.
 
-**Early ends (first row):** `BLOCKS CUT SHORT` counts memory limits only. The kit's `watch.sh` now also raises an alarm when three of the last five blocks ended early, for whatever reason but a game or a hold. The row's rule stands: three of the first five means back at the next change of link.
+**Early ends (first row):** `BLOCKS CUT SHORT` counts memory limits only. The kit's `watch.sh` now also raises an alarm when three of the last five blocks ended early, for whatever reason but a game, a hold or a person's stop. **The row's rule counts in the same way:** a block that ended by one of these three is one of the five, but no early end. Three early ends among the first five blocks mean back at the next change of link.
 
 **The way back before LS has sealed a generation has one step more.** LQ's pin refuses its link 4 as long as LS's link lies beside it and got further than its claim, and a link that was only paused cannot be closed. `put-aside.sh` in the kit moves its folder away, whole. It refuses once LS has sealed a generation, and it deletes nothing. A dated note here belongs to it.
 
