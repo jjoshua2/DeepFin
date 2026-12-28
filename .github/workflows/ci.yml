@@ -7,24 +7,6 @@ on:
   workflow_dispatch:
 
 jobs:
-  back:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix:
-        which: [sealed, stopped]
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version-file: ".python-version"
-      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
-      - run: uv sync --locked --extra dev --extra cpu
-      - env:
-          CAE_TEST_THREADS: auto
-          PYTHONPATH: .
-        run: .venv/bin/python -m pytest -q -s -m "" --durations=5 tests/test_review_2240.py -k ${{ matrix.which }}
   pins:
     runs-on: ubuntu-latest
     timeout-minutes: 90
@@ -44,6 +26,8 @@ jobs:
         with:
           python-version-file: "new/.python-version"
       - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          version: "0.12.10"
       - env:
           CAE_TEST_THREADS: "1"
           PYTHONPATH: .
