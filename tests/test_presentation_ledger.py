@@ -23,11 +23,12 @@ ALL_HELD = 3  # a generation of which no row is trained
 
 
 def _games(g: int) -> np.ndarray:
-    """Eight games of three rows; of ``ALL_HELD`` only held-out ones."""
+    """Eight games of three rows; of ``ALL_HELD`` only held-out ones. The held-out ones lie at other places in every generation, so that rows of one that are
+    counted for another are seen."""
     ids = np.arange(1000 * g, 1000 * g + 500)
     held = learn.holdout_mask({"game_id": ids}, SETTINGS.holdout_frac)
     few = ids[held][:8] if g == ALL_HELD else np.concatenate([ids[held][:2], ids[~held][:6]])
-    return np.repeat(few, 3)
+    return np.repeat(np.roll(few, g), 3)
 
 
 def _train(run: Path, g: int) -> Path:
