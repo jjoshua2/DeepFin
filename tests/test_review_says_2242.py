@@ -7,6 +7,7 @@ import time
 
 import pytest
 
+from chess_anti_engine.utils import child_group
 from tests import block_tiny as bt
 from tests.test_run_block import ADMITTED
 from tests.test_run_block import bench as bench
@@ -19,14 +20,12 @@ def _next(b, log: str):
     return b.walk.block.begins(label, [sys.executable, "-c", KEEPS, str(b.n + 1)], log, next=b.walk.next_job(label), folder=str(b.run / f"gen-{b.n + 1}"))
 
 
-def _gone(b, capsys) -> None:
-    """Their conductor was reaped by the test itself, so ``Block.end`` does not look at its group. Who is left, and for how long?"""
-    since, first = time.monotonic(), bt.left(b.run)
-    while bt.left(b.run) and time.monotonic() - since < 30:
-        time.sleep(0.05)
-    with capsys.disabled():
-        print(f"\nLEFT at first {first}, after {time.monotonic() - since:.2f} s {bt.left(b.run)}")
-    assert not bt.left(b.run)
+def _ended(b) -> None:
+    """The conductor has ended by itself. It is not reaped: the supervisor does that only once its group is empty (child_group.child_running)."""
+    until = time.monotonic() + 60
+    while child_group.child_running(b.walk.block.process):
+        assert time.monotonic() < until
+        time.sleep(0.02)
 
 
 def test_a_staying_jobs_last_log_is_left_alone(stays, capsys):
@@ -36,21 +35,23 @@ def test_a_staying_jobs_last_log_is_left_alone(stays, capsys):
     why = _next(b, str(b.run / "jobs/A-2_a00_0.log"))
     assert isinstance(why, str)
     assert why.startswith("its conductor failed: RuntimeError: made up")
-    assert b.walk.block.process.wait(60) == 1
+    _ended(b)
     assert first.file.read_text() == first.text
     b.walk.end_block(why)
-    _gone(b, capsys)
+    assert not bt.left(b.run)
 
 
 def test_a_staying_jobs_conductor_that_fails_in_a_turn_is_no_success(stays, capsys):
     b = stays()
     first = b.makes()
     b.walk.playing = job = _next(b, str(b.run / "jobs/none.log"))
-    assert (job.wait(), job.returncode) == (1, 1)
+    _ended(b)
+    assert job.returncode is None
     assert b.walk.block.why.startswith("its conductor failed: FileNotFoundError: ")
     assert first.file.read_text() == first.text
     b.walk.end_block(b.walk.block.why)
-    _gone(b, capsys)
+    assert job.returncode == 1
+    assert not bt.left(b.run)
 
 
 @pytest.mark.parametrize("kind", ["job", "stays"])

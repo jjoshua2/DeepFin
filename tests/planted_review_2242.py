@@ -9,6 +9,7 @@ SAYS = "    except Exception as exc:\n        says_failed(exc)\n        raise\n"
 KEPT, NOW = "    finally:\n        if kept is not None:\n            kept.ends()\n", "    finally:\n        for x in (now, after):\n"
 FINAL = "            writes_to(os.devnull)  # the log is final\n"
 FAULTS = [
+    ("NO FAULT", FINAL + "            says(code=code, goes_on=goes_on)\n", FINAL + "            says(code=code, goes_on=goes_on)\n"),
     ("it says nothing", "    with contextlib.suppress(OSError):  # the supervisor has ended\n        says(over=why, why=why)\n", "    del why\n"),
     ("only the answer to a request", "says(over=why, why=why)", "says(over=why)"),
     ("only the reason of a job's end", "says(over=why, why=why)", "says(why=why)"),
