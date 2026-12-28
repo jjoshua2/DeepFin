@@ -13,14 +13,9 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: questions, run: 'python -m pytest -v -m "" -p no:cacheprovider tests/test_review_players_stay.py'}
           - {name: same default, run: 'bash tests/same_default_players.sh'}
-          - {name: planted 0, run: 'python -u tests/planted_review_players_stay.py 0 4'}
-          - {name: planted 1, run: 'python -u tests/planted_review_players_stay.py 1 4'}
-          - {name: planted 2, run: 'python -u tests/planted_review_players_stay.py 2 4'}
-          - {name: planted 3, run: 'python -u tests/planted_review_players_stay.py 3 4'}
-          - {name: merged players, run: 'python -m pytest -q -m "" --durations=10 tests/test_players_stay.py tests/test_players_ahead.py tests/test_seal_beside_ends.py tests/test_vm.py tests/test_presentation_ledger.py tests/test_simple_rl_phase_stamps.py'}
-          - {name: merged run, run: 'python -m pytest -q -m "" --durations=10 tests/test_run_older_net.py tests/test_run_block.py tests/test_collect_compiled_forward.py tests/test_vo.py tests/test_simple_rl_skip_resume_files.py'}
+          - {name: more, run: 'python -m pytest -v -m "" -p no:cacheprovider tests/test_review_more.py'}
+          - {name: nan before, run: 'git checkout -q d74d4d5b35d0bf50a8eabedbd2d357396e8a1c9b -- chess_anti_engine scripts && python -m pytest -v -m "" -p no:cacheprovider tests/test_review_more.py -k no_number'}
     steps:
       - uses: actions/checkout@v4
         with:

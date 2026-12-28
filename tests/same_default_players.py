@@ -22,6 +22,8 @@ def makes(root: Path) -> None:
     from tests.test_collect_compiled_forward import _checkpoint, _collect, _settings
 
     collect._open_stockfish = quiet_stockfish
+    import inspect
+    print("tree:", collect.code_identity()["package_sha256"], "a crew takes", list(inspect.signature(Crew.__init__).parameters), "from", collect.__file__, file=sys.__stderr__, flush=True)
     for form in ("module", "lean16_compiled"):
         at = root / form
         at.mkdir(parents=True)
@@ -73,6 +75,7 @@ def compares(one: Path, other: Path) -> int:
     for name in names[0]:
         if name.endswith((".json", ".jsonl")):
             texts = [(r / name).read_text() for r in (one, other)]
+            texts = [x.replace(str(r), "ROOT") for x, r in zip(texts, (one, other), strict=True)]
             a, b = (dict(flat([json.loads(x) for x in y.splitlines()] if name.endswith(".jsonl") else json.loads(y))) for y in texts)
             if list(a) != list(b):
                 keys.append((name, sorted(set(a) ^ set(b))[:10] or "another order"))
