@@ -186,9 +186,10 @@ def test_what_has_no_carried_answer_is_counted(run: Path) -> None:
 
 
 def test_presented_rows_that_are_not_the_sealed_ones_are_refused_as_before(run: Path) -> None:
+    """Also a list that says the same in another order, which only its digest shows."""
     path = _train(run, LAST) / learn.PRESENTED
     with np.load(path) as z:
-        np.savez(path, **{**z, "row": z["row"][::-1]})
+        np.savez(path, **{**z, "gen": z["gen"][::-1], "row": z["row"][::-1]})
     for carry in (True, False):
         with pytest.raises(ValueError, match=r"gen_0005.*does not match the sealed training phase"):
             pl.read(run, LAST + 1, SETTINGS, sealed=_sealed(run), carry=carry)
