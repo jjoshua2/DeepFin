@@ -47,7 +47,7 @@ if sys.argv[1] == "prepare":
     tied_control.native_inventory = lambda root: {{}}  # the test's checkout has the extensions of one Python only
 from tests.test_catch_up_record import _load
 tool = _load("staystest", __import__("pathlib").Path({tool!r}))
-tool.FREE_GIB = 1
+tool.FREE_GIB = tool.COPY_GIB = tool.REST_GIB = 1  # of the machine that runs this test
 sys.exit(tool.main())
 '''
 MOST_S = 900.0
