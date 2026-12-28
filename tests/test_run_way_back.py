@@ -1,5 +1,5 @@
 """The way back from one job for each block (``block.stays``) to a job for each generation, with the real supervisor, conductor, jobs and players of a tiny line (tests/block_tiny.py):
-the walk that the long line takes from LS to LU (docs/experiments/2026-12-28-rl-long-line-back.md). The next link's generations must be those of a line that never had ``stays``.
+the walk that the long line takes from LS to LU, by the record of LU. The next link's generations must be those of a line that never had ``stays``.
 
 That the registered tables allow the step is tests/test_long_line_job_stays_record.py's. The walks were first made by the reviewer of #2240."""
 
