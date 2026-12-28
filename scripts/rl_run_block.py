@@ -31,6 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import traceback
 from pathlib import Path
 from typing import Any
 
@@ -74,6 +75,15 @@ def writes_to(path: str) -> None:
 
 def says(**word: object) -> None:
     os.write(0, json.dumps(word).encode() + b"\n")
+
+
+def says_failed(exc: Exception) -> None:
+    """Tells the supervisor why this process fails, and where, before it ends anything. Between two jobs its own output goes nowhere, because the log of the last one is final;
+    the supervisor waits for the answer to its request then, and prints this as the reason of the block's end."""
+    at = " < ".join(f"{Path(x.filename).name}:{x.lineno} {x.name}" for x in reversed(traceback.extract_tb(exc.__traceback__)))
+    why = f"{gpu_gate.one_line(f'its conductor failed: {type(exc).__name__}: {exc}')} ({at})"
+    with contextlib.suppress(OSError):  # the supervisor has ended
+        says(over=why, why=why)
 
 
 # ── The next job, ahead of its turn ────────────────────────────────────────
@@ -361,6 +371,9 @@ def stays(start: dict, run: Path, status: str, seen: dict) -> None:
             says(code=code, goes_on=goes_on, why=kept.why)
             if not goes_on:
                 break
+    except Exception as exc:
+        says_failed(exc)
+        raise
     finally:
         if kept is not None:
             kept.ends()
@@ -378,16 +391,16 @@ def plays_already(job: dict) -> bool:
 def looks(start: dict, made: int, status: str, waits: bool = False, playing: bool = False) -> tuple[str | None, dict]:
     """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. ``playing``: they play
     already. Only then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
-    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all."""
+    their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all. A query of somebody else's by nvidia-smi is no
+    job (gpu_gate.card_query): it may hold the device until the players have ended. What was seen names it in ``queries``."""
     if made >= start["block"]["generations"]:
         return f"it has made its {made} generations", {}
     if status != "OK":
         return "the gate passed beside a foreign job, and each generation asks it anew", {}
-    own = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}
-    if playing:
-        return gpu_gate.still_alone(asks=False)[0], {"status": "OK", "memory_used_mib": None, "utilisation_pct": None, "foreign": [], **own, "not_asked": "its players play already"}
-    why, used = gpu_gate.still_alone(**own)
-    return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own}
+    own, queries = {"own_mib": start["players_ahead"]["held_mib"]} if waits else {}, list[str]()
+    why, used = gpu_gate.still_alone(asks=False, queries=queries) if playing else gpu_gate.still_alone(**own, queries=queries)
+    return why, {"status": "OK", "memory_used_mib": used, "utilisation_pct": None, "foreign": [], **own, **({"not_asked": "its players play already"} if playing else {}),
+                 **({"queries": queries} if queries else {})}
 
 
 def plays(argv: list[str], job: subprocess.Popen | None = None, after: Ahead | None = None) -> int:
@@ -493,6 +506,9 @@ def main() -> int:
             says(code=code, goes_on=goes_on)
             if not goes_on:
                 break
+    except Exception as exc:
+        says_failed(exc)
+        raise
     finally:
         for x in (now, after):
             if x is not None:

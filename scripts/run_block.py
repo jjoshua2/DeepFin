@@ -91,6 +91,9 @@ TRAINER_LATE_S = 60.0  # so long after the last record of a play the players of 
 # To be confirmed by card test 2 (docs/experiments/2026-12-28-job-stays.md).
 PLAYER_MORE_MIB, PLAYERS_MORE_MIB, TRAINER_MORE_MIB = 1024, 2048, 2048
 LIMIT = "a memory limit"  # so begins the reason of a block that ended for that
+# So long the processes of a block may take to be gone after the hard kill. One that stands in a request to the graphics driver ends only when that is answered: after up to 203 s
+# (WSL, 2026-12-26), and in card test 2 (2026-12-28) 48 s after the kill, beside a query of somebody else's.
+ENDING_S, SLOW_END_S = 240.0, 15.0
 
 
 # ── The processes ──────────────────────────────────────────────────────────
@@ -128,6 +131,14 @@ def starter(start: dict, start_sha: str, pid: int) -> int:
     said = Path(f"/proc/{pid}/cmdline").read_bytes().rstrip(b"\0").decode().split("\0")
     check(said in [argv(start, start_sha, alone) for alone in (False, True)], "not started by the conductor of a block")
     return int(Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()[1])
+
+
+def ends(conductor: Any) -> None:
+    """``stop_child_group`` for a block's conductor, or a job of it, and all that it leads: with the time that the driver may take, and a word when it took long."""
+    began = time.monotonic()
+    stop_child_group(conductor, kill_wait=ENDING_S)
+    if (took := time.monotonic() - began) >= SLOW_END_S:
+        print(f"it took {took:.0f} s until all processes of the block had ended", flush=True)
 
 
 class Block:
@@ -178,7 +189,7 @@ class Block:
         self.goes_on = False
         self.link.close()
         if self.process.returncode is None:
-            stop_child_group(self.process)
+            ends(self.process)
 
 
 class Job:

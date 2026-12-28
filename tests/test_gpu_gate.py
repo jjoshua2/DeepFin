@@ -455,6 +455,50 @@ def test_a_launch_looks_at_the_card_again_between_its_children(world):
     assert "GPU work is running: pid 900" in str(looks(3_000)[0])
 
 
+SMI = "/usr/lib/wsl/lib/nvidia-smi"
+ASKS = ["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader"]
+
+
+def _runs(world, argv: list[str], file: str | None = SMI, *, uid: int = 0, mode: int = stat.S_IFREG | 0o555) -> None:
+    """Process 900 holds the device and runs ``file``, whose owner and mode these are; None: nobody can read which file."""
+    d = world.proc.add(900, 400, argv, gpu_fd=True)
+    if file is not None:
+        (d / "exe").symlink_to(file)
+        world.proc.fd_stats[d / "exe"] = SimpleNamespace(st_uid=uid, st_mode=mode)
+
+
+@pytest.mark.parametrize("argv", [ASKS, ["nvidia-smi"], [SMI, "-q"], ["nvidia-smi", "--query-compute-apps=pid,used_memory", "--format=csv", "--id=0"], ["nvidia-smi", "-L"]])
+def test_the_look_between_two_children_lets_a_query_be_and_the_full_check_does_not(world, argv):
+    """It holds the device until the driver answers, beside a card at work for minutes, and computes nothing."""
+    _runs(world, argv)
+    for asks in (True, False):
+        queries: list[str] = []
+        assert g.still_alone(world.seams(), asks=asks, queries=queries)[0] is None
+        assert queries == [f"pid 900: {' '.join(argv)}"]
+        assert g.still_alone(world.seams(), asks=asks)[0] is None
+    d = decide(world)
+    assert (d.code, d.reasons) == (g.EXIT_REFUSED, [f"a process holds the GPU device: pid 900 via fd 3: {' '.join(argv)}"])
+
+
+@pytest.mark.parametrize("beside", ["holds the device", "is a listed job", "cannot be read"])
+def test_a_query_hides_no_job(world, beside):
+    _runs(world, ASKS)
+    world.proc.add(901, 1, ["python3", "scripts/match_checkpoints.py" if beside == "is a listed job" else "own.py"], gpu_fd=beside == "holds the device", unreadable=beside == "cannot be read")
+    assert "pid 901" in str(g.still_alone(world.seams(), asks=False)[0])
+
+
+@pytest.mark.parametrize(("argv", "how"), [
+    ([*ASKS, "-l", "5"], {}), ([*ASKS, "--loop=5"], {}), (["nvidia-smi", "dmon"], {}), (["nvidia-smi", "-pl", "300"], {}), (["nvidia-smi", "--gpu-reset"], {}),
+    (ASKS, {"file": "/usr/bin/python3.12"}), (ASKS, {"file": "/usr/bin/bash"}), (ASKS, {"file": f"{SMI} (deleted)"}), (ASKS, {"file": None}),
+    (ASKS, {"uid": UID}), (ASKS, {"mode": stat.S_IFREG | 0o775}), (ASKS, {"mode": stat.S_IFREG | 0o757}),
+], ids=["loop", "long loop", "monitor", "setting", "reset", "python by that name", "script by that name", "replaced file", "unreadable", "the user's own file", "group may write", "all may write"])
+def test_what_only_calls_itself_a_query_is_a_holder_like_any_other(world, argv, how):
+    _runs(world, argv, **how)
+    queries: list[str] = []
+    assert str(g.still_alone(world.seams(), asks=False, queries=queries)[0]).startswith("a process holds the GPU device: pid 900 via fd 3: nvidia-smi")
+    assert queries == []
+
+
 def test_for_pid_must_be_an_ancestor(world):
     with pytest.raises(g.GateUsageError):
         decide(world, for_pid=999)

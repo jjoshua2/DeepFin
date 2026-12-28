@@ -1,6 +1,6 @@
 # 2026-12-28 · LS · The long line goes on with one job for each block
 
-**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON or SHORT GO ON.** A coordinator who did not write it starts the run.
+**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON.** SHORT GO ON is [no longer enough](#second-amendment-of-2026-12-28-the-pin) since run-1. A coordinator who did not write it starts the run.
 
 **LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
 
@@ -37,7 +37,7 @@ About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed bef
 
 ## Before the first claim
 
-1. Card test 2 has said GO ON or SHORT GO ON, and somebody who did not write it has read it.
+1. Card test 2 has said GO ON or SHORT GO ON (since run-1: [GO ON](#second-amendment-of-2026-12-28-the-pin)), and somebody who did not write it has read it.
 2. **The line's pin is the very commit at which it said so,** and that commit is in main. The test has then made LQ's games, rows and nets at this pin, and no other proof of the pin is needed. With any other commit the proofs of LQ's own change of pin are due: known games on the card, and two small generations.
 3. The new kit's watch looks for `BLOCKS CUT SHORT` in the driver's log.
 
@@ -59,7 +59,7 @@ About 22 hours of the card for 480 generations [calculated], where LQ takes abou
 
 Made before the first claim and before card test 2 had its word, after a second reader had looked at the kit.
 
-**The pin** is 3380432df, the merge of the pull request that built `stays`. Card test 2 runs at that commit. What follows changes the kit and this record, and no program.
+**The pin** ([since moved](#second-amendment-of-2026-12-28-the-pin)) is 3380432df, the merge of the pull request that built `stays`. Card test 2 runs at that commit. What follows changes the kit and this record, and no program.
 
 **The time (third row of the table) is read by `pace.py` in the kit,** in these words:
 
@@ -77,6 +77,16 @@ Made before the first claim and before card test 2 had its word, after a second 
 **The way back after that is registered:** [`LU`](2026-12-28-rl-long-line-back.md), after `LS-01`.
 
 **The room:** the claim wants about 141 GiB, and about 155 are forecast at A-1695 [both calculated]. So the 20 GB of copies of card test 2 go before the change.
+
+## Second amendment of 2026-12-28: the pin
+
+[Run-1 of card test 2](2026-12-28-job-stays.md#run-1-unread) is UNREAD. Its block was cut, most likely by another program's question to the card, and the end of that block failed. Both are repaired.
+
+- **LS begins only after run-2 has made its whole block, so after GO ON.** SHORT GO ON, which this record accepts elsewhere, is not enough this time: that run-1 is UNREAD and not THE BLOCK BROKE was [decided after the run](2026-12-28-job-stays.md#run-1-unread).
+- **The pin is no longer 3380432df, but the commit of run-2:** the merge of the pull request with the repairs. "Before the first claim" holds for that one.
+- **What changed in the program** since 3380432df: the look between two generations, the end of a block, what a conductor says that fails, the parent in the test's own table, and the table `LU`.
+- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log.
+- **Until the card is free after a block's end it may now take up to four minutes,** when a player stands in the driver. The supervisor then says how long it took.
 
 ## Registered values
 

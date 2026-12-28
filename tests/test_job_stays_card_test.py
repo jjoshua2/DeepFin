@@ -378,7 +378,7 @@ def test_the_tests_table_is_the_lines_with_the_job_that_stays():
     new = run_table.load("ST")
     assert {k for k in {*lq.TABLE, *new} if lq.TABLE.get(k) != new.get(k)} == {"name", "record", "parent", "chain", "lines", "block"}
     assert new["block"] == {**lq.TABLE["block"], "trainer_holds": True, "stays": "at_seal"}
-    assert new["parent"] == {"kind": "LQ-01", "line": "A", "chosen_by": "continues"}
+    assert new["parent"] == {"kind": "LQ-02", "line": "A", "chosen_by": "continues"}
     assert {**new["chain"], "links": lq.TABLE["chain"]["links"]} == lq.TABLE["chain"]
     assert {**new["lines"]["A"], "generations": 120} == lq.TABLE["lines"]["A"]
     assert new["lines"]["A"]["generations"] > 12  # with its last one the link would be sealed for good

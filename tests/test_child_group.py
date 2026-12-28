@@ -15,6 +15,7 @@ from unittest.mock import patch
 import pytest
 
 from chess_anti_engine.utils import child_group
+from scripts import run_block
 from tests import kill_guard
 
 OWN_PID, OWN_GROUP = 5000, 4000
@@ -93,15 +94,17 @@ NEVER = -1  # a group member no signal removes
 
 class FakeChild:
     """A fake Popen. ``exits_on`` is the signal its leader dies of; ``others`` maps the group's other members to
-    the signal they die of (None: they finish by themselves when first looked at after the leader is gone).
+    the signal they die of (None: they finish by themselves when first looked at after the leader is gone; a
+    float: so many seconds after the hard kill, as one that stands in a request to the graphics driver).
     ``lost``: something else reaped the leader, so waiting for it fails as it does for a pid that is not ours;
     ``lost_on``: that happens when this signal arrives."""
 
     def __init__(self, pid: int, *, exits_on: int | None = signal.SIGTERM,
-                 others: Mapping[int, int | None] | None = None, exited: bool = False, polled: bool = False,
+                 others: Mapping[int, float | None] | None = None, exited: bool = False, polled: bool = False,
                  lost: bool = False, lost_on: int | None = None) -> None:
         self.pid, self.exits_on, self.lost, self.lost_on = pid, exits_on, lost, lost_on
-        self.others: dict[int, int | None] = dict(others or {})
+        self.others: dict[int, float | None] = dict(others or {})
+        self.late: dict[int, float] = {}  # when those end that need longer
         self.returncode = 0 if polled else None
         self.running, self.reaps = not (exited or polled or lost), 0
 
@@ -118,8 +121,8 @@ class FakeChild:
         return self.returncode
 
 
-def _stop(child: FakeChild, groups: dict[int, int] | None = None, **waits) -> list[tuple]:
-    """stop_child_group against a fake child: every os and /proc access is replaced, and time does not pass.
+def _stop(child: FakeChild, groups: dict[int, int] | None = None, by=child_group.stop_child_group, **waits) -> list[tuple]:
+    """stop_child_group, or its caller ``by``, against a fake child: every os and /proc access is replaced, and time does not pass.
     The fake pid reaches only these replacements; child_running and the held check run for real against them."""
     rec, stack = _patched({child.pid: child.pid} if groups is None else groups)
     now = [0.0]
@@ -130,12 +133,14 @@ def _stop(child: FakeChild, groups: dict[int, int] | None = None, **waits) -> li
             child.running = False
         if sig == child.lost_on:
             child.lost = True
-        child.others = {p: s for p, s in child.others.items() if s == NEVER or sig not in (s, signal.SIGKILL)}
+        if sig == signal.SIGKILL:
+            child.late |= {p: now[0] + s for p, s in child.others.items() if isinstance(s, float) and p not in child.late}
+        child.others = {p: s for p, s in child.others.items() if s == NEVER or p in child.late or sig not in (s, signal.SIGKILL)}
 
     def members(pgid: int) -> list[int]:
         assert pgid == child.pid
         if not child.running:
-            child.others = {p: s for p, s in child.others.items() if s is not None}
+            child.others = {p: s for p, s in child.others.items() if s is not None and now[0] < child.late.get(p, float("inf"))}
         return list(child.others)
 
     def waitid(idtype: int, pid: int, options: int):
@@ -156,7 +161,7 @@ def _stop(child: FakeChild, groups: dict[int, int] | None = None, **waits) -> li
     for p in stack:
         p.start()
     try:
-        child_group.stop_child_group(child, **waits)
+        by(child, **waits)
     finally:
         for p in reversed(stack):
             p.stop()
@@ -217,6 +222,21 @@ def test_stop_child_group_fails_closed():
         _stop(FakeChild(1))  # the reviewer's fake child
     with pytest.raises(child_group.ChildGroupRefused):
         _stop(FakeChild(7001), groups={7001: 6000})  # not the leader of its group
+
+
+def test_a_block_waits_for_players_that_stand_in_the_driver_and_nobody_else_does(capsys):
+    """48 s in card test 2 (2026-12-28), and up to 203 s seen before that. What has not ended after four minutes is an error there too."""
+    for seconds in (48.0, 203.0):
+        stands = FakeChild(7001, exits_on=KILL, others={7002: seconds, 7003: KILL})
+        assert _stop(stands, by=run_block.ends) == [(7001, TERM), (7001, KILL)]
+        assert (stands.others, stands.reaps) == ({}, 1)
+        assert capsys.readouterr().out == f"it took {seconds + 6:.0f} s until all processes of the block had ended\n"  # 6 s after the first signal
+        with pytest.raises(child_group.ChildGroupAlive):
+            _stop(FakeChild(7001, exits_on=KILL, others={7002: seconds}))
+    with pytest.raises(child_group.ChildGroupAlive):
+        _stop(FakeChild(7001, exits_on=KILL, others={7002: 300.0}), by=run_block.ends)
+    _stop(FakeChild(7001, others={7002: KILL}), by=run_block.ends)
+    assert capsys.readouterr().out == ""  # an ordinary end says nothing of its time
 
 
 # ── The group scan (every /proc access replaced) ───────────────────────────

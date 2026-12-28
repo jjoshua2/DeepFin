@@ -154,6 +154,7 @@ def card() -> None:
     gpu_gate.check = lambda tool, **kw: check(tool, env={k: x for k, x in os.environ.items() if k != "CUDA_VISIBLE_DEVICES"}, **kw)
     gpu_gate.process_table, gpu_gate._run_smi, gpu_gate.UTIL_SAMPLES = ours, smi, 1
     gpu_gate._gpu_devices = lambda dev_root: {DEVICE: os.stat(DEVICE).st_rdev}
+    gpu_gate.QUERY_PROGRAM = _world().get("query", gpu_gate.QUERY_PROGRAM)  # another program of the system in its place: not every host has that one
 
 
 def alone() -> None:
@@ -214,7 +215,7 @@ def walks() -> int:
 
 def holds() -> int:
     """A conductor's command. Its own moments are ``gate``, before it asks for the card, and ``placed``: its first write into a job's log ends it. The world's ``deaf``: it
-    never hears that a trainer has made its first update."""
+    never hears that a trainer has made its first update. Its ``fails``: before this job of its block the conductor fails, and what it leads takes some seconds to end."""
     def gate(start: dict, share: bool = True) -> Any:
         g = read(Path(start["run"]) / "active.json")["label"].partition("-")[2]
         _at("gate", int(g), {"conductor": os.getpid(), "supervisor": os.getppid()})
@@ -226,7 +227,13 @@ def holds() -> int:
             _at("placed", int(log.name.partition("_")[0].partition("-")[2]), {"conductor": os.getpid()}, lambda _pid: _dies_with_its_next_write(log.parent))
         opens(path)
 
-    real, opens = rl_run_block.gate, rl_run_block.writes_to
+    def looks(start: dict, made: int, *a: Any, **kw: Any) -> tuple[str | None, dict]:
+        if made == _world().get("fails"):
+            rl_run_block.Staying.ends = lambda self: time.sleep(5)
+            raise RuntimeError("made up,\nin two lines")
+        return sees(start, made, *a, **kw)
+
+    real, opens, sees, rl_run_block.looks = rl_run_block.gate, rl_run_block.writes_to, rl_run_block.looks, looks
     if "kills" not in _world():
         return rl_run_block.main()
     deaf = patch.object(rl_run_block, "UPDATED", re.compile(rb"never")) if _world().get("deaf") else contextlib.nullcontext()

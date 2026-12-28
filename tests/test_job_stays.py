@@ -141,7 +141,7 @@ def test_a_hold_and_a_pause_during_the_play_beside_the_trainer(vp, control, tmp_
     w.met(f"{w.base + 1}-held").touch()
     w.until(lambda: "the block is over after 1 of at most 3 generations: TB-HOLD lies beside the run" in w.said, run)
     assert (w.folder(1) / "phase.json").exists()
-    assert not bt.left(w.run)
+    w.until(lambda: not bt.left(w.run), run)  # the reason is said before anything is ended
     marker.unlink()
     playing(3)
     (w.run / "PAUSE").touch()
