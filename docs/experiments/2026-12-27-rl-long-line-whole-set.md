@@ -148,6 +148,65 @@ of processor (Intel Xeon 6973P-C and 6975P-C) that rounds differently. Both comp
 
 **Later pins** come in by [LO's rule](2026-12-24-rl-long-line-newer-pin.md#later-pins). The two small generations are then compared with the set on, too.
 
+## Amendment of 2026-12-28: a pin at which the learn step carries its count on
+
+**Not in the line yet, and no generation is made with it so far.** Written before pull request 2232 was merged. Changed once since, on the same day, after [its review](https://github.com/jjoshua2/DeepFin/pull/2232): when it may come in, what a lasting difference costs, and which seal the acceptance means.
+
+**When it may come in:** at the change of link **after the reading at A-1455,** so with LQ's link 2 and A-1456, or at the one at A-1575, with link 3 and A-1576. The first of the two at which all proofs are there is taken. If one is missing, that link starts at LQ's first pin. The reading at A-1455 is played at the
+pin of the link that it reads, link 1, so the new pin does not touch it.
+
+**What it is about.** Before each learn step the job counts from the sealed records of all earlier phases how often every row has been presented. That took 22 s of one thread at generation 1390 [measured, on the line's own records, reading only], and it grows by about 2.5 s in 100 generations. In LO it was hidden
+behind play. In LQ the games are played before the job's turn, so from the second generation of a block on the learn step waits for the count, and the next players wait for the learn step's first update.
+
+**What comes in:** such a generation takes the same answer from the sealed record of the generation before it. The first generation of every block still counts from all records, behind its play, and compares. The new pin says in each train manifest (`ledger_read`) and in the job's log which of the two it did, and
+why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#collect-processes)).
+
+**Why [the rule for later pins](2026-12-24-rl-long-line-newer-pin.md#later-pins) allows it:** the games, the rows, their order, what the learn step computes and what a reading plays stay as they are. Two things are for the second reader to judge:
+
+- **A learn step can fail for a new reason:** when the first generation of a block finds that the count and the carried answer differ. No limit, stop or audit of the line changes by that. A difference means that a sealed record is wrong or the code is. [What that costs](#what-a-lasting-difference-costs) stands below.
+- **The records of all earlier phases are checked against their digests once in a block,** and no longer in every generation. In between only the record of the generation before is checked.
+
+**No value of the table changes.** The line gets a new permit with the new pin.
+
+| Proof, before the claim | Passed when |
+|---|---|
+| Two small generations at both pins on the CPU, with the older net off | equal games, rows, nets, averages, optimizers and `metrics.json` (without its clocks) |
+| The same with the set on: a tiny line at the old pin, one that changes to the new pin between its links, and one that changes back | all of that is equal in all six generations, and the new pin counted, carried and carried |
+| The line's own records: both ways before the same learn step | equal histograms, counts and cursor |
+| The same by hand on the last sealed record, reading only, between the end seal of the link before and the claim | equal. **A difference leaves the link at the old pin** |
+| A replay on the card, and the list of differences for a second reader | as the rule has them |
+
+### What a lasting difference costs
+
+**It ends the link, and nobody is asked in between.** The comparison gives the same answer every time. By [LL's rules](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures) the line resumes by itself after a job's first failure, the job counts and compares again, and its second failure ends the link for good. A difference that
+does not come again, as after a read that went wrong once, costs that pause, and the generation is played again. It counts as a failure all the same, and the fourth one in a link ends the link, whatever the causes.
+
+- **The way on:** a person looks at the records and closes the link (`run_control.py close`, cause `failures`). A running link cannot change its pin, so a new link goes on at LQ's first pin, which always counts and compares nothing. A link that had made no generation yet is named as skipped in the line's permit. The first
+  generation of the new link seals histograms from its own count, so from there on the two ways agree again.
+- **A wrong histogram of an old generation is enough to stop the line, although it changes no row and no weight.** Every record passes the histograms of all generations on. At its end every learn step looks at those of all finished generations, at both pins, and fails when one does not say "every trainable row twice". The new
+  comparison also stops the line for the faults that this check lets pass, such as a wrong count of held-out rows.
+- **How likely it is:** the review compared all 1,004,653 histograms of older generations in the records of generations 1 to 1419, made at 15 pins, with those of the generation before. All were equal [measured].
+
+### When it is accepted
+
+**Read is the first block at the new pin that made all twelve generations,** by the `RUN_BLOCK` lines of its jobs (index 0 to 11), whatever ended the ones before it. If nothing breaks it, that is the link's first block, from A-1456 or from A-1576 on. The medians of every broken block before it are stated beside, as far as it has cycles.
+
+A block's medians are over its second to eleventh cycles, because the first one never waited for the count.
+
+| Median | Before | The medians of LQ's first five blocks [measured] | Accepted at |
+|---|---|---|---|
+| from a collect's seal to the first update of its trainer | 46 s | 45.5 to 46.4 s | at most **28 s** |
+| from a collect's seal to the next one's | 238 s | 229 to 248 s | at most **225 s** |
+
+**"Seal" is the seal of the collect in both rows:** the stamp `collect_sealed` in the job's log, and `first_update` for the first update. It is not the receipt of the generation, after which the supervisor writes `validated`.
+
+- **Both have to hold. The first one shows the repair,** because nothing else moved it by a second in five blocks. The second one also moves with the other jobs on the machine: one of the five blocks was at 229 s without the repair.
+- If the first one holds and the second does not, the repair works and something else is slower; that is said here, and the pin stays.
+- **If the first one does not hold,** the ways in `ledger_read` say whether the answer was carried. If it was not, the pin goes back at the next change of link or is repaired. No generation is wrong for that: a record that cannot be carried on is counted, as before.
+- Neither median says anything about strength.
+
+**The way back:** the next link at LQ's first pin, by another permit. That pin does not read `ledger_read`, and its own count uses the same sealed files.
+
 ## What ends LQ
 
 A reading below its limit, the last link of the permit, the end of the nine days (counted from **LL's** first claim, so on 2027-01-01 at 06:09), `LQ-REVOKED`, a stop that `close` does not allow, or a failing compiled forward, each as in LM's and LO's records.

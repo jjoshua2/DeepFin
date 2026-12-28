@@ -567,6 +567,17 @@ idle from the last game to the first update, so what can be done earlier is:
   of generations [...], ledger used / read again"); `metrics.json` is unchanged.
   Memory: the older rows (1.9 GB for 66k rows) for the length of the collect;
   with `--pack-window-rows` only the ledger is read ahead.
+- **The ledger is counted, or carried on** (`simple_rl/presentation_ledger.py`).
+  Counting reads the record of every earlier phase, which takes longer with every
+  generation. That is hidden while games are played. A supervised generation whose
+  games were played before its job's turn (`block.older_net`) has nothing to hide it,
+  so its learn step takes the histograms, the cursor and the last counts from the
+  sealed record of the generation before. Every other one counts, so also the first
+  of each block, and compares: **if the two differ the learn step fails.** A record
+  that nobody vouches for, or that is missing, changed, of another run or schedule or
+  of an older format is not carried on; then it counts, too. The train manifest's
+  `ledger_read` and the same log line say which way was taken, from which record, and
+  why not the other. `run` has no receipts, so it always counts.
 
 The collect's own clock (`wall_seconds`, `active_seconds` and the two rates)
 runs until the processes exit, so it includes their statistics, about 4–7 s a

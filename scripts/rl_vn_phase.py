@@ -150,6 +150,14 @@ def _plays_already(crew: Any) -> bool:
     return crew is not None and crew.part is not None
 
 
+def sealed_before(phase: VnPhase) -> str:
+    """The digest of the train manifest of the generation before: its receipt names it, or, for the first one after the fork, the claim
+    (the copy has no receipt). ``phase`` has compared both with the file, before this job's turn went on."""
+    if phase.g - 1 > phase.start["base"]:
+        return json.loads((phase.prev / "phase.json").read_bytes())["train_sha"]
+    return phase.start["parent"]["lines"][phase.line]["train_manifest"]
+
+
 def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
     """``phase.resume_files`` (False only from ``--skip-resume-files``): whether the learn step keeps its mid-phase
     resume files. ``crew``: the processes that play, when they were started before this job's turn (``main``)."""
@@ -165,8 +173,11 @@ def produce(phase: VnPhase, label: str, crew: Any = None) -> dict:
         reject(phase, "settings", exc)
         raise
     beside = run_block.seals_beside_ends(phase.start)
-    # The older half of the learn step's inputs is sealed already: read it while the games are played.
-    with ReadAhead(phase.loop, phase.g, t) as ahead, Leaving() if beside else contextlib.nullcontext() as leaving:
+    # The older half of the learn step's inputs is sealed already: read it while the games are played. When they were played before this
+    # job's turn, nothing hides the count of all earlier presentations, and it is carried on from the generation before. The first
+    # generation of a block has no such players: it counts, and compares (simple_rl/presentation_ledger.py).
+    reads = ReadAhead(phase.loop, phase.g, t, sealed=sealed_before(phase), carry=_plays_already(crew))
+    with reads as ahead, Leaving() if beside else contextlib.nullcontext() as leaving:
         left: dict[str, Any] = {} if leaving is None else {"leaving": leaving}
         waits: dict[str, Any] = {} if leaving is None else {"before_trainer": leaving.gone}
         if int(c.collect_procs) > 1:  # one collect process plays in this one, which a second thread would slow

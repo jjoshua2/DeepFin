@@ -32,7 +32,8 @@ class TinyPhase:
     def __init__(self, run: Path, line: str, generation: int) -> None:
         self.run, self.line, self.g, self.loop = run, line, generation, run / line / "loop"
         self.d, self.prev = (self.loop / f"gen_{g:04d}" for g in (generation, generation - 1))
-        self.start = {"train_jsonl": str(run / "train.jsonl"), "pause": str(run / "PAUSE")}
+        self.start = {"train_jsonl": str(run / "train.jsonl"), "pause": str(run / "PAUSE"), "base": 0,
+                      "parent": {"lines": {"M": {"train_manifest": "0" * 64}}}}
 
     def check_parent(self) -> None:
         pass
