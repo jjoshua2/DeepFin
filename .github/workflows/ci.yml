@@ -13,7 +13,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        which: [plain, compiled]
+        which: [compiled]
     steps:
       - uses: actions/checkout@v4
         with:

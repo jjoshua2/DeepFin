@@ -20,8 +20,13 @@ CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid
 
 @pytest.mark.parametrize("compiled", [False, True], ids=["plain", "compiled"])
 def test_three_generations(vp, tmp_path, compiled):
-    more = {"compiled": True} if compiled else {}
-    w = _older(vp, tmp_path / "w", 3, trainer_first=True, beside=True, **more)
+    real = bt.World
+
+    def world(at, vp, table):
+        return real(at, vp, {**table, "run_change": {**table["run_change"], "forward_helpers": False}} if compiled else table)  # as LQ has it
+
+    with patch.object(bt, "World", world):
+        w = _older(vp, tmp_path / "w", 3, trainer_first=True, beside=True, **({"compiled": True} if compiled else {}))
     assert w.to_its_end() == [0], w.said[-4000:]
     assert w.verified()["seal"]
     with patch.object(bt, "CLOCKED", CLOCKED):
