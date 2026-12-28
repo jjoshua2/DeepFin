@@ -18,11 +18,11 @@ jobs:
           - {name: tool, run: 'python -u tests/planted_job_stays.py tool'}
           - {name: job, run: 'python -u tests/planted_job_stays.py job'}
           - {name: conductor, run: 'python -u tests/planted_job_stays.py conductor'}
-          - {name: loss job, run: 'python -m pytest -q -m "" -k "loss and (job)" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: loss conductor, run: 'python -m pytest -q -m "" -k "loss and (conductor)" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: loss supervisor, run: 'python -m pytest -q -m "" -k "loss and (supervisor)" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: loss all, run: 'python -m pytest -q -m "" -k "loss and all" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: loss player, run: 'python -m pytest -q -m "" -k "loss and (player)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: loss job, run: 'python -m pytest -q -m "" --durations=15 -rP "tests/test_job_stays.py::test_a_loss_at_every_stage[job]" "tests/test_job_stays.py::test_a_loss_at_every_stage[job, at its turn]"'}
+          - {name: loss conductor, run: 'python -m pytest -q -m "" --durations=15 -rP "tests/test_job_stays.py::test_a_loss_at_every_stage[conductor]" "tests/test_job_stays.py::test_a_loss_at_every_stage[conductor, at its turn]"'}
+          - {name: loss supervisor, run: 'python -m pytest -q -m "" --durations=15 -rP "tests/test_job_stays.py::test_a_loss_at_every_stage[supervisor]" "tests/test_job_stays.py::test_a_loss_at_every_stage[supervisor, at its turn]"'}
+          - {name: loss all, run: 'python -m pytest -q -m "" --durations=15 -rP "tests/test_job_stays.py::test_a_loss_at_every_stage[all]" "tests/test_job_stays.py::test_a_loss_at_every_stage[all, at its turn]" tests/test_job_stays.py::test_a_loss_between_the_turn_and_the_gate_is_a_pause'}
+          - {name: loss player, run: 'python -m pytest -q -m "" --durations=15 -rP "tests/test_job_stays.py::test_a_loss_at_every_stage[player]" "tests/test_job_stays.py::test_a_loss_at_every_stage[player, at its turn]"'}
           - {name: the others, run: 'python -m pytest -q -m "" -k "not loss" --durations=15 tests/test_job_stays.py'}
           - {name: older, run: 'python -m pytest -q -m "" --durations=15 tests/test_run_older_net.py tests/test_players_stay.py'}
     steps:
