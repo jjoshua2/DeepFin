@@ -173,22 +173,25 @@ why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#
 | Two small generations at both pins on the CPU, with the older net off | equal games, rows, nets, averages, optimizers and `metrics.json` (without its clocks) |
 | The same with the set on: a tiny line at the old pin, one that changes to the new pin between its links, and one that changes back | all of that is equal in all six generations, and the new pin counted, carried and carried |
 | The line's own records: both ways before the same learn step | equal histograms, counts and cursor |
+| The same by hand on the last sealed record, reading only, between the end seal of the link before and the claim | equal. **A difference leaves the link at the old pin** |
 | A replay on the card, and the list of differences for a second reader | as the rule has them |
 
 ### What a lasting difference costs
 
 **It ends the link, and nobody is asked in between.** The comparison gives the same answer every time. By [LL's rules](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures) the line resumes by itself after a job's first failure, the job counts and compares again, and its second failure ends the link for good. A difference that
-does not come again, as after a read that went wrong once, costs at most that pause.
+does not come again, as after a read that went wrong once, costs that pause, and the generation is played again. It counts as a failure all the same, and the fourth one in a link ends the link, whatever the causes.
 
 - **The way on:** a person looks at the records and closes the link (`run_control.py close`, cause `failures`). A running link cannot change its pin, so a new link goes on at LQ's first pin, which always counts and compares nothing. A link that had made no generation yet is named as skipped in the line's permit. The first
   generation of the new link seals histograms from its own count, so from there on the two ways agree again.
-- **A wrong histogram of an old generation is enough to stop the line, although no training step reads it.** Every record passes the histograms of all generations on. The learn step needs only the cursor and the row counts of the generation before, so such a fault changes no row and no weight. The line stops for it all the
-  same, because a record that is carried on has to be right.
-- **How likely it is:** the review compared all 1,004,653 histograms of older generations in the records of generations 1 to 1419, made at 15 pins, with those of the generation before. All were equal [measured]. After the end seal of the link before, the same comparison is made once by hand, reading only, before the claim.
+- **A wrong histogram of an old generation is enough to stop the line, although it changes no row and no weight.** Every record passes the histograms of all generations on. At its end every learn step looks at those of all finished generations, at both pins, and fails when one does not say "every trainable row twice". The new
+  comparison also stops the line for the faults that this check lets pass, such as a wrong count of held-out rows.
+- **How likely it is:** the review compared all 1,004,653 histograms of older generations in the records of generations 1 to 1419, made at 15 pins, with those of the generation before. All were equal [measured].
 
 ### When it is accepted
 
-**In the first block of the first link at the new pin** (from A-1456 or from A-1576 on), over its second to eleventh cycles. The first cycle never waited for the count. If a pause breaks that block, the next whole one is read.
+**Read is the first block at the new pin that made all twelve generations,** by the `RUN_BLOCK` lines of its jobs (index 0 to 11), whatever ended the ones before it. If nothing breaks it, that is the link's first block, from A-1456 or from A-1576 on. The medians of every broken block before it are stated beside, as far as it has cycles.
+
+A block's medians are over its second to eleventh cycles, because the first one never waited for the count.
 
 | Median | Before | The medians of LQ's first five blocks [measured] | Accepted at |
 |---|---|---|---|
