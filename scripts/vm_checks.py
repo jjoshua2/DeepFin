@@ -20,7 +20,7 @@ import re
 import shutil
 from pathlib import Path
 
-from scripts.run_block import PLAYERS_ENDED
+from scripts.run_block import PLAYERS_ENDED, PLAYERS_IDLE
 from scripts.tied_phase_checks import expect, require
 from scripts.tied_prepare import COLLECT, ROLES, TRAIN, check, copy_file, files, read, sha, tree, write
 from scripts.vlc_checks import VlcPhase, close
@@ -194,7 +194,7 @@ def settings_round_trip(c: dict, t: dict) -> None:
 def inventory(src: Path, b: int) -> dict[str, str]:
     """The retained files the continuation needs, read from the parent's line loop (tied_prepare.inventory's
     rule, plus the boundary's own seal and diagnostics). Every file is hashed and bound to its manifest. One has none: how the
-    players ended, beside a boundary whose collect was sealed before that (collect.Leaving). The audit of that generation reads it."""
+    players ended, or that they were idle, beside a boundary whose collect was sealed before that (collect.Leaving). The audit of that generation reads it."""
     items: dict[str, str] = {}
 
     def add(path: Path) -> str:
@@ -238,8 +238,9 @@ def inventory(src: Path, b: int) -> dict[str, str]:
                 check(digest == out[key]["sha256"], f"seal differs {path}")
     last = src / f"gen_{b:04d}"
     add(last / "train/snapshots/step_125/snapshot.json")
-    if os.path.lexists(last / "collect" / PLAYERS_ENDED):
-        add(last / "collect" / PLAYERS_ENDED)
+    for name in (PLAYERS_ENDED, PLAYERS_IDLE):
+        if os.path.lexists(last / "collect" / name):
+            add(last / "collect" / name)
     found = {str(q.relative_to(src)) for q in files(last)}
     check(found - {p for p in items if p.startswith(last.name + "/")} == {f"{last.name}/phase.json"},
           "extra parent files")

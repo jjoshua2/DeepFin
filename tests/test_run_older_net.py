@@ -855,6 +855,35 @@ def test_the_audit_refuses_every_net_but_the_one_that_was_due(whole, vp):
             phase.collect_check()
 
 
+def test_the_audit_knows_which_net_players_that_stay_held_before(whole, vp):
+    """Those that load for a generation do it with the net that they play, which is there already. Those that have played the one before it hold the net of that one."""
+    known, real = {"TB": read(whole.file)["tables"]["TB"]}, run_checks.read
+    with patch.object(run_table, "load", known.get), patch.object(run_table, "check_record", lambda *a: None), patch.object(run_table, "N_MIN", 1), rt.around(vp):
+        phase = run_checks.of_run(whole.run).phase(whole.run, "A", whole.base + 3)
+        own, sealed = phase.d / "collect/stats.json", real(phase.d / "collect/stats.json")
+        phase.collect_check()
+        assert sealed["loaded_ahead"] == phase.PROCS
+        due, held = phase.actor()["sha256"], real(phase.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
+        assert due != held
+        compared = {"file": 40, **({"programs": 30} if "forward_form" in phase.collect else {})}
+
+        def says(plays: int, net: str) -> None:
+            stats = {**sealed, "stays": {"players": phase.PROCS, "plays": plays},
+                     "procs": [{**p, "loaded_ahead": {"net_sha256": net}, "stays": {"plays": plays, "compared": compared}} for p in sealed["procs"]]}
+            with patch.object(run_checks, "read", lambda p: stats if Path(p) == own else real(p)):
+                phase.collect_check()
+
+        with pytest.raises(ValueError, match="stayed, which the run does not ask for"):
+            says(2, held)
+        asks: Any = phase.start["block"]
+        phase.start = {**phase.start, "block": {**asks, "stays": "at_seal"}}
+        says(1, due)
+        says(2, held)
+        for plays, net in ((1, held), (2, due)):
+            with pytest.raises(ValueError, match="had loaded ahead, with the nets"):
+                says(plays, net)
+
+
 def test_a_player_that_is_lost_before_the_turn_is_noticed_and_its_generation_played_again(vp, control, tmp_path):
     """And early play by another plan than the one at the turn is never used, which the log says."""
     w = _older(vp, tmp_path / "w", 3, (("plays", 2, "player"),), ahead={1: "plays"})

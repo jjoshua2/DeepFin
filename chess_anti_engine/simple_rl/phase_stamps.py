@@ -48,7 +48,7 @@ PHASES = (
     "collect_started",        # the driver starts the collect processes: the collect's wall_seconds begins
     "collect_net_ready",      # a collect process: net loaded, evaluator built
     "collect_first_move",     # a collect process: its first network turn has played its moves
-    "collect_played",         # every collect process has ended, or with collect.Leaving has written its last record: the collect's wall_seconds ends
+    "collect_played",         # every collect process has ended or is idle, or with collect.Leaving has written its last record: the collect's wall_seconds ends
     "collect_sealed",         # the collect's manifest is durable
     "trainer_build_started",  # train_generation: the window is loaded; the trainer's construction begins
     "trainer_built",          # train_generation: the trainer (model, optimizer, CUDA context) is constructed
