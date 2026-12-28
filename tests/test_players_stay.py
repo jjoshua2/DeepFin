@@ -385,13 +385,28 @@ def test_a_player_that_never_says_that_it_is_idle(before: SimpleNamespace, fresh
     """It has written its last record. With 0 too: processes that stay do not end. A seal that was made meanwhile is taken back."""
     monkeypatch.setattr(players_ahead, "_main", _ends_otherwise)
     at = _copy(before, tmp_path / "at")
+    gen = _gen(at, FIRST + 1)
+
+    def before_the_seal() -> None:
+        _does(at, p1=does)
+        _collects(before, at, FIRST + 1, crew)
+
+    def after_the_seal() -> None:
+        _does(at, p1="waits")
+        with collect.Leaving() as leaving:
+            collect.collect_generation(**_asks(before, at, FIRST + 1), crew=crew, leaving=leaving)
+            assert stage_done(gen)
+            _does(at, p1=does)
+            if does != "waits":
+                crew.children[1].join()
+            leaving.gone()
+
     with _crew(before, at) as crew:
         _collects(before, at, FIRST, crew, beside)
-        _does(at, p1=does)
         with pytest.raises(RuntimeError, match=why):
-            _collects(before, at, FIRST + 1, crew, beside)
+            (after_the_seal if beside else before_the_seal)()
         assert not any(c.is_alive() for c in crew.children)
-        gen = _gen(at, FIRST + 1)
+        assert not stage_done(gen)
         assert (gen / collect.PLAYERS_FAILED).exists() is beside
         assert not (gen / collect.PLAYERS_IDLE).exists()
         assert f"[simple_rl] generation {FIRST + 1}: collect process" in capfd.readouterr().out  # said before anybody waits for the ends
