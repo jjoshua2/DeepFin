@@ -148,6 +148,44 @@ of processor (Intel Xeon 6973P-C and 6975P-C) that rounds differently. Both comp
 
 **Later pins** come in by [LO's rule](2026-12-24-rl-long-line-newer-pin.md#later-pins). The two small generations are then compared with the set on, too.
 
+## Amendment of 2026-12-28: a pin at which the learn step carries its count on
+
+**Not in the line yet.** It is written before the pull request is merged and before any generation is made with it. It is meant for the change of link at A-1575. If a proof is missing then, that link starts at the pin of today and this one waits for the next change.
+
+**What it is about.** Before each learn step the job counts from the sealed records of all earlier phases how often every row has been presented. That took 22 s of one thread at generation 1390 [measured, on the line's own records, reading only], and it grows by about 2.5 s in 100 generations. In LO it was hidden
+behind play. In LQ the games are played before the job's turn, so from the second generation of a block on the learn step waits for the count, and the next players wait for the learn step's first update.
+
+**What comes in:** such a generation takes the same answer from the sealed record of the generation before it. The first generation of every block still counts from all records, behind its play, and compares. The new pin says in each train manifest (`ledger_read`) and in the job's log which of the two it did, and
+why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#collect-processes)).
+
+**Why [the rule for later pins](2026-12-24-rl-long-line-newer-pin.md#later-pins) allows it:** the games, the rows, their order, what the learn step computes and what a reading plays stay as they are. Two things are for the second reader to judge:
+
+- **A learn step can fail for a new reason:** when the first generation of a block finds that the count and the carried answer differ. No limit, stop or audit of the line changes by that. A difference means that a sealed record is wrong or the code is, and the job then fails like any other.
+- **The records of all earlier phases are checked against their digests once in a block,** and no longer in every generation. In between only the record of the generation before is checked.
+
+**No value of the table changes.** The line gets a new permit with the new pin.
+
+| Proof, before the claim | Passed when |
+|---|---|
+| Two small generations at both pins on the CPU, with the older net off | equal games, rows, nets, averages, optimizers and `metrics.json` (without its clocks) |
+| The same with the set on: a tiny line at the old pin, one that changes to the new pin between its links, and one that changes back | all of that is equal in all six generations, and the new pin counted, carried and carried |
+| The line's own records: both ways before the same learn step | equal histograms, counts and cursor |
+| A replay on the card, and the list of differences for a second reader | as the rule has them |
+
+**When it is accepted.** In the first block at the new pin, over its second to eleventh cycles (the first one never waited for the count):
+
+| Median | Before | The medians of LQ's first five blocks [measured] | Accepted at |
+|---|---|---|---|
+| from the seal of a collect to the first update of its trainer | 46 s | 45.5 to 46.4 s | at most **28 s** |
+| from seal to seal | 238 s | 229 to 248 s | at most **225 s** |
+
+- **Both have to hold. The first one shows the repair,** because nothing else moved it by a second in five blocks. The second one also moves with the other jobs on the machine: one of the five blocks was at 229 s without the repair.
+- If the first one holds and the second does not, the repair works and something else is slower; that is said here, and the pin stays.
+- **If the first one does not hold,** the ways in `ledger_read` say whether the answer was carried. If it was not, the pin goes back at the next change of link or is repaired. No generation is wrong for that: a record that cannot be carried on is counted, as before.
+- Neither median says anything about strength.
+
+**The way back:** the next link at LQ's first pin, by another permit. That pin does not read `ledger_read`, and its own count uses the same sealed files.
+
 ## What ends LQ
 
 A reading below its limit, the last link of the permit, the end of the nine days (counted from **LL's** first claim, so on 2027-01-01 at 06:09), `LQ-REVOKED`, a stop that `close` does not allow, or a failing compiled forward, each as in LM's and LO's records.
