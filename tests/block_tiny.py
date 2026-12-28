@@ -315,7 +315,7 @@ def plays() -> int:
         if _world().get("pauses") == [stage, g] and not _met("paused").exists():
             _met("paused").write_text(str(time.time()))
             Path(sys.argv[sys.argv.index("--run") + 1], "PAUSE").touch()
-            time.sleep(60)
+            time.sleep(20)
         if "supervisor" in (pids := _parents()):
             _at(stage, g, {**pids, **({"player": crews[0].children[-1].pid} if crews else {})}, lose)
 
@@ -365,6 +365,9 @@ def plays() -> int:
             due = part(*a)
             return replace(due, plan={**due.plan, "opening_cursor_before": "of another plan"})
 
+        if _world().get("early_fails") == g and not _met("failed early").exists():
+            _met("failed early").touch()
+            raise OSError(28, "No space left on device")
         with patch.object(rl_run_phase, "_part", another if _world().get("other_plan") == g else part):
             begins(before, crew, g, *a)
         meets("plays", g)

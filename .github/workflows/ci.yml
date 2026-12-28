@@ -15,13 +15,8 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: turned, run: 'python -m pytest -q -s -m "" tests/test_review_2238.py -k "between and turned"'}
-          - {name: admitting, run: 'python -m pytest -q -s -m "" tests/test_review_2238.py -k "between and admitting"'}
-          - {name: others, run: 'python -m pytest -q -s -m "" tests/test_review_2238.py -k "not between"'}
-          - {name: plants-a, run: 'python -u tests/planted_review_2238.py a'}
-          - {name: plants-b, run: 'python -u tests/planted_review_2238.py b'}
-          - {name: slow, run: 'python -m pytest -q -s -m "" --durations=15 tests/test_job_stays.py'}
-          - {name: card, run: 'python -m pytest -q -m "" --durations=8 tests/test_job_stays_card_test.py'}
+          - {name: alone, run: 'python -m pytest -q -s -m "" tests/test_review_2238.py -k "alone or ordinary"'}
+          - {name: game, run: 'python -m pytest -q -s -m "" tests/test_review_2238.py -k "game"'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

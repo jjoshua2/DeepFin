@@ -56,7 +56,7 @@ def test_the_same_loss_where_every_generation_has_a_job(vp, three, tmp_path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("stage", ["turned", "admitting", "asked"])
+@pytest.mark.parametrize("stage", ["turned", "admitting", "asked", "receipt_written"])
 def test_a_game_in_that_moment(vp, three, tmp_path, stage):
     """The owner's PAUSE falls there. Everybody is gone within seconds, and the run goes on afterwards."""
     w = _stays(vp, tmp_path / "w", 3)
@@ -68,22 +68,36 @@ def test_a_game_in_that_moment(vp, three, tmp_path, stage):
     _tells(w, codes)
     print("gone after", round(gone, 1))
     assert codes == [EXIT_PAUSED, 0]
-    assert gone < 15
+    assert gone < (25 if stage == "asked" else 15)  # the job is held for 20 s; nobody looks for a marker while the supervisor waits for its answer
     assert w.verified()["seal"]
     assert _bits(w) == three
 
 
 @pytest.mark.slow
-def test_a_job_that_is_lost_with_its_receipt_written(vp, three, tmp_path):
-    """What the supervisor makes of it is said, and nothing is made twice."""
-    w = _stays(vp, tmp_path / "w", 3, kills=(("receipt_written", 2, "job"),))
+@pytest.mark.parametrize("way", ["stays", "today"])
+def test_a_job_alone_is_lost_with_its_receipt_written(vp, tmp_path, way):
+    """The supervisor's rule for that is older than this change: no replay of a complete output."""
+    kills = (("receipt_written", 2, "job"),)
+    w = _stays(vp, tmp_path / "w", 3, kills=kills) if way == "stays" else _older(vp, tmp_path / "w", 3, trainer_first=True, beside=True, kills=kills)
     codes = [w.does("run")]
-    if codes[-1] == EXIT_PAUSED:
-        codes.append(w.resumes())
     _tells(w, codes)
     assert w.killed()
-    assert codes[-1] == 0, codes
+    assert codes == [13]
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("way", ["stays", "today"])
+def test_an_ordinary_error_when_the_players_begin_early(vp, three, tmp_path, way):
+    """It should cost the early play, and not the generation that is learning."""
+    w = _stays(vp, tmp_path / "w", 3) if way == "stays" else _older(vp, tmp_path / "w", 3, trainer_first=True, beside=True)
+    w.has(early_fails=w.base + 3)
+    codes = [w.does("run")]
+    while codes[-1] != 0 and len(codes) < 3:
+        codes.append(w.resumes())
+    _tells(w, codes)
+    assert w.met("failed early").exists()
     assert _bits(w) == three
+    assert codes == [0]
 
 
 def test_players_that_were_told_another_plan_are_not_gone_on_with(vp, three, tmp_path):
