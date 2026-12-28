@@ -3,7 +3,7 @@
 There are two ways to the same answer:
 
 - :func:`counted` counts it from the record of every sealed phase, and checks the digest of each on the way. It takes longer with every generation
-  (18 s of one thread at generation 1384 of the long line).
+  (22 s of one thread at generation 1390 of the long line).
 - :func:`carried` takes it from the record of the phase before alone. That phase sealed the histogram of every generation up to its own
   (``presentation_histograms`` in its manifest), and only its own generation's rows are presented again, so only their counts are needed row by row.
 
