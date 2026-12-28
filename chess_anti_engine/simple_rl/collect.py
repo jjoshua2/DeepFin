@@ -1190,6 +1190,9 @@ ROW_STATS = "row_stats.json"
 #: Beside the manifest of a collect that was sealed while its processes were still ending (``Leaving``): the exit code of each, 0 without exception. Until it is there the collect is
 #: not to be used by anybody else, and the processes may still hold the card.
 PLAYERS_ENDED = "players_ended.json"
+#: The same of processes that stay for the next generation (players_ahead.Crew): what each held when it said that it is idle. They are there after that and hold the card, so
+#: this is another file: nobody who waits for the others' ends may take it for that.
+PLAYERS_IDLE = "players_idle.json"
 #: The manifest of such a collect, when a process ended with an error after all: it is no seal any more, and nothing asks for it to be put back.
 PLAYERS_FAILED = "manifest.players_failed.json"
 #: How often a job that waits for its players' ends names those that it still waits for.
@@ -2512,16 +2515,20 @@ def _demand_no_helpers() -> None:
         raise compiled_forward.NotCompiled("torch has started compile helpers beside this process, against --no-forward-helpers")
 
 
-def _own_network(spec: ProcSpec, search: Any, running: Any = None, fills: bool = False) -> tuple[Any, Any, str, dict[str, Any] | None]:
+def _own_network(spec: ProcSpec, search: Any, running: Any = None, fills: bool = False,
+                 compared: dict[str, int] | None = None) -> tuple[Any, Any, str, dict[str, Any] | None]:
     """(the net that is searched with, its evaluator, the device its weights are on, the compiled forward's record or
     None) of a process that runs its own evaluator. A compiled forward has run at every size when this returns.
     ``running``: the evaluator of a process that has loaded ahead (players_ahead.py), whose compiled net takes this one's weights. ``fills``: this
-    process makes the compiled forward's programs. Every other one that has no compile helpers ends when a program is not on disk."""
+    process makes the compiled forward's programs. Every other one that has no compile helpers ends when a program is not on disk.
+    ``compared``: of a process that stays for several generations. It takes how many tensors were found to be the checkpoint's, bit by bit."""
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
 
     settings = spec.settings
     model = load_model_from_checkpoint(Path(spec.checkpoint), device=settings.device).eval()
     model_device = check_model_device(settings.device, next(model.parameters()).device)
+    if compared is not None:
+        compared["file"] = compiled_forward.as_in_the_file(model, Path(spec.checkpoint))
     if settings.search_heads_only:
         from chess_anti_engine.uci.model_loader import enable_search_heads_only
 
@@ -2537,7 +2544,10 @@ def _own_network(spec: ProcSpec, search: Any, running: Any = None, fills: bool =
     if running is None:
         evaluator = _evaluator(compiled_forward.compiled(model, folder), settings)
     else:
-        compiled_forward.takes(running, model)
+        took = compiled_forward.takes(running, model)
+        if compared is not None:
+            compared["programs"] = took
+            compiled_forward.counts_anew(running)
         evaluator = running
     record = compiled_forward.start(evaluator, forward_sizes(settings), boards, planes, exact, folder if alone else None)
     if alone:
@@ -2604,7 +2614,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     compiled_record: dict[str, Any] | None = None
     torch.manual_seed(seed & 0xFFFFFFFF)  # seeded on both paths, as before (the shared path loads no model)
     if shared is None:
-        model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"], None if ahead is None else ahead.evaluator)
+        stays: dict[str, Any] = {"compared": ahead.compared} if ahead is not None and ahead.plays else {}
+        model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"], None if ahead is None else ahead.evaluator, **stays)
     else:
         model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
         evaluator = shared
@@ -2918,6 +2929,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             **({} if settings.forward_helpers else {"forward_helpers_realised": False}),  # looked up in torch above
             # Only of a process that loaded before its net existed: the net that it loaded with, and the seconds.
             **({"loaded_ahead": ahead.record} if ahead is not None else {}),
+            # Only of a process that stays for several generations: which of them this is, what was compared, and what it holds.
+            **({"stays": ahead.stays()} if ahead is not None and ahead.plays else {}),
             # Where it played: the device it was assigned (proc_device) and the one its
             # model's weights were observed on (torch reports any CPU device as "cpu").
             "device": str(settings.device), "model_device": model_device}
@@ -3166,17 +3179,24 @@ class Leaving:
         self.specs: list[ProcSpec] = []
         self.passes_on: Callable[[], None] | None = None  # what is due when they have ended (players_ahead.Crew)
         self.since: float | None = None  # when they had written everything (time.monotonic); None: nobody is waited for
+        self.crew: Any = None  # of processes that stay: theirs. They do not end, and are waited for until they are idle
 
-    def takes(self, children: list[Any], specs: list[ProcSpec], passes_on: Callable[[], None] | None) -> None:
-        self.children, self.specs, self.passes_on, self.since = children, specs, passes_on, time.monotonic()
+    def takes(self, children: list[Any], specs: list[ProcSpec], passes_on: Callable[[], None] | None, crew: Any = None) -> None:
+        self.children, self.specs, self.passes_on, self.crew, self.since = children, specs, passes_on, crew, time.monotonic()
 
     def looks(self) -> None:
         """``gone``, if every process has ended already. Whoever waits for ``PLAYERS_ENDED`` to start the next processes then has not to wait for this job to need the card."""
-        if all(c.exitcode is not None for c in self.children):
+        if self.crew is not None:
+            if self.since is not None and (self.crew.lost() is not None or self.crew.at_rest):
+                self.gone()
+        elif all(c.exitcode is not None for c in self.children):
             self.gone()
 
     def gone(self) -> None:
         if self.since is None:
+            return
+        if self.crew is not None:
+            self._idle(self.since)
             return
         from multiprocessing.connection import wait
 
@@ -3205,6 +3225,24 @@ class Leaving:
                                f"({PLAYERS_FAILED})")
         write_json_atomic(gen_dir / PLAYERS_ENDED, {"exit_codes": codes, "seconds": round(now - since, 3), "waited_seconds": round(now - asked, 3)})
         print(f"[simple_rl] generation {self.specs[0].generation}: its players were seen to be gone {now - since:.1f} s after their last record. The job waited {now - asked:.1f} s "
+              "for that", flush=True)
+
+    def _idle(self, since: float) -> None:
+        """``gone``, of processes that stay: each has said that it is idle. They can be given the next generation then, and still hold the card. One that does not say it is
+        treated as one that ends with an error: the crew is ended, and the seal taken back."""
+        asked, gen_dir = time.monotonic(), self.specs[0].proc_dir.parents[1]
+        why, now = self.crew.rests(), time.monotonic()
+        if why is not None:  # said first, as above
+            print(f"[simple_rl] generation {self.specs[0].generation}: {why}, {now - since:.0f} s after the last record of all. The players are stopped", flush=True)
+            self.crew.end()
+        self._over()
+        if why is not None:
+            if (gen_dir / "manifest.json").is_file():
+                os.replace(gen_dir / "manifest.json", gen_dir / PLAYERS_FAILED)
+            raise RuntimeError(f"{why}, after the last record of all. The seal of this collect is taken back ({PLAYERS_FAILED})")
+        write_json_atomic(gen_dir / PLAYERS_IDLE, {"idle": {str(p): word for p, word in sorted(self.crew.idle.items())}, "seconds": round(now - since, 3),
+                                                   "waited_seconds": round(now - asked, 3)})
+        print(f"[simple_rl] generation {self.specs[0].generation}: its players were seen to be idle {now - since:.1f} s after their last record. The job waited {now - asked:.1f} s "
               "for that", flush=True)
 
     def _over(self) -> None:
@@ -3237,6 +3275,8 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None, leaving: Leaving | None 
     up for the whole process, and the CUDA driver reads its cache folder once.
     ``crew``: children that this process started earlier (players_ahead.Crew), which have loaded and wait for these specs.
     ``leaving`` takes the children over when each has written everything, though some have not ended yet."""
+    if crew is not None and crew.stays:
+        return _run_staying(specs, crew, leaving)
     if (crew is None and specs[0].settings.forward_form == compiled_forward.MODULE and len(specs) == 1
             and int(specs[0].settings.collect_procs) == 1):
         return [_play_proc(specs[0])]
@@ -3275,6 +3315,31 @@ def _run_procs(specs: list[ProcSpec], crew: Any = None, leaving: Leaving | None 
             _stop_children(children)
             if crew is not None and crew.passes_on is not None:
                 crew.passes_on()
+    return _proc_records(specs)
+
+
+def _run_staying(specs: list[ProcSpec], crew: Any, leaving: Leaving | None) -> list[dict[str, Any]]:
+    """``_run_procs`` with processes that stay for the next generation (players_ahead.Crew): each has done its part when it says that it is idle. One that ends, hangs or is
+    late ends the crew."""
+    from multiprocessing.connection import wait
+
+    try:
+        if crew.part is None:  # else they have theirs
+            crew.plays(specs)
+        while (why := crew.lost()) is None and not crew.at_rest and not (leaving is not None and all(s.proc in crew.idle or _all_written(s) for s in specs)):
+            wait(crew.at_play(), timeout=5.0 if leaving is None else 0.2)
+        if why is None and leaving is not None:
+            leaving.takes(crew.children, specs, crew.passes_on, crew)
+        elif why is not None or (why := crew.rests()) is not None:
+            print(f"[simple_rl] generation {specs[0].generation}: {why}. The players are stopped", flush=True)  # said first: the stop waits for one that hangs in the driver
+            raise RuntimeError(f"{why}; the finished ones are kept and the rest restart on the next attempt")
+        elif crew.passes_on is not None:
+            crew.passes_on()
+    except BaseException:
+        crew.end()
+        if crew.passes_on is not None:
+            crew.passes_on()
+        raise
     return _proc_records(specs)
 
 
@@ -3670,6 +3735,7 @@ def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, 
         "interior_stats": _sum_counter_records(records, "interior_stats"),
         "leaf_cache": _sum_counter_records(records, "leaf_cache"),
         "leaf_cache_never_hit": sorted(int(r["proc"]) for r in records if leaf_cache_never_hit(r.get("leaf_cache"))),
+        "stays": [int(_as(dict, r["stays"])["plays"]) for r in records if "stays" in r],
         "play_batch_games": sum(int(r["play_batch_games"]) for r in records),
         "seeds": [int(r["seed"]) for r in records],
         "game_resumes": {str(r["proc"]): r.get("resumes", []) for r in records if r.get("resumes")},
@@ -3850,7 +3916,7 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
     ``owner_trace`` (a shared collect only; benchmarks): the owner writes one JSON line per forward batch there,
     after a first line with its pid and transport.
 
-    ``crew``: collect processes that the caller started before ``checkpoint`` existed (players_ahead.Crew). They play in place of
+    ``crew``: collect processes that the caller started before ``checkpoint`` existed, or that have played the generation before (players_ahead.Crew). They play in place of
     processes started here, with the same specs. A crew that has lost a process or loaded for other settings is refused. One that
     plays already (``Crew.begins``) goes on, if all that is drawn here is what it was given; else it is refused, and nothing is sealed.
 
@@ -4078,6 +4144,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         stats["loaded_ahead"] = ahead       # so many of the processes had loaded before the net existed
     if early is not None:
         stats["played_ahead"] = {"seconds": early.played_seconds}  # of wall_seconds: before this collect was asked for
+    if stayed := tally["stays"]:            # how many of the processes stay for the next generation, and which of theirs this one is
+        stats["stays"] = {"players": len(stayed), "plays": max(stayed)}
     if slow := [r["proc"] for r in records if (c := r.get("compiled_forward")) and c["from_disk"] < c["programs"]]:
         print(f"[simple_rl] WARNING generation {generation}: collect process(es) {slow} did not find all programs of the "
               f"compiled forward in {run_dir / compiled_forward.CACHE} and compiled them anew: the games are right, their "

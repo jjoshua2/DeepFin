@@ -15,7 +15,7 @@ from pathlib import Path
 import pytest
 
 from scripts import vm_checks, vm_control
-from scripts.run_block import PLAYERS_ENDED
+from scripts.run_block import PLAYERS_ENDED, PLAYERS_IDLE
 from scripts.tied_prepare import sha, tree, write
 from tests import late_writer
 
@@ -393,17 +393,18 @@ def test_parent_extra_file_at_the_boundary_is_refused(tmp_path, stray, ended):
 
 
 @pytest.mark.usefixtures("winner")
-def test_how_the_players_of_the_boundary_ended_is_part_of_the_copy(tmp_path):
-    """A collect that was sealed while its players ended has a file more. An older generation's is left out, as all that the continuation does not need."""
+@pytest.mark.parametrize("name", [PLAYERS_ENDED, PLAYERS_IDLE])
+def test_how_the_players_of_the_boundary_ended_is_part_of_the_copy(tmp_path, name):
+    """A collect that was sealed while its players ended, or came to be idle, has a file more. An older generation's is left out, as all that the continuation does not need."""
     p = _parent(tmp_path)
     for g in (2, 3):
-        _file(p.run / f"M/loop/gen_{g:04d}/collect/{PLAYERS_ENDED}", f"ended {g}")
-    assert {k for k in vm_checks.inventory(p.run / "M/loop", 3) if k.endswith(PLAYERS_ENDED)} == {f"gen_0003/collect/{PLAYERS_ENDED}"}
+        _file(p.run / f"M/loop/gen_{g:04d}/collect/{name}", f"ended {g}")
+    assert {k for k in vm_checks.inventory(p.run / "M/loop", 3) if k.endswith(name)} == {f"gen_0003/collect/{name}"}
     run = _vm_run(tmp_path, p)
     vm_checks.prepare(run)
-    copy = run / f"V/loop/gen_0003/collect/{PLAYERS_ENDED}"
+    copy = run / f"V/loop/gen_0003/collect/{name}"
     assert copy.read_text() == "ended 3"
-    assert not (run / f"V/loop/gen_0002/collect/{PLAYERS_ENDED}").exists()
+    assert not (run / f"V/loop/gen_0002/collect/{name}").exists()
     vm_checks.verify_prepared(run)
     copy.write_text("edited")
     with pytest.raises(ValueError, match="changed input"):
