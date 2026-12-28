@@ -310,9 +310,12 @@ class Staying:
                     os.kill(pid, signal.SIGKILL)
 
     def rest(self, log: Path) -> bytes:
-        """For the log of a generation after which the job has ended: what it did not bring there itself, and quoted what was said of the next one."""
-        out = b"" if self.said is None else os.pread(self.said.fileno(), 1 << 20, self.passed)
-        if run_block.ahead(log.read_text(errors="replace"), "RUN") is None:
+        """For the log of a generation after which the job has ended: what it did not bring there itself, and quoted what was said of the next one. A job that the gate had not let in
+        yet for this generation has not played it: what its players said is quoted too."""
+        out, has = b"" if self.said is None else os.pread(self.said.fileno(), 1 << 20, self.passed), log.read_text(errors="replace")
+        if "RUN_ADMITTED" not in has.splitlines():
+            out = quoted(out)
+        if run_block.ahead(has, "RUN") is None:
             out += b"RUN_AHEAD " + json.dumps({"why": "the job ended before its players had loaded", **self.begins}).encode() + b"\n"
         return out + self.unsaid()
 

@@ -97,6 +97,28 @@ def test_players_that_are_lost_beside_the_trainer_or_at_the_turn_are_replaced_by
     assert w.verified()["cut_short"]["times"] == 2
 
 
+@pytest.mark.parametrize("who", ["job", "conductor", "all"])
+def test_a_loss_between_the_turn_and_the_gate_is_a_pause(vp, control, tmp_path, who):
+    """The players have moved already, and the gate has not let the job in for this generation. No move may stand in its log then as if it had: a log with moves and without an admission is
+    a loss that no resume takes."""
+    w = _stays(vp, tmp_path / "w", 3, kills=(("told", 3, who),))
+    assert w.to_its_end() == [LOST if who == "all" else EXIT_PAUSED, 0], w.said[-4000:]
+    assert [len(x) > 0 for x in w.killed()] == [True]
+    assert w.verified()["seal"]
+    assert _bits(w) == control
+    assert _places(w) == [(1, 0, 1), (1, 1, 2), (3, 0, 1)]
+    assert w.broken_off() == ([] if who == "all" else [(w.base + 3, run_control.NOT_PLAYED)])
+
+
+def test_players_that_were_told_another_plan_are_not_gone_on_with(vp, control, tmp_path):
+    """At the turn the job draws the generation anew, and says what differs. New players make it."""
+    w = _stays(vp, tmp_path / "w", 3)
+    w.has(other_plan=w.base + 3)
+    _made(w, [0])
+    assert _bits(w) == control
+    assert _cuts(w) == [(3, "it was played by another plan than the one at its turn, which differs in plan.opening_cursor_before")]
+
+
 def test_a_hold_and_a_pause_during_the_play_beside_the_trainer(vp, control, tmp_path):
     """A hold ends the players at once, and the trainer comes to its end. A pause ends all of them, and the resume begins a block."""
     w = _stays(vp, tmp_path / "w", 3)
@@ -147,19 +169,25 @@ def four(vp, tmp_path_factory) -> dict[str, str]:
 Loss = tuple[str, int, str, int | None, tuple[int, str] | None]
 JOB: tuple[Loss, ...] = (
     ("loading", 1, "job", EXIT_PAUSED, (1, run_control.NOT_PLAYED)), ("early game", 2, "job", EXIT_PAUSED, (1, "failed")), ("asked", 3, "job", None, None), ("unmarked", 4, "job", EXIT_PAUSED, (4, "failed")))
+JOB_LATER: tuple[Loss, ...] = (("told", 2, "job", EXIT_PAUSED, (2, run_control.NOT_PLAYED)), ("let in", 4, "job", EXIT_PAUSED, (4, "failed")))
+CONDUCTOR_LATER: tuple[Loss, ...] = (("told", 2, "conductor", EXIT_PAUSED, (2, run_control.NOT_PLAYED)), ("let in", 4, "conductor", EXIT_PAUSED, (4, run_control.NOT_PLAYED)))
 CONDUCTOR: tuple[Loss, ...] = (
     ("gate", 1, "conductor", EXIT_PAUSED, (1, run_control.NOT_PLAYED)), ("receipt_written", 1, "conductor", None, (1, run_control.CONDUCTOR)), ("asked", 3, "conductor", None, None),
     ("early game", 4, "conductor", EXIT_PAUSED, (3, "failed")), ("unmarked", 4, "conductor", EXIT_PAUSED, (4, "failed")))
 SUPERVISOR: tuple[Loss, ...] = (
     ("in play", 1, "supervisor", LOST, None), ("early game", 2, "supervisor", LOST, None), ("recorded", 2, "supervisor", LOST, None), ("asked", 4, "supervisor", LOST, None))
+SUPERVISOR_LATER: tuple[Loss, ...] = (("told", 2, "supervisor", LOST, None), ("let in", 4, "supervisor", LOST, None))
 ALL: tuple[Loss, ...] = (
     ("early game", 2, "all", LOST, None), ("receipt_written", 2, "all", LOST, None), ("unmarked", 4, "all", LOST, None), ("last_update", 4, "all", LOST, None))
+ALL_LATER: tuple[Loss, ...] = (("told", 2, "all", LOST, None), ("let in", 4, "all", LOST, None))
+PLAYER_LATER: tuple[Loss, ...] = (("told", 2, "player", EXIT_PAUSED, (2, "failed")), ("let in", 4, "player", EXIT_PAUSED, (4, "failed")))
 PLAYER: tuple[Loss, ...] = (
     ("loading", 1, "player", None, None), ("in play", 2, "player", EXIT_PAUSED, (2, "failed")), ("unmarked", 3, "player", EXIT_PAUSED, (3, "failed")), ("plays", 4, "player", None, None))
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("kills", [JOB, CONDUCTOR, SUPERVISOR, ALL, PLAYER], ids=["job", "conductor", "supervisor", "all", "player"])
+@pytest.mark.parametrize("kills", [JOB, CONDUCTOR, SUPERVISOR, ALL, PLAYER, JOB_LATER, CONDUCTOR_LATER, SUPERVISOR_LATER, ALL_LATER, PLAYER_LATER],
+                         ids=[f"{who}{later}" for later in ("", ", at its turn") for who in ("job", "conductor", "supervisor", "all", "player")])
 def test_a_loss_at_every_stage(vp, four, tmp_path, kills):
     w = _stays(vp, tmp_path / "w", 4, kills=tuple(x[:3] for x in kills))
     codes = w.to_its_end()

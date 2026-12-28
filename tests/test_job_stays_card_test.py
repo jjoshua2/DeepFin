@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from chess_anti_engine.simple_rl import phase_stamps
 from chess_anti_engine.utils import gpu_gate
 from scripts import run_ahead, run_block, run_table
 from scripts.runs import lq, st
@@ -124,11 +125,11 @@ class Kit:
 
     def drives(self, *more: str) -> subprocess.Popen:
         """The command that start.sh gives, without its look at the checkout, which has changes while somebody works on it."""
-        was = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "mark", "--marker", str(self.marker)], env=self.env, capture_output=True, text=True, check=True).stdout.strip()
+        was = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "mark", "--marker", str(self.marker)], env=gpu_free_env(self.env), capture_output=True, text=True, check=True).stdout.strip()
         given = {"--minutes": "60", "--generations": str(N), "--ends-gib": "1", **dict(zip(more[::2], more[1::2], strict=True))}
         with (self.at / "driver.txt").open("ab") as to:
             return subprocess.Popen([sys.executable, "-B", str(self.at / "tool.py"), "run", "--bank", str(self.at), "--out", str(self.out), "--marker", str(self.marker), "--was", was,
-                                     *(x for pair in given.items() for x in pair)], env=self.env, stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+                                     *(x for pair in given.items() for x in pair)], env=gpu_free_env(self.env), stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
 
     def ends(self, driver: subprocess.Popen, seconds: float = MOST_S) -> int:
         """Its exit code. Nothing of the run lives then."""
@@ -145,7 +146,7 @@ class Kit:
             driver.wait()
 
     def reads(self) -> dict:
-        done = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "read", "--out", str(self.out)], env=self.env, capture_output=True, text=True, timeout=MOST_S, check=False)
+        done = subprocess.run([sys.executable, "-B", str(self.at / "tool.py"), "read", "--out", str(self.out)], env=gpu_free_env(self.env), capture_output=True, text=True, timeout=MOST_S, check=False)
         assert done.returncode == 0, done.stderr[-3000:]
         self.table = done.stdout
         return read(self.out / "decision.json")
@@ -169,19 +170,30 @@ def test_from_the_claim_to_the_word(kit):
     assert read(listing) == {"child_paths": {"a.so": str(listing.with_name("a.so"))}}
     assert "run-1 is ready and unused" in kit.gives("prepare.sh", 0)
     kit.marker.touch()
+    kit.file.write_text(json.dumps({**json.loads(kit.file.read_text()), "meets": {str(kit.base + 2): "enough"}, "meets_at": "last_update"}))
     driver = kit.drives()
+    _until(lambda: len(list((kit.run / f"A/loop/gen_{kit.base + 3:04d}/collect/procs").glob("*/done.json"))) == 2, driver)
+    seen = time.monotonic()
+    time.sleep(3)
+    kit.file.with_name("met-enough").touch()
     assert kit.ends(driver) == 0, (kit.at / "driver.txt").read_text()[-4000:]
     d = kit.reads()
     assert (d["word"], d["stopped"], d["asked"]) == ("SHORT GO ON", None, []), d["because"]
-    assert (d["line"]["generations"], d["slow"], len(d["line"]["cycles"])) == ([kit.base + 1, kit.base + N], False, N - 2)
-    assert "NO WORD ON THE SPEED: fewer than five cycles" in kit.table
+    assert (d["line"]["generations"], d["slow"], len(d["line"]["cycles"])) == ([kit.base + 1, kit.base + N], None, N - 2)
+    assert "NO WORD ON THE SPEED OR THE DRIVER: fewer than five cycles" in kit.table
     assert [(r["place"][1], r["plays"], r["differs"], r["compared"]) for r in d["rows"]] == [(i, i + 1, [], True) for i in range(N)]
     assert len({r["place"][0] for r in d["rows"]}) == 1
     assert (len(d["gaps"]), len(d["cycles"])) == (N - 1, N - 2)
     looks = [json.loads(x) for x in (kit.out / "driver.jsonl").read_text().splitlines()]
     assert max(x["processes"] for x in looks) >= 4  # the conductor, the job and its two players
     assert all(set(r["pids"]) == {"0", "1"} and r["job"] == d["rows"][0]["job"] and r["pids"] == d["rows"][0]["pids"] for r in d["rows"])
-    assert "THE DRIVER ANSWERED QUICKLY: at the block's start" in kit.table
+    assert "at the block's start, which is not judged, the first moves were" in kit.table
+    # A play ends with its last record. The job stamps its end only when its trainer is done, 3 s after that here
+    third, log = d["rows"][2], next(kit.run.glob(f"jobs/A-{kit.base + 3}_a*_0.log")).read_text()
+    stamp = next(s for x in log.splitlines() if (s := phase_stamps.parse_line(x)) is not None and s.phase == "collect_played")
+    assert third["at"]["first moves"] < third["at"]["last record"] < seen + 0.5
+    assert stamp.mono_ns / 1e9 > seen + 3
+    assert d["gaps"][2] == max(d["gaps"][1:]) > 2.5
     assert all(set(r["players"]) == {"0", "1"} and r["trainer"]["anon_mib"] > 0 for r in d["rows"])
     assert sorted(p.name for p in (kit.run / "A/loop").glob(f"gen_*{kit.base + N + 1}")) == []  # the hold ended the players before they began with a sixth one
     assert (kit.out / "evidence" / kit.run.name / f"A/loop/gen_{kit.base + N:04d}/collect/stats.json").exists()
@@ -248,7 +260,7 @@ def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[floa
                 "trainer": {"anon_mib": 8000, "card_mib": 7600}, "asked": {"asked_since": dict(none), **({"asked_in_step": dict(none)} if k else {})}}
 
     none = {"card": 0, "pinned": 0}
-    return {"stopped": None, "wanted": 5, "rows": [row(k) for k in range(5)], "gaps": list(gaps), "cycles": list(cycles), "learns": [110.0, 100.0, 101.0, 102.0, 95.0], "asked": [], "slow": False, **more}
+    return {"stopped": None, "wanted": 5, "rows": [row(k) for k in range(5)], "gaps": list(gaps), "cycles": list(cycles), "learns": [110.0, 100.0, 101.0, 102.0, 95.0], "asked": [], "slow": False, "longest": 0.0, **more}
 
 
 @pytest.mark.parametrize(("does", "says", "why"), [
@@ -256,9 +268,11 @@ def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[floa
     (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0]), "TOO SLOW", "the median gap is 15.1 s, and 15 are the most"),
     (lambda f: f.update(gaps=[90.0, 15.0, 15.0, 80.0]), "GO ON", "15.0 s"),
     (lambda f: f.update(asked=["x"]), "GO ON", "1 requests to the driver or waits there beside players held nothing up"),
-    (lambda f: f.update(asked=["x"], gaps=[9.0, 9.0, 9.0, 15.1]), "THEY ASK", "a gap, a cycle or"),
-    (lambda f: f.update(asked=["x"], cycles=[180.0, 200.0, 181.0]), "THEY ASK", "a gap, a cycle or"),
-    (lambda f: f.update(asked=["x"], learns=[122.0, 100.0, 101.0, 102.0, 95.0]), "THEY ASK", "the first learn step is longer"),
+    (lambda f: f.update(asked=["x"], longest=20.0), "THEY ASK", "the longest of 20 s"),
+    (lambda f: f.update(asked=["x"], longest=19.0), "GO ON", ""),
+    (lambda f: f.update(asked=["x"], gaps=[9.0, 9.0, 9.0, 35.0]), "THEY ASK", "the longest gap is 35.0 s"),
+    (lambda f: f.update(asked=["x"], gaps=[9.0, 9.0, 9.0, 34.0], cycles=[180.0, 230.0, 181.0]), "GO ON", ""),  # plays alone differ by as much
+    (lambda f: f.update(asked=["x"], learns=[122.0, 100.0, 101.0, 102.0, 95.0]), "THEY ASK", "take 122 s and then at most 102"),
     (lambda f: f.update(learns=[222.0, 100.0, 101.0, 102.0, 95.0]), "GO ON", ""),
     (lambda f: f.update(cycles=[180.0, 230.0, 181.0]), "GO ON", ""),  # nobody asked, so nothing says that a request was the reason
     (lambda f: f["rows"][3].update(differs=["games", "rows"]), "NOT THE SAME DATA", "generation 1459: games, rows"),
@@ -267,6 +281,7 @@ def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[floa
     (lambda f: f["rows"][4].update(place=[78, 0]), "THE BLOCK BROKE", "(78, 0, 5)"),
     (lambda f: f["rows"][4].update(plays=1), "THE BLOCK BROKE", "(77, 4, 1)"),
     (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0], slow=True), "TOO SLOW", "the driver answered slowly, so this closes nothing"),
+    (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0], slow=None), "TOO SLOW", "the state of the driver is not known"),
     # What is sealed when somebody breaks it off after five generations or more is read by the same rule. Too little memory, or a fault, is no such reason
     (lambda f: f.update(wanted=12, stopped="the 80 minutes are over"), "GO ON", "5 generations are the line's own"),
     (lambda f: f.update(wanted=12, stopped="LQ-HOLD was touched or taken away: somebody wants the card"), "GO ON", ""),
@@ -301,13 +316,13 @@ def test_a_whole_block_says_go_on_and_its_memory_is_not_carried_on(tool):
                                                "and 1024 are allowed")
 
 
-@pytest.mark.parametrize(("slow", "apart", "cycles", "says"), [
-    (False, [3.0, 4.6], [230.0] * 9, "1.25 times as fast from seal to seal: a cycle takes 184 s here and 230 in the line's 1552 to 1575"),
-    (True, [3.0, 36.0], [265.0] * 9, "1.44 times as fast"),
-    (True, [3.0, 4.6], [230.0] * 9, "NO WORD ON THE SPEED: a cycle takes 184 s here"), (False, [3.0, 36.0], [265.0] * 9, "The driver answered quickly here and slowly there"),
-    (False, [3.0], [230.0] * 4, "NO WORD ON THE SPEED: fewer than five cycles"), (False, [], [230.0] * 9, "NO WORD ON THE SPEED: fewer than five cycles")])
-def test_the_speed_is_compared_only_with_the_line_in_the_same_state_of_the_driver(tool, slow, apart, cycles, says):
-    assert says in tool.compared({"slow": slow, "cycles": [180.0, 184.0, 190.0], "line": {"generations": [1552, 1575], "cycles": cycles, "apart": apart}})
+@pytest.mark.parametrize(("cycles", "slow", "says"), [
+    ([230.0] * 9, False, "THE DRIVER ANSWERED QUICKLY: a cycle takes 230 s in the line's 1564 to 1575, and over 255 is slow. It takes 184 s here: 1.25 times as fast from seal to seal"),
+    ([248.0] * 9, False, "QUICKLY"), ([230.0] * 4 + [266.0] * 5, True, "THE DRIVER ANSWERED SLOWLY: a cycle takes 266 s"), ([230.0] * 4, None, "NO WORD ON THE SPEED OR THE DRIVER: fewer than five")])
+def test_the_state_of_the_driver_is_that_of_the_line_beside_the_test(tool, cycles, slow, says):
+    line = {"generations": [1564, 1575], "cycles": cycles}
+    assert tool.slowly(line) is slow
+    assert says in tool.compared({"slow": slow, "cycles": [180.0, 184.0, 190.0], "line": line})
 
 
 def test_the_lines_pace_is_read_from_its_own_logs(tool, tmp_path):
@@ -318,16 +333,15 @@ def test_the_lines_pace_is_read_from_its_own_logs(tool, tmp_path):
         jobs = tmp_path / f"LQ-0{1 + (g > 24)}-20261228/jobs"
         jobs.mkdir(parents=True, exist_ok=True)
         base = 1000 + 230 * g + 60 * block
-        stamps = [("collect_first_move", base, " proc=0/2"), ("collect_first_move", base + (4 if index else 30), " proc=1/2"), ("collect_sealed", base + 160, "")]
+        stamps = [("collect_first_move", base, " proc=0/2"), ("collect_first_move", base + 4, " proc=1/2"), ("collect_sealed", base + 160, "")]
         (jobs / f"A-{g}_a00_0.log").write_text(f'RUN_BLOCK {{"conductor": {block}, "first": "A-1", "index": {index}}}\n' + "".join(
             f"[simple_rl] stamp {x} generation={g} mono_ns={t * 10**9} wall_ns=1 pid=5{proc}\n" for x, t, proc in stamps))
         write(jobs / f"A-{g}_a00_0.json", {"code": 0})
         os.utime(jobs / f"A-{g}_a00_0.json", (now - 39 + g, now - 39 + g))
     plan = {"sealed": str(tmp_path / "LQ-01-20261228/A/loop")}
-    got = tool.pace(bp, plan, now - 14, None)  # up to the 24th
-    assert got == {"generations": [1, 24], "cycles": [230.0] * 20, "apart": [30.0, 30.0]}
-    assert tool.pace(bp, plan, now - 14, "20:29") == {"generations": [20, 29], "cycles": [230.0] * 7, "apart": [30.0]}
-    assert tool.pace(bp, plan, 5.0, None) == {"generations": [], "cycles": [], "apart": []}
+    assert tool.pace(bp, plan, now - 14, None) == {"generations": [13, 24], "cycles": [230.0] * 10}  # the twelve before it: up to the 24th
+    assert tool.pace(bp, plan, now - 14, "14:29") == {"generations": [14, 29], "cycles": [230.0] * 13}
+    assert tool.pace(bp, plan, 5.0, None) == {"generations": [], "cycles": []}
 
 
 def test_who_asked_the_driver_beside_players(tool):
@@ -351,7 +365,8 @@ def test_who_stood_in_the_driver_is_seen_from_outside(tool, tmp_path):
     spells = tool.stands(at)
     assert [(s["pid"], s["from"], s["to"]) for s in spells] == [(7, 100, 103), (9, 140, 159), (5, 170, 174), (7, 300, 309)]
     rows = [{"generation": 1456 + k, "job": 5, "pids": {"0": 7, "1": 9}, "at": {"sealed": sealed, "first update": sealed + 10}} for k, sealed in enumerate((125, 150, 250))]
-    beside, start = tool.stood(spells, rows)
+    beside, start, longest = tool.stood(spells, rows)
+    assert longest == 19
     assert start == [f"player 0 stood 3 s or more in {wait}, in the first play"]
     assert beside == [f"player 1 stood 19 s or more in {wait}, 15 s after the seal of 1456", f"the trainer stood 4 s or more in {wait}, 20 s after the seal of 1457"]
 
@@ -374,7 +389,8 @@ def test_the_record_says_what_the_tool_does(tool):
     words = re.findall(r"^\| \*\*([A-Z ]+)\*\* \|", text, re.MULTILINE)
     assert words == ["NOT THE SAME DATA", "THE BLOCK BROKE", "UNREAD", "TOO MUCH MEMORY", "TOO SLOW", "THEY ASK", "GO ON", "SHORT GO ON"]
     assert set(words) == set(tool.FOLLOWS)
-    for said in (f"at most {tool.GAP_S:.0f} s", f"stood there for {tool.STAND_S:.0f} s or more", f"more than {tool.APART_S:.0f} s apart", f"{tool.LATER_S:.0f} s or more longer than the shortest", f"below {tool.ENDS_GIB} GiB", f"{tool.FREE_GIB} GiB",
+    for said in (f"at most {tool.GAP_S:.0f} s", f"stood there for {tool.STAND_S:.0f} s or more", f"above {tool.SLOW_S:.0f} s", f"for {tool.LATER_S:.0f} s or more at one time",
+                 f"one gap is {tool.GAP_S + tool.LATER_S:.0f} s or more", f"below {tool.ENDS_GIB} GiB", f"{tool.FREE_GIB} GiB",
                  f"{run_block.PLAYER_MORE_MIB:,} MiB for one player, {run_block.PLAYERS_MORE_MIB:,} for all of them and {run_block.TRAINER_MORE_MIB:,} for the trainer",
                  f"{run_block.TRAINER_LATE_S:.0f} s after the last record"):
         assert said in text, said
