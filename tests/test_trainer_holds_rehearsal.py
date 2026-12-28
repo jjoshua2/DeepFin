@@ -101,8 +101,8 @@ def starts(made: Path) -> Iterator[Any]:
             p.kill()  # nothing, when it has ended
 
 
-def _until(p: subprocess.Popen[bytes], done: Any) -> None:
-    last = time.monotonic() + 240
+def _until(p: subprocess.Popen[bytes], done: Any, seconds: float = 240) -> None:
+    last = time.monotonic() + seconds
     while not done():
         assert p.poll() is None, p.communicate()[0].decode()
         assert time.monotonic() < last
@@ -134,20 +134,43 @@ def test_a_rehearsal_with_real_learn_steps_and_real_players(starts: Any, made: P
     assert state() == before  # so the same command can be given again
 
 
+def _trainer(tool: Any, out: Path, p: subprocess.Popen[bytes]) -> int:
+    pid = next(r["pid"] for r in tool.said(out) if r["what"] == "starts")  # it is the first that is started
+    assert os.getsid(pid) == p.pid
+    return pid
+
+
+def test_a_trainer_that_stands_is_seen_and_the_players_rest_for_it_and_play_on(starts: Any, tmp_path: Path, tool: Any) -> None:
+    """It is stopped from outside, in its first learn step beside players. Then its first thread does not run, as in the graphics driver, and it cannot tell."""
+    out = tmp_path / "run"
+    p = starts(out)
+    _until(p, lambda: (out / "go").exists() and sum(r["what"] == "mark" and r["name"] == "first_update" for r in tool.said(out)) == 2)
+    trainer = _trainer(tool, out, p)
+    os.kill(trainer, signal.SIGSTOP)
+    _until(p, lambda: any(r["what"] == "break" and r["at"] == "all rest" for r in tool.said(out)), 60)
+    os.kill(trainer, signal.SIGCONT)
+    said = p.communicate(timeout=400)[0].decode()
+    print(*((out / f"logs/{x}.log").read_text()[-3000:] for x in ("trainer", "players")), said, sep="\n")
+    d = json.loads((out / "decision.json").read_text())
+    assert (d["word"], d["breaks"], d["left"]) == ("GO ON", 1, [])  # which it is only if the players were at work beside every learn step
+    assert [(s["step"], s["done"]) for s in d["steps"]] == [(name, True) for name in ("short-490", *SHORT, "whole")]
+    assert 6 <= sum(x["waits"] for x in d["steps"][1]["parts"].values()) < 30
+
+
 STOPS = {"marker": "the owner's marker has changed", "hold": "HOLD was laid", "own_hold": "HOLD was laid", "signal": "signal 15", "trainer": "the trainer ended with -9", "memory": "GiB of the machine's memory are left",
-         "minutes": "minutes are over"}
+         "minutes": "minutes are over", "stands": "a request was not answered beside players at rest either"}
 
 
 @pytest.mark.parametrize("how", STOPS)
 def test_it_ends_at_once_when_it_has_to(starts: Any, tmp_path: Path, tool: Any, how: str) -> None:
-    """With nobody left and no word. When the owner begins to play, the trainer and the players are at work. In the other cases the trainer has just begun."""
+    """With nobody left and no word. When the owner begins to play, the trainer and the players are at work, and when the trainer stands for good. In the other cases it has just begun."""
     out, marker = tmp_path / "run", tmp_path / "MARKER"
     hold = (out if how == "own_hold" else tmp_path) / "HOLD"
     marker.touch()
     p = starts(out, "--marker", str(marker), "--was", tool.mark_of(str(marker)), *([] if how == "own_hold" else ["--hold", str(hold)]), *{"memory": ["--least-gib", "1e6"], "minutes": ["--minutes", "0.05"]}.get(how, []))
     begun = time.monotonic()
-    if how in ("marker", "hold", "own_hold", "signal", "trainer"):
-        _until(p, (out / "go").exists if how == "marker" else lambda: (out / "steps.jsonl").exists() and any(r["what"] == "starts" for r in tool.said(out)))
+    if how not in ("memory", "minutes"):
+        _until(p, (out / "go").exists if how in ("marker", "stands") else lambda: (out / "steps.jsonl").exists() and any(r["what"] == "starts" for r in tool.said(out)))
         begun = time.monotonic()
         assert tool.of_session(p.pid)
         if how == "marker":
@@ -157,11 +180,9 @@ def test_it_ends_at_once_when_it_has_to(starts: Any, tmp_path: Path, tool: Any, 
         elif how == "signal":
             os.kill(p.pid, signal.SIGTERM)
         else:
-            trainer = next(r["pid"] for r in tool.said(out) if r["what"] == "starts")
-            assert os.getsid(trainer) == p.pid
-            os.kill(trainer, signal.SIGKILL)
+            os.kill(_trainer(tool, out, p), signal.SIGKILL if how == "trainer" else signal.SIGSTOP)
     said = p.communicate(timeout=60)[0].decode()
-    assert time.monotonic() - begun < 15
+    assert time.monotonic() - begun < (30 if how == "stands" else 15)  # it stands for 6 s beside players at work, and for 6 s beside players at rest
     assert p.returncode == 1
     assert "nobody of the test is left, and the card is free" in said
     assert STOPS[how] in said
@@ -179,6 +200,80 @@ def test_its_processes_end_when_the_conductor_is_killed(starts: Any, tmp_path: P
     while tool.of_session(p.pid) and time.monotonic() < last:
         time.sleep(0.05)
     assert tool.of_session(p.pid) == []
+
+
+def test_its_processes_end_by_timers_of_their_own_beside_a_conductor_that_is_stopped(starts: Any, tmp_path: Path, tool: Any) -> None:
+    """Five seconds after the last moment of the test."""
+    out = tmp_path / "run"
+    p = starts(out, "--minutes", "0.1")
+    _until(p, lambda: (out / "steps.jsonl").exists() and tool.of_session(p.pid))
+    os.kill(p.pid, signal.SIGSTOP)
+    last = time.monotonic() + 40
+    while (there := tool.of_session(p.pid)) and time.monotonic() < last:
+        time.sleep(0.05)
+    os.kill(p.pid, signal.SIGCONT)
+    assert there == []
+    assert "the trainer ended with -14" in p.communicate(timeout=60)[0].decode()  # SIGALRM: neither the conductor nor a fault of its own
+
+
+HANGS = """
+import sys, time
+from pathlib import Path
+from tests.test_catch_up_record import _load
+
+tool = _load("holdtest", Path(sys.argv[1]))
+tool.END_S = 0.2
+tool.Conductor.goes = lambda _: time.sleep(60)
+tool.main(sys.argv[2:])
+"""
+
+
+def test_a_conductor_that_hangs_ends_by_a_timer_too(made: Path, tmp_path: Path) -> None:
+    argv = [sys.executable, "-c", HANGS, str(TOOL), "run", "--inputs", str(made), "--out", str(tmp_path / "run"), "--code", str(REPO), "--device", "cpu", "--minutes", "0.01"]
+    p = subprocess.run(argv, cwd=REPO, env={**os.environ, "PYTHONPATH": str(REPO)}, start_new_session=True, capture_output=True, text=True, check=False, timeout=50)
+    assert p.returncode == -signal.SIGALRM, p.stderr
+
+
+GATE = """
+import os
+
+ENV_PASSED = "CAE_STAND_IN_PASSED"
+
+
+def require_gpu_idle(tool):
+    print("asked for", tool, flush=True)
+    if os.path.exists("busy"):
+        raise SystemExit(8)
+    os.environ[ENV_PASSED] = "yes"
+"""
+JOB = """
+import os
+
+raise SystemExit(f"the trainer began with {({k: x for k, x in os.environ.items() if k.startswith('CAE_')})}")
+"""
+
+
+@pytest.mark.parametrize("busy", [True, False])
+def test_nobody_begins_before_the_gpu_gate_has_let_the_test_through(made: Path, tmp_path: Path, busy: bool) -> None:
+    """The gate here is a stand-in that asks no card. It lies in a folder of code that has nothing with which one could compute, so the trainer ends at once whatever the tool does."""
+    out, code = tmp_path / "run", tmp_path / "code"
+    for name, text in (("__init__", ""), ("utils/__init__", ""), ("utils/gpu_gate", GATE), ("simple_rl/__init__", JOB)):
+        file = code / f"chess_anti_engine/{name}.py"
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_text(text)
+    if busy:
+        (code / "busy").touch()
+    p = subprocess.run(["setsid", "--wait", sys.executable, "-B", str(TOOL), "run", "--inputs", str(made), "--out", str(out), "--code", str(code), "--least-gib", "1"], cwd=code,
+                       env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "CAE_OF_THIS_SHELL": "1"}, capture_output=True, text=True, check=False, timeout=60)
+    assert p.stdout.count("asked for trainer_holds") == 1
+    assert p.returncode == 1
+    assert p.stdout.splitlines()[-1].split(" ", 2)[2].startswith("UNREAD")
+    if busy:
+        assert "the GPU gate: 8" in p.stdout
+        assert not list((out / "logs").iterdir())
+    else:  # and the trainer hears of that, but of no setting of this shell
+        assert "the trainer ended with 1" in p.stdout
+        assert (out / "logs/trainer.log").read_text() == "the trainer began with {'CAE_STAND_IN_PASSED': 'yes'}\n"
 
 
 def test_it_starts_only_as_the_first_process_of_a_session(tmp_path: Path) -> None:
@@ -201,6 +296,22 @@ def test_it_ends_its_own_session_and_nobody_else(tool: Any) -> None:
         finally:
             first.kill()
             other.kill()
+
+
+LEAVES = "import ctypes, threading, time; threading.Thread(target=time.sleep, args=(3,)).start(); ctypes.CDLL(None).syscall(60, 0)"  # exit, of this thread only (x86-64)
+
+
+def test_a_process_is_there_until_its_last_thread_has_ended(tool: Any) -> None:
+    """The first one may be gone while another still gives the card's memory back. So nobody says too early that the card is free."""
+    starts = f"import subprocess, sys; p = subprocess.Popen([sys.executable, '-c', {LEAVES!r}]); print(p.pid, flush=True); p.wait()"
+    with subprocess.Popen([sys.executable, "-c", starts], stdout=subprocess.PIPE, start_new_session=True) as first:
+        assert first.stdout is not None
+        leaves, last = int(first.stdout.readline()), time.monotonic() + 30
+        while Path(f"/proc/{leaves}/stat").read_text().rpartition(")")[2].split()[0] != "Z" and time.monotonic() < last:
+            time.sleep(0.01)
+        assert tool.of_session(first.pid) == [leaves]
+        assert first.wait(30) == 0
+        assert tool.of_session(first.pid) == []
 
 
 WAITS = """

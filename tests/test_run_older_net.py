@@ -717,6 +717,8 @@ def test_a_trainer_that_holds_its_memory_makes_the_same_bits(vp, control, tmp_pa
         said = (w.run / f"jobs/{j['name']}.log").read_text().splitlines()
         took, = (i for i, x in enumerate(said) if "the trainer holds memory for the rest of its phase" in x)
         assert took < next(i for i, x in enumerate(said) if (s := phase_stamps.parse_line(x)) is not None and s.phase == "first_update")
+    health = [json.loads(x.removeprefix("health ")) for x in w.said.splitlines() if x.startswith("health ")]
+    assert [x["lever"]["trainer_holds"] for x in health] == [{"asked_since": {"card": 0, "pinned": 0}}] * 3
 
 
 def test_early_play_after_a_collect_that_was_sealed_beside_its_players_ends_makes_the_same_bits(vp, control, tmp_path):

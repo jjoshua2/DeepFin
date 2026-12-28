@@ -4,7 +4,7 @@ work? The plan, the limits and the words stand in docs/experiments/2026-12-28-tr
     holdtest.py make --loop <a line's generations> --to <new folder>       the inputs, copied. No card, and the line's files are only read
     setsid --wait holdtest.py run --inputs <folder> --out <new folder> --code <worktree>
                                                                            the test. This process computes nothing on the card, so it can always end
-    holdtest.py read --out <folder>                                        the table and the word
+    holdtest.py read --out <folder>                                        the table and the word, once more. The run's own word stays in decision.json
     holdtest.py left --out <folder>                                        who of the run is still there
     holdtest.py mark --marker <file>                                       the owner's marker as it is, for run --was
 
@@ -49,9 +49,10 @@ GAMES = 8                                  # times the line's games of a generat
 # ---- the limits of the record. Seconds
 STAND = 3.0                                # the trainer's first thread does not run at all for so long: a wait
 LONG = 30.0                                # the waits of one learn step together, from which on they count
-SEVERAL = 2                                # so many learn steps with long waits are a finding, one is an accident
+SEVERAL = 2                                # so many learn steps with long waits are no accident, wherever they waited. One is taken for one
+SHORTER = 60.0                             # the waits below LONG, of all learn steps together. With more, GO ON is not said
+SLOW = 150.0                               # a learn step without its waits. With a slower one, GO ON is not said: a play of the line lasts 160 s, and nobody knows what is slow
 LET_THROUGH = 20.0                         # a request beside players at rest
-PLAY = 160.0                               # a play of the line. With a learn step that is longer the trainer sets the pace
 AT_WORK = 0.25                             # a player that uses so much of a processor plays, and all but one must beside every learn step
 # ---- the plan
 FIRST_S, PLAYERS_S, REST_S, END_S = 240.0, 150.0, 60.0, 60.0  # the longest that each may take
@@ -454,13 +455,14 @@ class Stands:
 
 
 def of_session(sid: int) -> list[int]:
-    """The living processes of a session but for its first one. Each was started by the conductor or by one of its own."""
+    """The processes of a session but for its first one, each until its last thread has ended. The kernel calls one a zombie as soon as its first thread is gone, and then another thread may
+    still be giving back its memory on the card. Each was started by the conductor or by one of its own."""
     out = []
     for p in Path("/proc").iterdir():
         if p.name.isdigit() and int(p.name) != sid:
             with contextlib.suppress(OSError, IndexError):
                 state, _, _, session = (p / "stat").read_text().rpartition(")")[2].split()[:4]
-                if int(session) == sid and state not in "ZX":
+                if int(session) == sid and (state not in "ZX" or len(list((p / "task").iterdir())) > 1):
                     out.append(int(p.name))
     return out
 
@@ -757,7 +759,7 @@ FOLLOWS = {
     "GO ON, REPAIR THE END": "they are built, and the next play begins at the seal. The request at the end is found meanwhile",
     "FIND THE REQUEST": "nothing is built on this before it is known what waits. The table says where",
     "OTHER NET": "the program does not do on the card what it should. No table asks for the key until that is explained",
-    "UNREAD": "no answer. The same command again",
+    "UNREAD": "no answer, and never GO ON. Somebody who did not write the test reads the run, and the same command is given again if that is needed",
 }
 
 
@@ -770,10 +772,17 @@ def word(f: dict[str, Any]) -> dict[str, Any]:
             notes.append(f"requests {k} the first update and no long wait there: the count decides, because the same request can wait in another hour")
         if trouble[k] and not asked[k]:
             notes.append(f"long waits {k} the first update, and torch asked for nothing: something else waits, and no reserve repairs it")
-    if long and not any(trouble.values()):
-        notes.append(f"{next(iter(long))} waited long and asked for nothing: one such learn step is taken for an accident")
-    if "whole" in steps and (took := sum(p["seconds"] - p["waits"] for p in steps["whole"]["parts"].values())) > PLAY:
-        notes.append(f"the whole learn step took {took:.0f} s without its waits, longer than a play: the trainer sets the pace, and the calculated factor does not hold")
+    waited = {s["step"]: sum(p["waits"] for p in s["parts"].values()) for s in f["steps"]}
+    stray = [name for name, k in long.items() if not trouble[k]]  # what the word does not speak of
+    notes += [f"{name} waited {waited[name]:.0f} s {long[name]} its first update and asked for nothing there" for name in stray]
+    if stray:
+        notes.append(f"{len(stray)} learn steps with long waits are no accident" if len(stray) >= SEVERAL else "one learn step with long waits is taken for an accident"
+                     + (", but what only the whole one does can happen only once in this plan" if stray == ["whole"] else ""))
+    # What else GO ON needs. These limits were fixed before anything ran on the card.
+    doubts = [f"{name} took {x:.0f} s without its waits, more than {SLOW:.0f}" for name, s in steps.items() if (x := sum(p["seconds"] for p in s["parts"].values()) - waited[name]) > SLOW]
+    if (shorter := sum(x for name, x in waited.items() if name not in long)) > SHORTER:
+        doubts.append(f"the shorter waits are {shorter:.0f} s together, more than {SHORTER:.0f}")
+    notes += doubts
     missing = [n for n in (FIRST, *STEPS) if n not in steps]
     idle = [n for n in STEPS if n in steps and sum(x >= AT_WORK for x in steps[n]["players"]) < max(1, f["players"] - 1)]
     if f["same_net"] is False:
@@ -786,7 +795,7 @@ def word(f: dict[str, Any]) -> dict[str, Any]:
         notes.append(f["why"] or (f"not learned: {', '.join(missing)}" if missing else f"the players were not at work beside {', '.join(idle)}" if idle else
                                   "torch's counts did not rise by one with each request on purpose"))
     elif not any(trouble.values()):
-        w = "GO ON"
+        w = "UNREAD" if doubts or len(stray) >= SEVERAL else "GO ON"
     elif trouble["after"] and not asked["after"]:
         w = "FIND THE REQUEST"
         notes.append("nobody knows whether this wait at the end is over when the players rest")
@@ -795,7 +804,8 @@ def word(f: dict[str, Any]) -> dict[str, Any]:
         notes.append("the players' rest could not be read, and the word hangs on it")
     else:
         w = "FIRST UPDATE ONLY" if trouble["before"] else "GO ON, REPAIR THE END"
-    return {**f, "trouble": trouble, "word": w, "notes": notes}
+    but = "the whole learn step waited long" if "whole" in stray and w not in ("OTHER NET", "FIND THE REQUEST", "UNREAD") else None
+    return {**f, "trouble": trouble, "word": w, "but": but, "notes": notes}
 
 
 def table(f: dict[str, Any]) -> Iterable[str]:
@@ -812,6 +822,9 @@ def table(f: dict[str, Any]) -> Iterable[str]:
     if f["steps"] and (h := f["steps"][0]["holds"]):
         yield f"held: {h['pinned_mib']} MiB pinned in {h['pinned_blocks']} blocks, {h['small_mib']} + {h['large_mib']} MiB of the card, taken in {h['seconds']} s"
     yield f"the trainer's process after each learn step: {' '.join(str(s['resident_mib'] or '?') for s in f['steps'])} MiB of the machine's memory"
+    shorter = sum(p["waits"] for s in f["steps"] if s["step"] not in f["long"] for p in s["parts"].values())
+    yield f"learn steps with long waits: {', '.join(f['long']) or 'none'}. The waits of the others: {shorter:.0f} s together. The slowest learn step without its waits: " \
+          f"{max((sum(p['seconds'] - p['waits'] for p in s['parts'].values()) for s in f['steps']), default=0):.0f} s"
     for x in f["purpose"]:
         yield f"asked on purpose, {x['when']}: {x['mib']} MiB {x['kind']}: {x['s']:.2f} s{'' if x['new'] == 1 else ', and torch had it already'}"
     for kind, when in f["never_answered"]:
@@ -823,13 +836,13 @@ def table(f: dict[str, Any]) -> Iterable[str]:
 
 def read(a: argparse.Namespace) -> int:
     out = Path(a.out)
-    d = word(facts(said(out), load(out / "conductor.json")["known"]))
-    write(out / "decision.json", d)
+    d, to = word(facts(said(out), load(out / "conductor.json")["known"])), out / "decision.json"
+    write(out / f"decision-{time.strftime('%m%d-%H%M%S')}.json" if to.exists() else to, d)
     for line in (*table(d), *d["notes"]):
         print(line)
     if d["left"]:
         print("STILL THERE at the end:", d["left"])
-    say(d["word"], "->", FOLLOWS[d["word"]])
+    say(d["word"] + (f", BUT {d['but']}" if d["but"] else ""), "->", FOLLOWS[d["word"]])
     return int(d["word"] in ("UNREAD", "OTHER NET"))
 
 

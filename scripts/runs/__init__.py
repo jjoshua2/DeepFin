@@ -43,7 +43,8 @@ last generation fails.
                         It changes no bit
       trainer_holds     may be left out, as false. true: at that update the trainer takes the memory that the rest of its learn step will ask
                         for, so that it need not ask beside players at work. The claim charges it, and the audit wants to see it in every
-                        generation's record. Refused without trainer_first. It changes no bit
+                        generation's record. Refused without trainer_first. It changes no bit. How often a trainer asked after that stands
+                        in the generation's health line, and it should be 0
     seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
                         last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
                         generation as without it. With a compiled net it needs run_change.forward_helpers false

@@ -88,19 +88,22 @@ class HeldMemory:
         The two small fields that the trainer adds to a batch find their blocks among those of the large fields, which are never of one power with them.
 
         *Card, small:* a tensor that lies in a small segment in a short batch and does not in a full one is one of those above 1 MiB there, and at no moment are more of them there than the
-        first update had at once. So as many MiB as it had such tensors are enough for any number of rows."""
+        first update had at once. So as many MiB as it had such tensors are enough for any number of rows.
+
+        A request that the driver refuses ends the learn step here. ``taken`` counts what is there."""
         card = self._card
         if card is None:
             raise RuntimeError("the learn step has not begun")
         if self.taken is None:
             begun = time.perf_counter()
             at_once = card.large_blocks()[1] - self._large_before
-            pinned = [1 << k for b in self._fields for k in range((b - 1).bit_length() + 1)]
-            small = min(max(at_once, 1), SMALL_MOST_MIB)
-            held = [*(card.pinned(n) for n in pinned), *(card.block(MIB) for _ in range(small)), *(card.block(PIECE_MIB * MIB) for _ in range(LARGE_MIB // PIECE_MIB))]
-            self.taken = {"pinned_mib": round(sum(pinned) / MIB, 1), "pinned_blocks": len(pinned), "small_mib": small, "large_mib": LARGE_MIB, "large_tensors_at_once": at_once,
-                          "seconds": round(time.perf_counter() - begun, 3)}
-            del held  # to torch, which keeps it
+            powers = [1 << k for b in self._fields for k in range((b - 1).bit_length() + 1)]
+            pinned = [card.pinned(n) for n in powers]
+            small = [card.block(MIB) for _ in range(min(max(at_once, 1), SMALL_MOST_MIB))]
+            large = [card.block(PIECE_MIB * MIB) for _ in range(LARGE_MIB // PIECE_MIB)]
+            self.taken = {"pinned_mib": round(sum(powers) / MIB, 1), "pinned_blocks": len(pinned), "small_mib": len(small), "large_mib": PIECE_MIB * len(large),
+                          "large_tensors_at_once": at_once, "seconds": round(time.perf_counter() - begun, 3)}
+            del pinned, small, large  # to torch, which keeps it
             print(f"[simple_rl] the trainer holds memory for the rest of its phase: {json.dumps(self.taken)}", file=sys.stderr, flush=True)
         self._asked = card.asked()
 

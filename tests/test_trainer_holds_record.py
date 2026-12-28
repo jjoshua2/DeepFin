@@ -35,7 +35,7 @@ def test_the_record_says_what_the_tool_does(tool: Any) -> None:
         assert words in text
     for value, words in ((tool.STAND, "does not run at all for {:.0f} s or more"), (tool.LONG, "the waits of a learn step are {:.0f} s or more together"),
                          (tool.STUCK_S, "If it stands for {:.0f} s beside the players at work"),
-                         (tool.BREAK_S, "they rest until it goes on, for {:.0f} s at most"), (tool.LET_THROUGH, "was not answered within {:.0f} s"), (tool.PLAY, "takes more than {:.0f} s without its waits"), (tool.LEAST_GIB, "less than {:.0f} GiB of the machine's memory are free"), (tool.MINUTES, "never more than {:.0f}"), (2 * tool.STAND, "no stamp comes for {:.0f} s")):
+                         (tool.BREAK_S, "they rest until it goes on, for {:.0f} s at most"), (tool.LET_THROUGH, "was not answered within {:.0f} s"), (tool.SLOW, "takes more than {:.0f} s without its waits"), (tool.SHORTER, "add up to more than {:.0f} s"), (tool.LEAST_GIB, "less than {:.0f} GiB of the machine's memory are free"), (tool.MINUTES, "never more than {:.0f}"), (2 * tool.STAND, "no stamp comes for {:.0f} s")):
         assert words.format(value) in text
     (p1, c1), (p2, c2), (p3, c3) = ([mib for _, mib in tool.NEW[when]] for when in ("beside", "at rest", "later"))
     assert f"{p1} MiB pinned, {c1:,} MiB of the card" in text
@@ -133,9 +133,15 @@ def test_without_a_request_and_without_a_wait_it_goes_on(tool: Any) -> None:
     ({"short-490": {"readings": (1, 0, 0.0)}}, "GO ON, REPAIR THE END", "the count decides"),
     ({"short-110": {"rebuild": (1, 0, 0.0)}, "whole": {"readings": (1, 0, 0.0)}}, "FIND THE REQUEST", "both before and after"),
     ({"whole": {"updates": (0, 0, 80.0)}}, "GO ON", "taken for an accident"),
-    ({"whole": {"seconds": 31}}, "GO ON", None),
-    ({"whole": {"seconds": 33}}, "GO ON", "took 165 s without its waits, longer than a play"),
-    ({"whole": {"seconds": 31, "rebuild": (1, 0, 80.0)}}, "FIRST UPDATE ONLY", None),
+    ({"short-110": {"rebuild": (0, 0, 80.0)}, "whole": {"readings": (0, 0, 80.0)}}, "UNREAD", "2 learn steps with long waits are no accident"),
+    ({"whole": {"updates": (0, 0, 80.0)}, "short-110": {"rows": (0, 0, 29.0)}, "short-300": {"rows": (0, 0, 29.0)}}, "GO ON", "taken for an accident"),
+    ({"whole": {"updates": (0, 0, 21.0)}, "short-110": {"rows": (0, 0, 21.0)}, "short-300": {"rows": (0, 0, 21.0)}}, "UNREAD", "the shorter waits are 63 s together, more than 60"),
+    ({"short-490": {"updates": (0, 0, 61.0)}}, "UNREAD", "the shorter waits are 61 s together, more than 60"),  # the key is on in that one, too
+    ({"whole": {"seconds": 29}}, "GO ON", None),
+    ({"whole": {"seconds": 31}}, "UNREAD", "whole took 155 s without its waits, more than 150"),
+    ({"short-300": {"seconds": 31}}, "UNREAD", "short-300 took 155 s without its waits, more than 150"),
+    ({"whole": {"seconds": 29, "updates": (0, 0, 80.0)}}, "GO ON", "taken for an accident"),
+    ({"whole": {"seconds": 31, "rebuild": (1, 0, 80.0)}}, "FIRST UPDATE ONLY", "whole took 155 s without its waits, more than 150"),
     ({"whole": {"updates": (0, 0, 29.0)}, "short-400": {"readings": (0, 0, 29.0)}}, "GO ON", None),
     ({"whole": {"updates": (0, 0, 31.0)}, "short-400": {"readings": (0, 0, 31.0)}}, "FIND THE REQUEST", "something else waits"),
     ({"whole": {"rebuild": (0, 0, 31.0)}, "short-400": {"rows": (0, 0, 31.0)}}, "FIRST UPDATE ONLY", "something else waits"),
@@ -144,6 +150,33 @@ def test_the_word_when_requests_and_seconds_agree_and_when_they_do_not(tool: Any
     out = _run(tool, wrong).word()
     assert out["word"] == word
     assert (note is None and out["notes"] == []) or (note is not None and note in " ".join(out["notes"]))
+
+
+def test_each_long_wait_that_the_word_does_not_speak_of_is_named(tool: Any) -> None:
+    """Beside the word when it is the whole learn step's: what only that one does can happen only once in the plan."""
+    out = _run(tool, {"short-110": {"rebuild": (0, 0, 80.0)}, "whole": {"readings": (0, 0, 70.0)}}).word()
+    assert out["notes"][:2] == ["short-110 waited 80 s before its first update and asked for nothing there", "whole waited 70 s after its first update and asked for nothing there"]
+    assert (out["word"], out["but"]) == ("UNREAD", None)
+    out = _run(tool, {"short-110": {"rebuild": (1, 0, 80.0)}, "whole": {"readings": (0, 0, 70.0)}}).word()
+    assert (out["word"], out["but"]) == ("FIRST UPDATE ONLY", "the whole learn step waited long")
+    out = _run(tool, {"short-110": {"readings": (0, 0, 70.0)}}).word()
+    assert (out["word"], out["but"]) == ("GO ON", None)
+    assert out["notes"] == ["short-110 waited 70 s after its first update and asked for nothing there", "one learn step with long waits is taken for an accident"]
+
+
+def test_a_run_is_read_again_beside_its_own_word(tool: Any, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """The last line is the word, and the run's own decision stays: a later program may say another word of the same run."""
+    made = _run(tool, {"whole": {"readings": (0, 0, 70.0)}})
+    made.says("ends", why=None, over=made.t, stands=made.stands, left=[])
+    (tmp_path / "steps.jsonl").write_text("".join(json.dumps(r) + "\n" for r in made.rows))
+    (tmp_path / "conductor.json").write_text(json.dumps({"known": {"average": "its net", "players": 6}}))
+    (tmp_path / "decision.json").write_text("its own")
+    assert tool.main(["read", "--out", str(tmp_path)]) == 0
+    said = capsys.readouterr().out.splitlines()
+    assert said[-1].split(" ", 2)[2].startswith("GO ON, BUT the whole learn step waited long -> ")
+    assert "learn steps with long waits: whole. The waits of the others: 0 s together. The slowest learn step without its waits: 10 s" in said
+    assert (tmp_path / "decision.json").read_text() == "its own"
+    assert [json.loads(p.read_text())["word"] for p in tmp_path.glob("decision-*.json")] == ["GO ON"]
 
 
 def test_the_table_says_where_a_trainer_waited_and_in_which_call(tool: Any) -> None:

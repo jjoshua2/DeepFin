@@ -39,7 +39,8 @@ checked before the job of g - 1 begins. So the players that have loaded ahead do
   - With ``block.trainer_first`` too, which changes no bit, they begin only when the learn step of g - 1 has made its first update. Then the trainer has its context and its
     memory on the card, and the net that its snapshot is compared with. On 2026-12-26 trainers that were made beside players at work got theirs only when those had ended.
   - With ``block.trainer_holds`` too, which changes no bit either, that trainer first takes the memory that the rest of its learn step will ask for
-    (chess_anti_engine/simple_rl/held_memory.py). It is charged at the claim, and every generation's record must show that it was taken.
+    (chess_anti_engine/simple_rl/held_memory.py). It is charged at the claim, and every generation's record must show that it was taken. How often the trainer asked for
+    more after that stands in the generation's ``health`` line: 0 is what the key is for.
   - While they play nobody of the run asks nvidia-smi: not the conductor at the turn, and not the collect that goes on with them. The card may answer only when they have ended.
   - What was thrown away stands in the logs and in the end record (``thrown_away``). It is in no job's time: it ran beside the job of the generation before.
 

@@ -6,6 +6,7 @@ The key of a run's table, its claim and its tiny line are in tests/test_run_olde
 from __future__ import annotations
 
 import gc
+import itertools
 import json
 import weakref
 from pathlib import Path
@@ -298,6 +299,80 @@ def test_a_request_after_the_first_update_is_in_the_record(monkeypatch: pytest.M
     del kept
 
 
+def test_a_request_between_two_updates_is_in_the_record_of_the_learn_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """At the third of its updates: no later one begins the count anew."""
+    from chess_anti_engine.simple_rl import learn
+
+    cards: list[LearnsOnACard] = []
+    kept: list[Any] = []
+    build, updates = learn.build_trainer, itertools.count(1)
+
+    def card(device: str) -> LearnsOnACard:
+        cards.append(LearnsOnACard(device))
+        return cards[-1]
+
+    def built(*a: Any, **kw: Any) -> Any:
+        trainer = build(*a, **kw)
+        trainer.opt.register_step_post_hook(lambda *_: kept.append(cards[0].block(3 << 30)) if next(updates) == 3 else None)
+        return trainer
+
+    monkeypatch.setattr(held_memory, "Card", card)
+    monkeypatch.setattr(learn, "build_trainer", built)
+    said = _learns(tmp_path, HeldMemory())[1]
+    assert said["updates"] > 3
+    assert said["trainer_holds"]["asked_since"] == {"card": 1, "pinned": 0}
+
+
+@pytest.mark.parametrize(("at_once", "small"), [(0, 1), (300, 300), (700, 512)])
+def test_the_record_counts_what_was_taken(monkeypatch: pytest.MonkeyPatch, at_once: int, small: int) -> None:
+    """1 MiB for each large tensor that the first update had at once, up to a limit, and eight pieces of 128 MiB."""
+    card = StandInCard()
+    held = _held(card, monkeypatch, {"x": np.zeros((4, 3), np.float32)}, 64)  # 768 bytes a batch
+    monkeypatch.setattr(card, "large_blocks", lambda: (0, at_once))
+    held.takes()
+    assert held.taken is not None
+    assert (held.taken["small_mib"], held.taken["large_mib"], held.taken["pinned_blocks"]) == (small, 1024, 11)
+    assert card.asked() == {"card": (small + 1) // 2 + 8, "pinned": 11}  # two of 1 MiB in each segment
+
+
+@pytest.mark.parametrize("what", ["pinned", "small", "large"])
+def test_a_request_that_the_driver_refuses_ends_the_learn_step(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """After its first update and before anybody hears of that. So no player begins beside it, nothing is sealed, and no record says that the memory was taken."""
+    from chess_anti_engine.simple_rl import learn
+
+    did: list[str] = []
+    build = learn.build_trainer
+
+    def built(*a: Any, **kw: Any) -> Any:
+        trainer = build(*a, **kw)
+        trainer.opt.register_step_post_hook(lambda *_: did.append("update"))
+        return trainer
+
+    class Full(LearnsOnACard):
+        def asks(self, kind: str) -> None:
+            did.append(kind)
+            if kind == what and did.count(kind) == 2:
+                raise RuntimeError("CUDA out of memory")
+
+        def pinned(self, size: int) -> Any:
+            self.asks("pinned")
+            return super().pinned(size)
+
+        def block(self, size: int) -> Any:
+            self.asks("small" if size <= MIB else "large")
+            return super().block(size)
+
+    monkeypatch.setattr(held_memory, "Card", Full)
+    monkeypatch.setattr(learn, "build_trainer", built)
+    monkeypatch.setattr(learn, "stamp", lambda phase, **_: did.append(phase))
+    held = HeldMemory()
+    with pytest.raises(RuntimeError, match="CUDA out of memory"):
+        _learns(tmp_path, held)
+    assert held.taken is None
+    assert (did.count("update"), "first_update" in did) == (1, False)
+    assert not (tmp_path / "run/gen_0001/train/manifest.json").exists()
+
+
 # ── What is refused ────────────────────────────────────────────────────────
 
 
@@ -345,11 +420,11 @@ def test_the_job_asks_for_it_when_the_start_record_does(tmp_path: Path, monkeypa
 def test_the_audit_wants_to_see_it_exactly_when_the_run_asks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     from scripts import run_checks
 
-    monkeypatch.setattr(run_checks.VpPhase, "train_check", lambda *_: {"passed": True})
+    monkeypatch.setattr(run_checks.VpPhase, "train_check", lambda *_: {"lever": {}})
     phase: Any = object.__new__(run_checks.RunPhase)
     phase.line, phase.g, phase.d = "A", 5, tmp_path
     (tmp_path / "train").mkdir()
-    took = {"pinned_mib": 51.2, "pinned_blocks": 300, "small_mib": 200, "large_mib": 1024}
+    took = {"pinned_mib": 51.2, "pinned_blocks": 300, "small_mib": 200, "large_mib": 1024, "asked_since": {"card": 0, "pinned": 0}}
     asks, asks_not = {"block": {"trainer_holds": True}}, [{}, {"block": None}, {"block": {"trainer_holds": False}}]
 
     def says(start: dict[str, Any], held: dict[str, Any] | None) -> dict[str, Any]:
@@ -357,11 +432,14 @@ def test_the_audit_wants_to_see_it_exactly_when_the_run_asks(tmp_path: Path, mon
         phase.start = start
         return phase.train_check({})
 
-    assert says(asks, took) == {"passed": True}
+    assert says(asks, took) == {"lever": {"trainer_holds": {"asked_since": {"card": 0, "pinned": 0}}}}
+    more = {"card": 3, "pinned": 1}  # which changes no bit. The generation's row says it, and the supervisor prints that
+    assert says(asks, {**took, "asked_since": more}) == {"lever": {"trainer_holds": {"asked_since": more}}}
     for start in asks_not:
-        assert says(start, None) == {"passed": True}
+        assert says(start, None) == {"lever": {}}
         with pytest.raises(ValueError, match="took memory beforehand, which the run does not ask for"):
             says(start, took)
-    for held in (None, {**took, "pinned_mib": 0}, {**took, "small_mib": 0}, {**took, "large_mib": 0}):
+    for held in (None, {**took, "pinned_mib": 0}, {**took, "small_mib": 0}, {**took, "large_mib": 896}, {k: x for k, x in took.items() if k != "asked_since"},
+                 {**took, "asked_since": {"card": 0}}, {**took, "asked_since": {"card": 0, "pinned": -1}}, {**took, "asked_since": {"card": None, "pinned": 0}}):
         with pytest.raises(ValueError, match="was to take its memory beforehand, and its record says"):
             says(asks, held)

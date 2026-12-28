@@ -30,6 +30,8 @@ The claim of a run charges 1,536 MiB more for it. A card that has less ends the 
 - **Off:** every program does what it did before.
 - **On:** no tensor of the learn step is touched. Net, optimizer, average and metrics are the same, bit for bit [tested on the processor with tiny nets, once by itself and once in a line of the smallest size]. The test below compares the whole learn step on the card.
 - **It cannot be without effect and stay unseen.** The log and the record of each learn step say what was taken, and how often torch asked the driver again after the first update (`trainer_holds`, `asked_since`). A run that asks for the key is stopped by its audit when the record does not show it. A recorded training pass is refused beside it, because each recording empties torch's stores.
+- **A reserve that is too small is seen, and stops nothing.** The audit hands the count of later requests on, and the supervisor prints it with every generation (`trainer_holds` in the `health` line). It should be 0. Such a request can cost time beside players at work, but it changes no bit, so the generation passes.
+- **A card that refuses it stops the run.** The learn step ends with an error after its first update. No player begins beside it, and nothing is sealed.
 - **For a trainer that stays,** one object serves all its learn steps and takes the memory once. Before each new trainer is made, Python's collector runs, so that nothing of the last one is left on the card.
 
 ## Hypothesis
@@ -67,7 +69,7 @@ setsid --wait holdtest.py run --inputs INPUTS --out NEW_FOLDER --code PINNED_WOR
 - torch asked the driver for memory there, even once, after it had taken the reserve, or
 - the waits of a learn step are 30 s or more together and most of them are there, in two or more of the seven learn steps beside players.
 
-30 s is about what a trainer that stays has to spare before its next learn step is due [calculated]. A single learn step with such waits and without a request is taken for an accident.
+30 s is about what a trainer that stays has to spare before its next learn step is due [calculated]. A single learn step with such waits and without a request is taken for an accident. The program names it, and says so beside the word if it is the whole one: what only that one does can happen only once in this plan.
 
 **The first line that fits gives the word:**
 
@@ -75,7 +77,7 @@ setsid --wait holdtest.py run --inputs INPUTS --out NEW_FOLDER --code PINNED_WOR
 | --- | --- | --- | --- |
 | 1 | the averaged net of the whole learn step is not the sealed one, byte for byte | **OTHER NET** | the program does not do on the card what it should. No table asks for the key until that is explained |
 | 2 | trouble at both places, or trouble at one of them and players at rest held a request up | **FIND THE REQUEST** | nothing is built on this before it is known what waits |
-| 3 | a learn step is missing; or fewer than five of the six players were at work beside one, each with a quarter of a processor or more; or a request on purpose did not raise torch's count by exactly one; or the conductor was killed, so that nobody has written down the waits; or there is trouble, and the minute at rest could not be read | **UNREAD** | the same command again |
+| 3 | a learn step is missing; or fewer than five of the six players were at work beside one, each with a quarter of a processor or more; or a request on purpose did not raise torch's count by exactly one; or the conductor was killed, so that nobody has written down the waits; or there is trouble, and the minute at rest could not be read; or there is none, and one of [the three limits on GO ON](#amendment-of-2026-12-28-three-limits-on-go-on-fixed-before-any-card-result) is passed | **UNREAD** | it never means GO ON. Somebody who did not write the test reads the run, and the same command is given again if that is needed |
 | 4 | no trouble | **GO ON** | players and trainer that stay are built, and the next play begins at the seal: 1.23 to 1.27 times as many generations [calculated] |
 | 5 | long waits after the first update, and no request there | **FIND THE REQUEST** | as in line 2 |
 | 6 | trouble before the first update | **FIRST UPDATE ONLY** | they are built, and the next play begins only after the trainer's first update: 1.13 times [calculated] |
@@ -89,7 +91,8 @@ If they hold it up, they have to be ended and new ones have to load, which costs
 An [independent review](https://github.com/jjoshua2/DeepFin/pull/2234#issuecomment-8146281079) found that the program can say GO ON although waits remain: when one learn step waited long before its first update and another one after it, each is taken for an accident.
 It also found that the program measures correctly and keeps every line. So the test may run with the program of commit `63feebe89`, in the gap after the line's reading at A-1455 on 12-28.
 
-The limits below were fixed on 12-28 before anything of this test had run on the card. That program does not know them. Whoever reads the run applies them, from its table and its `decision.json`.
+The limits below were fixed on 12-28 before anything of this test had run on the card. The program of `63feebe89` does not know them. Whoever reads its run applies them, from its table and its `decision.json`.
+The program that lies here now does know them, and changes nothing else about the word: its `read --out FOLDER` gives the word of an older run under these limits, and leaves that run's own `decision.json` as it is.
 
 **GO ON counts as UNREAD if one of these holds:**
 
@@ -105,7 +108,7 @@ The limits below were fixed on 12-28 before anything of this test had run on the
 - **A long wait, and no request: the place decides, but memory is not the reason,** so no reserve can repair it. Before the first update the word can still be FIRST UPDATE ONLY, because then the next players do not compute yet. After it the word is FIND THE REQUEST: nobody knows whether such a wait is over when the players rest.
   When no update and no stamp comes for 6 s, the calls in which the process is go to `logs/stacks.log`, so the wait has a name.
   One candidate is the card's own code: the driver loads a kernel when it is first used, and a new number of rows may need a new one [guessed]. Such a wait would come once in a process and not in every learn step.
-- **Slow, with no wait and no request: the word stands, and its factor does not.** If the whole learn step takes more than 160 s without its waits, it is longer than a play of the line [measured], and the trainer sets the pace. The program says so.
+- **Slow, with no wait and no request: no GO ON.** That is the third limit above. A play of the line lasts 160 s [measured]. A trainer that needs as long as that sets the pace, and the factors in the table do not hold.
 
 ### What this replaces
 
@@ -119,12 +122,13 @@ A second look at that plan before anything was built found it wrong in three way
 - **The players play:** how much of a processor each has used is read beside every learn step. In the line each of the six uses a whole one [measured], and one that waits for the card's host uses none.
 - **There is no cell without the reserve.** That a trainer without it waits is known from 53 of 53 cases, and the request on purpose shows what the driver does in this hour.
 - **Nothing is asked twice.** All lines that the processes write are kept, and a better estimate reads them again.
-- **All of it was rehearsed on the processor,** with real learn steps and real players of a line of the smallest size: up to its own end, and stopped in each of the ways below.
+- **All of it was rehearsed on the processor,** with real learn steps and real players of a line of the smallest size: up to its own end, and stopped in each of the ways below. In one rehearsal the trainer is stopped from outside in the middle of a learn step. The test sees that it stands, the players rest, it goes on, and they play on.
 
 ## Cost, limits and recovery
 
 - **About 7 minutes of the card [calculated], and never more than 15.** With the pause of the line that is about three of its generations. It runs only in such a pause: between two links, or in a gap that is opened for it.
-- **It ends by itself** when the owner's marker for a game appears or changes, when a file `HOLD` is laid into the run's folder (`--hold` names another place), when less than 15 GiB of the machine's memory are free, or when a process fails. The process that conducts it computes nothing on the card, so it can always end. When it ends, for whatever reason, the kernel ends the others. The last lines say whether anybody is left.
+- **It ends by itself** when the owner's marker for a game appears or changes, when a file `HOLD` is laid into the run's folder (`--hold` names another place), when less than 15 GiB of the machine's memory are free, or when a process fails. The process that conducts it computes nothing on the card, so it can always end. When it ends, for whatever reason, the kernel ends the others. Each of its processes also has a timer in the kernel, in case the one that conducts hangs. The last lines say whether anybody is left.
+- **After a run with the program of `63feebe89`, ask again before the line goes on:** `holdtest.py left --out FOLDER`, with the program that lies here. The older one takes a process for gone as soon as its first thread has ended. Another thread may still be giving the card's memory back then, so its words "the card is free" can come too early [seen on the processor, not on the card].
 - **Recovery:** nothing of the line is written. Broken off, it is given again with a new folder. If somebody is left, `holdtest.py left --out FOLDER` names the processes. If the key itself turns out bad in a line, the next link's table leaves it out: a learn step without it reads the same sealed files.
 
 ## What it does not say

@@ -430,18 +430,14 @@ class RunPhase(VpPhase):
         return player_net(self.start, self.loop, self.line, self.g) if run_block.older_net(self.start) else super().actor()
 
     def train_check(self, games: dict) -> dict:
-        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals. And that the
-        trainer took memory of each kind beforehand if the run asks for that, and none if it does not."""
+        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals. And what the
+        trainer says of the memory that it took beforehand."""
         if run_block.seals_beside_ends(self.start):
             codes = read(self.d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"]
             require(codes == {str(p): 0 for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g} ended with {codes}")
         out = super().train_check(games)
-        held = read(self.d / "train/metrics.json")["summary"].get("trainer_holds")
-        if run_block.trainer_holds(self.start):
-            require(held is not None and all(held[k] > 0 for k in ("pinned_mib", "small_mib", "large_mib")),
-                    f"line {self.line}: the trainer of generation {self.g} was to take its memory beforehand, and its record says {held}")
-        else:
-            require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
+        if (held := self.held_by_the_trainer()) is not None:
+            out["lever"]["trainer_holds"] = held
         return out
 
     def collect_check(self) -> dict:
@@ -475,3 +471,20 @@ class RunPhase(VpPhase):
             self.collected["forward"] = {**{k: x for k, x in want.items() if x != OFF[k]}, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),
                                          "from_disk": min(m["from_disk"] for m in made)}
         return games
+
+    def held_by_the_trainer(self) -> dict | None:
+        """That it took memory of each kind beforehand if the run asks for that, and none if it does not. How often it asked the driver again after that goes into the
+        generation's row, which the supervisor prints for each one (``health``). Such a request may have waited beside players at work, but it changes no bit, so the
+        generation passes."""
+        from chess_anti_engine.simple_rl import held_memory
+
+        held = read(self.d / "train/metrics.json")["summary"].get("trainer_holds")
+        if not run_block.trainer_holds(self.start):
+            require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
+            return None
+        took = held or {}
+        asked = took.get("asked_since")
+        require(took.get("pinned_mib", 0) > 0 < took.get("small_mib", 0) and took.get("large_mib") == held_memory.LARGE_MIB
+                and isinstance(asked, dict) and set(asked) == {"card", "pinned"} and all(type(n) is int and n >= 0 for n in asked.values()),
+                f"line {self.line}: the trainer of generation {self.g} was to take its memory beforehand, and its record says {held}")
+        return {"asked_since": asked}
