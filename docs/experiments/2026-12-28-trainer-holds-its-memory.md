@@ -1,7 +1,9 @@
 # A trainer that holds its memory: does it ever wait beside players at work?
 
-**REGISTERED on 2026-12-28, not launched. The key `trainer_holds` is built, and off by default.** No table of the long line asks for it before the test below has given its word.
-The test may run in the gap after the line's reading at A-1455, with [three more limits on the word GO ON](#amendment-of-2026-12-28-three-limits-on-go-on-fixed-before-any-card-result).
+**GO ON (2026-12-28).** A trainer that had taken this memory made eight learn steps in one process, seven of them beside six players at work. It asked the graphics driver for nothing more, and it never waited.
+So players and a trainer that stay for a whole block of the long line can be built. [The verdict](#the-verdict-of-2026-12-28-go-on) has the numbers, and what the second word, HELD UP, means for them. The key `trainer_holds` is built, and off by default.
+
+Registered and run on the same day. The rule is the one of commit `f0f4fa21f`, pushed at 05:06, with [three limits on the word GO ON](#amendment-of-2026-12-28-three-limits-on-go-on-fixed-before-any-card-result). The test began at 05:31. What the section "The word" says since then in addition only takes these three limits in.
 
 Every number here says whether it was measured, calculated or guessed.
 
@@ -128,7 +130,7 @@ A second look at that plan before anything was built found it wrong in three way
 
 - **About 7 minutes of the card [calculated], and never more than 15.** With the pause of the line that is about three of its generations. It runs only in such a pause: between two links, or in a gap that is opened for it.
 - **It ends by itself** when the owner's marker for a game appears or changes, when a file `HOLD` is laid into the run's folder (`--hold` names another place), when less than 15 GiB of the machine's memory are free, or when a process fails. The process that conducts it computes nothing on the card, so it can always end. When it ends, for whatever reason, the kernel ends the others. Each of its processes also has a timer in the kernel, in case the one that conducts hangs. The last lines say whether anybody is left.
-- **After a run with the program of `63feebe89`, ask again before the line goes on:** `holdtest.py left --out FOLDER`, with the program that lies here. The older one takes a process for gone as soon as its first thread has ended. Another thread may still be giving the card's memory back then, so its words "the card is free" can come too early [seen on the processor, not on the card].
+- **After a run with the program of `63feebe89`, ask again before the line goes on:** `holdtest.py left --out FOLDER`, with the program that lies here. The older one takes a process for gone as soon as its first thread has ended. Another thread may still be giving the card's memory back then, so its words "the card is free" can come too early [seen on the processor, not on the card]. After the run of 12-28 a second look, thread by thread, found nobody.
 - **Recovery:** nothing of the line is written. Broken off, it is given again with a new folder. If somebody is left, `holdtest.py left --out FOLDER` names the processes. If the key itself turns out bad in a line, the next link's table leaves it out: a learn step without it reads the same sealed files.
 
 ## What it does not say
@@ -136,3 +138,56 @@ A second look at that plan before anything was built found it wrong in three way
 - Nothing about playing strength, and nothing about the speed of players and a trainer that stay. That needs a second test on the card, once they are built.
 - Players that stay change their nets in place. The ones here do not.
 - One hour of one machine. That is why requests decide and not seconds.
+
+## The verdict of 2026-12-28: GO ON
+
+The test ran once, from 05:31 to 05:37, in the gap after the reading at A-1455: the program and the code of `63feebe89`, on copies of generations 1412 and 1413. It ended by itself after 369 s. Every number in this section is measured unless it says something else.
+
+| what was asked | fixed beforehand | seen |
+| --- | --- | --- |
+| requests to the driver after the reserve was taken | none | 0, in all eight learn steps |
+| learn steps that waited 30 s or more | at most one | none |
+| the shorter waits of all learn steps together | at most 60 s | 0.0 s |
+| the slowest learn step without its waits | at most 150 s | 118 s, the whole one |
+| the averaged net of the whole learn step | the sealed one, byte for byte | the same |
+| players at work beside each learn step | five of six, each with a quarter of a processor | all six, each with 0.98 to 1.00 |
+| torch's count after each request on purpose | one more | one more, six times out of six |
+
+**So the word is GO ON.** The coordinator of the line applied the limits, and not the author of the test. The program that lies here now, which knows them, reads the same word from the same lines.
+
+The learn steps, in seconds. None waited, and only the first one asked the driver for anything, up to its first update:
+
+| learn step | rows of the last batch | reads the rows | makes the trainer | updates | last batch | readings | together |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| short, alone on the card | 490 | 2.0 | 6.3 | 2.2 | 0.2 | 2.8 | 13.5 |
+| short, beside players | 15 | 1.5 | 8.2 | 5.7 | 0.5 | 6.6 | 22.5 |
+| short, beside players | 110 | 1.1 | 6.4 | 4.6 | 0.4 | 6.4 | 18.9 |
+| short, beside players | 180 | 1.3 | 6.8 | 4.7 | 0.5 | 5.9 | 19.2 |
+| short, beside players | 300 | 1.1 | 6.5 | 5.0 | 0.4 | 6.4 | 19.4 |
+| short, beside players | 400 | 1.1 | 6.6 | 4.7 | 0.4 | 5.9 | 18.7 |
+| short, beside players | 510 | 1.1 | 6.9 | 4.5 | 0.3 | 6.4 | 19.2 |
+| whole, beside players | 378 | 12.1 | 7.4 | 89.8 | 0.4 | 8.7 | 118.4 |
+
+- **The reserve** was 38 MiB of pinned memory in 185 blocks, and 222 + 1,024 MiB of the card. Taking it took 0.06 s.
+- **The test was not blind.** Right after the last learn step the trainer asked for 64 MiB of pinned memory on purpose, beside the same players. It got them after 48.8 s. Seen from outside it stood for 48.7 s, in `dxgvmb_send_sync_msg`. So the driver did let requests wait in these minutes.
+- **One thing that this request hid:** the second one on purpose, for 1,024 MiB of the card, came only when the players were at rest already. Whether requests for memory of the card waited in these minutes is not known.
+- **The machine's memory** of the trainer's process was 2.1 to 4.3 GiB after each learn step, and it did not grow from the second to the last.
+
+### HELD UP: what it means for players and a trainer that stay
+
+**A request that already waits is not let through as soon as the players stop.** The test let them rest 20 s after the request on purpose, and 3 s later all six had stopped: from then on each used a thousandth of a processor. The answer came another 25.6 s later. The limit was 20 s, so the second word is HELD UP.
+Whether the rest helped at all, one case cannot say. **New requests beside players at rest are quick:** five of them took 0.01 to 0.20 s. The first of them came when the players had rested for 26 s.
+
+No line of the rule needs this word after GO ON. For a job that keeps its players and its trainer for a whole block it means:
+
+- **The trainer must have nothing left to ask for while they compute.** This one request cost 49 s, and such a trainer has about 30 s to spare [calculated]. A rest for its sake costs all six players that time as well. So the count of its requests has to be 0 in every generation, and somebody has to look at it. `asked_since` begins with the first update. From the second learn step of a block on, the count is needed for the whole learn step, as this test made it.
+- **The first learn step of a block keeps today's order.** The trainer's context, its nets and the reserve are all new to the driver then. The players go on only after its first update (`trainer_first`), as in this test, whose first learn step had the card for itself. From the second learn step on the next play can begin at the seal.
+- **A rest is no way out of a stuck request that one can count on.** The conductor must be able to end the players too, as this record said beforehand. It should not do that too early: this request was answered within half a minute of rest, and new players took 29 s until their first moves here. The limit that is planned, 60 s after the last record of a play, leaves room for a request like this one.
+
+### What is still open
+
+- **The gain is calculated, not measured:** 1.23 to 1.27 times as many generations a day. The whole learn step took 118 s beside the players, and a play of the line takes 160 s. So the players set the pace, as the calculation assumes.
+- **Eight learn steps are not a block of twelve,** and the players here did not change their nets. The second test on the card has both, once the job that stays is built. Players that stay are in the code already ([#2233](https://github.com/jjoshua2/DeepFin/pull/2233)).
+- **A table of the line may ask for the key now.** Alone it gains almost nothing.
+
+**Sources:** `steps.jsonl`, all lines that the processes wrote, has the sha256 `4e8ea501b58f8634f5a9934ffcb12ec2b1ac3e14df7c3aeb3b24959900ae9f8d`, `decision.json` `130da627f03b4c5436bc0474765accfbeec479aae5f1ebbad0bd4797c0329990`, the log `dae88c9812ef817cd358719b457863502795ddb6c3ecfb12914af02df4f4bfd5`.
