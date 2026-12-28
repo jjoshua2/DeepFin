@@ -3,6 +3,7 @@ jobs and players (tests/block_tiny.py). And the rule of the word, on made-up num
 
 from __future__ import annotations
 
+import copy
 import json
 import os
 import re
@@ -171,10 +172,16 @@ def test_from_the_claim_to_the_word(kit):
     driver = kit.drives()
     assert kit.ends(driver) == 0, (kit.at / "driver.txt").read_text()[-4000:]
     d = kit.reads()
-    assert (d["word"], d["stopped"], d["asked"]) == ("GO ON", None, []), d["because"]
+    assert (d["word"], d["stopped"], d["asked"]) == ("SHORT GO ON", None, []), d["because"]
+    assert (d["line"]["generations"], d["slow"], len(d["line"]["cycles"])) == ([kit.base + 1, kit.base + N], False, N - 2)
+    assert "NO WORD ON THE SPEED: fewer than five cycles" in kit.table
     assert [(r["place"][1], r["plays"], r["differs"], r["compared"]) for r in d["rows"]] == [(i, i + 1, [], True) for i in range(N)]
     assert len({r["place"][0] for r in d["rows"]}) == 1
     assert (len(d["gaps"]), len(d["cycles"])) == (N - 1, N - 2)
+    looks = [json.loads(x) for x in (kit.out / "driver.jsonl").read_text().splitlines()]
+    assert max(x["processes"] for x in looks) >= 4  # the conductor, the job and its two players
+    assert all(set(r["pids"]) == {"0", "1"} and r["job"] == d["rows"][0]["job"] and r["pids"] == d["rows"][0]["pids"] for r in d["rows"])
+    assert "THE DRIVER ANSWERED QUICKLY: at the block's start" in kit.table
     assert all(set(r["players"]) == {"0", "1"} and r["trainer"]["anon_mib"] > 0 for r in d["rows"])
     assert sorted(p.name for p in (kit.run / "A/loop").glob(f"gen_*{kit.base + N + 1}")) == []  # the hold ended the players before they began with a sixth one
     assert (kit.out / "evidence" / kit.run.name / f"A/loop/gen_{kit.base + N:04d}/collect/stats.json").exists()
@@ -209,14 +216,14 @@ def test_it_ends_itself_and_the_card_is_free(kit):
         (kit.at / "HOLD").unlink(missing_ok=True)
     kit.marker.touch()
     driver = kit.drives()
-    _until((kit.run / f"A/loop/gen_{kit.base + 2:04d}").exists, driver)
+    _until((kit.run / f"A/loop/gen_{kit.base + 3:04d}").exists, driver)
     os.utime(kit.marker)
     began = time.monotonic()
     assert kit.ends(driver, 120) == 1
     assert time.monotonic() - began < 60
     d = kit.reads()
-    assert (d["word"], len(d["rows"])) == ("UNREAD", 1)
-    assert "LINE-HOLD was touched or taken away" in d["because"]
+    assert d["word"] == "UNREAD"
+    assert re.search(r"LINE-HOLD was touched or taken away.*The [12] sealed ones are the line's own", d["because"])
 
 
 def test_what_a_start_refuses(kit):
@@ -241,14 +248,14 @@ def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[floa
                 "trainer": {"anon_mib": 8000, "card_mib": 7600}, "asked": {"asked_since": dict(none), **({"asked_in_step": dict(none)} if k else {})}}
 
     none = {"card": 0, "pinned": 0}
-    return {"stopped": None, "wanted": 5, "rows": [row(k) for k in range(5)], "gaps": list(gaps), "cycles": list(cycles), "learns": [110.0, 100.0, 101.0, 102.0, 95.0], "asked": [], **more}
+    return {"stopped": None, "wanted": 5, "rows": [row(k) for k in range(5)], "gaps": list(gaps), "cycles": list(cycles), "learns": [110.0, 100.0, 101.0, 102.0, 95.0], "asked": [], "slow": False, **more}
 
 
 @pytest.mark.parametrize(("does", "says", "why"), [
     (lambda f: None, "GO ON", "the median gap is 10.0 s"),
     (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0]), "TOO SLOW", "the median gap is 15.1 s, and 15 are the most"),
     (lambda f: f.update(gaps=[90.0, 15.0, 15.0, 80.0]), "GO ON", "15.0 s"),
-    (lambda f: f.update(asked=["x"]), "GO ON", "1 requests to the driver beside players held nothing up"),
+    (lambda f: f.update(asked=["x"]), "GO ON", "1 requests to the driver or waits there beside players held nothing up"),
     (lambda f: f.update(asked=["x"], gaps=[9.0, 9.0, 9.0, 15.1]), "THEY ASK", "a gap, a cycle or"),
     (lambda f: f.update(asked=["x"], cycles=[180.0, 200.0, 181.0]), "THEY ASK", "a gap, a cycle or"),
     (lambda f: f.update(asked=["x"], learns=[122.0, 100.0, 101.0, 102.0, 95.0]), "THEY ASK", "the first learn step is longer"),
@@ -259,7 +266,14 @@ def _facts(gaps: tuple[float, ...] = (50.0, 9.0, 10.0, 11.0), cycles: tuple[floa
     (lambda f: f["rows"][2].update(broke="the trainer is late"), "THE BLOCK BROKE", "1458: the trainer is late"),
     (lambda f: f["rows"][4].update(place=[78, 0]), "THE BLOCK BROKE", "(78, 0, 5)"),
     (lambda f: f["rows"][4].update(plays=1), "THE BLOCK BROKE", "(77, 4, 1)"),
-    (lambda f: f.update(stopped="the 45 minutes are over"), "UNREAD", "minutes are over"),
+    (lambda f: f.update(gaps=[9.0, 15.1, 15.1, 9.0], slow=True), "TOO SLOW", "the driver answered slowly, so this closes nothing"),
+    # What is sealed when somebody breaks it off after five generations or more is read by the same rule. Too little memory, or a fault, is no such reason
+    (lambda f: f.update(wanted=12, stopped="the 80 minutes are over"), "GO ON", "5 generations are the line's own"),
+    (lambda f: f.update(wanted=12, stopped="LQ-HOLD was touched or taken away: somebody wants the card"), "GO ON", ""),
+    (lambda f: f.update(wanted=12, stopped="HOLD was laid into the test's folder", gaps=[9.0, 16.0, 16.0, 9.0]), "TOO SLOW", ""),
+    (lambda f: (f.update(wanted=12, stopped="signal 15"), f["rows"].pop()), "UNREAD", "signal 15. The 4 sealed ones are the line's own"),
+    (lambda f: f.update(wanted=12, stopped="900 MiB of the machine's memory are free, and the test ends below 20 GiB"), "UNREAD", "below 20 GiB"),
+    (lambda f: f.update(wanted=12, stopped="a fault of the driver: ValueError"), "UNREAD", "a fault of the driver"),
     (lambda f: f["rows"].pop(), "UNREAD", "only 4 of 5"),
     (lambda f: f["rows"][4].update(compared=False), "UNREAD", "no sealed files of [1460]"),
     # 308 MiB more in three generations are 1,027 in the ten from the second to the twelfth, and 307 are 1,023
@@ -270,9 +284,50 @@ def test_the_rule_of_the_word(tool, does, says, why):
     f = _facts()
     does(f)
     word, because = tool.word(f)
-    assert word == says, because
+    assert word == ("SHORT GO ON" if says == "GO ON" else says), because  # by five generations
     assert why in because
     assert word in tool.FOLLOWS
+
+
+def test_a_whole_block_says_go_on_and_its_memory_is_not_carried_on(tool):
+    f = _facts(gaps=(50.0, *[9.0] * 10), cycles=(180.0,) * 10, wanted=12, learns=[100.0] * 12)
+    rows: list[Any] = [{**copy.deepcopy(f["rows"][1]), "generation": 1456 + k, "place": [77, k], "plays": k + 1} for k in range(12)]
+    f["rows"] = rows
+    assert tool.word(f)[0] == "GO ON"
+    rows[11]["players"]["2"]["anon_mib"] = 3010 + 1024
+    assert tool.word(f)[0] == "GO ON"
+    rows[11]["players"]["2"]["anon_mib"] += 1
+    assert tool.word(f) == ("TOO MUCH MEMORY", "carried on to the twelfth generation: a memory limit: player 2: 1025 MiB more of the machine's memory than after the block's second generation, "
+                                               "and 1024 are allowed")
+
+
+@pytest.mark.parametrize(("slow", "apart", "cycles", "says"), [
+    (False, [3.0, 4.6], [230.0] * 9, "1.25 times as fast from seal to seal: a cycle takes 184 s here and 230 in the line's 1552 to 1575"),
+    (True, [3.0, 36.0], [265.0] * 9, "1.44 times as fast"),
+    (True, [3.0, 4.6], [230.0] * 9, "NO WORD ON THE SPEED: a cycle takes 184 s here"), (False, [3.0, 36.0], [265.0] * 9, "The driver answered quickly here and slowly there"),
+    (False, [3.0], [230.0] * 4, "NO WORD ON THE SPEED: fewer than five cycles"), (False, [], [230.0] * 9, "NO WORD ON THE SPEED: fewer than five cycles")])
+def test_the_speed_is_compared_only_with_the_line_in_the_same_state_of_the_driver(tool, slow, apart, cycles, says):
+    assert says in tool.compared({"slow": slow, "cycles": [180.0, 184.0, 190.0], "line": {"generations": [1552, 1575], "cycles": cycles, "apart": apart}})
+
+
+def test_the_lines_pace_is_read_from_its_own_logs(tool, tmp_path):
+    bp = tool.shared(ROOT)
+    now = int(time.time())
+    for g in range(1, 30):
+        block, index = divmod(g - 1, 12)
+        jobs = tmp_path / f"LQ-0{1 + (g > 24)}-20261228/jobs"
+        jobs.mkdir(parents=True, exist_ok=True)
+        base = 1000 + 230 * g + 60 * block
+        stamps = [("collect_first_move", base, " proc=0/2"), ("collect_first_move", base + (4 if index else 30), " proc=1/2"), ("collect_sealed", base + 160, "")]
+        (jobs / f"A-{g}_a00_0.log").write_text(f'RUN_BLOCK {{"conductor": {block}, "first": "A-1", "index": {index}}}\n' + "".join(
+            f"[simple_rl] stamp {x} generation={g} mono_ns={t * 10**9} wall_ns=1 pid=5{proc}\n" for x, t, proc in stamps))
+        write(jobs / f"A-{g}_a00_0.json", {"code": 0})
+        os.utime(jobs / f"A-{g}_a00_0.json", (now - 39 + g, now - 39 + g))
+    plan = {"sealed": str(tmp_path / "LQ-01-20261228/A/loop")}
+    got = tool.pace(bp, plan, now - 14, None)  # up to the 24th
+    assert got == {"generations": [1, 24], "cycles": [230.0] * 20, "apart": [30.0, 30.0]}
+    assert tool.pace(bp, plan, now - 14, "20:29") == {"generations": [20, 29], "cycles": [230.0] * 7, "apart": [30.0]}
+    assert tool.pace(bp, plan, 5.0, None) == {"generations": [], "cycles": [], "apart": []}
 
 
 def test_who_asked_the_driver_beside_players(tool):
@@ -285,6 +340,20 @@ def test_who_asked_the_driver_beside_players(tool):
     rows[3]["asked"]["asked_in_step"]["card"] = 1
     assert tool.asked(rows) == ["generation 1456: the trainer asked 3 times for pinned memory after its first update", "generation 1459: the trainer asked 1 times for card memory",
                                 "generation 1457: player 4 asked 2 times for pinned memory"]
+
+
+def test_who_stood_in_the_driver_is_seen_from_outside(tool, tmp_path):
+    """Three seconds or longer, by looks one second apart; not over a hole in them, and not after the last seal, when the players end."""
+    at, wait = tmp_path / "driver.jsonl", "dxgvmb_send_sync_msg"
+    assert tool.stands(at) == []
+    there = {"7/70": range(100, 104), "8/80": range(100, 103), "8/81": [*range(120, 122), *range(128, 131)], "9/90": range(140, 160), "5/50": range(170, 175), "7/71": range(300, 310)}
+    at.write_text("".join(json.dumps({"t": t, "processes": 9, "in": {who: wait for who, when in there.items() if t in when}}) + "\n" for t in range(90, 320) if not 122 <= t < 128))
+    spells = tool.stands(at)
+    assert [(s["pid"], s["from"], s["to"]) for s in spells] == [(7, 100, 103), (9, 140, 159), (5, 170, 174), (7, 300, 309)]
+    rows = [{"generation": 1456 + k, "job": 5, "pids": {"0": 7, "1": 9}, "at": {"sealed": sealed, "first update": sealed + 10}} for k, sealed in enumerate((125, 150, 250))]
+    beside, start = tool.stood(spells, rows)
+    assert start == [f"player 0 stood 3 s or more in {wait}, in the first play"]
+    assert beside == [f"player 1 stood 19 s or more in {wait}, 15 s after the seal of 1456", f"the trainer stood 4 s or more in {wait}, 20 s after the seal of 1457"]
 
 
 # ── Tables and record ──────────────────────────────────────────────────────
@@ -303,9 +372,9 @@ def test_the_tests_table_is_the_lines_with_the_job_that_stays():
 def test_the_record_says_what_the_tool_does(tool):
     text = RECORD.read_text()
     words = re.findall(r"^\| \*\*([A-Z ]+)\*\* \|", text, re.MULTILINE)
-    assert words == ["NOT THE SAME DATA", "THE BLOCK BROKE", "UNREAD", "TOO MUCH MEMORY", "TOO SLOW", "THEY ASK", "GO ON"]
+    assert words == ["NOT THE SAME DATA", "THE BLOCK BROKE", "UNREAD", "TOO MUCH MEMORY", "TOO SLOW", "THEY ASK", "GO ON", "SHORT GO ON"]
     assert set(words) == set(tool.FOLLOWS)
-    for said in (f"at most {tool.GAP_S:.0f} s", f"{tool.LATER_S:.0f} s or more longer than the shortest", f"below {tool.ENDS_GIB} GiB", f"{tool.FREE_GIB} GiB",
+    for said in (f"at most {tool.GAP_S:.0f} s", f"stood there for {tool.STAND_S:.0f} s or more", f"more than {tool.APART_S:.0f} s apart", f"{tool.LATER_S:.0f} s or more longer than the shortest", f"below {tool.ENDS_GIB} GiB", f"{tool.FREE_GIB} GiB",
                  f"{run_block.PLAYER_MORE_MIB:,} MiB for one player, {run_block.PLAYERS_MORE_MIB:,} for all of them and {run_block.TRAINER_MORE_MIB:,} for the trainer",
                  f"{run_block.TRAINER_LATE_S:.0f} s after the last record"):
         assert said in text, said
