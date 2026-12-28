@@ -62,7 +62,7 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str]]]] = {
         ("the job names no digest", PHASE, "sealed=sealed_before(phase), ", "", [LINE]),
         ("the first generation of a link has no digest", PHASE, '    return phase.start["parent"]["lines"][phase.line]["train_manifest"]\n', "    return None  # pyright: ignore\n", [LINE]),
         ("the way does not reach the thread", AHEAD, "        self.sealed, self.carry = sealed, carry\n", "        self.sealed, self.carry = sealed, False\n", [LINE]),
-        ("the manifest does not say the way", LEARN, '**({} if ahead is None else {"ledger_read": ahead.ledger_record()})', "", [LINE]),
+        ("the manifest does not say the way", LEARN, '**({"ledger_read": said()} if (said := getattr(ahead, "ledger_record", None)) else {})', "", [LINE]),
         ("a wrong digest for the first generation of a link", PHASE, '["train_manifest"]\n', '["collect_manifest"]\n', [LINKS]),
     ],
 }
