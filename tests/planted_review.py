@@ -55,12 +55,15 @@ FAULTS: dict[str, list[tuple[str, str, str, str, list[str], bool]]] = {
 
 def plays(test: str) -> tuple[int, str]:
     r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "-m", "", test], cwd=ROOT, capture_output=True, text=True, check=False)
-    return r.returncode, r.stdout[-2500:] + r.stderr[-500:]
+    why = [x[:300] for x in r.stdout.splitlines() if x.startswith(("E  ", "FAILED", "ERROR")) or "Error" in x[:120]]  # a line can be very long
+    return r.returncode, "\n".join(why[:12]) + "\n" + r.stdout[-2500:] + r.stderr[-500:]
 
 
 def main() -> int:
     chosen, bad = FAULTS[sys.argv[1]], []
-    for test in sorted({t for *_, tests, _ in chosen for t in tests}):
+    only = sys.argv[2:]  # one fault by its place, whose tests were seen to pass without it
+    chosen = [chosen[int(i)] for i in only] or chosen
+    for test in sorted({t for *_, tests, _ in chosen for t in tests}) if not only else ():
         code, said = plays(test)
         print(f"without a fault: {'passes' if code == 0 else f'NO PASS ({code})'}  {test}", flush=True)
         if code != 0:
@@ -80,7 +83,7 @@ def main() -> int:
         try:
             for test in tests:
                 code, said = plays(test)
-                last = [x for x in said.splitlines() if x.startswith(("FAILED", "ERROR", "E  "))][-3:]
+                last = [x for x in said.splitlines() if x.startswith(("FAILED", "ERROR", "E  ")) or "Error" in x[:120]][:8]
                 print(f"{'seen' if code == 1 else f'NOT SEEN ({code})'}{'' if must else ' [asked only]'}: {name}: {test.rpartition('::')[2]} ({time.monotonic() - begun:.0f} s)", flush=True)
                 for x in last:
                     print("      ", x[:260], flush=True)
