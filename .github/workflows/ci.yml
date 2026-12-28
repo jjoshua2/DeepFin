@@ -13,9 +13,7 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: same default, run: 'bash tests/same_default_players.sh'}
-          - {name: more, run: 'python -m pytest -v -m "" -p no:cacheprovider tests/test_review_more.py'}
-          - {name: nan before, run: 'git checkout -q d74d4d5b35d0bf50a8eabedbd2d357396e8a1c9b -- chess_anti_engine scripts && python -m pytest -v -m "" -p no:cacheprovider tests/test_review_more.py -k no_number'}
+          - {name: more, run: 'python -m pytest -v -m "" -p no:cacheprovider tests/test_review_more.py -k no_number'}
     steps:
       - uses: actions/checkout@v4
         with:

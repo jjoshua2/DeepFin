@@ -47,3 +47,23 @@ def test_a_net_with_a_weight_that_is_no_number(seen: list[int], capsys: pytest.C
         refused = str(exc)
     with capsys.disabled():
         print("\nSAW takes() of a net with one NaN in the underpromotions refused:", refused)
+    if refused is None:
+        from chess_anti_engine.encoding.model_inputs import encode_positions_batch_for_model
+        from chess_anti_engine.simple_rl import collect
+        from tests.test_collect_compiled_forward import LINES
+        import chess
+        import numpy as np
+
+        boards = collect._start_positions([{"line": x} for x in LINES])
+        planes = encode_positions_batch_for_model(net, boards)
+        try:
+            says = str(cf.start(running, (4, 8), boards, planes, cf.exact_answers(net, planes, "cpu", chunk=4)))
+        except cf.NotCompiled as exc:
+            says = f"REFUSED {exc}"
+        promotes = [chess.Board("7k/P7/8/8/8/8/8/K7 w - - 0 1")]
+        x = encode_positions_batch_for_model(net, promotes)
+        rows, moves = cf.legal_moves(promotes)
+        policy = running.evaluate_encoded(x)[0]
+        with capsys.disabled():
+            print("SAW start() with it:", says)
+            print("SAW moves that are no number where a pawn can promote:", int(np.isnan(policy[rows, moves]).sum()), "of", len(moves))
