@@ -1,0 +1,72 @@
+"""The way back from one job for each block (``block.stays``) to a job for each generation, with the real supervisor, conductor, jobs and players of a tiny line (tests/block_tiny.py):
+the walk that the long line takes from LS to LU (docs/experiments/2026-12-28-rl-long-line-back.md). The next link's generations must be those of a line that never had ``stays``.
+
+That the registered tables allow the step is tests/test_long_line_job_stays_record.py's. The walks were first made by the reviewer of #2240."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from scripts import run_block, run_chain
+from scripts.tied_prepare import read, sha, write
+from scripts.vm_control import EXIT_PAUSED, EXIT_STOPPED
+from tests import block_tiny as bt
+from tests import run_tiny as rt
+from tests import vp_tiny
+from tests.test_job_stays import _bits, _places, _stays
+from tests.test_run_block_line import _made
+from tests.test_run_block_line import vp as vp
+from tests.test_run_older_net import _ledgers, _nets, _next, _older, _thinned
+
+LQS = {"generations": 3, "lanes": 1, "players_ahead": True, "older_net": True, "trainer_first": True}
+
+
+def _goes_back(before: bt.World, vp: SimpleNamespace) -> bt.World:
+    """The link that goes on from this one with LQ's block, made."""
+    old = read(before.file)["tables"]["TB"]
+    back = {**old, "name": "TU", "parent": {"kind": "TB-01", "line": "A", "chosen_by": "continues"}, "block": LQS, "run_change": {},
+            "base_settings": {**old["base_settings"], "collect_procs": 2}}
+    back = rt.changed(back, ("lines", "A", "limits", "measured_at", "fork", "collect_procs"), 2)
+    return _made(_next(before, vp, rt.changed(back, ("lines", "A", "generations"), 3), 1, {"TB": old}), [0])
+
+
+@pytest.fixture(scope="module")
+def never(vp, tmp_path_factory) -> dict[str, str]:
+    """What the second link makes, of a line that has LQ's block in the first one too."""
+    first = _made(_older(vp, tmp_path_factory.mktemp("never") / "w", 3, trainer_first=True, beside=True), [0])
+    return _bits(_goes_back(first, vp))
+
+
+def _is_as_if_never(last: bt.World, never: dict[str, str]) -> None:
+    start = read(last.run / "start.json")
+    assert start["block"] == LQS
+    assert not run_block.players_stay(start)
+    assert [plays for *_, plays in _places(last)] == [None] * 3  # every generation had players of its own
+    assert _ledgers(last) == ["counted", "carried", "carried"]
+    _nets(last)
+    assert _bits(last) == never
+
+
+def test_back_from_a_sealed_link(vp, never, tmp_path):
+    """The new link still verifies when the packer has thinned the one before it."""
+    before = _made(_stays(vp, tmp_path / "w", 3), [0])
+    assert _places(before) == [(1, 0, 1), (1, 1, 2), (1, 2, 3)]
+    last = _goes_back(before, vp)
+    _is_as_if_never(last, never)
+    _thinned(before)
+    assert last.verified()["seal"]
+
+
+def test_back_from_a_link_that_stopped_for_good_and_was_closed(vp, never, tmp_path):
+    """Its fourth generation fails twice, so the link ends with its third."""
+    before = _stays(vp, tmp_path / "w", 4, kills=(("last_update", 4, "job"),) * 2)
+    assert [before.does("run"), before.resumes()] == [EXIT_PAUSED, EXIT_STOPPED], before.said[-4000:]
+    permit = before.at / "close.json"
+    write(permit, {"run": str(before.run), "cause": "failures", "stopped_sha256": sha(before.run / "stopped.json"), "revision": vp_tiny.REVISION["sha"], "amendment": None})
+    assert before.does("close", "--start-sha256", sha(before.run / "start.json"), "--close-permit", str(permit), "--close-sha256", sha(permit)) == 0, before.said[-4000:]
+    assert read(before.run / run_chain.CLOSED)["last"] == before.base + 3
+    last = _goes_back(before, vp)
+    assert last.base == before.base + 3
+    _is_as_if_never(last, never)
