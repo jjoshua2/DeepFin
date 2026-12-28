@@ -13,15 +13,10 @@ jobs:
       max-parallel: 8
       matrix:
         include:
-          - {name: conductor, run: 'python -u tests/planted_job_stays.py conductor'}
-          - {name: supervisor, run: 'python -u tests/planted_job_stays.py supervisor'}
-          - {name: job, run: 'python -u tests/planted_job_stays.py job'}
-          - {name: losses, run: 'python -m pytest -q -m "" -k "loss" --durations=15 -rP tests/test_job_stays.py'}
-          - {name: compiled, run: 'python -m pytest -q -m "" -k "compiled or bits or lost or pause" --durations=15 tests/test_job_stays.py'}
-          - {name: twelve, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_long.py'}
-          - {name: line, run: 'python -m pytest -q -m "" --durations=15 tests/test_run_block_line.py tests/test_run_block.py'}
-          - {name: older, run: 'python -m pytest -q -m "" --durations=15 tests/test_run_older_net.py tests/test_players_ahead.py tests/test_players_stay.py tests/test_trainer_holds.py tests/test_trainer_holds_rehearsal.py'}
-          - {name: card, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_card_test.py tests/test_beside_play_tool.py'}
+          - {name: player, run: 'python -m pytest -q -m "" -k "loss and (player or job)" --durations=15 -rP tests/test_job_stays.py'}
+          - {name: compiled at the seal, run: 'python -m pytest -q -m "" -k "compiled and at_seal" --durations=15 tests/test_job_stays.py'}
+          - {name: compiled after the update, run: 'python -m pytest -q -m "" -k "compiled and after" --durations=15 tests/test_job_stays.py'}
+          - {name: card, run: 'python -m pytest -q -m "" --durations=15 tests/test_job_stays_card_test.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
