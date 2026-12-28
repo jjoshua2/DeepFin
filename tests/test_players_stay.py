@@ -39,9 +39,9 @@ loaded_net = pytest.mark.parametrize("sealed", [cf.MODULE], indirect=True)  # fo
 
 @pytest.fixture(scope="module")
 def before(sealed: SimpleNamespace) -> SimpleNamespace:
-    """The sealed generation and what the later ones play by: a compiled net without compile helpers, as in the line."""
-    compiled = sealed.settings.forward_form != cf.MODULE
-    return SimpleNamespace(root=sealed.root, nets=sealed.nets, settings=replace(sealed.settings, forward_helpers=False) if compiled else sealed.settings)
+    """The sealed generation and what the later ones play by: with fast moves among the others, and a compiled net without compile helpers, as in the line."""
+    line: dict[str, Any] = {"full_prob": 0.5, "fast_sims": 4, "forward_helpers": sealed.settings.forward_form == cf.MODULE}
+    return SimpleNamespace(root=sealed.root, nets=sealed.nets, settings=replace(sealed.settings, **line))
 
 
 # ---------------------------------------------------------------- the generations
@@ -115,6 +115,7 @@ def fresh(before: SimpleNamespace, tmp_path_factory: pytest.TempPathFactory) -> 
     for g in _plays(before):
         stats = _collects(before, at, g)
         assert not any("stays" in x for x in (stats, *stats["procs"]))
+        assert 0 < stats["rows"] < stats["games"] * stats["mean_plies_after_book"]  # the rest were fast moves
     made = {g: _sealed(_gen(at, g)) for g in _plays(before)}
     assert len({x["content_sha256"] for x in made.values()}) == len(made)  # a comparison that sees nothing would not tell them apart
     return made
@@ -137,7 +138,9 @@ def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before
                 crew.begins(_drawn(before, at, g), str(log))
             said = crew.says(str(log))
             stats = _collects(before, at, g, crew, beside)
-            assert _sealed(_gen(at, g)) == fresh[g], g
+            theirs = _sealed(_gen(at, g))
+            assert theirs.keys() == fresh[g].keys()
+            assert [k for k in theirs if theirs[k] != fresh[g][k]] == [], g
             assert crew.unfit() is None
             # What the sealed record says of it.
             assert stats["stays"] == {"players": 2, "plays": n}
