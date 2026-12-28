@@ -29,13 +29,14 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
-from chess_anti_engine.simple_rl import collect, phase_stamps, players_ahead
+from chess_anti_engine.simple_rl import collect, held_memory, phase_stamps, players_ahead
 from chess_anti_engine.utils import gpu_gate
 from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
 from scripts.simple_rl_collect_gates import content_digest
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
 from tests import vp_tiny
+from tests.held_stand_in import LearnsOnACard
 
 ROOT = Path(__file__).resolve().parents[1]
 WORLD = "BLOCK_TINY_WORLD"  # the environment's name for the world's file
@@ -180,6 +181,8 @@ def stand_in() -> None:
     run_checks.card_mib = lambda: CARD["memory.total"]
     if any("players_ahead" in (t.get("block") or {}) for t in w["tables"].values()):
         collect.compiled_players = lambda *a: True  # its claim wants players whose memory was measured
+    if any((t.get("block") or {}).get("trainer_holds") for t in w["tables"].values()):
+        held_memory.Card = LearnsOnACard  # the real one refuses a trainer on the CPU
     run_control.recount_decision = lambda *a: w["said"]
     run_control.CONTROL = run_control.Run.CONTROL = Path(w["programs"]["supervisor"])
     run_control.Run.PHASE, run_block.PROGRAM = Path(w["programs"]["job"]), Path(w["programs"]["conductor"])
@@ -545,8 +548,8 @@ CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid
 
 def _report(p: Path) -> str:
     def steady(x: Any) -> Any:
-        if isinstance(x, dict):
-            return {k: steady(v) for k, v in x.items() if not CLOCKED.search(k)}
+        if isinstance(x, dict):  # ``trainer_holds``: the machine's memory that a trainer took, which only a run that asks for it speaks of
+            return {k: steady(v) for k, v in x.items() if k != "trainer_holds" and not CLOCKED.search(k)}
         return [steady(v) for v in x] if isinstance(x, list) else x
 
     return json.dumps(steady(json.loads(p.read_text())), sort_keys=True)

@@ -38,12 +38,12 @@ def vp(tmp_path_factory) -> Iterator[SimpleNamespace]:
 
 
 def _line(vp: SimpleNamespace, at: Path, n: int, block: int = 0, kills: Kills = (), compiled: bool = False, two: bool = False, ahead: dict[int, str] | None = None,
-          older: bool = False, trainer_first: bool = False, beside: bool = False) -> bt.World:
+          older: bool = False, trainer_first: bool = False, beside: bool = False, holds: bool = False) -> bt.World:
     """``n`` generations of the line, not yet made: after VP's A with one collect process, or ``two``, or after its H with four and the compiled net.
     ``kills`` counts the generations from 1. ``ahead``: players load ahead. It says when the learn step of a generation goes on: not before the job that was
     started beside it has come so far (block_tiny.plays); of one that it does not name when that job's players have loaded. ``older``: each generation is played by
     the net of the one before the last, so they play already; and of one that ``ahead`` does not name it goes on when one of their games has ended. ``trainer_first``: they begin after its first
-    update, so it waits for them at its last."""
+    update, so it waits for them at its last. ``holds``: and that trainer takes its memory before they do."""
     table: dict[str, Any] = {**(rt.a_chain(vp.probe, n=n, line="H", base=rt.BASE_H) if compiled else rt.a_chain(vp.probe, n=n)), "name": "TB"}
     if compiled:
         table["run_change"] = {"forward_form": "lean16_compiled"}
@@ -51,7 +51,7 @@ def _line(vp: SimpleNamespace, at: Path, n: int, block: int = 0, kills: Kills = 
         table = rt.changed({**table, "run_change": {"collect_procs": 2}}, ("lines", "A", "limits", "measured_at", "line", "collect_procs"), 2)
     if block:
         table["block"] = {"generations": block, "lanes": 1, **({} if ahead is None else {"players_ahead": True}), **({"older_net": True} if older else {}),
-                          **({"trainer_first": True} if trainer_first else {})}
+                          **({"trainer_first": True} if trainer_first else {}), **({"trainer_holds": True} if holds else {})}
     if beside:  # each job seals its collect beside the ends of its players
         table["seal_beside_ends"] = True
     at.mkdir()

@@ -346,10 +346,11 @@ class Checks:
 
     def players_ahead(self, parent: dict, table: dict[str, dict]) -> dict[str, float]:
         """For players that load while the generation before theirs learns (scripts/rl_run_block.py), of a chain's one line. ``held_mib``: what they hold
-        on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players.
-        ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory that must be free before they start, so that the
-        supervisor's own floor is still free beside them and the learn step, and with an older net until these players have played."""
-        from chess_anti_engine.simple_rl import collect, players_ahead
+        on the card while they wait. ``free_mib``: what they and the learn step may take, with the margin that the collect puts on its players; with
+        ``trainer_holds`` also what that learn step takes beforehand. ``usable_share``: of the card, the collect's own limit. ``host_gib``: the machine's memory
+        that must be free before they start, so that the supervisor's own floor is still free beside them and the learn step, and with an older net until these
+        players have played."""
+        from chess_anti_engine.simple_rl import collect, held_memory, players_ahead
         from scripts.vn_control import MEMORY_KIB
 
         (own, plays), = self.players(parent, table).values()
@@ -358,7 +359,8 @@ class Checks:
         check(not older or players_ahead.can_begin_early(own),
               "block.older_net: only games that start at the book's openings, against itself, can begin before their job's turn, and the older net would be for nothing")
         c, k = collect.players_charge(own, plays), int(own.collect_procs)
-        return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + LEARN_STEP_MIB)),
+        learns = LEARN_STEP_MIB + run_block.trainer_holds({"block": self.t.block}) * held_memory.HELD_MIB
+        return {"held_mib": round(k * c["per_proc_mib"]), "free_mib": round(c["safety"] * (k * c["per_proc_mib"] + learns)),
                 "usable_share": collect.VRAM_USABLE_FRACTION, "host_gib": (MEMORY_KIB >> 20) + LEARN_STEP_HOST_GIB + k * PLAYER_HOST_GIB + older * EARLY_PLAY_HOST_GIB}
 
     def shared_need_mib(self, parent: dict, table: dict[str, dict]) -> int:
@@ -428,11 +430,19 @@ class RunPhase(VpPhase):
         return player_net(self.start, self.loop, self.line, self.g) if run_block.older_net(self.start) else super().actor()
 
     def train_check(self, games: dict) -> dict:
-        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals."""
+        """VP's. And that every player whose rows were sealed before it had ended did end without an error, which today's collect sees before it seals. And that the
+        trainer took memory of each kind beforehand if the run asks for that, and none if it does not."""
         if run_block.seals_beside_ends(self.start):
             codes = read(self.d / "collect" / run_block.PLAYERS_ENDED)["exit_codes"]
             require(codes == {str(p): 0 for p in range(self.PROCS)}, f"line {self.line}: the players of generation {self.g} ended with {codes}")
-        return super().train_check(games)
+        out = super().train_check(games)
+        held = read(self.d / "train/metrics.json")["summary"].get("trainer_holds")
+        if run_block.trainer_holds(self.start):
+            require(held is not None and all(held[k] > 0 for k in ("pinned_mib", "small_mib", "large_mib")),
+                    f"line {self.line}: the trainer of generation {self.g} was to take its memory beforehand, and its record says {held}")
+        else:
+            require(held is None, f"line {self.line}: the trainer of generation {self.g} took memory beforehand, which the run does not ask for: {held}")
+        return out
 
     def collect_check(self) -> dict:
         """VP's, and that every process ran its network as the line's settings say. Shown only when it is not the loaded net as it is. And that all of
