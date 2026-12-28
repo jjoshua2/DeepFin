@@ -197,7 +197,7 @@ def test_it_ends_itself_and_the_card_is_free(kit):
     """When the owner's marker is touched while one generation learns and the next one plays; and at once at HOLD, with too little memory, when the marker goes and when the time is over."""
     kit.prepared()
     kit.marker.touch()
-    for why, more, does in (("HOLD was laid", (), (kit.at / "HOLD").touch), ("the test ends below 1000000 GiB", ("--ends-gib", "1000000"), lambda: None), ("minutes are over", ("--minutes", "0.001"), lambda: None),
+    for why, more, does in (("HOLD was laid", (), (kit.at / "HOLD").touch), ("the test ends below 1e+06 GiB", ("--ends-gib", "1000000"), lambda: None), ("minutes are over", ("--minutes", "0.001"), lambda: None),
                             ("LINE-HOLD was touched", (), kit.marker.unlink)):
         driver = kit.drives(*more)
         does()

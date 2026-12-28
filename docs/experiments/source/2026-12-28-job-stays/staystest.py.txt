@@ -148,7 +148,7 @@ def run(a: argparse.Namespace) -> int:
             if time.monotonic() > self.until:
                 raise bp.Stopped(f"the {self.minutes:g} minutes are over")
             if (free := bp.free_mib()) < a.ends_gib * 1024:
-                raise bp.Stopped(f"{free} MiB of the machine's memory are free, and the test ends below {a.ends_gib} GiB")
+                raise bp.Stopped(f"{free} MiB of the machine's memory are free, and the test ends below {a.ends_gib:g} GiB")
 
         def steps(self) -> None:
             self.step("new", "I", 0)
