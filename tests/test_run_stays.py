@@ -557,3 +557,15 @@ def test_a_player_that_is_lost_beside_the_trainer_is_found_when_the_generation_i
     b.crew.why = "collect process 1 has ended"
     b.made()
     assert b.ends == "collect process 1 has ended"
+
+
+def test_the_job_is_bound_to_its_conductor_before_anything_else(monkeypatch, tmp_path):
+    """Its end also ends a job that learns, which hears nothing of the conductor for minutes."""
+    def bound(pid):
+        raise RuntimeError(f"bound to {pid}")
+
+    monkeypatch.setattr("chess_anti_engine.stockfish.uci._child_reap_guard", bound)
+    monkeypatch.setenv(gpu_gate.ENV_PASSED, f"{os.getppid()}:{run_block.TOOL}")
+    ours, theirs = socket.socketpair()
+    with ours, theirs, pytest.raises(RuntimeError, match=f"^bound to {os.getppid()}$"):
+        rl_run_phase.stays(tmp_path, SimpleNamespace(), theirs.fileno())  # pyright: ignore[reportArgumentType]
