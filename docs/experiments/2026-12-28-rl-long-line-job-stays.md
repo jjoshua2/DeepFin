@@ -30,7 +30,7 @@ About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed bef
 |---|---|---|
 | Blocks that ended early (`BLOCKS CUT SHORT`, `the block is over after` fewer than 12) | none in the first block | look at the reason. At a memory limit: the limits are looked at before the next link. If three of the first five blocks end early: back to LQ's table at the next change of link |
 | `asked_in_step` of the trainer in the `health` lines | 0 | named in the record. It changes no bit |
-| The median from seal to seal, third to eleventh cycle | at most 0.91 times that of LQ's last two blocks, with the driver [in the same state](2026-12-28-job-stays.md#the-state-of-the-driver) | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
+| The median from seal to seal, third to eleventh cycle | at most 0.91 times that of LQ's last two blocks, with the driver [in the same state](2026-12-28-job-stays.md#the-state-of-the-driver); [how it is read](#amendment-of-2026-12-28-the-first-block-and-the-way-back) | the line goes on, because no generation is wrong. If the first five blocks are all above it, it gains too little for its risk: back at the next change of link |
 | The twelfth generation, played again by new processes | the same games and rows | the link is stopped, and the cause is found first |
 
 **The last row is needed only after the word SHORT GO ON.** It costs six minutes of the card, in the first gap that comes anyway. After GO ON card test 2 has compared twelve generations already.
@@ -43,8 +43,8 @@ About 40 minutes after A-1696 began, a person looks at it. **The rule, fixed bef
 
 ## The way back
 
-- **Before LS has sealed a generation:** LQ's link 4 is claimed from A-1695, at LQ's pin and under its permit, as LQ's record says for LO. A link of LS that got further than its claim is closed first.
-- **After that:** a table that `continues` from LS's last sealed link and has LQ's `block`, so without `trainer_holds` and `stays`. Its name comes later in the alphabet: `LU`. No game changes by that either. A test takes this way.
+- **Before LS has sealed a generation:** LQ's link 4 is claimed from A-1695, at LQ's pin and under its permit, as LQ's record says for LO. A link of LS that got further than its claim is [moved away first](#amendment-of-2026-12-28-the-first-block-and-the-way-back).
+- **After that:** a table that `continues` from LS's last sealed link and has LQ's `block`, so without `trainer_holds` and `stays`. It is [`LU`](2026-12-28-rl-long-line-back.md). No game changes by that either. A test takes this way.
 - **In the middle of a link** there is none, and none is needed: a block that ends early goes on with a new one.
 
 ## What ends LS
@@ -54,6 +54,27 @@ What ends LQ, by LQ's record: a reading below its limit, the last link of the pe
 ## Budget and recovery
 
 About 22 hours of the card for 480 generations [calculated], where LQ takes about 29. Every link's end seal is a point to go back to. A `play.sh` in the middle of a block loses the generation in progress and the early play beside it, as in LQ.
+
+## Amendment of 2026-12-28: the first block, and the way back
+
+Made before the first claim and before card test 2 had its word, after a second reader had looked at the kit.
+
+**The pin** is 3380432df, the merge of the pull request that built `stays`. Card test 2 runs at that commit. What follows changes the kit and this record, and no program.
+
+**The time (third row of the table) is read by `pace.py` in the kit,** in these words:
+
+- It is the median of the third to the eleventh cycle from seal to seal, for each whole block of LS.
+- It is held against the mean of the same median of LQ's last two whole blocks in which the driver was quick, which means at most 255 s. LS's block fits at 0.91 of that or less.
+- **One block above the limit says nothing.** LS's own cycles cannot show the state of the driver, because the mark of 255 s is one for LQ.
+- **If the first five whole blocks are all above it,** card test 2's own cycles decide what that means. LS is more than 10 % slower than the test was: then the driver or something new costs the time, not the setting, and that is looked for first. Otherwise the setting gains too little: back at the next change of link.
+
+**Early ends (first row):** `BLOCKS CUT SHORT` counts memory limits only. The kit's `watch.sh` now also raises an alarm when three of the last five blocks ended early, for whatever reason but a game or a hold. The row's rule stands: three of the first five means back at the next change of link.
+
+**The way back before LS has sealed a generation has one step more.** LQ's pin refuses its link 4 as long as LS's link lies beside it and got further than its claim, and a link that was only paused cannot be closed. `put-aside.sh` in the kit moves its folder away, whole. It refuses once LS has sealed a generation, and it deletes nothing. A dated note here belongs to it.
+
+**The way back after that is registered:** [`LU`](2026-12-28-rl-long-line-back.md), after `LS-01`.
+
+**The room:** the claim wants about 141 GiB, and about 155 are forecast at A-1695 [both calculated]. So the 20 GB of copies of card test 2 go before the change.
 
 ## Registered values
 
