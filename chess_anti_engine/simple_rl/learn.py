@@ -3962,7 +3962,10 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                            **snapshot_outputs, **weight_average_outputs(out_dir, averager)},
                    counts={"updates": updates, "window_rows": sampler.n},
                    seeds={"train": seed, "global_seed_realised": global_seed, "base": settings.seed},
-                   extra={"generation": generation, "summary": summary})
+                   # ``ledger_read``: which way the counts of the earlier phases were read (presentation_ledger). Not in the summary,
+                   # which is the same either way. The kept tools of ended tests bring a ledger of their own, which says nothing of it.
+                   extra={"generation": generation, "summary": summary,
+                          **({"ledger_read": said()} if (said := getattr(ahead, "ledger_record", None)) else {})})
     for r in snapshot_records:  # sealed: the resume files have no further use
         for name in _RESUME_FILES:
             (snapshot_dir(out_dir, r["update"]) / name).unlink(missing_ok=True)

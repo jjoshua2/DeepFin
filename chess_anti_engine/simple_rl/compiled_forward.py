@@ -164,11 +164,11 @@ def compiled(model: Any, folder: Path) -> Any:
 
 
 def _same_bits(a: Any, b: Any) -> bool:
-    """Whether two tensors hold the same bits. To ``torch.equal`` alone the two zeros are one value, and what is no number is not even itself."""
+    """Whether two tensors hold the same numbers, bit by bit. To ``torch.equal`` alone the two zeros are one number, and by the bits alone what is no number would do."""
     import torch
 
     kind = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
-    return a.dtype == b.dtype and torch.equal(a.view(kind[a.element_size()]), b.view(kind[b.element_size()]))
+    return a.dtype == b.dtype and torch.equal(a, b) and torch.equal(a.view(kind[a.element_size()]), b.view(kind[b.element_size()]))
 
 
 def as_in_the_file(model: Any, checkpoint: Path) -> int:
@@ -317,9 +317,13 @@ def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -
 def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
           exact: tuple[np.ndarray, np.ndarray], only_from: Path | None = None) -> dict[str, Any]:
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
-    Raises when a program is missing, a number is not finite or the answers are too far off. ``only_from``: the folder of the programs, for a
+    Raises when a program is missing, a number is not finite or the answers are too far off. The net's own numbers are looked at, too: a bad one that these
+    positions do not use (a promotion's) would change no answer here. ``only_from``: the folder of the programs, for a
     process that is to make none itself. It ends at the first one that is not there, and the folder counts as not filled from then on."""
     t0, had = time.monotonic(), set() if only_from is None else _kernels(only_from)
+    net = evaluator.model
+    if bad := [k.removeprefix("_orig_mod.") for k, t in (*net.named_parameters(), *net.named_buffers()) if not t.isfinite().all()]:
+        raise NotCompiled(f"the net holds numbers that are not finite, in {', '.join(bad)}: its file is bad, or it does not fit fp16")
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
     for n in sizes:

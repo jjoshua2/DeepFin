@@ -3,14 +3,17 @@ lost, hangs or is late ends the crew and nothing that is sealed. That a crew whi
 from __future__ import annotations
 
 import contextlib
+import gc
 import json
 import os
 import re
 import shutil
 import signal
+import threading
 import time
 from collections.abc import Callable
 from dataclasses import replace
+from multiprocessing.connection import wait
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -125,7 +128,7 @@ def fresh(before: SimpleNamespace, tmp_path_factory: pytest.TempPathFactory) -> 
 def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before: SimpleNamespace, fresh: dict[int, dict[str, Any]], tmp_path: Path) -> None:
     """Begun before its collect is asked for or in its turn, sealed beside the players or after them: rows, games, openings, statistics and manifest, byte for byte but for the clocks."""
     at, nets, files, compiled = _copy(before, tmp_path / "at"), _nets(before, tmp_path), [], before.settings.forward_form != cf.MODULE
-    held = before.nets[0]
+    held, due = before.nets[0], []
     with _crew(before, at) as crew:
         assert crew.unfit() is None
         pids = [c.pid for c in crew.children]
@@ -136,8 +139,10 @@ def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before
             log.touch()
             if early:
                 crew.begins(_drawn(before, at, g), str(log))
+                crew.passes_on = lambda g=g: due.append((g, crew.at_rest))  # as a job that started ahead (rl_run_phase): what they said before its turn, into its log
             said = crew.says(str(log))
             stats = _collects(before, at, g, crew, beside)
+            assert due == [(x, True) for x in _plays(before) if x <= g and (x - FIRST) % 2]  # once for each such generation, when all are idle
             theirs = _sealed(_gen(at, g))
             assert theirs.keys() == fresh[g].keys()
             assert [k for k in theirs if theirs[k] != fresh[g][k]] == [], g
@@ -179,6 +184,12 @@ def test_a_net_is_compared_with_its_file_bit_by_bit(tmp_path: Path) -> None:
     assert cf.as_in_the_file(net, file) == len(net.state_dict()) > 20
     with pytest.raises(RuntimeError, match="is not the one in"):
         cf.as_in_the_file(net, _checkpoint(tmp_path / "other.pt", 3))
+    less = torch.load(file, weights_only=True)
+    name = next(iter(less["model"]))
+    del less["model"][name]
+    torch.save(less, tmp_path / "less.pt")
+    with pytest.raises(RuntimeError, match=re.escape(f"less.pt: {name}") + "$"):
+        cf.as_in_the_file(net, tmp_path / "less.pt")
     for name, w in net.state_dict().items():
         if w.is_floating_point() and w.numel():
             was = w.reshape(-1)[-1].clone()
@@ -193,7 +204,7 @@ def test_a_net_is_compared_with_its_file_bit_by_bit(tmp_path: Path) -> None:
 
 def test_the_same_bits() -> None:
     nan = torch.tensor(float("nan"))
-    assert cf._same_bits(nan, nan.clone())
+    assert not cf._same_bits(nan, nan.clone())  # no weight is that: the same bits would let a bad file through
     assert not cf._same_bits(torch.zeros(2, 3), -torch.zeros(2, 3))
     assert not cf._same_bits(torch.zeros(2, dtype=torch.float16), torch.zeros(2))
     for kind in (torch.float16, torch.float32, torch.float64, torch.int64, torch.bool):
@@ -297,6 +308,68 @@ def soon(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(collect, "_stop_children", lambda children, grace_s=0.5: stops(children, grace_s))
     monkeypatch.setattr(players_ahead, "SILENT_S", 4.0)
     monkeypatch.setattr(players_ahead, "LATE_S", 1.0)
+
+
+@loaded_net
+def test_whoever_gives_signs_of_life_is_no_hang(before: SimpleNamespace, tmp_path: Path) -> None:
+    """However long it plays. The players are stopped here, and their journals written for them: twice the limit with a line at every look, and then none."""
+    at, long = _copy(before, tmp_path / "at"), SimpleNamespace(nets=before.nets, settings=replace(before.settings, sims=400))
+    with _crew(long, at) as crew:
+        assert crew.lost() is None
+        crew.begins(_drawn(long, at, FIRST))
+        journals = [_gen(at, FIRST) / f"procs/0{p}/journal.jsonl" for p in (0, 1)]
+        _until(lambda: all(j.exists() for j in journals))
+        for c in crew.children:
+            assert c.pid is not None
+            os.kill(c.pid, signal.SIGSTOP)
+
+        def look() -> str | None:
+            crew._looked -= players_ahead.LOOK_S
+            return crew.lost()
+
+        looks = round(players_ahead.SILENT_S / players_ahead.LOOK_S)
+        for _ in range(2 * looks):
+            for j in journals:
+                with j.open("a") as f:
+                    f.write("\n")
+            assert look() is None
+        assert [look() for _ in range(looks)] == [None] * looks
+        assert look() == "collect process 0 has written nothing for 305 s"
+
+
+@loaded_net
+def test_whoever_waits_for_players_hears_of_their_word(before: SimpleNamespace, tmp_path: Path) -> None:
+    """At once: players that stay do not end, and nothing else would wake the one that waits."""
+    at = _copy(before, tmp_path / "at")
+    with _crew(before, at) as crew:
+        assert crew.lost() is None
+        crew.begins(_drawn(before, at, FIRST))
+        heard = wait(crew.at_play(), timeout=60)
+        assert heard
+        assert all(x in crew.links for x in heard)
+        _until(lambda: crew.lost() or crew.at_rest)
+        assert crew.at_play() == [c.sentinel for c in crew.children]
+
+
+@loaded_net
+@pytest.mark.usefixtures("soon")
+def test_nobody_waits_for_a_player_that_does_not_read_its_part(before: SimpleNamespace, tmp_path: Path) -> None:
+    """The part is larger than what a pipe holds."""
+    at = _copy(before, tmp_path / "at")
+    with _crew(before, at) as crew:
+        _collects(before, at, FIRST, crew)
+        part = _drawn(before, at, FIRST + 1)
+        large = replace(part, specs=[replace(s, pause_markers=tuple(f"/nowhere/{i:060d}" for i in range(4000))) for s in part.specs])
+        child = crew.children[1]
+        assert child.pid is not None
+        os.kill(child.pid, signal.SIGSTOP)
+        gives = threading.Thread(target=crew.begins, args=(large,), daemon=True)
+        gives.start()
+        gives.join(30)
+        assert not gives.is_alive()
+        _until(crew.lost)
+        assert str(crew.lost()).startswith("collect process 1 has written nothing for ")
+    assert not any(c.is_alive() for c in crew.children)
 
 
 OVER = "over.json"  # beside the run's generations: what a player does between its last record and its word that it is idle, {number: "waits", until it says otherwise, or its exit code}
@@ -483,10 +556,13 @@ def test_a_stop_ends_a_generation_unsealed(before: SimpleNamespace, tmp_path: Pa
 
 @loaded_net
 def test_what_they_cannot_be_given(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    at, log = _copy(before, tmp_path / "at"), tmp_path / "log"
+    at, log, new = _copy(before, tmp_path / "at"), tmp_path / "log", tmp_path / "new"
     log.touch()
+    new.touch()
     with pytest.raises(ValueError, match="the leaf cache was never tried under that"):
         Crew.of(_gen(at, 1), 1, before.nets[0], replace(before.settings, gumbel_leaf_cache_entries=1024), stays=True)
+    with pytest.raises(ValueError, match="carried games have none: they have to be off"):
+        Crew.of(_gen(at, 1), 1, before.nets[0], replace(before.settings, carry_games=True, tree_reuse=False), stays=True)
     with _crew(before, at) as crew:
         assert crew.lost() is None
         crew.says(str(log))
@@ -498,20 +574,125 @@ def test_what_they_cannot_be_given(before: SimpleNamespace, tmp_path: Path, monk
             m.setattr(collect, "code_identity", lambda: {"git_sha": "another"})
             assert str(crew.unfit()).startswith("they have loaded other code than what is there now")
             with pytest.raises(RuntimeError, match="other code"):
-                crew.begins(part, str(log))
+                crew.begins(part, str(new))
             with pytest.raises(RuntimeError, match="other code"):
                 crew.plays(part.specs)
         with pytest.raises(RuntimeError, match="loaded for other settings"):
-            crew.begins(replace(part, specs=[replace(s, settings=replace(s.settings, sims=9)) for s in part.specs]), str(log))
+            crew.begins(replace(part, specs=[replace(s, settings=replace(s.settings, sims=9)) for s in part.specs]), str(new))
         assert not _gen(at, FIRST + 1).exists()
-        crew.begins(part, str(log))
-        for again in (lambda: crew.begins(part, str(log)), lambda: crew.plays(part.specs)):
+        crew.begins(part, str(new))
+        for again in (lambda: crew.begins(part, str(new)), lambda: crew.plays(part.specs)):
             with pytest.raises(RuntimeError, match=f"generation {FIRST + 1} is still theirs"):
                 again()
         _until(lambda: crew.lost() is not None or crew.at_rest)
         assert crew.unfit() == f"generation {FIRST + 1} is still theirs"  # all of it is played, and nobody has collected it
         _collects(before, at, FIRST + 1, crew)
         assert crew.unfit() is None
+
+
+@loaded_net
+def test_the_log_of_a_generation_is_closed_after_it(before: SimpleNamespace, tmp_path: Path) -> None:
+    """Whichever way the next part comes, and whatever the log is called."""
+    at, words, log = _copy(before, tmp_path / "at"), tmp_path / "words", tmp_path / "2.log"
+    for x in (words, log):
+        x.touch()
+    (tmp_path / "alias").symlink_to(log)
+    closed = "they would go on writing into {}, the log of a generation that they have played"
+    with _crew(before, at) as crew:
+        assert crew.lost() is None
+        crew.begins(_drawn(before, at, FIRST), str(words))
+        crew.says(str(log))  # as a job that started ahead: at its turn it has a log of its own
+        _collects(before, at, FIRST, crew)
+        part, was = _drawn(before, at, FIRST + 1), [x.read_text() for x in (words, log)]
+        assert was[0]
+        for output, named in ((None, log), (log, log), (words, words), (tmp_path / "alias", tmp_path / "alias")):
+            with pytest.raises(ValueError, match=re.escape(closed.format(named))):
+                crew.begins(part, None if output is None else str(output))
+        assert not _gen(at, FIRST + 1).exists()
+        with pytest.raises(ValueError, match=re.escape(closed.format(log))):  # given at its turn
+            _collects(before, at, FIRST + 1, crew)
+        assert not any(c.is_alive() for c in crew.children)
+        assert not stage_done(_gen(at, FIRST + 1))
+        assert [x.read_text() for x in (words, log)] == was
+
+
+@loaded_net
+@pytest.mark.parametrize("what", ["net", "settings"])
+def test_a_player_itself_refuses_a_later_part_that_is_not_its_own(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], what: str) -> None:
+    """By the digest that came with the net, and by the settings that it has loaded for. Whoever gives the part compares the settings, too, and is made not to here."""
+    at = _copy(before, tmp_path / "at")
+    with _crew(before, at) as crew:
+        _collects(before, at, FIRST, crew)
+        part = _drawn(before, at, FIRST + 1)
+        if what == "settings":
+            part = replace(part, specs=[replace(s, settings=replace(s.settings, sims=9)) for s in part.specs])
+        monkeypatch.setattr(Crew, "fits", lambda self, _, sha256: setattr(self, "checkpoint_sha256", "0" * 64 if what == "net" else sha256))
+        crew.begins(part)
+        _until(lambda: crew.lost() or crew.at_rest)
+        assert "ended while they played (process, exit code): [(" in str(crew.lost())
+    assert {"net": "is not the net that collect process", "settings": "has loaded for other settings than those it is to play with"}[what] in capfd.readouterr().err
+
+
+def _counts_its_nets(spec: Any, *a: Any) -> None:
+    """A player that also says how many nets it has in memory when it is idle."""
+    from chess_anti_engine.model.transformer import ChessNet
+
+    holds = players_ahead.holds
+    setattr(players_ahead, "holds", lambda: {**holds(), "nets": sum(type(x) is ChessNet for x in gc.get_objects())})
+    REAL_MAIN(spec, *a)
+
+
+@loaded_net
+def test_no_net_is_kept_after_its_generation(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(players_ahead, "_main", _counts_its_nets)
+    at, nets = _copy(before, tmp_path / "at"), []
+    with _crew(before, at) as crew:
+        for g in range(FIRST, FIRST + 3):
+            _collects(before, at, g, crew)
+            nets.append([crew.idle[p]["nets"] for p in (0, 1)])
+    assert nets == [[0, 0]] * 3
+
+
+def _says_it_twice(spec: Any, link: Any, *a: Any) -> None:
+    """One player says twice that it is idle, once it may."""
+    def send(word: Any) -> None:
+        run = Path(spec.run_dir)
+        while "plays" in word and not (run / "go").exists():
+            time.sleep(0.01)
+        link.send(word)
+        if "plays" in word and spec.proc == 1:
+            link.send(word)
+            (run / "twice").touch()
+
+    REAL_MAIN(spec, SimpleNamespace(send=send, recv=link.recv, close=link.close), *a)  # pyright: ignore[reportArgumentType]
+
+
+@loaded_net
+@pytest.mark.parametrize("looks", [False, True])
+def test_a_word_out_of_its_turn_takes_the_seal_back(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, looks: bool) -> None:
+    """It is read off the link only once, by whoever asks first. That is the look, which then lets ``gone`` ask again."""
+    monkeypatch.setattr(players_ahead, "_main", _says_it_twice)
+    at = _copy(before, tmp_path / "at")
+
+    def job(crew: Crew) -> None:
+        with collect.Leaving() as leaving:
+            collect.collect_generation(**_asks(before, at, FIRST), crew=crew, leaving=leaving)
+            assert stage_done(_gen(at, FIRST))
+            (at / "run/go").touch()
+            _until((at / "run/twice").exists)
+            if looks:
+                leaving.looks()
+                pytest.fail("the look let it pass")
+
+    with _crew(before, at) as crew:
+        with pytest.raises(RuntimeError, match=re.escape("collect process 1 says that it is idle out of its turn: {'generation': 2, 'plays': 1")):
+            job(crew)
+        assert not any(c.is_alive() for c in crew.children)
+        assert "out of its turn" in str(crew.lost())
+        assert "out of its turn" in str(crew.unfit())
+    assert (_gen(at, FIRST) / collect.PLAYERS_FAILED).exists()
+    assert not stage_done(_gen(at, FIRST))
+    assert not (_gen(at, FIRST) / collect.PLAYERS_IDLE).exists()
 
 
 @loaded_net

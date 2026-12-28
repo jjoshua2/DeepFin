@@ -173,11 +173,15 @@ class Crew:
             raise ValueError("processes can load ahead when each has a network of its own and plays its whole share at once")
         if stays and any(s.settings.gumbel_leaf_cache_entries for s in specs):
             raise ValueError("processes that stay change their net in place, and the leaf cache was never tried under that: it has to be off")
+        if stays and any(s.settings.carry_games for s in specs):
+            raise ValueError("processes that stay are seen to live by the journal of their games, and carried games have none: they have to be off")
         ctx = multiprocessing.get_context("spawn")  # as collect._run_procs
         self.specs, self.children, self.links = list(specs), [], []
         self.reports: list[dict[str, Any]] = []  # of the processes that have loaded, in their order
         self.checkpoint_sha256 = ""  # of the net that they will play
         self.output: str | None = None  # where the processes write from their spec on; None: where they do
+        self.logs: dict[str, int] = {}  # of processes that stay: each file that was named for that, and for which of their generations first
+        self.why: str | None = None  # what ``lost`` has found. Of processes that stay it holds for good
         self.part: Part | None = None  # what they play already
         self.began = 0.0  # when they got it (time.perf_counter)
         self.played_seconds: float | None = None  # how long they had played by then when their collect was asked for
@@ -210,7 +214,13 @@ class Crew:
 
     def lost(self) -> str | None:
         """Waits until every process has loaded or one is lost. Which one, or None. Nothing depends on a crew that has lost one: end it, and the collect
-        starts its own processes. Of a crew that stays also one that hangs or is late: only asking again and again finds that."""
+        starts its own processes. Of a crew that stays also one that hangs or is late: only asking again and again finds that. Such a crew that was lost once
+        remains so, whoever asks: a word out of its turn, say, is read only once."""
+        if not self.stays or self.why is None:
+            self.why = self._loss()
+        return self.why
+
+    def _loss(self) -> str | None:
         for ours, child, spec in list(zip(self.links, self.children, self.specs, strict=True))[len(self.reports):]:
             if self.stays and not any(ours.poll(1.0) for _ in range(max(1, round(SILENT_S)))):
                 return f"collect process {spec.proc} has not loaded after {SILENT_S:.0f} s"
@@ -287,10 +297,7 @@ class Crew:
         """They play ``part``, before their collect is asked for. Its folder must not be there: what is found in it later was played by them. ``output``: they
         write to its end from now on; None: where they do, which must not be the log of a generation that they have played before."""
         if self.stays:
-            if output is None and self.output is not None:
-                raise ValueError(f"they would go on writing into {self.output}")
-            if (why := self.unfit()) is not None:
-                raise RuntimeError(why)
+            self._can_begin(self.output if output is None else output)
         self.fits(part.specs, part.plan["checkpoint_sha256"])
         if output is not None:
             self.output = output
@@ -303,6 +310,13 @@ class Crew:
         else:
             self.plays(part.specs)
         self.part, self.began = part, time.perf_counter()
+
+    def _can_begin(self, output: str | None) -> None:
+        """Raises unless processes that stay can be given a part now and write into ``output`` from then on. The log of a generation that they have played is sealed."""
+        if (why := self.unfit()) is not None:
+            raise RuntimeError(why)
+        if output is not None and self.logs.setdefault(os.path.realpath(output), self.turn + 1) <= self.turn:
+            raise ValueError(f"they would go on writing into {output}, the log of a generation that they have played")
 
     def at_play(self) -> list[Any]:
         """What becomes readable when one of the processes that still run ends, or one that stays says that it is idle (multiprocessing.connection.wait)."""
@@ -318,11 +332,12 @@ class Crew:
 
     def says(self, output: str) -> dict[str, Any]:
         """What the caller's log says of a crew that has loaded. From their specs on the processes write to the end of ``output`` too, but not those that
-        play already (``passes_on``)."""
+        play already (``passes_on``). Of a crew that stays each generation has a log of its own."""
         self.output = output
         out: dict[str, Any] = {"players": len(self.children), "loading_seconds": max(r["loading_seconds"] for r in self.reports)}
         if self.stays:
             out["plays"] = self.turn + (self.part is None)
+            self.logs.setdefault(os.path.realpath(output), out["plays"])
             if out["plays"] > 1:
                 out["loading_seconds"] = 0.0
         if self.part is not None:
@@ -341,8 +356,7 @@ class Crew:
     def plays(self, specs: Sequence[ProcSpec]) -> None:
         """Give each process its spec. One that is gone cannot take it: whoever waits for the processes sees its exit code."""
         if self.stays:
-            if (why := self.unfit()) is not None:
-                raise RuntimeError(why)
+            self._can_begin(self.output)
             return self._goes_on(specs)
         for ours, spec in zip(self.links, specs, strict=True):
             with ours, contextlib.suppress(OSError):

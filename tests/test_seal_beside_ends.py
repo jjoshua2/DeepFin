@@ -157,7 +157,7 @@ def test_the_last_words_of_players_that_were_started_ahead_are_passed_on_when_al
     said: list[str] = []
     children: list[Any] = [SimpleNamespace(exitcode=0), SimpleNamespace(exitcode=None)]
     leaving = collect_mod.Leaving()
-    crew = SimpleNamespace(children=children, part="theirs", passes_on=lambda: said.append("their last words"))
+    crew = SimpleNamespace(children=children, stays=False, part="theirs", passes_on=lambda: said.append("their last words"))
     assert collect_mod._run_procs(specs, crew, leaving) == [{"proc": 0}, {"proc": 1}]
     leaving.looks()
     assert said == []
@@ -245,7 +245,8 @@ def test_the_job_waits_between_its_checks_and_the_trainer(tmp_path, monkeypatch,
     monkeypatch.setattr(rl_vn_phase, "_controls", lambda *_: None)
     monkeypatch.setattr(collect_mod, "collect_generation", lambda **kw: did.append(("collect", isinstance(kw.get("leaving"), Leaving))))
     monkeypatch.setattr(learn, "train_generation", learns)
-    start = {"train_jsonl": "/t", "pause": "/p", **({} if asked is None else {"seal_beside_ends": asked})}
+    start = {"train_jsonl": "/t", "pause": "/p", "base": 4, "parent": {"lines": {"M": {"train_manifest": "0" * 64}}},
+             **({} if asked is None else {"seal_beside_ends": asked})}
     phase: Any = SimpleNamespace(run=tmp_path, loop=tmp_path, d=tmp_path / "gen_0005", prev=tmp_path / "gen_0004", g=5, line="M", start=start, resume_files=False,
                                  collect_check=lambda: did.append("check"), actor=lambda: {"path": "/n"}, train_check=lambda _: {"ok": 1}, receipt=lambda _: {"sealed": 5})
     assert rl_vn_phase.produce(phase, "M-5") == {"ok": 1}
