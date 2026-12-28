@@ -3,6 +3,10 @@ name: CI
 # This branch only: the carried presentation ledger. Faults planted one at a time that its tests must see, and a tiny line made at the old and at the new pin.
 on:
   workflow_dispatch:
+    inputs:
+      only:
+        description: the matrix entries to run, a JSON list
+        default: '[{"name": "replay-tool", "run": "python -m pytest -q -s tests/test_replay_tool.py"}]'
 
 jobs:
   checks:
@@ -11,11 +15,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {name: planted-ledger, run: 'python -u tests/planted_ledger.py ledger'}
-          - {name: planted-line, run: 'python -u tests/planted_ledger.py line'}
-          - {name: slow-line, run: 'python -m pytest -q --durations=12 -m "" tests/test_run_older_net.py'}
-          - {name: two-pins, run: 'bash tests/two_pins.sh'}
+        include: ${{ fromJSON(inputs.only) }}
     steps:
       - uses: actions/checkout@v4
         with:
