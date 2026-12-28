@@ -6,6 +6,7 @@ import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 import pytest
@@ -16,6 +17,44 @@ from tests._child_env import gpu_free_env
 ROOT = Path(__file__).resolve().parents[1]
 SOURCES = {"known.py": "2026-12-26-beside-play-whole-set/known.py.txt", "besideplay.py": "2026-12-26-beside-play-whole-set/besideplay.py.txt",
            "clocktest.py": "2026-12-24-compiled-forward-clock/clocktest.py.txt"}
+
+
+def ends_with_a_killed_starter(tmp_path: Path, args: list[str], scripts: Path) -> None:
+    """As replay.sh starts it. The real players run when the shell is killed, and nothing of the whole group is left."""
+    env = {**gpu_free_env(dict(os.environ)), "PYTHONPATH": str(ROOT), "OMP_NUM_THREADS": "1"}
+    script = 'REPLAY_STARTER=$$ setsid "$@" > "$OUT" 2>&1 < /dev/null & echo $! > "$PID"; wait'
+    shell = subprocess.Popen(["bash", "-c", script, "starter", sys.executable, "-B", str(scripts / "replay.py"), *args], env={**env, "OUT": str(tmp_path / "killed.log"), "PID": str(tmp_path / "pid")})
+
+    def members(group: int) -> list[int]:
+        found = []
+        for d in Path("/proc").iterdir():
+            if d.name.isdigit():
+                try:
+                    fields = (d / "stat").read_text().rsplit(")", 1)[1].split()
+                except OSError:
+                    continue
+                if int(fields[2]) == group and fields[0] != "Z":
+                    found.append(int(d.name))
+        return found
+
+    begun, group = time.monotonic(), 0
+    players: list[Path] = []
+    while len(players) < 2:  # both have their nets and play
+        assert time.monotonic() < begun + 120, (tmp_path / "killed.log").read_text()[-2000:]
+        assert shell.poll() is None, (tmp_path / "killed.log").read_text()[-2000:]
+        time.sleep(0.05)
+        group = int((tmp_path / "pid").read_text() or 0) if (tmp_path / "pid").exists() else 0
+        log = tmp_path / "killed/logs/known.log"
+        players = [Path("x")] * log.read_text().count("stamp collect_net_ready") if log.exists() else []
+    there = members(group)
+    assert len(there) >= 4, there  # replay.py, the cell, two players
+    shell.kill()
+    shell.wait()
+    begun = time.monotonic()
+    while members(group):
+        assert time.monotonic() < begun + 10, members(group)
+        time.sleep(0.02)
+    print(f"killed starter: {len(there)} processes were gone after {time.monotonic() - begun:.2f} s")
 
 
 @pytest.mark.skipif(Path("/dev/dxg").exists(), reason="the program refuses a rehearsal where a card exists")
@@ -72,6 +111,7 @@ def test_a_replay_says_same_for_the_same_games_and_other_for_others(tmp_path, mo
     assert (code, said["same"], said["games_equal"], said["generation"], said["as_asked"], said["programs_from_disk_and_players_ended"]) == (0, True, True, 3, True, True), said
     assert " SAME " in last
     assert "is there already" in runs("play", "--inputs", str(inputs), "--pin", str(pin), "--out", str(tmp_path / "one"), "--rehearsal").stderr
+    ends_with_a_killed_starter(tmp_path, ["play", "--inputs", str(inputs), "--pin", str(pin), "--out", str(tmp_path / "killed"), "--rehearsal"], scripts)
     shutil.copyfile(tmp_path / "net2.pt", inputs / "net.pt")  # other games
     code, said, last = plays("two")
     assert (code, said["same"]) == (1, False), said

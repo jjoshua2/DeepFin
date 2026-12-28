@@ -11,8 +11,10 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
 import re
 import shutil
+import signal
 import sys
 from pathlib import Path
 
@@ -60,7 +62,24 @@ def layout(a: argparse.Namespace) -> int:
     return 0
 
 
+def ends_with_its_starter() -> None:
+    """replay.sh looks for a game that begins, and nobody does after its death, also not after a KILL, which it cannot pass on. So Linux then sends this process a TERM, and a TERM ends all
+    that it has started: the cell and its players are in its own group, because replay.sh begins a new session for it. The players would outlive the cell alone."""
+    starter = os.environ.pop("REPLAY_STARTER", None)
+    if starter is None:  # by hand
+        return
+    if os.getpgrp() != os.getpid():
+        raise SystemExit("not started: this process does not lead a group of its own")
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
+    import ctypes
+
+    ctypes.CDLL(None).prctl(1, int(signal.SIGTERM), 0, 0, 0)  # PR_SET_PDEATHSIG
+    if os.getppid() != int(starter):
+        raise SystemExit("not started: replay.sh ended before this process began")
+
+
 def play(a: argparse.Namespace) -> int:
+    ends_with_its_starter()
     given = ct.load(a.inputs / "generations.json")
     if a.out.exists():
         raise SystemExit(f"{a.out} is there already: every try has a folder of its own")
