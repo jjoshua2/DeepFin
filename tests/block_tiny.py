@@ -537,9 +537,10 @@ class World:
 
 
 # Of a report: what a clock, a digest of a file, a path or the machine gives; and what says how a generation came to its compiled net and its players:
-# ``forward_fill``, when it compiled the net anew, and ``loaded_ahead`` and ``played_ahead``, when its players had loaded or begun before its turn.
+# ``forward_fill``, when it compiled the net anew, ``loaded_ahead`` and ``played_ahead``, when its players had loaded or begun before its turn, and ``ledger_read``,
+# whether its learn step counted the earlier presentations or carried them on.
 CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid|time|sha256|parents|path|git|host|rss|mib|load|timing|cpu|elapsed|start_sha|collect_sha|train_sha|"
-                     r"forward_fill|loaded_ahead|played_ahead", re.I)
+                     r"forward_fill|loaded_ahead|played_ahead|ledger_read", re.I)
 
 
 def _report(p: Path) -> str:
