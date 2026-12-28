@@ -26,6 +26,12 @@ FORGETS, PAUSE, STOP, GIVEN, WORD = (f"{T}::{x}" for x in ("test_whoever_forgets
                                                            "test_what_they_cannot_be_given", "test_a_word_out_of_its_turn_ends_the_crew"))
 IDLE, STAYED, HELD = f"{T}::test_the_audit_wants_the_word_of_every_player_that_stays", f"{T}::test_the_audit_knows_the_players_that_stay", \
     "tests/test_run_older_net.py::test_the_audit_knows_which_net_players_that_stay_held_before"
+AHEAD, START = "tests/test_players_ahead.py", "tests/test_collect_compiled_forward.py::test_the_start_check_stops_a_bad_number_that_its_positions_do_not_use"
+SIGNS, HEARS, READS, LOG, OWN, KEPT, TWICE = (f"{T}::{x}" for x in (
+    "test_whoever_gives_signs_of_life_is_no_hang", "test_whoever_waits_for_players_hears_of_their_word", "test_nobody_waits_for_a_player_that_does_not_read_its_part",
+    "test_the_log_of_a_generation_is_closed_after_it", "test_a_player_itself_refuses_a_later_part_that_is_not_its_own", "test_no_net_is_kept_after_its_generation",
+    "test_a_word_out_of_its_turn_takes_the_seal_back"))
+NUMBER = f"{AHEAD}::test_a_net_that_the_programs_were_not_made_for_is_refused"
 COPY = "tests/test_vm.py::test_how_the_players_of_the_boundary_ended_is_part_of_the_copy"
 
 TAKES = "        took = compiled_forward.takes(running, model)\n"
@@ -98,7 +104,7 @@ FAULTS: dict[str, list[Fault]] = {
     "refused": [
         ("a crew at play is given more", PLAYERS, [("        if self.part is not None or not self.at_rest:\n", "        if False:\n")], [GIVEN, f"{LOST}[playing-lost-module]"]),
         ("other code is no matter", PLAYERS, [("        if (code := collect.code_identity()) != self.code:\n", "        if (code := {}) != {}:\n")], [GIVEN]),
-        ("the old log goes on", PLAYERS, [("            if output is None and self.output is not None:\n", "            if False:\n")], [GIVEN]),
+("the old log goes on", PLAYERS, [("        if output is not None and self.logs.setdefault(os.path.realpath(output), self.turn + 1) <= self.turn:\n", "        if False:\n")], [GIVEN, LOG]),
         ("the leaf cache is let in", PLAYERS, [("        if stays and any(s.settings.gumbel_leaf_cache_entries for s in specs):\n", "        if False:\n")], [GIVEN]),
         ("what has begun stays begun", PLAYERS, [("            if self.at_rest:\n                self.part = None\n", "            if self.at_rest:\n")], [MODULE]),
         ("idle is written as ended", COLLECT, [("        write_json_atomic(gen_dir / PLAYERS_IDLE, {", "        write_json_atomic(gen_dir / PLAYERS_ENDED, {")], [MODULE]),
@@ -116,6 +122,36 @@ FAULTS: dict[str, list[Fault]] = {
 }
 
 
+BESIDE = ("            leaving.takes(crew.children, specs, crew.passes_on, crew)\n", "            leaving.takes(crew.children, specs, None, crew)\n")
+AFTER = ("        elif crew.passes_on is not None:\n            crew.passes_on()\n    except BaseException:\n        crew.end()\n", "    except BaseException:\n        crew.end()\n")
+FAULTS["review"] = [  # the nine that the reviewer's run had not seen, as they stand there, and then one for each repair
+    ("signs of life do not count: every play over the limit is a hang", PLAYERS,
+     [("            quiet = 0.0 if signs != last or collect.PAUSED_ACK in names else quiet + passed\n", "            quiet = 0.0 if collect.PAUSED_ACK in names else quiet + passed\n")], [SIGNS]),
+    ("whoever gives a part waits until it is taken", PLAYERS,
+     [("            threading.Thread(target=_sends, args=(ours, (spec, self.checkpoint_sha256, self.output)), daemon=True).start()\n",
+       "            _sends(ours, (spec, self.checkpoint_sha256, self.output))\n")], [READS]),
+    ("the words of players that stay never reach the caller's log", COLLECT, [BESIDE, AFTER], [MODULE]),
+    ("a tensor that the file does not have is let through", COMPILED,
+     [("if k not in there or not _same_bits(t.cpu(), there[k].to(t.dtype))]", "if k in there and not _same_bits(t.cpu(), there[k].to(t.dtype))]")], [FILE]),
+    ("a second word that it is idle is taken", PLAYERS, [("if spec.proc in self.idle or [word", "if [word")], [f"{TWICE}[False-module]", f"{TWICE}[True-module]"]),
+    ("every net that was ever loaded is kept", COLLECT,
+     [("    model_device = check_model_device(settings.device, next(model.parameters()).device)\n    if compared",
+       "    model_device = check_model_device(settings.device, next(model.parameters()).device)\n    _own_network.__dict__.setdefault('kept', []).append(model)\n    if compared")], [KEPT]),
+    ("only the first net is held against the digest that came with it", PLAYERS, [("        if own != sha256:\n", "        if own != sha256 and not plays:\n")], [f"{OWN}[net-module]"]),
+    ("a player of a crew that stays is given the settings of another run after the first part", PLAYERS,
+     [("        if loaded_by(mine) != loaded_by(spec):\n", "        if loaded_by(mine) != loaded_by(spec) and not plays:\n")], [f"{OWN}[settings-module]"]),
+    ("whoever waits for the end of a play does not hear of a word", PLAYERS,
+     [("        return [c.sentinel for c in self.children if c.exitcode is None] + idle\n", "        return [c.sentinel for c in self.children if c.exitcode is None]\n")], [HEARS]),
+    ("their words are not passed on when the seal is beside them", COLLECT, [BESIDE], [MODULE]),
+    ("their words are not passed on when the seal comes after them", COLLECT, [AFTER], [MODULE]),
+    ("a weight that is no number is taken", COMPILED, [("torch.equal(a, b) and torch.equal(", "torch.equal(")], [NUMBER, BITS]),
+    ("the start does not look at the net's own numbers", COMPILED, [(" if not t.isfinite().all()]:", " if False]:")], [f"{START}[nan]", f"{START}[inf]"]),
+    ("a part given at its turn goes on in the old log", PLAYERS, [("            self._can_begin(self.output)\n", "            self._can_begin(None)\n")], [LOG]),
+    ("a log that was named while they played is not known", PLAYERS, [("            self.logs.setdefault(os.path.realpath(output), out[\"plays\"])\n", "            pass\n")], [LOG]),
+    ("a log goes by its name", PLAYERS, [("self.logs.setdefault(os.path.realpath(output), self.turn + 1)", "self.logs.setdefault(output, self.turn + 1)")], [LOG]),
+    ("what was lost is forgotten", PLAYERS, [("        if not self.stays or self.why is None:\n", "        if True:\n")], [f"{TWICE}[True-module]"]),
+    ("carried games are let in", PLAYERS, [("        if stays and any(s.settings.carry_games for s in specs):\n", "        if False:\n")], [GIVEN]),
+]
 NOTHING = {SHARED[0]}
 FAULTS["streams"].append(SHARED)
 

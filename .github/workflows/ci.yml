@@ -10,11 +10,17 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 7
+      max-parallel: 8
       matrix:
         include:
+          - {name: review, run: 'python -u tests/planted_players_stay.py review'}
+          - {name: weights, run: 'python -u tests/planted_players_stay.py weights'}
+          - {name: streams, run: 'python -u tests/planted_players_stay.py streams'}
           - {name: lost, run: 'python -u tests/planted_players_stay.py lost'}
-          - {name: 128 boards, run: 'OMP_NUM_THREADS=2 OMP_WAIT_POLICY=PASSIVE python -u tests/proof_players_stay.py /tmp/proof 14 40 160'}
+          - {name: refused, run: 'python -u tests/planted_players_stay.py refused'}
+          - {name: 128 boards, run: 'OMP_NUM_THREADS=2 OMP_WAIT_POLICY=PASSIVE python -u tests/proof_players_stay.py /tmp/proof 4 40 160'}
+          - {name: stay, run: 'python -m pytest -q -m "" --durations=15 tests/test_players_stay.py tests/test_players_ahead.py tests/test_seal_beside_ends.py tests/test_collect_compiled_forward.py tests/test_run_older_net.py'}
+          - {name: line, run: 'python -m pytest -q -m "" --durations=15 tests/test_run_block_line.py'}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
