@@ -150,7 +150,10 @@ of processor (Intel Xeon 6973P-C and 6975P-C) that rounds differently. Both comp
 
 ## Amendment of 2026-12-28: a pin at which the learn step carries its count on
 
-**Not in the line yet.** It is written before the pull request is merged and before any generation is made with it. It is meant for the change of link at A-1575. If a proof is missing then, that link starts at the pin of today and this one waits for the next change.
+**Not in the line yet, and no generation is made with it so far.** Written before pull request 2232 was merged. Changed once since, on the same day, after [its review](https://github.com/jjoshua2/DeepFin/pull/2232): when it may come in, what a lasting difference costs, and which seal the acceptance means.
+
+**When it may come in:** at the change of link **after the reading at A-1455,** so with LQ's link 2 and A-1456, or at the one at A-1575, with link 3 and A-1576. The first of the two at which all proofs are there is taken. If one is missing, that link starts at LQ's first pin. The reading at A-1455 is played at the
+pin of the link that it reads, link 1, so the new pin does not touch it.
 
 **What it is about.** Before each learn step the job counts from the sealed records of all earlier phases how often every row has been presented. That took 22 s of one thread at generation 1390 [measured, on the line's own records, reading only], and it grows by about 2.5 s in 100 generations. In LO it was hidden
 behind play. In LQ the games are played before the job's turn, so from the second generation of a block on the learn step waits for the count, and the next players wait for the learn step's first update.
@@ -160,7 +163,7 @@ why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#
 
 **Why [the rule for later pins](2026-12-24-rl-long-line-newer-pin.md#later-pins) allows it:** the games, the rows, their order, what the learn step computes and what a reading plays stay as they are. Two things are for the second reader to judge:
 
-- **A learn step can fail for a new reason:** when the first generation of a block finds that the count and the carried answer differ. No limit, stop or audit of the line changes by that. A difference means that a sealed record is wrong or the code is, and the job then fails like any other.
+- **A learn step can fail for a new reason:** when the first generation of a block finds that the count and the carried answer differ. No limit, stop or audit of the line changes by that. A difference means that a sealed record is wrong or the code is. [What that costs](#what-a-lasting-difference-costs) stands below.
 - **The records of all earlier phases are checked against their digests once in a block,** and no longer in every generation. In between only the record of the generation before is checked.
 
 **No value of the table changes.** The line gets a new permit with the new pin.
@@ -172,12 +175,27 @@ why, when it could not carry the answer on ([how it works](../simple_rl_loop.md#
 | The line's own records: both ways before the same learn step | equal histograms, counts and cursor |
 | A replay on the card, and the list of differences for a second reader | as the rule has them |
 
-**When it is accepted.** In the first block at the new pin, over its second to eleventh cycles (the first one never waited for the count):
+### What a lasting difference costs
+
+**It ends the link, and nobody is asked in between.** The comparison gives the same answer every time. By [LL's rules](2026-12-23-rl-scratch-long-line.md#pauses-refusals-and-failures) the line resumes by itself after a job's first failure, the job counts and compares again, and its second failure ends the link for good. A difference that
+does not come again, as after a read that went wrong once, costs at most that pause.
+
+- **The way on:** a person looks at the records and closes the link (`run_control.py close`, cause `failures`). A running link cannot change its pin, so a new link goes on at LQ's first pin, which always counts and compares nothing. A link that had made no generation yet is named as skipped in the line's permit. The first
+  generation of the new link seals histograms from its own count, so from there on the two ways agree again.
+- **A wrong histogram of an old generation is enough to stop the line, although no training step reads it.** Every record passes the histograms of all generations on. The learn step needs only the cursor and the row counts of the generation before, so such a fault changes no row and no weight. The line stops for it all the
+  same, because a record that is carried on has to be right.
+- **How likely it is:** the review compared all 1,004,653 histograms of older generations in the records of generations 1 to 1419, made at 15 pins, with those of the generation before. All were equal [measured]. After the end seal of the link before, the same comparison is made once by hand, reading only, before the claim.
+
+### When it is accepted
+
+**In the first block of the first link at the new pin** (from A-1456 or from A-1576 on), over its second to eleventh cycles. The first cycle never waited for the count. If a pause breaks that block, the next whole one is read.
 
 | Median | Before | The medians of LQ's first five blocks [measured] | Accepted at |
 |---|---|---|---|
-| from the seal of a collect to the first update of its trainer | 46 s | 45.5 to 46.4 s | at most **28 s** |
-| from seal to seal | 238 s | 229 to 248 s | at most **225 s** |
+| from a collect's seal to the first update of its trainer | 46 s | 45.5 to 46.4 s | at most **28 s** |
+| from a collect's seal to the next one's | 238 s | 229 to 248 s | at most **225 s** |
+
+**"Seal" is the seal of the collect in both rows:** the stamp `collect_sealed` in the job's log, and `first_update` for the first update. It is not the receipt of the generation, after which the supervisor writes `validated`.
 
 - **Both have to hold. The first one shows the repair,** because nothing else moved it by a second in five blocks. The second one also moves with the other jobs on the machine: one of the five blocks was at 229 s without the repair.
 - If the first one holds and the second does not, the repair works and something else is slower; that is said here, and the pin stays.
