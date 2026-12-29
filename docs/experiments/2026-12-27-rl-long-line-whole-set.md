@@ -304,11 +304,11 @@ Two of the line's readings are made, and both let it go on. LQ has the second on
 | 100 | 768 | 0.698 | 0.600 | +75.0 [53.5, 96.4] | none |
 
 - **No cell is missing.** The newer four nets played 32 cells with 6,400 games, on 2026-12-28 from 04:04 to 05:26. The 32 cells of 972–975 are those of [the reading at A-975](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975), as the rule has it. So there was no pilot, and the opponents are the same as there.
-- **The line has gained 195.6 Elo [174.5, 216.8] since the fork, A-495,** at 256 searches: the nets 1,452–1,455 minus 492–495, 960 generations apart. At 100 searches it is +188.0 [166.4, 209.7] [author]. The nets 972–975 do not stand in these two numbers, which are reported and decide nothing.
-- **That is 181 Elo ± 20 for each e-fold of generations** at 256 searches, and 174 ± 20 at 100 [author]. LL's record calls this slope over all 960 generations the number to keep. The fit before the line began was 158 ± 34. The stretch since A-975 alone gives 168 ± 51 [author].
-- **The first 480 generations gave +128.3, the second 480 gave +67.3,** 0.52 times as much. By the logarithm it would be 0.59 times [author].
+- **The line has gained 195.6 Elo [174.5, 216.8] since the fork, A-495,** at 256 searches: the nets 1,452–1,455 minus 492–495, 960 generations apart. At 100 searches it is +188.0 [166.4, 209.7]. The nets 972–975 do not stand in these two numbers, which are reported and decide nothing.
+- **That is 181 Elo ± 20 for each e-fold of generations** at 256 searches, and 174 ± 20 at 100. LL's record calls this slope over all 960 generations the number to keep. The fit before the line began was 158 ± 34. The stretch since A-975 alone gives 168 ± 51.
+- **The first 480 generations gave +128.3, the second 480 gave +67.3** at 256 searches. That is 0.52 times as much [0.33, 0.77]. At 100 searches it is 0.66 times [0.43, 0.98]. By the logarithm it would be 0.59 times. That lies inside both ranges, so the reading neither confirms nor contradicts the logarithm. The ranges allow for the nets 972–975, which stand in both gains.
 - **Both hypotheses had a forecast** for this stretch [before the line began](2026-12-23-rl-scratch-long-line.md#what-vps-verdict-adds). The logarithm gave +64 [50, 77] and fits. A dying rate at its best fit gave +12 [9, 14] and does not. A slower one does: of any length that fitted then, they gave +25 [2, 214].
-- **The four blocks** at 256 give +84.1, +72.0, +56.7 and +56.6, at 100 searches +87.5, +60.6, +56.8 and +95.0 [author].
+- **The four blocks** at 256 give +84.1, +72.0, +56.7 and +56.6, at 100 searches +87.5, +60.6, +56.8 and +95.0.
 
 **What it does not say**
 
@@ -319,13 +319,14 @@ Two of the line's readings are made, and both let it go on. LQ has the second on
 
 **What follows:** LQ's link 2 was claimed at 05:38, after a card test in the gap. The next reading is the closing one at A-2175, after LS's link 4: 2,172–2,175 minus 1,452–1,455, with [+30 again](2026-12-24-rl-long-line-after-2175.md#which-reading-leads-to-which-form).
 
-- **At 100 searches it may need a stronger opponent.** The newer four already score 0.698 there. Above 0.75 both fours are played again on the next one, and 45 Elo more are enough for that. At 256 it would take 121 [author].
+- **At 100 searches it may need a stronger opponent.** The newer four already score 0.698 there. Above 0.75 both fours are played again on the next one, and 45 Elo more are enough for that. At 256 it would take 121.
 - **The larger net of [run CU](2026-12-24-catch-up-larger-net.md#verdict) stays not due.** Its threshold of +70 belongs to the reading at A-975, not to this one.
 
 **Who calculated these numbers**
 
 - **The line's own program,** in the decision file: the scores, the gains and the intervals of the table, the gain since the fork at 256 searches, and that the line goes on.
-- **Only the author:** what is marked [author]. No second person had checked it when this was written.
-- **Counted a second time by the author,** with a script of their own from the results of the 19,200 games of all three groups of nets, by the program's formula: the scores and gains of the decision file are the same.
+- **The author, and the reviewer with a program of their own:** everything else that is calculated here from the games, so the gain since the fork at 100 searches, the four blocks, the Elo for each e-fold, the ratio of the two gains, and the Elo up to a score of 0.75. Their numbers agree.
+- **Only the ranges of the ratio differ, by 0.01 at most.** The author has them from a formula, the reviewer from drawing the openings anew: [0.34, 0.76] at 256 searches and [0.42, 0.98] at 100.
+- **Both also counted the decision file's gains a second time** from the 19,200 single games of all three groups of nets. They are the same.
 
 **Evidence.** [`reading-a-1455.json`](2026-12-27-rl-long-line-whole-set/reading-a-1455.json) holds the decision file, the result of every new cell and the hashes of its games, and apart from them the author's four blocks and gain since the fork at 100 searches. The cells of 972–975 and of the fork's nets stand in [`reading-a-975.json`](2026-12-24-rl-long-line-newer-pin/reading-a-975.json). The files themselves are in the banks `LONG-LINE-LQ-20261227` and `LONG-LINE-LO-20261224`, outside the repository. The sha256 of `reading-a-1455.json` is `9c9fcbff591f21ebb0acf0cf50a60b5d684de8f3d5575633f16518dbd3b3058a`.
