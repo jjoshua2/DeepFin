@@ -171,7 +171,7 @@ Read on 2026-12-29, after five whole blocks, A-1697 to A-1756, by the rule [fixe
 **Who checked these numbers,** and those [below](#how-much-faster-it-is):
 
 - **The five medians and LQ's two:** the author, with a separate program, from the logs of the jobs. The coordinator read the same with `pace.py`: 208, 180, 179, 173 and 188 s, and 226 and 231. That program is the kit's, and the author of this record wrote it.
-- **The seconds a generation:** the author, and the coordinator with a script of his own from the records of the jobs. For LS the coordinator has 213.0, 190.7, 194.2, 183.9 and 192.8, and for LQ's blocks 211 to 244.
+- **The seconds a generation:** the author, and the coordinator with a script of their own from the records of the jobs. For LS the coordinator has 213.0, 190.7, 194.2, 183.9 and 192.8, and for LQ's blocks 211 to 244.
 - **LQ's six single values, that the driver was quick in all six, and the start of A-1696:** calculated by the author, not checked by a second person.
 - **The reviewer** could not check any of these. He checked the rest of this section against the drivers' logs and the code. By the driver's log alone he got at most 197 s a generation for A-1697 to A-1768. That fits, but it is a mean and no proof.
 
