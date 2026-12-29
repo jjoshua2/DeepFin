@@ -106,7 +106,21 @@ def test_load_window_on_an_arm_of_the_union_is_both_windows(sources: dict[str, P
                          "--presentations", "1", *extra])
         argv[argv.index("--presentations") + 1] = "1"
         argv[argv.index("--optimizer-state") + 1] = "fresh"
+        with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+            simple_rl_loop.main([arg for arg in argv if arg != "--no-eval"])
+        assert not (arm / "run_config.json").exists()
         assert simple_rl_loop.main(argv) == 0
+        assert json.loads((arm / "run_config.json").read_text())["settings"]["eval_repetition_draw"] is None
+        assert simple_rl_loop.main(argv) == 0  # resuming a training-only arm still works
+        pinned = (arm / "run_config.json").read_bytes()
+        for stage in ("collect", "train"):
+            command = [stage, *argv[1:]]
+            command[command.index("--generations")] = "--generation"
+            assert simple_rl_loop.main(command) == 0
+        assert (arm / "run_config.json").read_bytes() == pinned
+        with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+            simple_rl_loop.main(["evaluate", "--run-dir", str(arm), "--openings-dir", str(sources["openings"]),
+                                 "--device", "cpu", "--generation", "1"])
     finally:
         mp.undo()
     ref = read_manifest(arm / "gen_0001" / "collect")

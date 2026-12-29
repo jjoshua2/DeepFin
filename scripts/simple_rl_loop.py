@@ -75,7 +75,7 @@ from chess_anti_engine.simple_rl.learn import (
 from chess_anti_engine.simple_rl.lineage import LineageCache, later_sealed, unseal_after, verify_before, verify_stage
 from chess_anti_engine.simple_rl.openings import split_openings, verify_split
 from chess_anti_engine.simple_rl.read_ahead import ReadAhead
-from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect
+from chess_anti_engine.simple_rl.reference import precheck_source, reference_collect, source_collect_dir
 from chess_anti_engine.simple_rl.replay import refuse_replay_run_dir
 from chess_anti_engine.simple_rl.replay_sample import TrainedRows
 from chess_anti_engine.simple_rl.weight_average import MODES as WEIGHT_AVERAGE_MODES
@@ -376,8 +376,8 @@ def _recorded_eval_option(a: argparse.Namespace, key: str) -> Any:
         return named
     run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING[flag]
     played = _pinned_value(run / RUN_CONFIG, flag, legacy)
-    if played is not None:
-        return played
+    if played is not None or (run / RUN_CONFIG).is_file():
+        return played  # An explicit null pin also takes precedence over standalone stages.
     sealed = max(run.glob("gen_*/eval/manifest.json"), default=None)
     if sealed is not None:
         settings = json.loads(sealed.read_text()).get("config", {}).get("settings", {})
@@ -400,22 +400,37 @@ def eval_q_spread_floor(a: argparse.Namespace) -> float:
     return resolve_recorded_search(a)["q_spread_floor"][0] if played is None else float(played)
 
 
-def eval_repetition_draw(a: argparse.Namespace) -> str:
+def eval_repetition_draw(a: argparse.Namespace) -> str | None:
     """A new arena follows its collector. A standalone evaluate can be invoked
     without any collect flags, so read that generation's sealed record."""
     played = _recorded_eval_option(a, "repetition_draw")
     if played is not None:
         return str(played)
+    if (Path(a.run_dir) / RUN_CONFIG).is_file():
+        # A pre-flag run gets the legacy rule above. Only a mixed, training-only
+        # run pins null. Keep that choice on standalone train/collect resumes.
+        if a.command == "evaluate" or (a.command == "run" and not a.no_eval):
+            raise SystemExit("This run pooled draw rules. Name --eval-repetition-draw with --allow-config-change")
+        return None
     if a.command in ("evaluate", "run"):
         # No earlier evaluation exists. A first run can adopt standalone
         # stages, skipping the sealed collect of generation one.
         generation = a.generation if a.command == "evaluate" else 1
         path = gen_dir(Path(a.run_dir), generation) / "collect"
         manifest = read_manifest(path)
+        if manifest is None and a.command == "run" and a.collect_from:
+            # A reference is only written after the run config is pinned.
+            # Its source already carries the rules, including mixed unions.
+            path = source_collect_dir(Path(a.collect_from), generation)
+            manifest = read_manifest(path)
         if manifest is not None:
             try:
                 refuse_mixed_rule_collect(manifest, where=str(path))
             except ValueError as exc:
+                if a.command == "run" and a.no_eval:
+                    # Training-only arms may pool rules. Leave the arena rule
+                    # unset so a later first evaluation must still choose.
+                    return None
                 raise SystemExit(f"{exc}. Name the arena rule with --eval-repetition-draw") from exc
             settings = manifest.get("config", {}).get("settings", {})
             return str(settings.get("repetition_draw", COLLECT_SETTINGS_ADDED_SINCE["repetition_draw"]))
@@ -423,12 +438,15 @@ def eval_repetition_draw(a: argparse.Namespace) -> str:
 
 
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
+    rule = eval_repetition_draw(a)
+    if rule is None:
+        raise SystemExit("Mixed collect. Name the arena rule with --eval-repetition-draw")
     return EvalSettings(games=a.eval_games, sims=a.eval_sims, seed=a.eval_seed,
                         device=a.eval_device or a.device,
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
                         root_noise=a.eval_root_noise, draw_rule=eval_draw_rule(a),
-                        q_spread_floor=eval_q_spread_floor(a), repetition_draw=eval_repetition_draw(a),
+                        q_spread_floor=eval_q_spread_floor(a), repetition_draw=rule,
                         extra_args=tuple(a.arena_arg or ()))
 
 
@@ -875,7 +893,8 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
         validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
                                max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
                                opening_plies=a.eval_opening_plies, q_spread_floor=eval_q_spread_floor(a),
-                               repetition_draw=eval_repetition_draw(a))
+                               # A mixed training-only arm pins None. Validate the other flags as usual.
+                               repetition_draw=eval_repetition_draw(a) or a.repetition_draw)
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -919,7 +938,7 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     # Without the split's summary.json and an explicit --eval-opening-plies the
     # opening plies are unknowable, which only an executing `eval` must refuse.
     knowable = a.eval_opening_plies is not None or (Path(a.openings_dir) / "summary.json").is_file()
-    if "eval" in stages or (not a.no_eval and knowable):
+    if "eval" in stages or (not a.no_eval and knowable and eval_repetition_draw(a) is not None):
         eval_settings(a)
     if getattr(a, "generation", None) is not None:
         gens = [int(a.generation)]

@@ -385,3 +385,33 @@ def test_adopting_standalone_stages_preserves_the_rules_actually_played(tmp_path
     assert _played_rules(tmp_path, same) == ["in_tree_twofold", "any_twofold"]
     changed = _rule_args(tmp_path, "--eval-repetition-draw", "any_twofold", standalone=standalone)
     assert _played_rules(tmp_path, changed) == ["any_twofold"] * 2
+
+
+def test_fresh_run_reads_referenced_rules_before_pinning(tmp_path: Path) -> None:
+    source, run = tmp_path / "source", tmp_path / "arm"
+    folder = source / "gen_0001/collect"
+    folder.mkdir(parents=True)
+    manifest: dict[str, Any] = {"config": {"settings": {"repetition_draw": "in_tree_twofold"}}}
+    path = folder / "manifest.json"
+    path.write_text(json.dumps(manifest))
+    flags = ["--collect-from", str(source)]
+    assert _played_rules(run, _rule_args(run, *flags)) == ["in_tree_twofold"] * 2
+
+    manifest["union"] = {"accepted_rule_sets": ["in_tree_twofold+threefold", "any_twofold+threefold"]}
+    path.write_text(json.dumps(manifest))
+    with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+        simple_rl_loop.main(["run", "--run-dir", str(run), "--openings-dir", str(tmp_path),
+                             "--generations", "1", "--device", "cpu", "--random-init", *flags])
+    assert not run.exists()
+    explicit = _rule_args(run, *flags, "--eval-repetition-draw", "any_twofold")
+    assert _played_rules(run, explicit) == ["any_twofold"] * 2
+    train = _rule_args(run, *flags, "--no-eval")
+    assert simple_rl_loop.eval_repetition_draw(train) is None
+    run.mkdir()
+    simple_rl_loop.check_run_config(train, run)
+    # An explicit null pin stays undecided even if a later generation is homogeneous.
+    with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+        _played_rules(run, _rule_args(run, standalone=True))
+    explicit.allow_config_change = True
+    simple_rl_loop.check_run_config(explicit, run)
+    assert _played_rules(run, _rule_args(run, standalone=True)) == ["any_twofold"] * 2

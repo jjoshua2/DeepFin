@@ -91,7 +91,10 @@ own generation's collect and needs an explicit rule for mixed-rule data.
 Explicit per-seat tuning via `--arena-arg` still takes precedence. If the last
 standalone match used different rules for the two seats, repeat those settings
 or name the new common rule. A first `run` that skips an existing generation-one
-collect also reads its search rule for evaluation.
+collect also reads its search rule for evaluation. A fresh `run --collect-from`
+checks the source before pinning. For mixed data, `run --no-eval` can train
+without choosing a rule. For its first evaluation, pass `--eval-repetition-draw`
+and `--allow-config-change` to record that choice along with the other run settings.
 
 **Lineage.** A sealed stage is reused (by `run`, or skipped by a standalone
 subcommand) only if every input it recorded from the run's own lineage -- files in
