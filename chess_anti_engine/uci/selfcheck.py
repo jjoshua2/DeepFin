@@ -69,7 +69,8 @@ TB_EXT = _ext_check.TB_EXT
 UCI_EXTRA_SYMBOLS: dict[str, tuple[str, ...]] = {
     # The leaf encoders fill missing history (`HistoryFill`); a build without it
     # would fill the root's planes and not the leaves'.
-    _ext_check.MCTS_TREE_EXT: ("CBOARD_HISTORY_FILL",),
+    # Older builds accept the tree rule but ignore it in PUCT (#1581).
+    _ext_check.MCTS_TREE_EXT: ("CBOARD_HISTORY_FILL", "PUCT_REPETITION_RULE"),
     TB_EXT: ("init", "free", "path", "table_counts", "probe_root_fen", "probe_wdl_fen",
              "generation", "probe_wdl_batch", "probe_dtz", "last_root_probe_stats",
              "FATHOM_COMMIT"),

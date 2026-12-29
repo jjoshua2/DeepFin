@@ -3097,8 +3097,8 @@ class SearchWorker:
   # or whose solved status the kept subtree does not re-derive.
   # The root context needs no check here: reuse requires the same root FEN and
   # move prefix (`Engine._sync_tree_root`, ponderhit), so the history is equal
-  # by construction; and PUCT-built trees bind no boards, so
-  # `root_context_matches` reads False on every descendant of them.
+  # by construction. Before the next search, the bound board also lets
+  # _revert_pre_root_draws check the history of a PUCT-built descendant.
         reason = _reroot_refusal(self._tree, int(rid))
         if reason is not None:
             self.reroots_refused[reason] = self.reroots_refused.get(reason, 0) + 1
@@ -4319,7 +4319,7 @@ class SearchWorker:
         self._pucv_cboard = None
         self._pucv_pool_cboard = None
 
-    def _revert_pre_root_draws(self, root: Position, allowed_root_indices: set[int] | None) -> None:
+    def _revert_pre_root_draws(self, root: Position) -> None:
         """Under `in_tree_twofold`: take back the draw marks of a kept tree that
         rested on a position now before the root (#1581). Here, before the
         first chunk is sized, the clock sees the time it takes; inside that
@@ -4328,8 +4328,7 @@ class SearchWorker:
         tree, rid = self._tree, self._root_id
         in_tree = repetition_rule_code(REPETITION_DRAW_IN_TREE_TWOFOLD)
         if (tree is None or rid is None or repetition_rule_code(self._cfg.repetition_draw) != in_tree
-                or int(tree.get_repetition_rule()) != in_tree
-                or (allowed_root_indices is None and self.realized_search_path() != "gumbel")):
+                or int(tree.get_repetition_rule()) != in_tree or self._rpg_pool is not None):
             return
         root_cb = self._root_cboard(root)
         if tree.root_context_matches(rid, root_cb, True):
@@ -4352,9 +4351,11 @@ class SearchWorker:
                 root, allow_terminal_shortcuts=allow_terminal_shortcuts,
             )
         elif self._pucv_pool is not None:
-            self._ensure_pucv_pool_root_expanded(root)
+            self._pucv_pool_cboard = self._root_cboard(root)
+            self._ensure_pucv_root_expanded(self._pucv_pool_cboard)
         elif self._pucv is not None:
-            self._ensure_pucv_root_expanded(root)
+            self._pucv_cboard = self._root_cboard(root)
+            self._ensure_pucv_root_expanded(self._pucv_cboard)
 
     def _run_one_chunk(
         self,
@@ -4725,9 +4726,7 @@ class SearchWorker:
         A changed repetition rule is such a root even at the same tree object
         and root id: `run_gumbel_root_many_c` rebuilds a carried tree searched
         under the other rule IN PLACE (`tree.reset()`, ids renumbered from 0),
-        so a `searchmoves` chunk under `in_tree_twofold` after a PUCV
-        search re-roots at id 0 with fewer visits than the old root had, and
-        the difference read as 0 sims -- a `no_progress` stop at 0 nodes."""
+        so subtracting the old visit count can report zero progress."""
         tree_id, root_id, rule, visits = before
         tree = self._tree
         if (id(tree) != tree_id or self._root_id != root_id
@@ -5042,14 +5041,8 @@ class SearchWorker:
         the current tree without rebuilding it. `run_gumbel_root_many_c`
         resets a carried tree IN PLACE when its repetition rule is not the
         configured one (#1593): same object, every node renumbered from 0. The
-        PUCV / pool descents build their trees under the default rule
-        whatever `RepetitionDraw` says, so with `in_tree_twofold` a hunt on such
-        a tree would rebuild on its first chunk -- and, after the lost hunt's
-        re-proof, again on the next one. It is not started: the go answers the
-        proven (longer) mate at its bound, as before the hunt existed. A tree a
-        `go ... searchmoves` chunk rebuilt under `in_tree_twofold` keeps that
-        rule while it is carried, so the hunt does run on it. Classic Gumbel
-        applies the configured rule every chunk, so its tree always matches."""
+        saved mate witness would then name a different node. All UCI paths
+        now install the same rule, but refuse a mismatched tree defensively."""
         tree = self._tree
         return tree is not None and (
             int(tree.get_repetition_rule()) == repetition_rule_code(self._cfg.repetition_draw))
@@ -5866,7 +5859,7 @@ class SearchWorker:
             self.reset_tree()
             self._root_pol_logits, self._root_wdl_logits = pol, wdl
             self._root_pol_key, self._root_wdl_tb_probed = key, probed
-        self._revert_pre_root_draws(root, allowed_root_indices)
+        self._revert_pre_root_draws(root)
         _rate_nodes_before = self._tree_node_count()
         _rate_t0 = time.monotonic()
         self._pre_expand_root_for_pool(
@@ -6602,7 +6595,7 @@ class SearchWorker:
         """Root prep for the root-parallel Gumbel pool: create the shared
         tree, then let the pool install + expand the root (classic-Gumbel
         priors from the cached root eval) and sample-ready state. Mirrors
-        ``_ensure_pucv_pool_root_expanded``'s contract; ``prepare_root`` is
+        ``_ensure_pucv_root_expanded``'s contract; ``prepare_root`` is
         idempotent per (tree, position)."""
         assert self._rpg_pool is not None
         assert self._root_pol_logits is not None
@@ -6620,30 +6613,6 @@ class SearchWorker:
             root_cb=self._root_cboard(root),
         )
 
-    def _ensure_pucv_pool_root_expanded(self, root: Position) -> None:
-        """Same root-prep contract as pucv: pool workers race on the root's
-        first descent, so it must be expanded before run() returns control.
-        Mirrors ``_ensure_pucv_root_expanded``."""
-        assert self._root_pol_logits is not None
-        if self._tree is None:
-            self._tree = MCTSTree()
-            self._tree.reserve(50_000, 500_000)
-            self._root_id = None
-        if self._root_id is None:
-            assert self._root_wdl_logits is not None
-            root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
-            self._root_id = int(self._tree.add_root(1, root_q))
-        if self._pucv_pool_cboard is None:
-            self._pucv_pool_cboard = self._root_cboard(root)
-        if not self._tree.is_expanded(self._root_id):
-            legal_idx = self._pucv_pool_cboard.legal_move_indices()
-            if legal_idx.size > 0:
-                self._tree.expand_from_logits(
-                    self._root_id,
-                    legal_idx.astype(np.int32),
-                    self._root_pol_logits[0],
-                )
-
     def _run_pucv_chunk(self, chunk: int, tb_probe=None) -> float:
         assert self._tree is not None
         assert self._root_id is not None
@@ -6657,22 +6626,27 @@ class SearchWorker:
         )
         return self._tree.node_q(self._root_id)
 
-    def _ensure_pucv_root_expanded(self, root: Position) -> None:
-        """pucv path needs the root pre-expanded (batch_descend_puct expects
-        an expanded root) and a CBoard handle reused across calls."""
+    def _ensure_pucv_root_expanded(self, root_cb: CBoard) -> None:
+        """Prepare the shared root before either PUCT path starts descending.
+
+        Bind the history at allocation so a later move can validate the
+        descendant and undo stale draw proofs before any worker visits it.
+        A mismatched context cannot inherit the old visits or proofs.
+        """
         assert self._root_pol_logits is not None
-        if self._tree is None:
+        rule = repetition_rule_code(self._cfg.repetition_draw)
+        if (self._tree is None or self._tree.get_repetition_rule() != rule
+                or (self._root_id is not None and not self._tree.root_context_matches(self._root_id, root_cb, True))):
             self._tree = MCTSTree()
+            self._tree.set_repetition_rule(rule)
             self._tree.reserve(50_000, 500_000)
             self._root_id = None
         if self._root_id is None:
             assert self._root_wdl_logits is not None
             root_q = float(_value_scalar_from_wdl_logits(self._root_wdl_logits[0]))
-            self._root_id = int(self._tree.add_root(1, root_q))
-        if self._pucv_cboard is None:
-            self._pucv_cboard = self._root_cboard(root)
+            self._root_id = int(self._tree.add_root(1, root_q, root_cb))
         if not self._tree.is_expanded(self._root_id):
-            legal_idx = self._pucv_cboard.legal_move_indices()
+            legal_idx = root_cb.legal_move_indices()
             if legal_idx.size > 0:
                 self._tree.expand_from_logits(
                     self._root_id,
