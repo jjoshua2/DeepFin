@@ -87,7 +87,12 @@ for raw in sys.stdin:
     if word[:1] == ["uci"]:
         say("id name DeepFin")
         for name in OPTIONS:
-            say(f"option name {name} type string default <empty>")
+            if name == "RepetitionDraw":
+                # python-chess suppresses setoption for a value equal to the advertised default.
+                rule = sys.argv[sys.argv.index("--repetition-draw") + 1] if "--repetition-draw" in sys.argv else "in_tree_twofold"
+                say(f"option name {name} type combo default {rule} var any_twofold var in_tree_twofold")
+            else:
+                say(f"option name {name} type string default <empty>")
         say("uciok")
     elif word[:1] == ["isready"]:
         say("readyok")
