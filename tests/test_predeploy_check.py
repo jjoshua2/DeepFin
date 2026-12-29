@@ -1149,6 +1149,44 @@ def test_checkpoint_probe_verifies_a_marked_holdout_and_pid(tmp_path, capsys):
 
 
 @pytest.mark.usefixtures("launch_env")
+@pytest.mark.parametrize(
+    ("saved", "changes"),
+    [
+        ({"nodes": 5000, "wdl_regret": 0.0}, ["nodes 5000 -> 50000", "wdl_regret 0.0 -> 0.0075"]),
+        ({"nodes": 1000001}, ["nodes 1000001 -> 1000000"]),
+        ({"wdl_regret": 0.9}, ["wdl_regret 0.9 -> 0.7"]),
+        ({"nodes": 50000, "nodes_lever_value": 49999.5}, ["nodes_lever_value 49999.5 -> 50000.0"]),
+    ],
+)
+def test_checkpoint_probe_warns_when_resume_changes_difficulty(tmp_path, capsys, saved, changes):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    path = ckpt / "pid_state.json"
+    path.write_text(json.dumps({**json.loads(path.read_text()), **saved}))
+    before = _tree_state(ckpt)
+    result = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))["pid-state"]
+    assert result.status == pc.WARN, result
+    for change in changes:
+        assert change in result.summary
+    if "nodes_lever_value" in saved:
+        assert "same budget" in result.details[0]
+    assert _tree_state(ckpt) == before
+
+
+@pytest.mark.usefixtures("launch_env")
+def test_checkpoint_probe_preserves_in_bounds_fractional_budget(tmp_path, capsys):
+    ckpt = tmp_path / "checkpoint_000001"
+    _write_checkpoint(ckpt, rows=4, marked=True)
+    path = ckpt / "pid_state.json"
+    state = json.loads(path.read_text())
+    state.update(nodes_lever_value=74999.5, wdl_regret="0.10")
+    path.write_text(json.dumps(state))
+    result = _by_name(_probe(capsys, "checkpoint", *_checkpoint_args(tmp_path, ckpt)))["pid-state"]
+    assert result.status == pc.PASS
+    assert "nodes=75000 wdl_regret=0.1 " in result.summary
+
+
+@pytest.mark.usefixtures("launch_env")
 def test_checkpoint_probe_fails_a_tampered_holdout_and_a_bad_pid(tmp_path, capsys):
     ckpt = tmp_path / "checkpoint_000001"
     _write_checkpoint(

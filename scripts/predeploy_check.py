@@ -1109,15 +1109,40 @@ def probe_checkpoint(args: argparse.Namespace) -> None:
                 )
             )
         else:
-            results.append(
-                Result(
-                    PASS,
-                    "pid-state",
-                    "the resume's PID restore (_init_pid, require_complete) accepts it: "
-                    f"nodes={getattr(pid, 'nodes', '?')} wdl_regret={(state or {}).get('wdl_regret')} "
-                    f"ema_winrate={(state or {}).get('ema_winrate')}",
+            # The strict restore accepts intentional bounds changes. Compare
+            # with the actual controller, including the unrounded budget used
+            # by its next step even when Stockfish sees the same ceiling.
+            assert pid is not None
+            assert state is not None
+            effective = {"nodes": pid.nodes, "wdl_regret": pid.wdl_regret}
+            if "nodes_lever_value" in state:
+                effective["nodes_lever_value"] = pid.nodes_lever.value
+            changes = [
+                f"{key} {state[key]} -> {value}"
+                for key, value in effective.items()
+                if float(state[key]) != value
+            ]
+            if changes:
+                detail = "Check the launch configuration's node and regret bounds before comparing scores."
+                if int(state["nodes"]) == pid.nodes and float(state["wdl_regret"]) == pid.wdl_regret:
+                    detail = "Stockfish keeps the same budget. The next adjustment starts from a different value."
+                results.append(
+                    Result(
+                        WARN,
+                        "pid-state",
+                        "with the launch config, PID state changes (saved -> restored): " + ", ".join(changes),
+                        [detail],
+                    )
                 )
-            )
+            else:
+                results.append(
+                    Result(
+                        PASS,
+                        "pid-state",
+                        f"with the launch config, PID restore preserves difficulty: nodes={pid.nodes} "
+                        f"wdl_regret={pid.wdl_regret} ema_winrate={pid.ema_winrate}",
+                    )
+                )
     _emit(results)
 
 
