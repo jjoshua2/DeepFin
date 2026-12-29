@@ -77,6 +77,25 @@ So at the new defaults a native pre-#1604 run's resume is refused until
 `--eval-draw-rule claimable` is passed, and a strict one's until `--draw-rule
 claimable`; the refusal names the flags.
 
+**Repetitions inside the search (#1581).** The search can score a cycle as a draw
+before the game is over. A new run uses `--repetition-draw` for collection and
+both evaluation seats. The default remains `any_twofold`. To require a real
+threefold for positions seen only before the root, use `in_tree_twofold`.
+
+For a training comparison, pass the same `--eval-repetition-draw in_tree_twofold`
+to both runs so the arena tests their learned weights with one search rule.
+The loop pins the evaluation rule independently. Runs pinned before this flag
+keep `any_twofold`, even if their collectors used `in_tree_twofold`. Standalone
+evaluations keep the last sealed evaluation's rule. The first one reads its
+own generation's collect and needs an explicit rule for mixed-rule data.
+Explicit per-seat tuning via `--arena-arg` still takes precedence. If the last
+standalone match used different rules for the two seats, repeat those settings
+or name the new common rule. A first `run` that skips an existing generation-one
+collect also reads its search rule for evaluation. A fresh `run --collect-from`
+checks the source before pinning. For mixed data, `run --no-eval` can train
+without choosing a rule. For its first evaluation, pass `--eval-repetition-draw`
+and `--allow-config-change` to record that choice along with the other run settings.
+
 **Lineage.** A sealed stage is reused (by `run`, or skipped by a standalone
 subcommand) only if every input it recorded from the run's own lineage -- files in
 the run dir, plus the TRAIN / EVAL openings -- still has the sha256 it was sealed
@@ -273,8 +292,8 @@ mid-line). Only each arena's final record is read, and it must be complete
 records are written to `ledger.jsonl` together, replacing any rows an interrupted
 attempt left for that generation, so a redo never duplicates them. `--search-shape
 training` takes c_scale/topk/policy temperature from this tree's production yaml,
-which can differ from the loop's own collection flags. The Q scale is the
-exception: the loop names it for both seats, at the run's collect scale or
+which can differ from the loop's own collection flags. The loop supplies both seats' search repetition rule
+(above) and their Q scale. The latter uses the run's collect scale or
 `--eval-q-spread-floor` (pinned). A run pinned before that flag keeps the 1e-8 its
 arenas played at, and a run of standalone stages, which pins nothing, keeps the
 scale of its newest sealed evaluation, so its matches stay comparable. Use repeated

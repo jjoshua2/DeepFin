@@ -1,0 +1,237 @@
+{
+  "1581": {
+    "any_twofold": {
+      "cap_reached_games": 93,
+      "collect_manifest": "68876e7faf93fb337fb7989dbce76fd78a05151c3580318f2012836c7ab92e44",
+      "draws": 114,
+      "games": 128,
+      "games_log": "e613d49e3aae6d9eba4e6488889762418624263f607c297fc139f816203d529e",
+      "initial_tensors": "a155caa26cd6e860d4487c0b4ea7fe27c08a38cc6d7517752219e44864bff312",
+      "mate_count": 14,
+      "rows": 5241,
+      "starts": "6447864bdffb935cdf2b31f433f043adb36408a6283a9cdcf59cf63b5fc840ae",
+      "stats": "15327e4ad82a85fb63bf3640dd293b98cda3fbcbe6e8a6701d5ba04221254e53",
+      "train_manifest": "4437a40d9b234811931d6a6da4a3af01d0bea77717ed0d161f921996cd29c9a7",
+      "trained_tensors": "ac092af9c720361efd0a5cd34d40b687481e3a16ddfab030bd570d5a0b245484",
+      "tt_stats": {
+        "context_reject": 7344,
+        "probe_hits": 11288,
+        "reject": 0,
+        "reuse": 3944
+      }
+    },
+    "arena": {
+      "games_log": "ef31895b19fe96895bf06a9728b54bb5ececde4bf768cbd1dbe8ddb9277ebe5e",
+      "record": "c56a2dcfa6bb4984e258dad3bac15124db3ff1442801e27a94e850821acfad58",
+      "search": {
+        "gumbel": {
+          "c_scale": 1.0,
+          "c_scale_root": -1.0,
+          "c_visit": 50.0,
+          "c_visit_root": -1.0,
+          "full_tree": true,
+          "halving_div": 2,
+          "interior_raw_value": false,
+          "policy_temp": 1.0,
+          "q_spread_floor": 2.0,
+          "q_visit_exp_root": 99.0,
+          "repetition_draw": "in_tree_twofold",
+          "root_full_width": false,
+          "target_max_visit_cap": 0,
+          "target_q_rescale": true,
+          "target_untempered_prior": false,
+          "topk": 8,
+          "volatility_anchor": 0.05,
+          "volatility_factor_clip": 4.0,
+          "volatility_fpu": 0.0,
+          "volatility_q_scale": 0.0
+        },
+        "shape": "training",
+        "source": "pbt2_small.yaml -> reco -> worker SearchConfig + CLI(repetition_draw=in_tree_twofold,topk=8,c_scale=1.0,c_visit=50,q_spread_floor=2.0)",
+        "target_batch": 0,
+        "tree_reuse": "cold",
+        "vloss_weight": 1
+      },
+      "temperature": 0.1
+    },
+    "in_tree_twofold": {
+      "cap_reached_games": 97,
+      "collect_manifest": "83a2e9ca529ec188ecfaf5a88525a43f17763865ba839b4d5fe37b71f4b9e8a8",
+      "draws": 113,
+      "games": 128,
+      "games_log": "e718a04df59b36e59ac27851626c836132cf3a945d429ae2e478adc75e10d721",
+      "initial_tensors": "a155caa26cd6e860d4487c0b4ea7fe27c08a38cc6d7517752219e44864bff312",
+      "mate_count": 15,
+      "rows": 5268,
+      "starts": "6447864bdffb935cdf2b31f433f043adb36408a6283a9cdcf59cf63b5fc840ae",
+      "stats": "51fc519505ae0cef90236bdf9f87e329ad9d303fc5b66312e861768777423162",
+      "train_manifest": "b07a68101b3da1a87126e6f6116b7cd88a7c3cd16556f7f5ba184ceef3683228",
+      "trained_tensors": "10266cf2c17795c2707b1895044c3ba523e50e53f39f15224f36e4e6e45f4885",
+      "tt_stats": {
+        "context_reject": 14276,
+        "probe_hits": 14276,
+        "reject": 0,
+        "reuse": 0
+      }
+    }
+  },
+  "1582": {
+    "any_twofold": {
+      "cap_reached_games": 109,
+      "collect_manifest": "717a6fb0a87aab4bac39cd902c72ad4d469904b9869556ff3c1ede02e913556a",
+      "draws": 115,
+      "games": 128,
+      "games_log": "97085b37f15a02f348096c86a7c4d91500ed3c6674631c1a69e5168d4cd60dd9",
+      "initial_tensors": "71bf9f8ce869ccc42a89fb2ea829fc7c29a2221f558f6866f70be67448bb57d6",
+      "mate_count": 13,
+      "rows": 5462,
+      "starts": "6751aff4aebedc161be946acffbf4961fb94705b8f71005d7d80308c9a3ffd63",
+      "stats": "d178ec46517c8be5c6ad6b033f1749b78d58d3e34521dc72adeb431ab3965dc0",
+      "train_manifest": "a617be43efb9b3302ed1c65635fa1c817a6de55f35f7921688d1a090e75ef951",
+      "trained_tensors": "4336c97d3a3dd7e6e298e9e57fce517b3e1a96a17d7c70aff277bddcb8c084b3",
+      "tt_stats": {
+        "context_reject": 4980,
+        "probe_hits": 6546,
+        "reject": 0,
+        "reuse": 1566
+      }
+    },
+    "arena": {
+      "games_log": "28ffeb2257dadbd191cfefa8dc401cffcde2419ce93b232bff7eb06573498ed8",
+      "record": "c7fb622e1ad8a4ddfec1f7baaa6b69fbcae52fed671c46823611a96c488ab8b6",
+      "search": {
+        "gumbel": {
+          "c_scale": 1.0,
+          "c_scale_root": -1.0,
+          "c_visit": 50.0,
+          "c_visit_root": -1.0,
+          "full_tree": true,
+          "halving_div": 2,
+          "interior_raw_value": false,
+          "policy_temp": 1.0,
+          "q_spread_floor": 2.0,
+          "q_visit_exp_root": 99.0,
+          "repetition_draw": "in_tree_twofold",
+          "root_full_width": false,
+          "target_max_visit_cap": 0,
+          "target_q_rescale": true,
+          "target_untempered_prior": false,
+          "topk": 8,
+          "volatility_anchor": 0.05,
+          "volatility_factor_clip": 4.0,
+          "volatility_fpu": 0.0,
+          "volatility_q_scale": 0.0
+        },
+        "shape": "training",
+        "source": "pbt2_small.yaml -> reco -> worker SearchConfig + CLI(repetition_draw=in_tree_twofold,topk=8,c_scale=1.0,c_visit=50,q_spread_floor=2.0)",
+        "target_batch": 0,
+        "tree_reuse": "cold",
+        "vloss_weight": 1
+      },
+      "temperature": 0.1
+    },
+    "in_tree_twofold": {
+      "cap_reached_games": 102,
+      "collect_manifest": "30280bd9924be139b4819656f437394c9106a134b7152835a93f4e9cdfd54fc0",
+      "draws": 113,
+      "games": 128,
+      "games_log": "f5363a84e01a62aeee82e3507be88a57a0eb7471c5886a26a6ff982a6ce45546",
+      "initial_tensors": "71bf9f8ce869ccc42a89fb2ea829fc7c29a2221f558f6866f70be67448bb57d6",
+      "mate_count": 15,
+      "rows": 5333,
+      "starts": "6751aff4aebedc161be946acffbf4961fb94705b8f71005d7d80308c9a3ffd63",
+      "stats": "5dd0da2f7cff8ec1b9640841fbe82a79995609cc73112d8329649d7a9342c8e8",
+      "train_manifest": "fc5f9bfdfedbf01675dfba63bb075a1a7542fb389a062fa5e66217cdf7dc9773",
+      "trained_tensors": "a0b79531d8657b324c78f307ca788dee6e78d41510fa46f3f2081cc69fbba932",
+      "tt_stats": {
+        "context_reject": 7561,
+        "probe_hits": 7561,
+        "reject": 0,
+        "reuse": 0
+      }
+    }
+  },
+  "1583": {
+    "any_twofold": {
+      "cap_reached_games": 59,
+      "collect_manifest": "0c6d46a833b085ac0d4de4d7d284bc9ab937cc0bb9d3ec415283ef64500d8764",
+      "draws": 121,
+      "games": 128,
+      "games_log": "e6543a987602e29c6e4dd3e1770fdd5ae615552f1b4dd59b049eaddd986b61a4",
+      "initial_tensors": "f9f68280b7eb4826fde736f56b1d8102cd2adcd6db6414b53782e304eed1e649",
+      "mate_count": 7,
+      "rows": 4355,
+      "starts": "bdad70b5dc4a7675e83bc721f1c44c477785b1df42a5c49a737e5aa285053ec8",
+      "stats": "87b90d8b69003e8d9808c47135c6ffc9840bb9266a8a886bc333300a042e0ea0",
+      "train_manifest": "fa6328c95086ea4a6871720e6b0880ae75488581710b6eacd3c712a2c3cb2bcd",
+      "trained_tensors": "2a522fe1872a8c474bc7839c50fdb8deace9050a8e03ce0c401719d681aaaef2",
+      "tt_stats": {
+        "context_reject": 5312,
+        "probe_hits": 7962,
+        "reject": 0,
+        "reuse": 2650
+      }
+    },
+    "arena": {
+      "games_log": "56de8d6514c1a38ce3bb63f208627a21ede57d6c1528786f6b31c2ddadfd636a",
+      "record": "8b7f769c04899bc77df9f4ffe6b222a7c459b8a8b2a0daa49bf5b8f8eab62fc9",
+      "search": {
+        "gumbel": {
+          "c_scale": 1.0,
+          "c_scale_root": -1.0,
+          "c_visit": 50.0,
+          "c_visit_root": -1.0,
+          "full_tree": true,
+          "halving_div": 2,
+          "interior_raw_value": false,
+          "policy_temp": 1.0,
+          "q_spread_floor": 2.0,
+          "q_visit_exp_root": 99.0,
+          "repetition_draw": "in_tree_twofold",
+          "root_full_width": false,
+          "target_max_visit_cap": 0,
+          "target_q_rescale": true,
+          "target_untempered_prior": false,
+          "topk": 8,
+          "volatility_anchor": 0.05,
+          "volatility_factor_clip": 4.0,
+          "volatility_fpu": 0.0,
+          "volatility_q_scale": 0.0
+        },
+        "shape": "training",
+        "source": "pbt2_small.yaml -> reco -> worker SearchConfig + CLI(repetition_draw=in_tree_twofold,topk=8,c_scale=1.0,c_visit=50,q_spread_floor=2.0)",
+        "target_batch": 0,
+        "tree_reuse": "cold",
+        "vloss_weight": 1
+      },
+      "temperature": 0.1
+    },
+    "in_tree_twofold": {
+      "cap_reached_games": 45,
+      "collect_manifest": "7a5529e90d3200899c5db155ef3949e97d634074ddd78059d55d0dd37d874e30",
+      "draws": 122,
+      "games": 128,
+      "games_log": "f8312299b7cbc445ed9885c4a6dee032100415c58b701f6385deb3a154097d6e",
+      "initial_tensors": "f9f68280b7eb4826fde736f56b1d8102cd2adcd6db6414b53782e304eed1e649",
+      "mate_count": 6,
+      "rows": 4130,
+      "starts": "bdad70b5dc4a7675e83bc721f1c44c477785b1df42a5c49a737e5aa285053ec8",
+      "stats": "0b2dfe70b046a87f01884451b499fda3a8b5bc14d3a05dfded3feefbdb7c2f7c",
+      "train_manifest": "714d782fd92bf03f5fe6e3ec7b55d8cc94b46af782a499ddfecab0e96621d77f",
+      "trained_tensors": "c2c01f55550b359f80f5e47c594b7cdb877a134545c4ef40610522972242bfc1",
+      "tt_stats": {
+        "context_reject": 8458,
+        "probe_hits": 8458,
+        "reject": 0,
+        "reuse": 0
+      }
+    }
+  },
+  "books": {
+    "heldout.txt": "4114a091f686284765d6a9e3b719fb58406b316dfe76e853229f7f58eb9f51a3",
+    "tiny.json": "727c88a8e30c60ab714558daf051834a524aab171f51f79998f6ac2bf7f6025b",
+    "train.jsonl": "44251d3351a3d61a09608d33c4de004be891132d1f8ea46b6a9f50fde911c1d5"
+  },
+  "chess": "1.11.2",
+  "git": "263a03ccd6ea7c8efa644f0c4ad009c564234fbe"
+}

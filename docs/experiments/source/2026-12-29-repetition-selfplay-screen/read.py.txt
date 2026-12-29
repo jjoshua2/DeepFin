@@ -1,0 +1,149 @@
+"""Check the training and match records and reduce them to replayable evidence.
+
+Use the same locked CPU environment as screen.py. The optional second argument
+is a directory in which to save the compact observations and run identities.
+Use --read-csv FILE to repeat just the statistics on the banked game scores.
+"""
+import csv
+import hashlib
+import json
+import sys
+from collections import Counter
+from pathlib import Path
+
+import numpy as np
+
+SEEDS = (1581, 1582, 1583)
+RULES = ("any_twofold", "in_tree_twofold")
+PIN = "263a03ccd6ea7c8efa644f0c4ad009c564234fbe"
+
+
+def sha(path):
+    return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def read(path):
+    return json.loads(path.read_text())
+
+
+def model_sha(path):
+    import torch
+    model = torch.load(path, map_location="cpu", weights_only=True)["model"]
+    h = hashlib.sha256()
+    for name, value in sorted(model.items()):
+        h.update(str((name, str(value.dtype), list(value.shape))).encode())
+        h.update(value.contiguous().numpy().tobytes())
+    return h.hexdigest()
+
+
+def verify(root):
+    import chess
+    from chess_anti_engine.selfplay.opening import seed_board_from_line
+
+    book = (root / "heldout.txt").read_text().splitlines()
+    train = [json.loads(line)["line"] for line in (root / "train.jsonl").read_text().splitlines()]
+    assert (len(train), len(book)) == (128, 96)
+    assert len({seed_board_from_line(line).epd() for line in book + train}) == 224
+    meta = {"git": PIN, "chess": chess.__version__, "books": {
+        f: sha(root / f) for f in ("train.jsonl", "heldout.txt", "tiny.json")}}
+    rows = []
+    for seed in SEEDS:
+        configs, hashes = [], []
+        info = meta[str(seed)] = {}
+        for rule in RULES:
+            run = root / f"{seed}-{rule}"
+            start = run / "gen_0000/model.pt"
+            c, t = run / "gen_0001/collect", run / "gen_0001/train"
+            cm, tm = read(c/"manifest.json"), read(t/"manifest.json")
+            for m in (cm, tm):
+                assert m["git"]["sha"] == PIN and not m["git"]["dirty"]
+            assert cm["inputs"]["checkpoint"]["sha256"] == tm["inputs"]["init_checkpoint"]["sha256"] == sha(start)
+            assert tm["inputs"]["gen_0001"]["sha256"] == sha(c/"manifest.json")
+            assert tm["outputs"]["model"]["sha256"] == sha(t/"model.pt")
+            assert cm["outputs"]["games"]["sha256"] == sha(c/"games.jsonl")
+            assert cm["inputs"]["train_openings"]["sha256"] == sha(root/"train.jsonl")
+            assert sorted((c/"starts.txt").read_text().splitlines()) == sorted(train)
+            cs, ts = cm["config"]["settings"].copy(), tm["config"]["settings"]
+            assert cs.pop("repetition_draw") == cm["config"]["dataclasses"]["search"]["gumbel_repetition_draw"] == rule
+            assert cs["seed"] == ts["seed"] == seed and cs["games"] == 128 and cs["sims"] == 16
+            assert cs["draw_rule"] == "threefold" and not cs["tree_reuse"] and not cs["sf_labels"]
+            assert tm["counts"]["updates"] == 64 and ts["batch_size"] == 64 and ts["lr"] == 0.001
+            configs.append((cs, ts, sha(c/"starts.txt")))
+            stats = read(c/"stats.json")
+            assert stats["games"] == cm["counts"]["games"] == 128 and stats["duplicate_game_ids"] == 0
+            assert stats["reused_root_share"] == 0 and stats["leaf_cache"]["hits"] == 0
+            tt = stats["tt_stats"]
+            assert tt["probe_hits"] == tt["reuse"] + tt["context_reject"] + tt["reject"]
+            hashes.append(model_sha(start))
+            info[rule] = {"initial_tensors": hashes[-1], "trained_tensors": model_sha(t/"model.pt"),
+                          "collect_manifest": sha(c/"manifest.json"), "train_manifest": sha(t/"manifest.json"),
+                          "stats": sha(c/"stats.json"), "tt_stats": tt,
+                          "starts": sha(c/"starts.txt"), "games_log": sha(c/"games.jsonl"),
+                          **{k: stats[k] for k in ("rows", "games", "draws", "cap_reached_games", "mate_count")}}
+        assert hashes[0] == hashes[1] and configs[0] == configs[1]
+        record = read(root/f"{seed}.jsonl")
+        log = root/f"{seed}.games.jsonl"
+        header, *games = [json.loads(line) for line in log.read_text().splitlines()]
+        assert record["git_sha"] == PIN and record["game_log_agrees"] and not record["truncated"]
+        assert record["game_log_fingerprint"] == header["fingerprint"]
+        assert len(games) == record["games"] == record["games_requested"] == 192
+        assert record["seed"] == seed and record["max_plies"] == 64 and not record["gumbel_add_noise"]
+        assert header["settings"]["draw_rule"] == "threefold"
+        for side, rule in zip(("reference", "candidate"), RULES, strict=True):
+            assert Path(record[side]).parts[-4:] == (f"{seed}-{rule}", "gen_0001", "train", "model.pt")
+            assert record["sims_"+side] == 16 and record["search_"+side]["gumbel"]["repetition_draw"] == RULES[1]
+        assert record["search_reference"] == record["search_candidate"]
+        info["arena"] = {"games_log": sha(log), "record": sha(root/f"{seed}.jsonl"),
+                         "search": record["search_candidate"], "temperature": record["temperature"]}
+        for game in sorted(games, key=lambda g: (g["pair_id"],g["half"])):
+            i = game["pair_id"]
+            board = seed_board_from_line(book[i])
+            assert game["opening_fen"] == board.fen() and game["seed"] == seed
+            assert game["opening_uci"] == [m.uci() for m in board.move_stack]
+            assert game["opening_root_fen"] == board.root().fen()
+            assert game["a_is_white"] == (game["half"] == 0)
+            white = {"1-0": 1., "1/2-1/2": .5, "0-1": 0.}[game["result"]]
+            assert game["score_candidate"] == (white if game["a_is_white"] else 1-white)
+            rows.append(dict(seed=seed, opening=i, half=game["half"], score=game["score_candidate"],
+                             plies=game["plies"], end=game["termination"], moves_sha256=game["played_uci_sha256"]))
+        assert abs(record["score"] - np.mean([g["score_candidate"] for g in games])) < 1e-5
+    return rows, meta
+
+
+def report(rows):
+    score = np.full((3, 96, 2), np.nan)
+    for r in rows:
+        idx = (SEEDS.index(int(r["seed"])), int(r["opening"]), int(r["half"]))
+        assert np.isnan(score[idx]) and float(r["score"]) in (0., .5, 1.)
+        score[idx] = float(r["score"])
+    assert len(rows) == 576 and np.isfinite(score).all()
+    means = score.mean(axis=(1, 2))
+    for label, panel in [*zip(SEEDS, score), ("fresh", score[:, ::2]), ("cycle", score[:, 1::2]), ("all", score)]:
+        counts = Counter(panel.ravel())
+        print(label, "W/D/L", [counts[v] for v in (1., .5, 0.)], "score", round(panel.mean(), 6))
+    print("terminations", Counter(r["end"] for r in rows))
+    paired = score.mean(axis=(0, 2))
+    delta = np.random.default_rng(1581).choice(paired, (20000, 96), replace=True).mean(axis=1) - .5
+    lo, hi = np.quantile(delta, [.025, .975])
+    print("score pp above 50%", 100*(paired.mean()-.5), "95% interval", 100*lo, 100*hi)
+    print("advance" if lo > 0 and min(means) > .5 else
+          "harm" if hi < 0 and max(means) < .5 else "inconclusive")
+
+
+if __name__ == "__main__":
+    if not __debug__:
+        raise SystemExit("Run with assertions enabled")
+    if sys.argv[1] == "--read-csv":
+        with open(sys.argv[2]) as f:
+            report(list(csv.DictReader(f)))
+    else:
+        data, info = verify(Path(sys.argv[1]))
+        report(data)
+        if len(sys.argv) > 2:
+            out = Path(sys.argv[2])
+            out.mkdir(exist_ok=True, parents=True)
+            (out / "identities.json").write_text(json.dumps(info, sort_keys=True, indent=2)+"\n")
+            with (out / "games.csv").open("w", newline="") as f:
+                writer = csv.DictWriter(f, fieldnames=data[0], lineterminator="\n")
+                writer.writeheader()
+                writer.writerows(data)

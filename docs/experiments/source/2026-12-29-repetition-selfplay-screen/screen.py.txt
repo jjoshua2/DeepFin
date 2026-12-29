@@ -1,0 +1,112 @@
+"""Run from DeepFin's root with PYTHONPATH=. and the locked CPU environment."""
+import json
+import os
+import random
+import subprocess
+import sys
+from pathlib import Path
+
+import chess
+
+ROOT = Path(sys.argv[1]).resolve()
+SEEDS = (1581, 1582, 1583)
+RULES = ("any_twofold", "in_tree_twofold")
+
+
+def start(rng, pieces, seen, cycle):
+    for _ in range(20000):
+        board = chess.Board(None)
+        for piece, square in zip(pieces, rng.sample(range(64), len(pieces)), strict=True):
+            board.set_piece_at(square, chess.Piece.from_symbol(piece))
+        board.turn = rng.choice((True, False))
+        if not board.is_valid() or board.is_check() or board.legal_moves.count() < 2 or board.epd() in seen:
+            continue
+        line = board.fen()
+        key = board.epd()
+        if cycle:
+            for _ in range(2):
+                moves = [m for m in board.legal_moves if not board.is_capture(m) and not board.gives_check(m)]
+                if not moves:
+                    break
+                board.push(rng.choice(moves))
+            if len(board.move_stack) != 2:
+                continue
+            for move in board.move_stack.copy():
+                back = chess.Move(move.to_square, move.from_square)
+                if back not in board.legal_moves:
+                    break
+                board.push(back)
+            if len(board.move_stack) != 4 or not board.is_repetition(2):
+                continue
+            line += " | " + " ".join(m.uci() for m in board.move_stack)
+        seen.add(key)
+        return line if cycle else line+" |"
+    raise RuntimeError("could not draw a position")
+
+
+def books():
+    from tests.simple_rl_helpers import TINY_ARCH
+    rng = random.Random(20261229)
+    seen = set()
+    lines = [start(rng, ("KQk", "KRk", "KQkr", "KQkq")[(i//2) % 4], seen, i % 2 == 1)
+             for i in range(128+96)]
+    (ROOT/"tiny.json").write_text(json.dumps(TINY_ARCH))
+    (ROOT/"train.jsonl").write_text("".join(json.dumps(dict(id=f"rs-{i}", book=1, line=line))+"\n"
+                                           for i, line in enumerate(lines[:128])))
+    (ROOT/"heldout.txt").write_text("\n".join(lines[128:])+"\n")
+
+
+def train(seed, rule):
+    from chess_anti_engine.simple_rl import collect
+    from scripts import simple_rl_loop
+    from tests.simple_rl_helpers import QuietStockfish
+
+    class Unused(QuietStockfish):
+        def search(self, *args, **kwargs):
+            raise RuntimeError("unexpected Stockfish query")
+
+    collect._open_stockfish = lambda _: Unused([0.0, 1.0, 0.0])
+    args = ["run", "--run-dir", str(ROOT/f"{seed}-{rule}"), "--openings-dir", str(ROOT),
+            "--random-init", "--model-config", str(ROOT/"tiny.json"), "--generations", "1",
+            "--games", "128", "--concurrency", "64", "--sims", "16", "--topk", "8",
+            "--max-plies", "48", "--book-mix", "1", "--no-sf-labels", "--seed", str(seed),
+            "--no-eval", "--device", "cpu", "--threads", "2", "--no-tree-reuse",
+            "--root-noise", "1", "--root-noise-after", "1", "--c-scale", "1",
+            "--q-spread-floor", "2", "--draw-rule", "threefold", "--repetition-draw", rule,
+            "--sample-with-replacement", "--window", "1", "--updates", "64",
+            "--lr", "0.001", "--batch-size", "64"]
+    print(args, flush=True)
+    return simple_rl_loop.main(args)
+
+
+def arena(seed):
+    def checkpoint(rule):
+        return str(ROOT/f"{seed}-{rule}"/"gen_0001/train/model.pt")
+    search = "repetition_draw=in_tree_twofold,topk=8,c_scale=1.0,c_visit=50,q_spread_floor=2.0"
+    cmd = [sys.executable, "-u", "scripts/arena_standard.py", "--candidate", checkpoint(RULES[1]),
+           "--reference", checkpoint(RULES[0]), "--mode", "matched_sims", "--search-shape", "training",
+           "--sims", "16", "--games", "192", "--openings-fen", str(ROOT/"heldout.txt"),
+           "--max-plies", "64", "--seed", str(seed), "--device", "cpu", "--compile", "off",
+           "--max-concurrent-games", "64", "--draw-rule", "threefold", "--no-gumbel-noise",
+           "--cand-gumbel", search, "--ref-gumbel", search, "--label", f"rs-{seed}",
+           "--games-out", str(ROOT/f"{seed}.games.jsonl"), "--out", str(ROOT/f"{seed}.jsonl")]
+    print(cmd, flush=True)
+    subprocess.run(cmd, check=True)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) > 2:
+        if sys.argv[2] == "arena":
+            arena(int(sys.argv[3]))
+        else:
+            sys.exit(train(int(sys.argv[2]), sys.argv[3]))
+    else:
+        ROOT.mkdir(exist_ok=True)
+        books()
+        for seed in SEEDS:
+            for rule in RULES:
+                print(seed, rule, flush=True)
+                subprocess.run([sys.executable, "-u", __file__, str(ROOT), str(seed), rule], check=True)
+            print(seed, "arena", flush=True)
+            if not (ROOT/f"{seed}.jsonl").exists():
+                arena(seed)
