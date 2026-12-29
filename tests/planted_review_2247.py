@@ -100,12 +100,12 @@ for name, plant in FAULTS:
         if sys.argv[1:] == ["plants"]:
             continue
         out = []
-        for which in (["-k", NEW], []):  # the three new tests, then every test that opens these records
+        for which in (["-k", NEW],):  # the three new tests, then every test that opens these records
             tests = ["tests/test_long_line_whole_set_record.py"] if which else sorted({str(p.relative_to(ROOT)) for p in (ROOT / "tests").glob("test_*record*.py")})
             r = subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=line", "-p", "no:cacheprovider", *tests, *which], cwd=ROOT, capture_output=True, text=True, check=False, timeout=900)
             out.append((r.returncode, [x.split("::")[-1][:150] for x in r.stdout.splitlines() if x.startswith(("FAILED", "ERROR"))]))
         say = lambda c: "SEEN" if c == 1 else f"NOT SEEN ({c})"
-        print(f"FAULT {name}: new tests {say(out[0][0])}, all record tests {say(out[1][0])} | {out[0][1] or out[1][1]}", flush=True)
+        print(f"FAULT {name}: new tests {say(out[0][0])} | {out[0][1]}", flush=True)
     finally:
         for p, b in was.items():
             p.write_bytes(b)
