@@ -29,6 +29,7 @@ FAULTS = [
     ("the first median below the limit", RECORD, "| 208.29, 179.74", "| 207.29, 179.74", READ),
     ("another ratio in the index", INDEX, "about 1.17 times as fast as LQ's last link", "about 1.23 times as fast as LQ's last link", READ),
 ]
+FAULTS = [("NO FAULT, whole file", PREPARE, LINE, LINE, COPY[:1]), *[(f"{x[0]}, whole file", *x[1:4], COPY[:1]) for x in FAULTS if x[0] == "a folder does not count"]]
 for name, file, there, fault, _ in FAULTS:
     n = (ROOT / file).read_text().count(there)
     assert n == 1 or name.startswith("NO FAULT") and n, (name, n)
