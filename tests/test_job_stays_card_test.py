@@ -250,6 +250,25 @@ def test_what_a_start_refuses(kit):
     assert not list(kit.at.glob("run-*"))
 
 
+def test_the_next_copy_is_numbered_after_the_runs_and_not_after_their_logs(tmp_path):
+    """After run-1 its log lay beside it, and prepare.sh took that for a run: it ended before it had made a copy (2026-12-28)."""
+    shutil.copyfile(SOURCE / "prepare.sh.txt", tmp_path / "prepare.sh")
+    asked = tmp_path / "asked"  # in the place of Python
+    asked.write_text('#!/bin/sh\necho "$@"\n')
+    asked.chmod(0o755)
+    (tmp_path / "pin.env").write_text(f"CPU={asked}\n")
+    (tmp_path / "SHA256SUMS").write_text(f"{sha(tmp_path / 'pin.env')}  pin.env\n")
+    for name in ("run-2", "run-10", "run-11-kept"):
+        (tmp_path / name).mkdir()
+        for file in ("plan.json", "began"):
+            (tmp_path / name / file).touch()
+        (tmp_path / f"{name}.log").touch()
+    done = subprocess.run(["bash", str(tmp_path / "prepare.sh")], capture_output=True, text=True, timeout=60, check=False)
+    assert (done.returncode, done.stderr) == (0, "")
+    assert done.stdout.splitlines()[1] == f"-I -B {tmp_path}/staystest.py prepare --bank {tmp_path} --out {tmp_path}/run-11"
+    assert done.stdout.endswith(" run-11 is ready: start.sh takes it\n")
+
+
 # ── The word ───────────────────────────────────────────────────────────────
 
 
