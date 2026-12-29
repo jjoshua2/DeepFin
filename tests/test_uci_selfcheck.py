@@ -181,6 +181,15 @@ def test_extensions_abi_exactly_one_below_requirement_fails() -> None:
     assert f"ABI_VERSION={actual} < required {actual + 1}" in res.detail
 
 
+def test_extensions_reject_a_tree_that_ignores_the_puct_repetition_rule(monkeypatch: pytest.MonkeyPatch) -> None:
+    from chess_anti_engine.mcts import _mcts_tree
+
+    monkeypatch.delattr(_mcts_tree, "PUCT_REPETITION_RULE")
+    res = _run(sc.check_extensions)
+    assert res.status == "FAIL"
+    assert "lacks PUCT_REPETITION_RULE" in res.detail
+
+
 def test_extensions_missing_symbol_fails(monkeypatch: pytest.MonkeyPatch) -> None:
     stub = types.ModuleType("chess_anti_engine.encoding._features_ext")
     setattr(stub, "compute_extra_features", lambda *a: None)

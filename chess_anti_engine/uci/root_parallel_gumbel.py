@@ -109,6 +109,8 @@ from chess_anti_engine.mcts.gumbel import (
     _select_top_m_with_gumbel,
     halving_keep_count,
     halving_visits_per_action,
+    repetition_rule_code,
+    REPETITION_DRAW_ANY_TWOFOLD,
 )
 from chess_anti_engine.mcts.puct import _value_scalar_from_wdl_logits as _wdl_to_q
 from chess_anti_engine.mcts.puct_history import puct_history_args
@@ -700,6 +702,9 @@ class RootParallelGumbelPool:
 
         if root_cb is None:
             root_cb = root.cboard() if isinstance(root, Position) else CBoard.from_board(root)
+        # All groups descend from root children. Their repetition boundary
+        # is the position before the candidate move, one ply earlier.
+        tree.set_repetition_rule(repetition_rule_code(self._gcfg.repetition_draw), 1)
         pol_full = _policy_logits_to_full(
             np.asarray(pol_logits, dtype=np.float32)[None, :], cfg=self._gcfg,
         )[0]
@@ -1715,7 +1720,9 @@ class RootParallelGumbelPool:
         cb = st.root_cb.copy()
         cb.push_index(int(arena.action))
         arena.cboard = cb
-        if cb.is_game_over():
+        # The first candidate move bypasses the native PUCT descent. A
+        # twofold here can only repeat game history before the search root.
+        if cb.is_game_over() or (self._gcfg.repetition_draw == REPETITION_DRAW_ANY_TWOFOLD and cb.is_repetition()):
             arena.terminal_value = float(cb.terminal_value())
             # Record the terminal as a proven child (checkmate = mover lost,
             # every other terminal a draw: `cboard_terminal_solved_status`) so

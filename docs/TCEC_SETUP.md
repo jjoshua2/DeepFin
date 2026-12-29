@@ -127,7 +127,7 @@ Every engine flag, with the default the argument parser really has:
 | `--c-visit` | 50.0 | Gumbel descent `c_visit` (UCI `CVisit`). |
 | `--policy-temp` | 1.0 | Prior temperature (UCI `PolicyTemperature`). |
 | `--halving-div` | 2 | Sequential-halving divisor (UCI `HalvingDiv`). |
-| `--repetition-draw` | `in_tree_twofold`; `any_twofold` with a multi-GPU pool | Search-time twofold rule (UCI `RepetitionDraw`); see section 4. |
+| `--repetition-draw` | `in_tree_twofold` | UCI `RepetitionDraw` applies on every search path. See section 4. |
 | `--q-spread-floor` | 1e-08 | Completed-Q spread floor (UCI `QSpreadFloor`). |
 | `--interior-raw-value` | off | Complete unvisited moves in the descent from the node's raw network value (UCI `InteriorRawValue`). |
 | `--gumbel-scale` | 0.0 | Root Gumbel noise; 0 = deterministic (UCI `GumbelScale`). |
@@ -246,7 +246,7 @@ between moves, and on failure the previous settings and evaluator stay).
 | `InteriorRawValue` | check | false | What the descent uses as a node's own value when it fills in unvisited moves: false = its running mean, true = the network's raw value (the Gumbel MuZero paper's rule). Classic Gumbel only. | no |
 | `GumbelScale` | string 0.0..5.0 | 0.0 | Root noise; 0 = deterministic. | no |
 | `HistoryFill` | check | true | While fewer than seven earlier positions are known (a bare FEN, the first moves after a book FEN or the start position), the net sees the oldest known position in the missing history frames, as with lc0's option of that name; false leaves them empty, as every build before the option did. Repetitions and the 50-move clock count the real moves either way. A game whose `position` commands carry seven or more moves is not affected. | no |
-| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | in_tree_twofold | Search-time twofold rule. `in_tree_twofold` counts only repeats of positions at or after the root (lc0); `any_twofold` counts a repeat of any earlier position of the game. An engine that starts on a multi-GPU pool has `any_twofold` as its default. The PUCT descents (`UseVL`, multi-GPU PUCT, `SearchParallel gumbel`'s intra-candidate search) keep `any_twofold`; off classic Gumbel it reaches only the classic-Gumbel searches a go is routed to (`go ... searchmoves`, and on `UseVL` / multi-GPU PUCT the `go mate` hunt) and, on those two, the later gos that search a carried tree such a search rebuilt. On those two, under `in_tree_twofold` `go mate` hunts for a shorter mate only on a carried tree such a search rebuilt. | no |
+| `RepetitionDraw` | combo `any_twofold` / `in_tree_twofold` | in_tree_twofold | Count a repeat for search when the earlier position was at or after the search root. Select `any_twofold` to include earlier game history too. Changing the option discards the current tree. | no |
 | `ChunkSims` | spin 32..131072 | 2048 | Simulations per chunk. | no |
 | `VLossWeight` | spin 0..64 | 3 | Virtual loss on in-flight leaves. | no |
 | `MinibatchSize` | spin 0..8192 | 0 | Leaves batched by the C Gumbel search; 0 = its default. Classic Gumbel only. | no |
@@ -257,15 +257,10 @@ between moves, and on failure the previous settings and evaluator stay).
 
 Leave every search option at its default unless told otherwise; the defaults are
 the tuned values. A search option that cannot affect the live search path says so
-(`info string ... NO EFFECT on the live search ...`); one that reaches only part of it
-(`RepetitionDraw` on `UseVL` or multi-GPU PUCT, where it decides whether
-`go mate` hunts) says which part
-(`info string ... reaches only part of the live search ...`). Which notice an
-option gets is judged from the path's own search, not from the classic-Gumbel
-searches a go can be routed to: `go ... searchmoves` on every path, and the
-`go mate` hunt on `UseVL` / multi-GPU PUCT. So `Topk` says `NO EFFECT`
-on a PUCT path, and `RepetitionDraw` says `NO EFFECT` under `SearchParallel gumbel`,
-although each applies to those searches. The non-standard command `searchconfig` prints
+(`info string ... NO EFFECT on the live search ...`). The notice describes the
+path's own search. For example, `Topk` is inactive on plain PUCT but applies
+when `go ... searchmoves` or a `go mate` hunt uses classic Gumbel.
+The non-standard command `searchconfig` prints
 every realized search parameter as `info string searchconfig ...` lines, each
 marked `LIVE`, `INERT` or `BRANCH`, read off the running worker: use it to confirm
 the engine runs what the GUI configured (`info string searchconfig path=...` first).
@@ -442,13 +437,16 @@ nothing.
   are still unproven does not end the search, so such a `go depth` waits for
   `stop`, as before. `go nodes N` counts its visits and ends as usual;
   `go infinite` still waits for `stop`.
-- Known gap: the multi-GPU pool path scores a position that repeats one already
-  on the board or in the line (a twofold repetition) as a draw. A root whose only
-  escape is such a repetition can be marked drawn although it is lost. The engine
-  does not stop `go mate` on a drawn root for that reason; the score it reports
-  can still read 0.00 there. `go depth` stops on it only once every root move
-  is proven (above).
-- `RepetitionDraw in_tree_twofold` is the default on one device since 2026-12-24 (#1581). It counts a repeat as a draw only when the earlier occurrence is at or after the root, in the classic Gumbel search and in `go ... searchmoves` on every path. The pool and `UseVL` descents and `SearchParallel gumbel`'s intra-candidate search always use `any_twofold`: there every repeat of an earlier position of the game is a draw. An engine that starts on a multi-GPU pool therefore has `any_twofold` as its default and plays as before. Where `in_tree_twofold` is set on such a path, by the flag, by the option or by a later `UseVL true`, an `info string` says that it reaches only part of the search or none of it. The default is chosen once, at the start: switching the pool off later leaves `any_twofold` in place until `setoption` changes it. With `any_twofold` the classic search counts repeats as those paths do.
+- Every UCI search uses `RepetitionDraw in_tree_twofold` by default (#1581).
+  Suppose the game has reached a position twice, and the opponent can still
+  deviate. The engine searches the move that repeated the position. A third
+  occurrence still draws, even if both previous occurrences were before the
+  search. Within a line the search also treats a cycle back to the root or
+  a later position as a draw. This is a search shortcut. When the game moves
+  forward, the engine removes draw marks that depended on the old root.
+  Root-parallel Gumbel counts from the position before the candidate move.
+  To include the entire game in the twofold shortcut, set
+  `setoption name RepetitionDraw value any_twofold`.
 - When the network thinks the root is winning, the search leaves out moves that
   draw at once. If every move it did search is then proven lost, the engine plays
   a move that ends the game drawn on the board (stalemate, insufficient material,
