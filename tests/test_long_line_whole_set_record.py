@@ -148,5 +148,7 @@ def test_the_verdict_of_the_test_is_the_one_that_leads_here():
     for i, (new, now) in enumerate(((206.9, 240.2), (203.9, 244.4), (205.6, 247.3), (214.8, 247.6))):
         assert 12 / (1 + 11 * new / now) == pytest.approx(ratios[i], abs=0.002)
     assert "(2026-12-26-beside-play-whole-set.md) — **THE WHOLE SET (2026-12-27): 1.161 in blocks of twelve [1.143, 1.180]" in index
-    assert "(2026-12-27-rl-long-line-whole-set.md) — **REGISTERED" in index
+    ran = "from 2026-12-27 to 2026-12-28"
+    assert f"(2026-12-27-rl-long-line-whole-set.md) — **RAN {ran}, A-1336 to A-1695; `LS` goes on from there.**" in index
+    assert f"**[Ran {ran}](#the-start), A-1336 to A-1695.**" in RECORD.read_text()
     assert json.dumps(run_table.load("BW")["block"]["generations"]) == "3"  # the test's own table is as it was played
