@@ -20,6 +20,8 @@
 - **The way in for blocks and for an older net**, which [the faster loops](#how-a-faster-loop-comes-in) ask of a table and a record of their own, is LQ's record.
 - The readings, their limits, the rules and the stages do not change.
 
+**Note of 2026-12-29: [the reading at A-1455](2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455) let the line go on.** So the bridge from A-1455 is not needed any more either. What is open is the closing reading.
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).

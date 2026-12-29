@@ -1,9 +1,11 @@
 """docs/experiments/2026-12-27-rl-long-line-whole-set.md: LQ is LO with the set that the test on the card timed, and with nothing else; its links end where LO's do; its reading at A-1455 is
-LO's; and there is a way back. That its registered block is its table is tests/test_run_table_record.py's. A tiny line walks there and back in tests/test_run_older_net.py."""
+LO's, and what the record says of it follows from the cells; and there is a way back. That its registered block is its table is tests/test_run_table_record.py's. A tiny line walks there and back in tests/test_run_older_net.py."""
 
 from __future__ import annotations
 
+import hashlib
 import json
+import math
 import re
 import statistics
 from pathlib import Path
@@ -152,3 +154,96 @@ def test_the_verdict_of_the_test_is_the_one_that_leads_here():
     assert f"(2026-12-27-rl-long-line-whole-set.md) — **RAN {ran}, A-1336 to A-1695; `LS` goes on from there.**" in index
     assert f"**[Ran {ran}](#the-start), A-1336 to A-1695.**" in RECORD.read_text()
     assert json.dumps(run_table.load("BW")["block"]["generations"]) == "3"  # the test's own table is as it was played
+
+
+READINGS = {g: DOCS / name for g, name in ((975, "2026-12-24-rl-long-line-newer-pin/reading-a-975.json"), (1455, "2026-12-27-rl-long-line-whole-set/reading-a-1455.json"))}
+BLOCKS = ((0, 1, 8, 9), (2, 3, 10, 11), (4, 5, 12, 13), (6, 7, 14, 15))  # the openings of a four's first net, its second and so on
+RUNGS = {"256": "n2048", "100": "n768"}
+
+
+def _block_scores(first: int, sims: str) -> list[float]:
+    """The four nets' scores at the reading's opponent, each from the wins and draws of its own 800 games."""
+    cells = {k: v for p in READINGS.values() for k, v in json.loads(p.read_text())["cells"].items()}
+    out = []
+    for i, chunks in enumerate(BLOCKS):
+        games = [cells[f"{RUNGS[sims]}_A-{first + i}_s{sims}_c{c}"]["wins_draws_losses"] for c in chunks]
+        assert [sum(x) for x in games] == [200] * 4
+        out.append(sum(w + d / 2 for w, d, _ in games) / 800)
+    return out
+
+
+def _gains(new: int, old: int, sims: str) -> list[float]:
+    a, b = ([400 * math.log10(p / (1 - p)) for p in _block_scores(first, sims)] for first in (new, old))
+    return [x - y for x, y in zip(a, b, strict=True)]
+
+
+def _ranged(point: float, bound: float) -> str:
+    return f"+{point:.1f} [{point - bound:.1f}, {point + bound:.1f}]"
+
+
+def _ratio(first: float, second: float, bounds: tuple[float, float, float]) -> str:
+    """The second gain over the first with its range (Fieller), as the record prints it. ``bounds``: of the first gain, of the second, and of both together.
+    From the third follows how far the errors of the two hang together: they share four nets."""
+    a, b, both = (x**2 for x in bounds)
+    shared = (both - a - b) / 2
+    p, q, r = first**2 - a, first * second - shared, second**2 - b
+    root = math.sqrt(q * q - p * r)
+    return f"{second / first:.2f} times{{}} [{(q - root) / p:.2f}, {(q + root) / p:.2f}]"
+
+
+def test_the_reading_at_1455_follows_from_its_cells():
+    data = json.loads(READINGS[1455].read_text())
+    decided, mine = data["decision"], data["calculated_by_the_author"]
+    text = RECORD.read_text().partition("### The reading at A-1455")[2]
+    assert hashlib.sha256(READINGS[1455].read_bytes()).hexdigest() in text
+    decisive = _ranged(decided["at"]["256"]["point"], decided["at"]["256"]["bound"]).replace(" [", " Elo [")
+    assert text.startswith(f"\n\n**{decisive} at 256 searches, where +30 was needed: the line goes on (2026-12-28).**")
+    assert f"let the line go on:** {decisive} at 256 searches, across this change of the recipe." in RECORD.read_text().split("\n\n")[1]
+    assert len(data["cells"]) == 32
+    assert (decided["nets"], decided["least"], decided["goes_on"], decided["missing"]) == ({"new": [1452, 1453, 1454, 1455], "old": [972, 973, 974, 975]}, 30.0, True, [])
+    for sims, nodes, limit, name in (("256", "2,048", "+30, passed", "**256, decides**"), ("100", "768", "none", "100")):
+        at, gains = decided["at"][sims], _gains(1452, 972, sims)
+        assert at["point"] == pytest.approx(statistics.mean(gains), abs=1e-9)
+        assert [at["scores"][x] for x in ("new", "old")] == [pytest.approx(statistics.mean(_block_scores(g, sims)), abs=1e-12) for g in (1452, 972)]
+        assert mine["gain_by_block_1452_minus_972_and_so_on"][sims] == [round(x, 1) for x in gains]
+        gain = _ranged(at["point"], at["bound"])
+        shown = f"**{gain}**" if sims == "256" else gain
+        assert f"| {name} | {nodes} | {at['scores']['new']:.3f} | {at['scores']['old']:.3f} | {shown} | {limit} |" in text
+        assert "{}, {}, {} and {}".format(*(f"+{x:.1f}" for x in gains)) in text
+
+
+def test_the_gain_since_the_fork_and_its_slope_follow_from_the_cells():
+    data = json.loads(READINGS[1455].read_text())
+    text = RECORD.read_text().partition("### The reading at A-1455")[2]
+    fork, at_100 = data["decision"]["against_the_fork"], data["calculated_by_the_author"]["against_the_fork_at_100"]
+    before = json.loads(READINGS[975].read_text())["decision"]["at"]
+    first = before["256"]["point"]
+    assert fork["point"] == pytest.approx(statistics.mean(_gains(1452, 492, "256")), abs=1e-9)
+    assert fork["point"] == pytest.approx(first + data["decision"]["point"], abs=1e-9)  # the two readings share the nets 972-975
+    assert at_100["point"] == round(statistics.mean(_gains(1452, 492, "100")), 1)
+    bound = 1.96 * math.sqrt(at_100["se"] ** 2 + 50)
+    assert at_100["interval"] == pytest.approx([at_100["point"] - bound, at_100["point"] + bound], abs=0.1)
+    assert f"**The line has gained {_ranged(fork['point'], fork['bound'])[1:].replace(' [', ' Elo [')} since the fork, A-495,**" in text
+    assert "At 100 searches it is +{} [{}, {}].".format(at_100["point"], *at_100["interval"]) in text
+    whole, since = (math.log(1453.5 / g) for g in (493.5, 973.5))
+    assert f"**That is {fork['point'] / whole:.0f} Elo ± {fork['bound'] / whole:.0f} for each e-fold of generations** at 256 searches, and {at_100['point'] / whole:.0f} ± {bound / whole:.0f} at 100" in text
+    at = data["decision"]["at"]["256"]
+    assert f"The stretch since A-975 alone gives {at['point'] / since:.0f} ± {at['bound'] / since:.0f}." in text
+    at_256, law = _ratio(first, at["point"], (before["256"]["bound"], at["bound"], fork["bound"])), since / (whole - since)
+    ratio_100 = _ratio(before["100"]["point"], data["decision"]["at"]["100"]["point"], (before["100"]["bound"], data["decision"]["at"]["100"]["bound"], bound))
+    assert (f"gave +{first:.1f}, the second 480 gave +{at['point']:.1f}** at 256 searches. That is {at_256.format(' as much')}. At 100 searches it is {ratio_100.format('')}. "
+            f"By the logarithm it would be {law:.2f} times. That lies inside both ranges") in text
+    for shown in (at_256, ratio_100):
+        low, high = (float(x) for x in shown.partition("[")[2].rstrip("]").split(", "))
+        assert low < law < high
+
+
+def test_the_index_and_the_older_records_name_the_reading_at_1455():
+    decided = json.loads(READINGS[1455].read_text())["decision"]
+    at, fork = decided["at"]["256"], _ranged(decided["against_the_fork"]["point"], decided["against_the_fork"]["bound"])
+    gain, link = _ranged(at["point"], at["bound"]).replace(" [", " Elo ["), "(2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455)"
+    assert f"**[The reading at A-1455]{link}: {gain} at 256 searches in 480 generations, limit +30, so the line goes on (2026-12-28).**" in (DOCS / "README.md").read_text()
+    assert f"day four is read, and the line goes on.** {gain} at 256 simulations, where the limit was +30. Since the fork it is {fork}." in (DOCS / "2026-12-23-rl-scratch-long-line.md").read_text()
+    assert f"Since the fork, A-495, the line has gained {fork[1:]}." in (DOCS / "README.md").read_text()
+    for name in ("2026-12-23-rl-scratch-long-line.md", "2026-12-24-rl-long-line-newer-pin.md", "2026-12-24-rl-long-line-after-2175.md"):
+        assert link in (DOCS / name).read_text()
