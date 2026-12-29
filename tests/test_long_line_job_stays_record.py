@@ -3,7 +3,9 @@ back from either in LU, which is LQ again. That each registered block is its tab
 
 from __future__ import annotations
 
+import re
 from pathlib import Path
+from statistics import mean
 
 import pytest
 
@@ -32,3 +34,24 @@ def test_it_is_lq_with_one_job_for_a_block_and_there_is_a_way_back(name, after, 
     text = RECORD.read_text()
     assert f"A-{base:,}".replace(",", "") in text
     assert (f"{links} of 120 in the permit" if name == "LS" else f"with {links} links in its permit") in text
+
+
+def test_the_reading_of_the_first_blocks_follows_from_its_own_numbers():
+    text = RECORD.read_text().partition("## The first blocks: LS stays")[2].partition("## Verdict")[0]
+
+    def numbers(row: str, column: int) -> list[float]:
+        return [float(x) for x in re.findall(r"\d+\.?\d*", next(x for x in text.splitlines() if x.startswith(f"| {row}")).split("|")[column])]
+
+    (limit, share, before, *quick), (*seen, above) = numbers("The median from seal to seal", 2), numbers("The median from seal to seal", 3)
+    assert before == pytest.approx(mean(quick), abs=0.006)
+    assert limit == pytest.approx(share * before, abs=0.006)
+    assert above == pytest.approx(seen[0] - limit, abs=0.001)
+    assert [x <= limit for x in seen] == [False, True, True, True, True]
+    (new, now), means = (numbers(row, 2) for row in ("LS, the five whole blocks", "LQ's link 3, the six")), [numbers(row, 3)[0] for row in ("LS, the five whole blocks", "LQ's link 3, the six")]
+    assert (len(new), len(now)) == (5, 6)
+    assert means == [pytest.approx(mean(x), abs=0.5) for x in (new, now)]
+    faster = f"{means[1] / means[0]:.2f} times as fast"
+    assert faster in text
+    assert 480 * means[0] / 3600 == pytest.approx(26, abs=0.5)
+    index = (RECORD.parent / "README.md").read_text()
+    assert faster in next(x for x in index.splitlines() if x.startswith("- ") and f"({RECORD.name}) — " in x)

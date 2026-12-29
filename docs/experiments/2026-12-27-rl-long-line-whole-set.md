@@ -1,6 +1,6 @@
 # 2026-12-27 · LQ · The long line goes on from A-1335 with everything that shortens a generation
 
-**Registration. Not launched.** This record must be merged before the first claim. A coordinator who did not write it starts the run.
+**[Ran from 2026-12-27 to 2026-12-28](#the-start), A-1336 to A-1695.** [`LS`](2026-12-28-rl-long-line-job-stays.md) goes on from there and changes no game.
 
 **LQ changes the recipe: every generation is played by an older net.** Until now generation g was played by the net of g − 1. In LQ it is played by the net of g − 2, because its players begin while the net of g − 1 is still trained.
 What that costs is **about 2% of the growth. That number is calculated and not measured,** and [no reading here can measure it](#what-lq-does-not-show).
@@ -283,7 +283,10 @@ They stand in `scripts/runs/lq.py`, which takes LO's table and changes the name,
 
 ## The start
 
-Not yet.
+- **2026-12-27, 19:44:** claimed from A-1335. Three links were made and sealed, the last one on 2026-12-28 at 21:52.
+- **The reading at A-1455 let the line go on:** +67.3 Elo [46.9, 87.8] at 256 searches, where +30 was needed, and +75.0 [53.5, 96.4] at 100 [its decision file]. Its own write-up is still missing here.
+- **Link 3 stopped twice,** on 2026-12-28 at 18:37 and 19:42, most likely by [another program's question to the card](2026-12-28-job-stays.md#the-line-met-it-too). Each time it was started again and lost one unfinished play.
+- **After link 3 the line changed to [`LS`](2026-12-28-rl-long-line-job-stays.md#the-start).** So LQ's links 4 to 7 are not claimed, and the closing reading is LS's.
 
 ## Verdict
 

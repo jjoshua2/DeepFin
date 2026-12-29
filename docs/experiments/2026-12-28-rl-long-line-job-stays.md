@@ -1,6 +1,6 @@
 # 2026-12-28 · LS · The long line goes on with one job for each block
 
-**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON.** SHORT GO ON is [no longer enough](#second-amendment-of-2026-12-28-the-pin) since run-1. A coordinator who did not write it starts the run.
+**[Runs since 2026-12-28, 23:00](#the-start),** after [card test 2](2026-12-28-job-stays.md#verdict) had said GO ON. **[The first blocks were read on 2026-12-29: LS stays](#the-first-blocks-ls-stays).** The closing reading is open.
 
 **LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
 
@@ -151,8 +151,53 @@ They stand in `scripts/runs/ls.py`.
 
 ## The start
 
-Not yet.
+- **2026-12-28, 22:56:** card test 2 says [GO ON](2026-12-28-job-stays.md#verdict), a whole block. A second reader has read it by 22:58.
+- **22:59:43:** LS's driver begins. It claims link 1 from A-1695, at 4be799724, the commit of that test. The permit has 4 links and 9 days.
+- **23:12:37:** A-1696 begins.
+
+## The first blocks: LS stays
+
+Read on 2026-12-29, after five whole blocks, A-1697 to A-1756, by the rule [fixed before the first claim](#the-first-block).
+
+| what | the rule | what was seen [measured] |
+| --- | --- | --- |
+| The median from seal to seal, third to eleventh cycle | at most 207.85 s. That is 0.91 of 228.40, the mean of LQ's last two quick whole blocks (225.72 and 231.08) | 208.29, 179.74, 179.47, 173.35 and 187.90 s: **four of five fit.** The first is above by 0.44 s |
+| `asked_in_step` | 0 | 0 in all 55 generations that have it. The six that begin a block count from the first update on, and that is 0 too |
+| Blocks that ended early | none in the first block; three of the first five mean back | **one:** the first, after one generation ([below](#the-first-block-ended-early)) |
+| The twelfth generation by new processes | only after SHORT GO ON | not needed |
+
+**So LS stays.** One block above the limit says nothing by the rule; only five of five would have.
+
+**Who checked these numbers,** and those [below](#how-much-faster-it-is):
+
+- **The five medians and LQ's two:** the author, with a separate program, from the logs of the jobs. The coordinator read the same with `pace.py`: 208, 180, 179, 173 and 188 s, and 226 and 231. That program is the kit's, and the author of this record wrote it.
+- **The seconds a generation:** the author, and the coordinator with a script of his own from the records of the jobs. For LS the coordinator has 213.0, 190.7, 194.2, 183.9 and 192.8, and for LQ's blocks 211 to 244.
+- **LQ's six single values, that the driver was quick in all six, and the start of A-1696:** calculated by the author, not checked by a second person.
+- **The reviewer** could not check any of these. He checked the rest of this section against the drivers' logs and the code. By the driver's log alone he got at most 197 s a generation for A-1697 to A-1768. That fits, but it is a mean and no proof.
+
+### The first block ended early
+
+A-1696 stood alone in its block. The reason in the log: "no players that stay: the compiled programs are due to be made anew: there was none". A new link has no compiled programs yet. Its first generation makes them, with players that do not stay, and the block with players that stay begins after it.
+
+**By the letter this is an early end:** fewer than twelve generations, and neither a game nor a hold nor a person's stop. So "none in the first block" was not met, and the rule asks for a look at the reason. This is the look:
+
+- It is no memory limit and no fault, but how a link begins. **It will come once in every link.** Card test 2 could not show it, because its copy had the programs already.
+- It is one early end among the first five blocks, and three would mean back. The other four, and the one after them, made all twelve.
+- It costs one more start of a block, a little over two minutes [calculated: the first generation of a block takes about 321 s, a cycle inside it 186].
+
+### How much faster it is
+
+**About 1.17 times as fast as LQ's last link, and not the 1.23 to 1.27 that had been calculated.** By the wall clock, from the end of the block before to a block's own end, divided by its twelve generations:
+
+| | seconds a generation [measured] | mean |
+| --- | --- | --- |
+| LS, the five whole blocks | 213, 191, 194, 184, 193 | 194.9 |
+| LQ's link 3, the six that followed another block without a stop | 211, 233, 244, 224, 223, 238 | 228.9 |
+
+- **The two were not measured at the same time.** LQ's blocks ran in the afternoon and evening, with the driver quick in all of them, LS's in the night after. What state the driver was in then, [LS's own cycles cannot show](#amendment-of-2026-12-28-the-first-block-and-the-way-back).
+- **At this pace** 480 generations take about 26 hours, and not the 22 of [the budget](#budget-and-recovery) [calculated].
+- **`validated A-… after … s` in the driver's log is not this time.** It is how long that generation's job had its turn. Most of the play lies before the turn, so the line says about 140 s where a generation takes 180.
 
 ## Verdict
 
-Open.
+**The first blocks: LS stays (2026-12-29).** Open is the closing reading, after link 4.

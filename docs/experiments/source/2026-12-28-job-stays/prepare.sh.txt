@@ -13,7 +13,7 @@ exec 9>> "$B/run.lock"; flock -n 9 || { say "a test or another prepare.sh is run
 (cd "$B" && sha256sum -c --quiet SHA256SUMS) || { say "a file does not match SHA256SUMS"; exit 1; }
 "$CPU" -I -B "$B/staystest.py" check --bank "$B"; code=$?
 [ $code = 0 ] || { [ $code = 3 ] && [ "$DRY" = 1 ]; } || { say "nothing prepared"; exit 1; }
-last=$(find "$B" -maxdepth 1 -name 'run-[0-9]*' -printf '%f\n' | sed 's/^run-//' | sort -n | tail -1); last=${last:-0}
+last=$(find "$B" -maxdepth 1 -printf '%f\n' | sed -n -E 's/^run-([0-9]+)(\.log)?$/\1/p' | sort -n | tail -1); last=${last:-0}  # also where only the log is left, or a link: start.sh would write on in that log
 if [ -e "$B/run-$last/plan.json" ] && [ ! -e "$B/run-$last/began" ]; then say "run-$last is ready and unused: start.sh"; exit 0; fi
 OUT=$B/run-$((last + 1)); more=()
 [ "$DRY" != 1 ] || { OUT=$(mktemp -d)/dry; more=(--dry); }
