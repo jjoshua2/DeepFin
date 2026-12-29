@@ -82,6 +82,28 @@ played move unchanged. The prevalence here is artificial. An [older audit of pla
 games](2026-11-19-twofold-repetition-as-proven-draw.md) found that 1.11% of searched
 plies played a twofold, which is a different measure from a change in a target.
 
+### Another effect of the same switch
+
+**The rule also changes which stored search values can be reused.** I checked the six
+collectors' counters after the readout. No arm reused a played subtree or hit the neural
+leaf cache. The separate transposition table still held search results from earlier roots.
+
+| Training rule | Structural hits | Reused values, by seed | Total reused |
+|---|---:|---:|---:|
+| `any_twofold` | 25,796 | 3,944 / 1,566 / 2,650 | 8,160 |
+| `in_tree_twofold` | 30,295 | 0 / 0 / 0 | 0 |
+
+Under the corrected rule, a search value from outside the current root's subtree can
+depend on a different repetition history. The [native search](../../chess_anti_engine/mcts/_mcts_tree.c)
+rejects such a value even when the position and network input match.
+The [donor tests](../../tests/test_repetition_draw_rule.py) check both this exclusion
+and valid reuse inside the root. The counters group all context rejections together.
+They do not identify which individual moves were affected.
+
+The comparison measures the training effect of the entire switch. To isolate false draws
+alone in a future test, restrict both arms to donors inside the current root, then vary
+only the terminal rule. Turning off subtree reuse alone does not provide that control.
+
 ### What to hold fixed
 
 At the tested revision, the scratch loop could collect with `in_tree_twofold` and then

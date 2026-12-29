@@ -10,8 +10,15 @@
       "mate_count": 14,
       "rows": 5241,
       "starts": "6447864bdffb935cdf2b31f433f043adb36408a6283a9cdcf59cf63b5fc840ae",
+      "stats": "15327e4ad82a85fb63bf3640dd293b98cda3fbcbe6e8a6701d5ba04221254e53",
       "train_manifest": "4437a40d9b234811931d6a6da4a3af01d0bea77717ed0d161f921996cd29c9a7",
-      "trained_tensors": "ac092af9c720361efd0a5cd34d40b687481e3a16ddfab030bd570d5a0b245484"
+      "trained_tensors": "ac092af9c720361efd0a5cd34d40b687481e3a16ddfab030bd570d5a0b245484",
+      "tt_stats": {
+        "context_reject": 7344,
+        "probe_hits": 11288,
+        "reject": 0,
+        "reuse": 3944
+      }
     },
     "arena": {
       "games_log": "ef31895b19fe96895bf06a9728b54bb5ececde4bf768cbd1dbe8ddb9277ebe5e",
@@ -57,8 +64,15 @@
       "mate_count": 15,
       "rows": 5268,
       "starts": "6447864bdffb935cdf2b31f433f043adb36408a6283a9cdcf59cf63b5fc840ae",
+      "stats": "51fc519505ae0cef90236bdf9f87e329ad9d303fc5b66312e861768777423162",
       "train_manifest": "b07a68101b3da1a87126e6f6116b7cd88a7c3cd16556f7f5ba184ceef3683228",
-      "trained_tensors": "10266cf2c17795c2707b1895044c3ba523e50e53f39f15224f36e4e6e45f4885"
+      "trained_tensors": "10266cf2c17795c2707b1895044c3ba523e50e53f39f15224f36e4e6e45f4885",
+      "tt_stats": {
+        "context_reject": 14276,
+        "probe_hits": 14276,
+        "reject": 0,
+        "reuse": 0
+      }
     }
   },
   "1582": {
@@ -72,8 +86,15 @@
       "mate_count": 13,
       "rows": 5462,
       "starts": "6751aff4aebedc161be946acffbf4961fb94705b8f71005d7d80308c9a3ffd63",
+      "stats": "d178ec46517c8be5c6ad6b033f1749b78d58d3e34521dc72adeb431ab3965dc0",
       "train_manifest": "a617be43efb9b3302ed1c65635fa1c817a6de55f35f7921688d1a090e75ef951",
-      "trained_tensors": "4336c97d3a3dd7e6e298e9e57fce517b3e1a96a17d7c70aff277bddcb8c084b3"
+      "trained_tensors": "4336c97d3a3dd7e6e298e9e57fce517b3e1a96a17d7c70aff277bddcb8c084b3",
+      "tt_stats": {
+        "context_reject": 4980,
+        "probe_hits": 6546,
+        "reject": 0,
+        "reuse": 1566
+      }
     },
     "arena": {
       "games_log": "28ffeb2257dadbd191cfefa8dc401cffcde2419ce93b232bff7eb06573498ed8",
@@ -119,8 +140,15 @@
       "mate_count": 15,
       "rows": 5333,
       "starts": "6751aff4aebedc161be946acffbf4961fb94705b8f71005d7d80308c9a3ffd63",
+      "stats": "5dd0da2f7cff8ec1b9640841fbe82a79995609cc73112d8329649d7a9342c8e8",
       "train_manifest": "fc5f9bfdfedbf01675dfba63bb075a1a7542fb389a062fa5e66217cdf7dc9773",
-      "trained_tensors": "a0b79531d8657b324c78f307ca788dee6e78d41510fa46f3f2081cc69fbba932"
+      "trained_tensors": "a0b79531d8657b324c78f307ca788dee6e78d41510fa46f3f2081cc69fbba932",
+      "tt_stats": {
+        "context_reject": 7561,
+        "probe_hits": 7561,
+        "reject": 0,
+        "reuse": 0
+      }
     }
   },
   "1583": {
@@ -134,8 +162,15 @@
       "mate_count": 7,
       "rows": 4355,
       "starts": "bdad70b5dc4a7675e83bc721f1c44c477785b1df42a5c49a737e5aa285053ec8",
+      "stats": "87b90d8b69003e8d9808c47135c6ffc9840bb9266a8a886bc333300a042e0ea0",
       "train_manifest": "fa6328c95086ea4a6871720e6b0880ae75488581710b6eacd3c712a2c3cb2bcd",
-      "trained_tensors": "2a522fe1872a8c474bc7839c50fdb8deace9050a8e03ce0c401719d681aaaef2"
+      "trained_tensors": "2a522fe1872a8c474bc7839c50fdb8deace9050a8e03ce0c401719d681aaaef2",
+      "tt_stats": {
+        "context_reject": 5312,
+        "probe_hits": 7962,
+        "reject": 0,
+        "reuse": 2650
+      }
     },
     "arena": {
       "games_log": "56de8d6514c1a38ce3bb63f208627a21ede57d6c1528786f6b31c2ddadfd636a",
@@ -181,8 +216,15 @@
       "mate_count": 6,
       "rows": 4130,
       "starts": "bdad70b5dc4a7675e83bc721f1c44c477785b1df42a5c49a737e5aa285053ec8",
+      "stats": "0b2dfe70b046a87f01884451b499fda3a8b5bc14d3a05dfded3feefbdb7c2f7c",
       "train_manifest": "714d782fd92bf03f5fe6e3ec7b55d8cc94b46af782a499ddfecab0e96621d77f",
-      "trained_tensors": "c2c01f55550b359f80f5e47c594b7cdb877a134545c4ef40610522972242bfc1"
+      "trained_tensors": "c2c01f55550b359f80f5e47c594b7cdb877a134545c4ef40610522972242bfc1",
+      "tt_stats": {
+        "context_reject": 8458,
+        "probe_hits": 8458,
+        "reject": 0,
+        "reuse": 0
+      }
     }
   },
   "books": {

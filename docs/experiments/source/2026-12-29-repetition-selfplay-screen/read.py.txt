@@ -71,9 +71,13 @@ def verify(root):
             configs.append((cs, ts, sha(c/"starts.txt")))
             stats = read(c/"stats.json")
             assert stats["games"] == cm["counts"]["games"] == 128 and stats["duplicate_game_ids"] == 0
+            assert stats["reused_root_share"] == 0 and stats["leaf_cache"]["hits"] == 0
+            tt = stats["tt_stats"]
+            assert tt["probe_hits"] == tt["reuse"] + tt["context_reject"] + tt["reject"]
             hashes.append(model_sha(start))
             info[rule] = {"initial_tensors": hashes[-1], "trained_tensors": model_sha(t/"model.pt"),
                           "collect_manifest": sha(c/"manifest.json"), "train_manifest": sha(t/"manifest.json"),
+                          "stats": sha(c/"stats.json"), "tt_stats": tt,
                           "starts": sha(c/"starts.txt"), "games_log": sha(c/"games.jsonl"),
                           **{k: stats[k] for k in ("rows", "games", "draws", "cap_reached_games", "mate_count")}}
         assert hashes[0] == hashes[1] and configs[0] == configs[1]
