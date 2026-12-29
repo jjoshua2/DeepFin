@@ -250,8 +250,9 @@ def test_what_a_start_refuses(kit):
     assert not list(kit.at.glob("run-*"))
 
 
-def test_the_next_copy_is_numbered_after_the_runs_and_not_after_their_logs(tmp_path):
-    """After run-1 its log lay beside it, and prepare.sh took that for a run: it ended before it had made a copy (2026-12-28)."""
+def test_the_next_copy_has_a_number_that_no_run_had(tmp_path):
+    """After run-1 its log lay beside it, and prepare.sh took ``1.log`` for its number: it ended before it had made a copy (2026-12-28). A run whose folder is gone, or lies elsewhere
+    behind a link, has had its number too: start.sh would write on in its log."""
     shutil.copyfile(SOURCE / "prepare.sh.txt", tmp_path / "prepare.sh")
     asked = tmp_path / "asked"  # in the place of Python
     asked.write_text('#!/bin/sh\necho "$@"\n')
@@ -263,10 +264,20 @@ def test_the_next_copy_is_numbered_after_the_runs_and_not_after_their_logs(tmp_p
         for file in ("plan.json", "began"):
             (tmp_path / name / file).touch()
         (tmp_path / f"{name}.log").touch()
-    done = subprocess.run(["bash", str(tmp_path / "prepare.sh")], capture_output=True, text=True, timeout=60, check=False)
-    assert (done.returncode, done.stderr) == (0, "")
-    assert done.stdout.splitlines()[1] == f"-I -B {tmp_path}/staystest.py prepare --bank {tmp_path} --out {tmp_path}/run-11"
-    assert done.stdout.endswith(" run-11 is ready: start.sh takes it\n")
+
+    def makes() -> str:
+        done = subprocess.run(["bash", str(tmp_path / "prepare.sh")], capture_output=True, text=True, timeout=60, check=False)
+        assert (done.returncode, done.stderr) == (0, "")
+        name = done.stdout.split()[-6]
+        assert done.stdout.splitlines()[1] == f"-I -B {tmp_path}/staystest.py prepare --bank {tmp_path} --out {tmp_path}/{name}"
+        assert done.stdout.endswith(f" {name} is ready: start.sh takes it\n")
+        return name
+
+    assert makes() == "run-11"
+    (tmp_path / "run-12.log").touch()
+    assert makes() == "run-13"
+    (tmp_path / "run-13").symlink_to(tmp_path / "run-10")
+    assert makes() == "run-14"
 
 
 # ── The word ───────────────────────────────────────────────────────────────

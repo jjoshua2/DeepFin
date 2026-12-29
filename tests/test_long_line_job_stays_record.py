@@ -42,10 +42,10 @@ def test_the_reading_of_the_first_blocks_follows_from_its_own_numbers():
     def numbers(row: str, column: int) -> list[float]:
         return [float(x) for x in re.findall(r"\d+\.?\d*", next(x for x in text.splitlines() if x.startswith(f"| {row}")).split("|")[column])]
 
-    rule, seen = numbers("The median from seal to seal", 2), numbers("The median from seal to seal", 3)[:5]
-    limit, share, before, *quick = rule
-    assert before == pytest.approx(mean(quick), abs=0.06)
-    assert limit == pytest.approx(share * before, abs=0.06)
+    (limit, share, before, *quick), (*seen, above) = numbers("The median from seal to seal", 2), numbers("The median from seal to seal", 3)
+    assert before == pytest.approx(mean(quick), abs=0.006)
+    assert limit == pytest.approx(share * before, abs=0.006)
+    assert above == pytest.approx(seen[0] - limit, abs=0.001)
     assert [x <= limit for x in seen] == [False, True, True, True, True]
     (new, now), means = (numbers(row, 2) for row in ("LS, the five whole blocks", "LQ's link 3, the six")), [numbers(row, 3)[0] for row in ("LS, the five whole blocks", "LQ's link 3, the six")]
     assert (len(new), len(now)) == (5, 6)

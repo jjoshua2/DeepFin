@@ -157,16 +157,23 @@ They stand in `scripts/runs/ls.py`.
 
 ## The first blocks: LS stays
 
-Read on 2026-12-29, after five whole blocks, A-1697 to A-1756, by the rule [fixed before the first claim](#the-first-block). The numbers were calculated again from the logs and records of the jobs.
+Read on 2026-12-29, after five whole blocks, A-1697 to A-1756, by the rule [fixed before the first claim](#the-first-block).
 
 | what | the rule | what was seen [measured] |
 | --- | --- | --- |
-| The median from seal to seal, third to eleventh cycle | at most 207.8 s. That is 0.91 of 228.4, the mean of LQ's last two quick whole blocks (225.7 and 231.1) | 208.3, 179.7, 179.5, 173.4 and 187.9 s: **four of five fit.** The first is above by 0.4 s |
+| The median from seal to seal, third to eleventh cycle | at most 207.85 s. That is 0.91 of 228.40, the mean of LQ's last two quick whole blocks (225.72 and 231.08) | 208.29, 179.74, 179.47, 173.35 and 187.90 s: **four of five fit.** The first is above by 0.44 s |
 | `asked_in_step` | 0 | 0 in all 55 generations that have it. The six that begin a block count from the first update on, and that is 0 too |
 | Blocks that ended early | none in the first block; three of the first five mean back | **one:** the first, after one generation ([below](#the-first-block-ended-early)) |
 | The twelfth generation by new processes | only after SHORT GO ON | not needed |
 
 **So LS stays.** One block above the limit says nothing by the rule; only five of five would have.
+
+**Who checked these numbers,** and those [below](#how-much-faster-it-is):
+
+- **The five medians and LQ's two:** the author, with a separate program, from the logs of the jobs. The coordinator read the same with `pace.py`: 208, 180, 179, 173 and 188 s, and 226 and 231. That program is the kit's, and the author of this record wrote it.
+- **The seconds a generation:** the author, and the coordinator with a script of his own from the records of the jobs. For LS the coordinator has 213.0, 190.7, 194.2, 183.9 and 192.8, and for LQ's blocks 211 to 244.
+- **LQ's six single values, that the driver was quick in all six, and the start of A-1696:** calculated by the author, not checked by a second person.
+- **The reviewer** could not check any of these. He checked the rest of this section against the drivers' logs and the code. By the driver's log alone he got at most 197 s a generation for A-1697 to A-1768. That fits, but it is a mean and no proof.
 
 ### The first block ended early
 
