@@ -47,6 +47,7 @@ from chess_anti_engine.simple_rl.common import (
     NEW_RUN_Q_SPREAD_FLOOR,
     input_ref,
     read_manifest,
+    refuse_mixed_rule_collect,
     sha256_tree,
     stage_done,
     write_json_atomic,
@@ -55,10 +56,12 @@ from chess_anti_engine.simple_rl.common import (
 from chess_anti_engine.simple_rl.compiled_forward import FORMS as FORWARD_FORMS
 from chess_anti_engine.simple_rl.evaluate import (
     TRIPWIRE_FIELDS,
+    SEARCH_DRAW_RULES,
     EvalSettings,
     check_tripwires,
     evaluate_generation,
     format_table,
+    seat_repetition_rules,
     tripwire_table,
     validate_arena_options,
     validate_tripwires,
@@ -364,18 +367,59 @@ def eval_draw_rule(a: argparse.Namespace) -> str:
     return a.eval_draw_rule or a.draw_rule
 
 
-def eval_q_spread_floor(a: argparse.Namespace) -> float:
-    """The arena's Q scale: --eval-q-spread-floor, else what the run pinned, else (a run of standalone stages pins no
-    file) what its newest sealed evaluation played, else, for a run not evaluated yet, its collect scale. A record
-    without the key is 1e-8: the arenas before the flag took the production yaml's."""
-    if a.eval_q_spread_floor is not None:
-        return float(a.eval_q_spread_floor)
-    run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING["eval_q_spread_floor"]
-    played = _pinned_value(run / RUN_CONFIG, "eval_q_spread_floor", legacy)
+def _recorded_eval_option(a: argparse.Namespace, key: str) -> Any:
+    """Keep the evaluation yardstick stable even when later collects change.
+    Old evaluations used the production default unless a seat had its own override."""
+    flag = f"eval_{key}"
+    named = getattr(a, flag)
+    if named is not None:
+        return named
+    run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING[flag]
+    played = _pinned_value(run / RUN_CONFIG, flag, legacy)
+    if played is not None:
+        return played
     sealed = max(run.glob("gen_*/eval/manifest.json"), default=None)
-    if played is None and sealed is not None:
-        played = json.loads(sealed.read_text()).get("config", {}).get("settings", {}).get("q_spread_floor", legacy)
+    if sealed is not None:
+        settings = json.loads(sealed.read_text()).get("config", {}).get("settings", {})
+        base = settings.get(key, legacy)
+        if key == "repetition_draw" and a.command in ("evaluate", "run"):
+            # Old matches could name one or both rules in --arena-arg. Read
+            # what was played, including overrides predating the common flag.
+            prior = seat_repetition_rules(tuple(settings.get("extra_args", ())), base)
+            if prior[0] == prior[1]:
+                return prior[0]
+            if seat_repetition_rules(tuple(a.arena_arg or ()), base) != prior:
+                raise SystemExit(f"{sealed} played different repetition rules for candidate and reference {prior}. "
+                                 "Repeat the seat settings via --arena-arg or name --eval-repetition-draw")
+        return base
+    return None
+
+
+def eval_q_spread_floor(a: argparse.Namespace) -> float:
+    played = _recorded_eval_option(a, "q_spread_floor")
     return resolve_recorded_search(a)["q_spread_floor"][0] if played is None else float(played)
+
+
+def eval_repetition_draw(a: argparse.Namespace) -> str:
+    """A new arena follows its collector. A standalone evaluate can be invoked
+    without any collect flags, so read that generation's sealed record."""
+    played = _recorded_eval_option(a, "repetition_draw")
+    if played is not None:
+        return str(played)
+    if a.command in ("evaluate", "run"):
+        # No earlier evaluation exists. A first run can adopt standalone
+        # stages, skipping the sealed collect of generation one.
+        generation = a.generation if a.command == "evaluate" else 1
+        path = gen_dir(Path(a.run_dir), generation) / "collect"
+        manifest = read_manifest(path)
+        if manifest is not None:
+            try:
+                refuse_mixed_rule_collect(manifest, where=str(path))
+            except ValueError as exc:
+                raise SystemExit(f"{exc}. Name the arena rule with --eval-repetition-draw") from exc
+            settings = manifest.get("config", {}).get("settings", {})
+            return str(settings.get("repetition_draw", COLLECT_SETTINGS_ADDED_SINCE["repetition_draw"]))
+    return a.repetition_draw
 
 
 def eval_settings(a: argparse.Namespace) -> EvalSettings:
@@ -384,7 +428,8 @@ def eval_settings(a: argparse.Namespace) -> EvalSettings:
                         syzygy=None if a.eval_no_syzygy else a.syzygy, max_plies=a.eval_max_plies,
                         opening_plies=eval_opening_plies(a), max_concurrent_games=a.eval_concurrency,
                         root_noise=a.eval_root_noise, draw_rule=eval_draw_rule(a),
-                        q_spread_floor=eval_q_spread_floor(a), extra_args=tuple(a.arena_arg or ()))
+                        q_spread_floor=eval_q_spread_floor(a), repetition_draw=eval_repetition_draw(a),
+                        extra_args=tuple(a.arena_arg or ()))
 
 
 def thresholds(a: argparse.Namespace) -> dict[str, float | None]:
@@ -587,6 +632,8 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "root_full_width": False,
                        # Every run before --repetition-draw searched with the legacy twofold rule.
                        "repetition_draw": "any_twofold",
+                       # The old scratch arena inherited this rule even for in-tree collects.
+                       "eval_repetition_draw": "any_twofold",
                        # Every run before --q-spread-floor rescaled with the legacy 1e-8 epsilon.
                        "q_spread_floor": 1e-8,
                        # Every run before --eval-q-spread-floor played its arenas at the production yaml's 1e-8,
@@ -827,7 +874,8 @@ def validate_before_pinning(a: argparse.Namespace, run_dir: Path, stages: set[st
     try:
         validate_arena_options(a.eval_games, tuple(a.arena_arg or ()), sims=a.eval_sims, seed=a.eval_seed,
                                max_plies=a.eval_max_plies, max_concurrent_games=a.eval_concurrency,
-                               opening_plies=a.eval_opening_plies, q_spread_floor=eval_q_spread_floor(a))
+                               opening_plies=a.eval_opening_plies, q_spread_floor=eval_q_spread_floor(a),
+                               repetition_draw=eval_repetition_draw(a))
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
     settings = train_settings(a, run_dir)
@@ -961,6 +1009,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current = {k: v for k, v in sorted(vars(a).items()) if k not in RUN_CONFIG_EXEMPT}
     # The rule the arena plays, not the flag's raw value (None = follow --draw-rule).
     current["eval_draw_rule"] = eval_draw_rule(a)
+    current["eval_repetition_draw"] = eval_repetition_draw(a)
     # The search played, not the flags' raw values (None = the run's record, else a new run's default). main() has
     # resolved them already; this is for a caller that pins straight from parsed flags.
     current.update({k: value for k, (value, _) in resolve_recorded_search(a).items()})
@@ -1189,7 +1238,7 @@ def _common(p: argparse.ArgumentParser) -> None:
                    help="evaluate every unvisited legal root child once before sequential halving and choose the "
                         "--topk candidates with sigma(q) (GumbelConfig.root_full_width); the round-0 simulations "
                         "are spent on top of --sims and counted in search_budget")
-    c.add_argument("--repetition-draw", choices=("any_twofold", "in_tree_twofold"), default="any_twofold",
+    c.add_argument("--repetition-draw", choices=SEARCH_DRAW_RULES, default="any_twofold",
                    help="search-time twofold rule (GumbelConfig.repetition_draw, #1581): any_twofold (default, "
                         "legacy: a repeat of any earlier game position is a draw) or in_tree_twofold (lc0: only "
                         "a repeat of a position at or after the search root; pre-root history needs a threefold)")
@@ -1640,6 +1689,9 @@ def _eval_args(p: argparse.ArgumentParser) -> None:
                    help="the arena's game-end draw rule (#1604); default: the run's --draw-rule. Pinned in "
                         "run_config.json. A run pinned before #1604 evaluated under claimable on either route, so "
                         "its resume needs --eval-draw-rule claimable (or --draw-rule claimable on the strict route)")
+    e.add_argument("--eval-repetition-draw", choices=SEARCH_DRAW_RULES,
+                   help="arena search rule for both seats unless individually overridden. A new run follows "
+                        "--repetition-draw. Resumes keep the pinned arena rule (any_twofold before this flag)")
     e.add_argument("--eval-q-spread-floor", type=float, default=None,
                    help="the arena's Q scale (q_spread_floor, in (0, 2]), both seats. Default: the run's collect scale. "
                         "Pinned in run_config.json; a run pinned before the flag keeps the 1e-8 its arenas played at")
@@ -2152,6 +2204,7 @@ def main(argv: list[str] | None = None) -> int:
         if a.command in ("run", "collect"):
             print(collect_search_line(a), file=sys.stderr, flush=True)
         # The arena's scale follows the collect's, so all are resolved from the flags as given.
+        a.eval_repetition_draw = eval_repetition_draw(a)
         a.eval_q_spread_floor, search = eval_q_spread_floor(a), resolve_recorded_search(a)
         a.q_spread_floor, a.gumbel_target_batch = (value for value, _ in search.values())
     if getattr(a, "threads", 0):

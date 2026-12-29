@@ -7,6 +7,7 @@ arena (no manifest) is deleted and replayed whole.
 """
 from __future__ import annotations
 
+import argparse
 import json
 import math
 import shutil
@@ -28,6 +29,7 @@ from chess_anti_engine.simple_rl.common import (
 from chess_anti_engine.utils.claimable_outcome import DEFAULT_DRAW_RULE
 
 LEDGER = "ledger.jsonl"
+SEARCH_DRAW_RULES = ("any_twofold", "in_tree_twofold")
 
 
 # arena_standard accepts repeated options (last one wins), per-seat budget
@@ -46,7 +48,9 @@ _LOOP_ARENA_OPTIONS = (
 
 def validate_arena_options(games: int, extra_args: tuple[str, ...], *, sims: int, seed: int,
                            max_plies: int, max_concurrent_games: int, opening_plies: int | None,
-                           q_spread_floor: float) -> None:
+                           q_spread_floor: float, repetition_draw: str) -> None:
+    if repetition_draw not in SEARCH_DRAW_RULES:
+        raise ValueError(f"--eval-repetition-draw must be one of {SEARCH_DRAW_RULES}, got {repetition_draw!r}")
     if type(games) is not int or games <= 0 or games % 2:
         raise ValueError("--eval-games must be a positive even number (paired openings)")
     if not 0.0 < float(q_spread_floor) <= 2.0:
@@ -98,11 +102,14 @@ class EvalSettings:
     # collect scale; pinned in run_config.json.
     q_spread_floor: float = NEW_RUN_Q_SPREAD_FLOOR
     extra_args: tuple[str, ...] = field(default_factory=tuple)
+    # Search-time shortcut, independent of draw_rule (which ends the game).
+    repetition_draw: str = "any_twofold"
 
     def __post_init__(self) -> None:
         validate_arena_options(self.games, self.extra_args, sims=self.sims, seed=self.seed,
                                max_plies=self.max_plies, max_concurrent_games=self.max_concurrent_games,
-                               opening_plies=self.opening_plies, q_spread_floor=self.q_spread_floor)
+                               opening_plies=self.opening_plies, q_spread_floor=self.q_spread_floor,
+                               repetition_draw=self.repetition_draw)
 
 
 def _engine_name(checkpoint: Path) -> str:
@@ -117,11 +124,29 @@ def _engine_name(checkpoint: Path) -> str:
 _SEAT_SEARCH_OPTIONS = ("--cand-gumbel", "--ref-gumbel")
 
 
-def _with_q_scale(extra_args: tuple[str, ...], floor: float) -> list[str]:
-    """``extra_args`` with ``q_spread_floor=floor`` in both seats' search. The arena keeps only the LAST spec given
-    for a seat, so a separate one would be dropped: the scale heads every spec the caller passes (a scale the caller
-    names there comes later and wins), and a seat the caller leaves alone gets a spec of its own."""
-    named = f"q_spread_floor={float(floor)!r}"
+def seat_repetition_rules(extra_args: tuple[str, ...], default: str) -> tuple[str, str]:
+    """Recover both effective search rules from a standalone evaluation.
+    The arena accepts abbreviated options, the last spec per seat and the last value per key."""
+    parser = argparse.ArgumentParser(add_help=False)
+    for flag in _SEAT_SEARCH_OPTIONS:
+        parser.add_argument(flag)
+    args, _ = parser.parse_known_args(extra_args)
+
+    def rule(spec: str | None) -> str:
+        result = default
+        for part in (spec or "").split(","):
+            k, _, v = part.partition("=")
+            if k.strip() == "repetition_draw":
+                result = v.strip()
+        return result
+
+    return rule(args.cand_gumbel), rule(args.ref_gumbel)
+
+
+def _with_search_defaults(extra_args: tuple[str, ...], floor: float, rule: str) -> list[str]:
+    """Prepend both defaults to every seat spec. The arena takes the last spec
+    per seat and the last value per key, preserving explicit per-seat tuning."""
+    named = f"q_spread_floor={float(floor)!r},repetition_draw={rule}"
     out: list[str] = []
     seen: set[str] = set()
     is_spec = False  # this argument is the value of the seat option before it
@@ -163,7 +188,7 @@ def arena_command(*, candidate: Path, reference: Path, openings_pgn: Path, out: 
         cmd.append("--no-gumbel-noise")
     if settings.syzygy:
         cmd += ["--syzygy", settings.syzygy]
-    return cmd + _with_q_scale(settings.extra_args, settings.q_spread_floor)
+    return cmd + _with_search_defaults(settings.extra_args, settings.q_spread_floor, settings.repetition_draw)
 
 
 def run_arena(cmd: list[str], *, out: Path, log: Path) -> dict[str, Any]:

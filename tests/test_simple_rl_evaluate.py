@@ -117,9 +117,8 @@ def test_arena_search_tuning_is_still_forwarded(tmp_path: Path) -> None:
     cmd = ev.arena_command(candidate=tmp_path / "a.pt", reference=tmp_path / "b.pt",
                            openings_pgn=tmp_path / "o.pgn", out=tmp_path / "out.jsonl", label="test",
                            settings=ev.EvalSettings(extra_args=extra))
-    # Each seat's spec also carries the loop's Q scale (tests/test_scratch_q_scale_default.py).
-    assert cmd[-len(extra):] == ["--cand-gumbel", "q_spread_floor=2.0,topk=8",
-                                 "--ref-gumbel=q_spread_floor=2.0,topk=8", "--temperature=0.2"]
+    spec = "q_spread_floor=2.0,repetition_draw=any_twofold,topk=8"
+    assert cmd[-len(extra):] == ["--cand-gumbel", spec, f"--ref-gumbel={spec}", "--temperature=0.2"]
 
 
 def test_wrong_size_second_match_cannot_replace_ledger_or_seal_eval(
@@ -274,3 +273,115 @@ def test_rechecking_sealed_evaluation_uses_requested_generation(
     (tmp_path / "gen_0003" / "eval").mkdir(parents=True)
     (tmp_path / "gen_0003" / "eval" / "manifest.json").write_text("{}")
     assert simple_rl_loop.main([*argv, "--generation", "3"]) == 2
+
+
+def _rule_args(run: Path, *flags: str, standalone: bool = False) -> argparse.Namespace:
+    stage = ["evaluate", "--generation", "1"] if standalone else ["run", "--generations", "1"]
+    return simple_rl_loop.parser().parse_args([
+        *stage, "--run-dir", str(run), "--openings-dir", str(run), "--eval-opening-plies", "4", *flags,
+    ])
+
+
+def _played_rules(run: Path, args: argparse.Namespace) -> list[str]:
+    from scripts.arena_standard import apply_search_overrides, resolve_search_shape
+
+    settings = simple_rl_loop.eval_settings(args)
+    cmd = ev.arena_command(candidate=run / "a.pt", reference=run / "b.pt", openings_pgn=run / "o.pgn",
+                           out=run / "out.jsonl", label="rules", settings=settings)
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--cand-gumbel")
+    parser.add_argument("--ref-gumbel")
+    parser.add_argument("--draw-rule")
+    opts = parser.parse_known_args(cmd[3:])[0]
+    assert opts.draw_rule == "threefold"
+    base = resolve_search_shape("training")
+    return [str(apply_search_overrides(base, spec=spec).realized_gumbel()["repetition_draw"])
+            for spec in (opts.cand_gumbel, opts.ref_gumbel)]
+
+
+@pytest.mark.parametrize("rule", ["any_twofold", "in_tree_twofold"])
+def test_new_arena_uses_the_collectors_search_rule_on_both_sides(tmp_path: Path, rule: str) -> None:
+    args = _rule_args(tmp_path, "--repetition-draw", rule, "--arena-arg=--cand-gumbel=topk=8",
+                      "--arena-arg=--ref-gum", "--arena-arg=topk=8")
+    assert simple_rl_loop.collect_settings(args).repetition_draw == rule
+    assert _played_rules(tmp_path, args) == [rule, rule]
+    simple_rl_loop.check_run_config(args, tmp_path)
+    pinned = json.loads((tmp_path / "run_config.json").read_text())
+    assert pinned["settings"]["eval_repetition_draw"] == rule
+
+
+def test_pinned_search_does_not_drift_and_deliberate_seat_overrides_still_work(tmp_path: Path) -> None:
+    flags = ["--repetition-draw", "in_tree_twofold"]
+    args = _rule_args(tmp_path, *flags)
+    simple_rl_loop.check_run_config(args, tmp_path)
+    path = tmp_path / "run_config.json"
+    old = json.loads(path.read_text())
+    del old["settings"]["eval_repetition_draw"]
+    path.write_text(json.dumps(old))
+    simple_rl_loop.check_run_config(args, tmp_path)
+    assert _played_rules(tmp_path, args) == ["any_twofold"] * 2
+    changed = _rule_args(tmp_path, *flags, "--eval-repetition-draw", "in_tree_twofold")
+    with pytest.raises(SystemExit, match="eval_repetition_draw"):
+        simple_rl_loop.check_run_config(changed, tmp_path)
+    assert json.loads(path.read_text()) == old
+    changed.allow_config_change = True
+    simple_rl_loop.check_run_config(changed, tmp_path)
+    assert _played_rules(tmp_path, args) == ["in_tree_twofold"] * 2
+    seat = _rule_args(tmp_path, *flags, "--arena-arg=--ref-gumbel=repetition_draw=any_twofold")
+    assert _played_rules(tmp_path, seat) == ["in_tree_twofold", "any_twofold"]
+
+
+def test_first_standalone_evaluation_uses_exact_generation_then_preserves_the_yardstick(tmp_path: Path) -> None:
+    def seal(gen: int, stage: str, settings: dict[str, str]) -> None:
+        folder = tmp_path / f"gen_{gen:04d}" / stage
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "manifest.json").write_text(json.dumps({"config": {"settings": settings}}))
+
+    seal(1, "collect", {"repetition_draw": "in_tree_twofold"})
+    seal(2, "collect", {"repetition_draw": "any_twofold"})
+    args = _rule_args(tmp_path, standalone=True)
+    assert _played_rules(tmp_path, args) == ["in_tree_twofold"] * 2
+    seal(1, "eval", {})  # previous releases used the legacy rule
+    assert _played_rules(tmp_path, args) == ["any_twofold"] * 2
+    seal(2, "eval", {"repetition_draw": "in_tree_twofold"})
+    assert _played_rules(tmp_path, args) == ["in_tree_twofold"] * 2
+
+
+def test_mixed_collect_requires_an_explicit_first_arena_rule(tmp_path: Path) -> None:
+    folder = tmp_path / "gen_0001/collect"
+    folder.mkdir(parents=True)
+    (folder / "manifest.json").write_text(json.dumps({
+        "config": {"settings": {"repetition_draw": "any_twofold"}},
+        "union": {"accepted_rule_sets": ["any_twofold+threefold", "in_tree_twofold+threefold"]},
+    }))
+    with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+        simple_rl_loop.eval_settings(_rule_args(tmp_path, standalone=True))
+    explicit = _rule_args(tmp_path, "--eval-repetition-draw", "in_tree_twofold", standalone=True)
+    assert _played_rules(tmp_path, explicit) == ["in_tree_twofold"] * 2
+    with pytest.raises(ValueError, match="--eval-repetition-draw"):
+        ev.EvalSettings(repetition_draw="invalid")
+
+
+@pytest.mark.parametrize("standalone", [False, True])
+def test_adopting_standalone_stages_preserves_the_rules_actually_played(tmp_path: Path, standalone: bool) -> None:
+    folder = tmp_path / "gen_0001"
+    for stage in ("collect", "eval"):
+        (folder / stage).mkdir(parents=True)
+    args = _rule_args(tmp_path, standalone=standalone)
+    (folder / "collect/manifest.json").write_text(json.dumps(
+        {"config": {"settings": {"repetition_draw": "in_tree_twofold"}}}))
+    assert _played_rules(tmp_path, args) == ["in_tree_twofold"] * 2
+    sealed = folder / "eval/manifest.json"
+    # These matches predate the common flag. The old command set both seats individually.
+    settings = ["--cand-gumbel=topk=16", "--cand-gum", "repetition_draw=in_tree_twofold",
+                "--ref-gumbel=repetition_draw=any_twofold,repetition_draw=in_tree_twofold"]
+    sealed.write_text(json.dumps({"config": {"settings": {"extra_args": settings}}}))
+    assert _played_rules(tmp_path, args) == ["in_tree_twofold"] * 2
+    # A common flag cannot recover different rules. Preserve them or require an explicit choice.
+    sealed.write_text(json.dumps({"config": {"settings": {"extra_args": settings[:-1]}}}))
+    with pytest.raises(SystemExit, match="--eval-repetition-draw"):
+        simple_rl_loop.eval_settings(args)
+    same = _rule_args(tmp_path, "--arena-arg=--cand-gumbel=repetition_draw=in_tree_twofold", standalone=standalone)
+    assert _played_rules(tmp_path, same) == ["in_tree_twofold", "any_twofold"]
+    changed = _rule_args(tmp_path, "--eval-repetition-draw", "any_twofold", standalone=standalone)
+    assert _played_rules(tmp_path, changed) == ["any_twofold"] * 2

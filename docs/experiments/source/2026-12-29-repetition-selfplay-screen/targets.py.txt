@@ -1,0 +1,52 @@
+"""Exploratory comparison of the first concurrent batch, before the lines diverge."""
+import csv
+import json
+import sys
+from pathlib import Path
+
+import numpy as np
+import zarr
+
+root = Path(sys.argv[1])
+out = []
+for seed in (1581, 1582, 1583):
+    by_rule = []
+    for rule in ('any_twofold', 'in_tree_twofold'):
+        d = root / f'{seed}-{rule}/gen_0001/collect'
+        rows = [json.loads(line) for line in (d/'games.jsonl').read_text().splitlines()]
+        z = zarr.open_group(str(d/'shards/shard_00000.zarr'),mode='r')
+        game = z['game_id'][:]
+        ply = z['ply_index'][:]
+        pi = z['policy_target'][:]
+        present = z['has_root_log_prior'][:]
+        prior = z['root_log_prior'][:]
+        starts = {}
+        for r in rows:
+            if r['dole_index'] >= 64:
+                continue
+            first = np.flatnonzero(game==r['game_id'])
+            i = first[ply[first].argmin()]
+            assert ply[i] == r['start_ply']
+            p = pi[i].astype('f8')
+            assert .998 < p.sum() < 1.002
+            starts[r['opening_id']] = (r['dole_index'], p/p.sum(), r['uci'][0], prior[i] if present[i] else None)
+        by_rule.append(starts)
+        del pi, prior
+    a,b=by_rule
+    assert a.keys()==b.keys() and len(a)==64
+    for op in sorted(a):
+        idx,p0,act0,r0=a[op]
+        other,p1,act1,r1=b[op]
+        assert idx == other
+        assert (r0 is None and r1 is None) or np.array_equal(r0, r1)
+        out.append(dict(seed=seed, opening=op, cycle=int(op.split('-')[1])%2,
+                        prior_present=int(r0 is not None), tv=float(abs(p0-p1).sum()/2), old_move=act0,new_move=act1))
+for cycle in (0,1):
+    sub=[r for r in out if r['cycle']==cycle]
+    print('cycle',cycle,len(sub),'changed',sum(r['tv']>0.0001 for r in sub),
+          'policy TV',np.mean([r['tv'] for r in sub]),'move changed',sum(r['old_move']!=r['new_move'] for r in sub))
+if len(sys.argv)>2:
+    with open(sys.argv[2],'w',newline='') as f:
+        writer=csv.DictWriter(f,fieldnames=out[0],lineterminator='\n')
+        writer.writeheader()
+        writer.writerows(out)
