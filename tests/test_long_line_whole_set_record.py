@@ -1,5 +1,5 @@
 """docs/experiments/2026-12-27-rl-long-line-whole-set.md: LQ is LO with the set that the test on the card timed, and with nothing else; its links end where LO's do; its reading at A-1455 is
-LO's, and what the record says of it follows from the cells; and there is a way back. That its registered block is its table is tests/test_run_table_record.py's. A tiny line walks there and back in tests/test_run_older_net.py."""
+LO's, and what the record says of it follows from the cells, as does what LS's record says of the closing reading at A-2175; and there is a way back. That its registered block is its table is tests/test_run_table_record.py's. A tiny line walks there and back in tests/test_run_older_net.py."""
 
 from __future__ import annotations
 
@@ -156,24 +156,24 @@ def test_the_verdict_of_the_test_is_the_one_that_leads_here():
     assert json.dumps(run_table.load("BW")["block"]["generations"]) == "3"  # the test's own table is as it was played
 
 
-READINGS = {g: DOCS / name for g, name in ((975, "2026-12-24-rl-long-line-newer-pin/reading-a-975.json"), (1455, "2026-12-27-rl-long-line-whole-set/reading-a-1455.json"))}
+READINGS = {g: DOCS / name for g, name in ((975, "2026-12-24-rl-long-line-newer-pin/reading-a-975.json"), (1455, "2026-12-27-rl-long-line-whole-set/reading-a-1455.json"), (2175, "2026-12-28-rl-long-line-job-stays/reading-a-2175.json"))}
 BLOCKS = ((0, 1, 8, 9), (2, 3, 10, 11), (4, 5, 12, 13), (6, 7, 14, 15))  # the openings of a four's first net, its second and so on
 RUNGS = {"256": "n2048", "100": "n768"}
 
 
-def _block_scores(first: int, sims: str) -> list[float]:
-    """The four nets' scores at the reading's opponent, each from the wins and draws of its own 800 games."""
+def _block_scores(first: int, sims: str, rung: str | None = None) -> list[float]:
+    """The four nets' scores at the reading's opponent (``rung``: another one), each from the wins and draws of its own 800 games."""
     cells = {k: v for p in READINGS.values() for k, v in json.loads(p.read_text())["cells"].items()}
     out = []
     for i, chunks in enumerate(BLOCKS):
-        games = [cells[f"{RUNGS[sims]}_A-{first + i}_s{sims}_c{c}"]["wins_draws_losses"] for c in chunks]
+        games = [cells[f"{rung or RUNGS[sims]}_A-{first + i}_s{sims}_c{c}"]["wins_draws_losses"] for c in chunks]
         assert [sum(x) for x in games] == [200] * 4
         out.append(sum(w + d / 2 for w, d, _ in games) / 800)
     return out
 
 
-def _gains(new: int, old: int, sims: str) -> list[float]:
-    a, b = ([400 * math.log10(p / (1 - p)) for p in _block_scores(first, sims)] for first in (new, old))
+def _gains(new: int, old: int, sims: str, rung: str | None = None) -> list[float]:
+    a, b = ([400 * math.log10(p / (1 - p)) for p in _block_scores(first, sims, rung)] for first in (new, old))
     return [x - y for x, y in zip(a, b, strict=True)]
 
 
@@ -247,3 +247,84 @@ def test_the_index_and_the_older_records_name_the_reading_at_1455():
     assert f"Since the fork, A-495, the line has gained {fork[1:]}." in (DOCS / "README.md").read_text()
     for name in ("2026-12-23-rl-scratch-long-line.md", "2026-12-24-rl-long-line-newer-pin.md", "2026-12-24-rl-long-line-after-2175.md"):
         assert link in (DOCS / name).read_text()
+
+
+LS_RECORD = DOCS / "2026-12-28-rl-long-line-job-stays.md"
+
+
+def test_the_closing_reading_at_2175_follows_from_its_cells():
+    data, text = json.loads(READINGS[2175].read_text()), LS_RECORD.read_text().partition("### The closing reading at A-2175")[2]
+    decided, mine = data["decision"], data["calculated_by_the_author"]
+    assert hashlib.sha256(READINGS[2175].read_bytes()).hexdigest() in text
+    assert (decided["nets"], decided["closing"], decided["generation"], decided["since"], decided["missing"], decided["unread"]) == (
+        {"new": [2172, 2173, 2174, 2175], "old": [1452, 1453, 1454, 1455]}, True, 2175, 1455, [], None)
+    assert decided["point"] == decided["at"]["256"]["point"] >= 30
+    assert text.startswith(f"\n\n**{_ranged(decided['point'], decided['at']['256']['bound']).replace(' [', ' Elo [')} at 256 searches, where +30 was needed: the line goes on unchanged (2026-12-30).**")
+    assert len(data["cells"]) == 64
+    assert sum(sum(x["wins_draws_losses"]) for x in data["cells"].values()) == 12_800
+    assert "So 64 cells with 12,800 games were played" in text
+    for sims, rung, nodes, limit, name in (("256", "n2048", "2,048", "+30, passed", "**256, decides**"), ("100", "n1024", "1,024", "none", "100")):
+        at, gains = decided["at"][sims], _gains(2172, 1452, sims, rung)
+        assert decided["opponents"][sims][-1] == rung
+        assert at["point"] == pytest.approx(statistics.mean(gains), abs=1e-9)
+        assert at["interval"] == pytest.approx([at["point"] - at["bound"], at["point"] + at["bound"]], abs=1e-9)
+        assert [at["scores"][x] for x in ("new", "old")] == [pytest.approx(statistics.mean(_block_scores(g, sims, rung)), abs=1e-12) for g in (2172, 1452)]
+        assert mine["gain_by_block_2172_minus_1452_and_so_on"][sims] == [round(x, 1) for x in gains]
+        gain = _ranged(at["point"], at["bound"])
+        shown = f"**{gain}**" if sims == "256" else gain
+        assert f"| {name} | {nodes} | {at['scores']['new']:.3f} | {at['scores']['old']:.3f} | {shown} | {limit} |" in text
+    by_block = ["{}, {}, {} and {}".format(*(f"+{x:.1f}" for x in mine["gain_by_block_2172_minus_1452_and_so_on"][sims])) for sims in ("256", "100")]
+    assert f"at 256 searches give {by_block[0]}, at 100 {by_block[1]}." in text
+    # against 768 nodes, the first opponent at 100 searches: played, above 0.75, and without a word in the decision
+    first, other = statistics.mean(_block_scores(2172, "100")), mine["gain_at_100_against_768_nodes_which_does_not_count"]
+    assert first == pytest.approx(decided["first_scores"]["100"]["new"], abs=1e-12)
+    assert first > 0.75
+    assert f"the newer four had scored {first:.3f} at 100 searches against 768 nodes" in text
+    assert other["point"] == round(statistics.mean(_gains(2172, 1452, "100")), 1)
+    assert "**Against 768 nodes the gain is +{} [{}, {}].**".format(other["point"], *other["interval"]) in text
+
+
+def test_the_stretches_up_to_2175_and_their_differences_follow_from_the_evidence():
+    data, text = json.loads(READINGS[2175].read_text()), LS_RECORD.read_text().partition("### Is the growth slower than before?")[2]
+    mine, middle = data["calculated_by_the_author"], {g: g - 1.5 for g in (495, 975, 1455, 2175)}
+    stretches = [(old, new, *(json.loads(READINGS[new].read_text())["decision"]["at"]["256"][x] for x in ("point", "bound"))) for old, new in ((495, 975), (975, 1455), (1455, 2175))]
+    fork = mine["against_the_fork_at_256"]
+    assert fork["point"] == round(statistics.mean(_gains(2172, 492, "256")), 1) == round(sum(x[2] for x in stretches), 1)
+    bound = 1.96 * math.sqrt(fork["se"] ** 2 + 50)
+    assert fork["interval"] == pytest.approx([fork["point"] - bound, fork["point"] + bound], abs=0.1)
+    slopes = []
+    for old, new, gain, wide in (*stretches, (495, 2175, fork["point"], bound)):
+        folds = math.log(middle[new] / middle[old])
+        name, last = "All three" if (old, new) == (495, 2175) else f"A-{old} to A-{new}", new == 2175 and old == 1455
+        row = f"| {f'**{name}**' if last else name} | {f'**{new - old}**' if last else f'{new - old:,}'} | {folds:.2f} | "
+        shown = "+{} [{}, {}]".format(gain, *fork["interval"]) if old == 495 and new == 2175 else _ranged(gain, wide)  # the author's own range is kept to one decimal
+        assert row + f"{shown} | {gain / folds:.0f} ± {wide / folds:.0f} |" in text
+        slopes.append(gain / folds)
+    before = json.loads(READINGS[1455].read_text())["decision"]["against_the_fork"]
+    folds = math.log(middle[1455] / middle[495])
+    assert f"against the first two together ({before['point'] / folds:.0f} ± {before['bound'] / folds:.0f})." in text
+    words = []
+    for key, other in (("elo_an_e_fold_minus_that_of_the_stretch_before_at_256", slopes[1]), ("elo_an_e_fold_minus_that_from_495_to_1455_at_256", before["point"] / folds)):
+        d = mine[key]
+        assert d["point"] == pytest.approx(slopes[2] - other, abs=0.02)
+        assert d["interval"][0] < 0 < d["interval"][1]  # so "not established"
+        words.append("{:+.0f} [{:+.0f}, {:+.0f}]".format(d["point"], *d["interval"]).replace("-", "\u2212"))
+        assert "[{:+.0f}, {:+.0f}]".format(*d["drawn"]).replace("-", "\u2212") in text
+    assert f"The last one is {words[0]} Elo an e-fold against the one before, and {words[1]} against the first two together" in text
+    assert "**The line has gained {} Elo [{}, {}] since the fork, A-495,**".format(fork["point"], *fork["interval"]) in text
+
+
+def test_the_index_and_the_other_records_name_the_reading_at_2175():
+    at = json.loads(READINGS[2175].read_text())["decision"]["at"]["256"]
+    gain, link = _ranged(at["point"], at["bound"]).replace(" [", " Elo ["), "(2026-12-28-rl-long-line-job-stays.md#the-closing-reading-at-a-2175)"
+    assert f"**[The closing reading at A-2175]{link}: {gain} at 256 searches in 720 generations, limit +30, so the line goes on unchanged (2026-12-30).**" in (DOCS / "README.md").read_text()
+    assert f"**[The closing reading](#the-closing-reading-at-a-2175) gave {gain} at 256 searches, so the line goes on unchanged.**" in LS_RECORD.read_text()
+    times = {"README.md": 3,
+             "2026-12-23-rl-scratch-long-line.md": 1,
+             "2026-12-24-rl-long-line-after-2175.md": 1,
+             "2026-12-29-rl-long-line-goes-on.md": 2,
+             "2026-12-29-rl-long-line-bridge.md": 1}
+    for name, n in times.items():
+        text = (DOCS / name).read_text()
+        assert link in text
+        assert (name, text.count(gain)) == (name, n)  # every mention, so that a slip in one of them is seen
