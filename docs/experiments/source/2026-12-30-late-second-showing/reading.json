@@ -1,0 +1,1014 @@
+{
+ "what": "How much of what the net learned by heart from a row is left while later generations are trained. CPU reading of banked nets and rows, 2026-12-30.",
+ "rule_written_before_the_reading": [
+  "PLAN, written 2026-12-30 before any net or row of this reading was opened. CPU only, one thread, under heavy.lock.",
+  "",
+  "QUESTION. Would a second showing at a random age of 1 to W generations teach more about unseen positions than one at age 1?",
+  "The only known reason why it could: the row's own content, learned by heart from the first showing, has faded by then.",
+  "(Known, 12-24: worth of a second showing at age 1 for the policy R1 = 0.17 [-0.03, 0.40] of a new row over 15 nets; for the value about 1, so nothing",
+  " is to be won there. By heart at 0, 1 and 4 generations: -0.096 (once), -0.178, -0.172 (twice). The reading over 17 to 103 generations failed.)",
+  "",
+  "READING. Line A of run VP, generations 447 to 495: today's recipe in every setting (lr 2.5e-4, value head 0.5, w_wdl 0.25, two showings, EMA 0.996).",
+  "Rows of generations 452 to 456: trained games (350 a generation, 2 rows each) and all held-out games (3 rows each).",
+  "Published (averaged) nets 451 (saw none of them), 454, 456, 457, 459, 461, 465, 469, 473, 481, 489, 495.",
+  "Own content C(net, g) = [loss of trained rows, net minus 451] - [the same for held-out rows], by generation g, rows shown twice (net >= g+1).",
+  "F(d) = C at age d / C at ages 1 to 2, age d = net - g. Intervals 95 %, bootstrap over games.",
+  "",
+  "RULE, fixed now. Worth of the second showing at age d: R1(d) = 1 - (1 - 0.17) x F(d), averaged over the ages 1..W, at W = 4, 8, 16.",
+  "Effective rows a generation, policy: E(W) = 1 + mean R1. Gain at the end of a stage of 650 generations from A-3255 by the growth law:",
+  "160 x ln(1 + (E(W)/E(2) - 1) x 650/3905). Beside it the one-time pool of the optimiser study (23 to 31 Elo for all step noise, of which an endless window gets",
+  "at most 46 to 49 %): (1 - F) x 11 to 15.",
+  " - Both below +5 Elo against Stockfish for every W up to 16: NOT WORTH IT, no sampler is built, hand back.",
+  " - One of them at +5 or more: go on with steps 2 to 4 for that W.",
+  "The value is reported and decides nothing."
+ ],
+ "rows": {
+  "trained": 3500,
+  "held_out": 2808,
+  "games": 2687,
+  "generations": [
+   452,
+   456
+  ],
+  "net_before": 451,
+  "nets": [
+   454,
+   456,
+   457,
+   459,
+   461,
+   465,
+   469,
+   473,
+   481,
+   489,
+   495
+  ]
+ },
+ "policy": {
+  "by_age": [
+   {
+    "ages": [
+     1,
+     2
+    ],
+    "mean_age": 1.5,
+    "change": -0.1425,
+    "interval": [
+     -0.1571,
+     -0.1271
+    ],
+    "left": 1.0,
+    "left_interval": [
+     1.0,
+     1.0
+    ]
+   },
+   {
+    "ages": [
+     3,
+     4
+    ],
+    "mean_age": 3.5,
+    "change": -0.149,
+    "interval": [
+     -0.1643,
+     -0.133
+    ],
+    "left": 1.05,
+    "left_interval": [
+     0.97,
+     1.12
+    ]
+   },
+   {
+    "ages": [
+     5,
+     7
+    ],
+    "mean_age": 5.9,
+    "change": -0.1293,
+    "interval": [
+     -0.1452,
+     -0.1124
+    ],
+    "left": 0.91,
+    "left_interval": [
+     0.81,
+     1.0
+    ]
+   },
+   {
+    "ages": [
+     8,
+     10
+    ],
+    "mean_age": 9.0,
+    "change": -0.1086,
+    "interval": [
+     -0.1263,
+     -0.0903
+    ],
+    "left": 0.76,
+    "left_interval": [
+     0.66,
+     0.87
+    ]
+   },
+   {
+    "ages": [
+     11,
+     13
+    ],
+    "mean_age": 12.2,
+    "change": -0.0974,
+    "interval": [
+     -0.1167,
+     -0.0781
+    ],
+    "left": 0.68,
+    "left_interval": [
+     0.56,
+     0.81
+    ]
+   },
+   {
+    "ages": [
+     14,
+     17
+    ],
+    "mean_age": 15.8,
+    "change": -0.088,
+    "interval": [
+     -0.1048,
+     -0.0702
+    ],
+    "left": 0.62,
+    "left_interval": [
+     0.51,
+     0.73
+    ]
+   },
+   {
+    "ages": [
+     18,
+     24
+    ],
+    "mean_age": 19.5,
+    "change": -0.0884,
+    "interval": [
+     -0.1085,
+     -0.0678
+    ],
+    "left": 0.62,
+    "left_interval": [
+     0.49,
+     0.76
+    ]
+   },
+   {
+    "ages": [
+     25,
+     32
+    ],
+    "mean_age": 27.0,
+    "change": -0.0528,
+    "interval": [
+     -0.0722,
+     -0.0339
+    ],
+    "left": 0.37,
+    "left_interval": [
+     0.25,
+     0.5
+    ]
+   },
+   {
+    "ages": [
+     33,
+     43
+    ],
+    "mean_age": 38.0,
+    "change": -0.058,
+    "interval": [
+     -0.0772,
+     -0.039
+    ],
+    "left": 0.41,
+    "left_interval": [
+     0.28,
+     0.53
+    ]
+   }
+  ],
+  "not_yet_shown": {
+   "change": 0.0124,
+   "interval": [
+    -0.0047,
+    0.0291
+   ]
+  },
+  "shown_once": {
+   "change": -0.056,
+   "interval": [
+    -0.0748,
+    -0.0376
+   ]
+  }
+ },
+ "value": {
+  "by_age": [
+   {
+    "ages": [
+     1,
+     2
+    ],
+    "mean_age": 1.5,
+    "change": -0.0111,
+    "interval": [
+     -0.0179,
+     -0.0048
+    ],
+    "left": 1.0,
+    "left_interval": [
+     1.0,
+     1.0
+    ]
+   },
+   {
+    "ages": [
+     3,
+     4
+    ],
+    "mean_age": 3.5,
+    "change": -0.0124,
+    "interval": [
+     -0.02,
+     -0.0048
+    ],
+    "left": 1.11,
+    "left_interval": [
+     0.63,
+     1.88
+    ]
+   },
+   {
+    "ages": [
+     5,
+     7
+    ],
+    "mean_age": 5.9,
+    "change": -0.003,
+    "interval": [
+     -0.0106,
+     0.0046
+    ],
+    "left": 0.27,
+    "left_interval": [
+     -0.66,
+     0.83
+    ]
+   },
+   {
+    "ages": [
+     8,
+     10
+    ],
+    "mean_age": 9.0,
+    "change": -0.0063,
+    "interval": [
+     -0.0153,
+     0.0026
+    ],
+    "left": 0.57,
+    "left_interval": [
+     -0.36,
+     1.41
+    ]
+   },
+   {
+    "ages": [
+     11,
+     13
+    ],
+    "mean_age": 12.2,
+    "change": -0.0068,
+    "interval": [
+     -0.0155,
+     0.0023
+    ],
+    "left": 0.61,
+    "left_interval": [
+     -0.27,
+     1.56
+    ]
+   },
+   {
+    "ages": [
+     14,
+     17
+    ],
+    "mean_age": 15.8,
+    "change": -0.0049,
+    "interval": [
+     -0.0131,
+     0.0031
+    ],
+    "left": 0.44,
+    "left_interval": [
+     -0.39,
+     1.2
+    ]
+   },
+   {
+    "ages": [
+     18,
+     24
+    ],
+    "mean_age": 19.5,
+    "change": -0.0036,
+    "interval": [
+     -0.0129,
+     0.0056
+    ],
+    "left": 0.32,
+    "left_interval": [
+     -0.79,
+     1.18
+    ]
+   },
+   {
+    "ages": [
+     25,
+     32
+    ],
+    "mean_age": 27.0,
+    "change": -0.0009,
+    "interval": [
+     -0.0096,
+     0.008
+    ],
+    "left": 0.08,
+    "left_interval": [
+     -1.19,
+     0.76
+    ]
+   },
+   {
+    "ages": [
+     33,
+     43
+    ],
+    "mean_age": 38.0,
+    "change": 0.0022,
+    "interval": [
+     -0.0057,
+     0.0104
+    ],
+    "left": -0.2,
+    "left_interval": [
+     -1.64,
+     0.48
+    ]
+   }
+  ],
+  "not_yet_shown": {
+   "change": 0.0026,
+   "interval": [
+    -0.0066,
+    0.0111
+   ]
+  },
+  "shown_once": {
+   "change": -0.0046,
+   "interval": [
+    -0.0143,
+    0.0046
+   ]
+  }
+ },
+ "straight_line_ages_1_to_17": {
+  "4": {
+   "left": 0.93,
+   "interval": [
+    0.91,
+    0.94
+   ]
+  },
+  "8.5": {
+   "left": 0.79,
+   "interval": [
+    0.74,
+    0.84
+   ]
+  },
+  "16": {
+   "left": 0.57,
+   "interval": [
+    0.47,
+    0.68
+   ]
+  }
+ },
+ "estimates_by_the_rule": [
+  {
+   "second_showing_at_age_1": 0.17,
+   "window": 4,
+   "mean_left": 0.97,
+   "second_showing": 0.19,
+   "rows_factor": 1.021,
+   "elo_after_650": 0.6,
+   "interval_games_only": [
+    0.4,
+    0.7
+   ],
+   "elo_in_the_end": 3.0,
+   "noise_by_the_rule": [
+    0.3,
+    0.4
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.17,
+   "window": 8,
+   "mean_left": 0.91,
+   "second_showing": 0.24,
+   "rows_factor": 1.063,
+   "elo_after_650": 1.7,
+   "interval_games_only": [
+    1.3,
+    2.1
+   ],
+   "elo_in_the_end": 10.0,
+   "noise_by_the_rule": [
+    1.0,
+    1.3
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.17,
+   "window": 16,
+   "mean_left": 0.79,
+   "second_showing": 0.34,
+   "rows_factor": 1.146,
+   "elo_after_650": 3.8,
+   "interval_games_only": [
+    2.9,
+    4.8
+   ],
+   "elo_in_the_end": 22.0,
+   "noise_by_the_rule": [
+    2.3,
+    3.1
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.0,
+   "window": 4,
+   "mean_left": 0.97,
+   "second_showing": 0.03,
+   "rows_factor": 1.029,
+   "elo_after_650": 0.8,
+   "interval_games_only": [
+    0.6,
+    1.0
+   ],
+   "elo_in_the_end": 5.0,
+   "noise_by_the_rule": [
+    0.3,
+    0.4
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.0,
+   "window": 8,
+   "mean_left": 0.91,
+   "second_showing": 0.09,
+   "rows_factor": 1.088,
+   "elo_after_650": 2.3,
+   "interval_games_only": [
+    1.8,
+    2.9
+   ],
+   "elo_in_the_end": 14.0,
+   "noise_by_the_rule": [
+    1.0,
+    1.3
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.0,
+   "window": 16,
+   "mean_left": 0.79,
+   "second_showing": 0.21,
+   "rows_factor": 1.206,
+   "elo_after_650": 5.4,
+   "interval_games_only": [
+    4.1,
+    6.7
+   ],
+   "elo_in_the_end": 30.0,
+   "noise_by_the_rule": [
+    2.3,
+    3.1
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.34,
+   "window": 4,
+   "mean_left": 0.97,
+   "second_showing": 0.36,
+   "rows_factor": 1.014,
+   "elo_after_650": 0.4,
+   "interval_games_only": [
+    0.3,
+    0.5
+   ],
+   "elo_in_the_end": 2.0,
+   "noise_by_the_rule": [
+    0.3,
+    0.4
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.34,
+   "window": 8,
+   "mean_left": 0.91,
+   "second_showing": 0.4,
+   "rows_factor": 1.043,
+   "elo_after_650": 1.2,
+   "interval_games_only": [
+    0.9,
+    1.4
+   ],
+   "elo_in_the_end": 7.0,
+   "noise_by_the_rule": [
+    1.0,
+    1.3
+   ]
+  },
+  {
+   "second_showing_at_age_1": 0.34,
+   "window": 16,
+   "mean_left": 0.79,
+   "second_showing": 0.48,
+   "rows_factor": 1.101,
+   "elo_after_650": 2.7,
+   "interval_games_only": [
+    2.0,
+    3.3
+   ],
+   "elo_in_the_end": 15.0,
+   "noise_by_the_rule": [
+    2.3,
+    3.1
+   ]
+  }
+ ],
+ "toy": {
+  "what": "Linear net with noisy labels, each row shown twice, the second time at a random age of 1 to window - 1. Excess loss of the averaged net against window 2. 'fresh': as many updates, every row new. Three seeds. Run after the reading.",
+  "runs": [
+   {
+    "rate": 0.0005,
+    "drift": 0.0,
+    "window": 2,
+    "excess": 0.0259,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.0,
+    "window": 4,
+    "excess": 0.0232,
+    "against_today": 0.9
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.0,
+    "window": 8,
+    "excess": 0.0223,
+    "against_today": 0.86
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.0,
+    "window": 16,
+    "excess": 0.0206,
+    "against_today": 0.79
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.0,
+    "window": "fresh",
+    "excess": 0.012,
+    "against_today": 0.46
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.0,
+    "window": 2,
+    "excess": 0.0496,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.0,
+    "window": 4,
+    "excess": 0.0467,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.0,
+    "window": 8,
+    "excess": 0.0439,
+    "against_today": 0.88
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.0,
+    "window": 16,
+    "excess": 0.0392,
+    "against_today": 0.79
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.0,
+    "window": "fresh",
+    "excess": 0.0245,
+    "against_today": 0.49
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.0,
+    "window": 2,
+    "excess": 0.0911,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.0,
+    "window": 4,
+    "excess": 0.0875,
+    "against_today": 0.96
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.0,
+    "window": 8,
+    "excess": 0.079,
+    "against_today": 0.87
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.0,
+    "window": 16,
+    "excess": 0.069,
+    "against_today": 0.76
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.0,
+    "window": "fresh",
+    "excess": 0.0468,
+    "against_today": 0.51
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.0,
+    "window": 2,
+    "excess": 0.1614,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.0,
+    "window": 4,
+    "excess": 0.1515,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.0,
+    "window": 8,
+    "excess": 0.1318,
+    "against_today": 0.82
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.0,
+    "window": 16,
+    "excess": 0.1134,
+    "against_today": 0.7
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.0,
+    "window": "fresh",
+    "excess": 0.0856,
+    "against_today": 0.53
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.01,
+    "window": 2,
+    "excess": 0.0261,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.01,
+    "window": 4,
+    "excess": 0.0234,
+    "against_today": 0.9
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.01,
+    "window": 8,
+    "excess": 0.0227,
+    "against_today": 0.87
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.01,
+    "window": 16,
+    "excess": 0.0212,
+    "against_today": 0.81
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.01,
+    "window": "fresh",
+    "excess": 0.0123,
+    "against_today": 0.47
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.01,
+    "window": 2,
+    "excess": 0.0497,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.01,
+    "window": 4,
+    "excess": 0.0467,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.01,
+    "window": 8,
+    "excess": 0.0442,
+    "against_today": 0.89
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.01,
+    "window": 16,
+    "excess": 0.0397,
+    "against_today": 0.8
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.01,
+    "window": "fresh",
+    "excess": 0.0246,
+    "against_today": 0.49
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.01,
+    "window": 2,
+    "excess": 0.0912,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.01,
+    "window": 4,
+    "excess": 0.0874,
+    "against_today": 0.96
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.01,
+    "window": 8,
+    "excess": 0.0792,
+    "against_today": 0.87
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.01,
+    "window": 16,
+    "excess": 0.0694,
+    "against_today": 0.76
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.01,
+    "window": "fresh",
+    "excess": 0.0468,
+    "against_today": 0.51
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.01,
+    "window": 2,
+    "excess": 0.1615,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.01,
+    "window": 4,
+    "excess": 0.1514,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.01,
+    "window": 8,
+    "excess": 0.1319,
+    "against_today": 0.82
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.01,
+    "window": 16,
+    "excess": 0.1137,
+    "against_today": 0.7
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.01,
+    "window": "fresh",
+    "excess": 0.0856,
+    "against_today": 0.53
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.03,
+    "window": 2,
+    "excess": 0.0285,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.03,
+    "window": 4,
+    "excess": 0.0258,
+    "against_today": 0.91
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.03,
+    "window": 8,
+    "excess": 0.0258,
+    "against_today": 0.9
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.03,
+    "window": 16,
+    "excess": 0.0246,
+    "against_today": 0.86
+   },
+   {
+    "rate": 0.0005,
+    "drift": 0.03,
+    "window": "fresh",
+    "excess": 0.0148,
+    "against_today": 0.52
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.03,
+    "window": 2,
+    "excess": 0.051,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.03,
+    "window": 4,
+    "excess": 0.0479,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.03,
+    "window": 8,
+    "excess": 0.046,
+    "against_today": 0.9
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.03,
+    "window": 16,
+    "excess": 0.042,
+    "against_today": 0.82
+   },
+   {
+    "rate": 0.001,
+    "drift": 0.03,
+    "window": "fresh",
+    "excess": 0.0258,
+    "against_today": 0.51
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.03,
+    "window": 2,
+    "excess": 0.0921,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.03,
+    "window": 4,
+    "excess": 0.088,
+    "against_today": 0.96
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.03,
+    "window": 8,
+    "excess": 0.0804,
+    "against_today": 0.87
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.03,
+    "window": 16,
+    "excess": 0.0709,
+    "against_today": 0.77
+   },
+   {
+    "rate": 0.002,
+    "drift": 0.03,
+    "window": "fresh",
+    "excess": 0.0473,
+    "against_today": 0.51
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.03,
+    "window": 2,
+    "excess": 0.1621,
+    "against_today": 1.0
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.03,
+    "window": 4,
+    "excess": 0.1517,
+    "against_today": 0.94
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.03,
+    "window": 8,
+    "excess": 0.1327,
+    "against_today": 0.82
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.03,
+    "window": 16,
+    "excess": 0.1147,
+    "against_today": 0.71
+   },
+   {
+    "rate": 0.004,
+    "drift": 0.03,
+    "window": "fresh",
+    "excess": 0.0858,
+    "against_today": 0.53
+   }
+  ]
+ },
+ "policy_movement_a_generation": {
+  "what": "Mean probe KL over twelve generations from the one named, from the line's sealed manifests.",
+  "600": 0.0294,
+  "850": 0.0335,
+  "1100": 0.0304,
+  "1450": 0.0338,
+  "1800": 0.031,
+  "2170": 0.0324,
+  "2290": 0.0308
+ },
+ "sha256_of_the_banked_files": {
+  "PLAN.txt": "73dc5b69cef3b62fb148dd9302107e83a29f674eb578a99e134bdec2e52ef63c",
+  "fade.py": "076fc4fd8d335e52e5a3511cff81cf2b7016ca758c2f64b80e1d217adce49753",
+  "read.py": "7535672a18ab23cce04b37b3d4f0c02c713825c5388215031e15cf28451c5d4a",
+  "readout.txt": "a2562e5f536cd028f1cf3b40843b81410224225992c098a383b4cd6bcd735140",
+  "keys.npz": "dacf1bf6b81c2e953b54f044792e34706a9d60b34316f48a893ebda37ada5a5d",
+  "toyw.py": "68e9b2cdbd77e98797d45dab9bef39a6428f649edd2398890bc983c5a86dad5a",
+  "toy0.log": "8d39eddd52a3fe17c32eb97a796458161693e80eeeed3b7f312c43e6c94e9c2e",
+  "toy1.log": "df61cf327c08720bdc256b27b3ff59cdad97e1d1ea548a4b1d3717df59b1e45a",
+  "toy3.log": "3cd5bd9a864510c79381160c8a452f9836d682a59e17bfd4f507835cafeeef31"
+ }
+}
