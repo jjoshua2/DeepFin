@@ -29,6 +29,12 @@
 - **All else is LS's, as it runs,** with `block`, `seal_beside_ends` and `forward_helpers`, as the note of 2026-12-27 asks. A test compares every value.
 - **The room:** [LV's record](2026-12-29-rl-long-line-goes-on.md#room) carries it on from LS's four claims. The first claim wants about 145 GiB, near the 146 [below](#disk). From the third one on about 10 GiB a link have to be made free, not 8 [calculated].
 
+**Note of 2026-12-30: the closing reading is made, and its word is form A.** +51.1 Elo [30.6, 71.5] at 256 searches, where +30 was needed, in 720 generations. The numbers stand in [LS's record](2026-12-28-rl-long-line-job-stays.md#the-closing-reading-at-a-2175).
+
+- **Form A runs as [`LV`](2026-12-29-rl-long-line-goes-on.md#the-start) since 06:02.** The bridge from A-2175, `LW`, is not used.
+- **Form B begins only if a reading of LV is below its limit.** The next one is at A-3255.
+- **The card stood idle for about two and a half minutes,** from the reading's last cell at 06:00:50 to LV's first job at 06:03:22.
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).
