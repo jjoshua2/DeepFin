@@ -410,6 +410,29 @@
    ]
   }
  },
+ "straight_line_all_ages": {
+  "4": {
+   "left": 0.96,
+   "interval": [
+    0.95,
+    0.96
+   ]
+  },
+  "8.5": {
+   "left": 0.88,
+   "interval": [
+    0.85,
+    0.9
+   ]
+  },
+  "16": {
+   "left": 0.74,
+   "interval": [
+    0.69,
+    0.8
+   ]
+  }
+ },
  "estimates_by_the_rule": [
   {
    "second_showing_at_age_1": 0.17,
@@ -1000,15 +1023,95 @@
   "2170": 0.0324,
   "2290": 0.0308
  },
+ "calculated_afterwards": {
+  "what": "Inputs of the figures that the rule does not name. None of them was fixed before the reading.",
+  "generations_a_day": 436,
+  "stage": 650,
+  "days": 14,
+  "from_generation": 3255,
+  "elo_an_e_fold": {
+   "the law": 160,
+   "the most that form B can have": 75,
+   "a line that stands, by its gain in a stage": 5
+  },
+  "toy_rates_like_the_real_net": {
+   "compared from age 4 on": [
+    0.0005,
+    0.001
+   ],
+   "compared from ages 1 to 2 on": [
+    0.001,
+    0.002
+   ]
+  },
+  "window_32": "the shares left, interpolated between the mean ages of the table, averaged over the ages 1 to 32",
+  "reading_sd": 10.7,
+  "replay_test": {
+   "generations": 48,
+   "arms": 2,
+   "seeds": 2,
+   "updates_a_generation": 285,
+   "updates_a_second": 7.35,
+   "from_generation": 2175,
+   "direct_pairs": 2800,
+   "minutes_for_400_pairs": [
+    25,
+    30
+   ],
+   "interval_of_400_pairs": 20.3,
+   "direct_elo_for_one_against_stockfish": 2,
+   "generations_with_rows": 64,
+   "gib_a_generation": 0.17
+  }
+ },
+ "windows_of_others": {
+  "KataGo, arXiv 1902.10565v5, appendix C": {
+   "rule": "window = c (1 + b ((rows / c)^a - 1) / a)",
+   "c": 250000,
+   "a": 0.75,
+   "b": 0.4,
+   "our_rows_a_generation": 70260
+  },
+  "a published chess run, arXiv 2609.37447, by the literature study of 2026-12-24": {
+   "generations": [
+    24,
+    80
+   ]
+  }
+ },
+ "working_copies_last_changed": {
+  "what": "2026-12-30, local time, by the author's own files. Nobody else can check it. The banked copies were all made at 15:10 or later.",
+  "PLAN.txt": "14:29:26",
+  "rows": "14:30:55",
+  "first net's losses (451)": "14:34:13",
+  "last net's losses (489)": "14:57:20",
+  "toy, first runs": "15:12:25"
+ },
  "sha256_of_the_banked_files": {
   "PLAN.txt": "73dc5b69cef3b62fb148dd9302107e83a29f674eb578a99e134bdec2e52ef63c",
   "fade.py": "076fc4fd8d335e52e5a3511cff81cf2b7016ca758c2f64b80e1d217adce49753",
+  "keys.npz": "dacf1bf6b81c2e953b54f044792e34706a9d60b34316f48a893ebda37ada5a5d",
+  "kl.py": "26997354b464590872d14a873acf6c09396c493899025205bcfa93f780e1a962",
   "read.py": "7535672a18ab23cce04b37b3d4f0c02c713825c5388215031e15cf28451c5d4a",
   "readout.txt": "a2562e5f536cd028f1cf3b40843b81410224225992c098a383b4cd6bcd735140",
-  "keys.npz": "dacf1bf6b81c2e953b54f044792e34706a9d60b34316f48a893ebda37ada5a5d",
-  "toyw.py": "68e9b2cdbd77e98797d45dab9bef39a6428f649edd2398890bc983c5a86dad5a",
+  "res_451.npz": "911f9e88169689d200da4432d1a7efaa38e0c36979e7f540d52fe8331d14fd0c",
+  "res_454.npz": "8d50e3d73b9a4052ec92f229a115d89f406e9afd9a1dc27833da5e713930bdd6",
+  "res_456.npz": "0c79f657ecb40b2d4751295e9fcf869bd872282eeec1347ee4ef0d951e40c1ff",
+  "res_457.npz": "6fa7bf835147b37134b9e34ea3b1917bc2dbcfe114a04bcc55d041ba82b842cf",
+  "res_459.npz": "b9035fb3963bf6322393cb6c15e9373d2adbeee59c9acdc8edf308cedafac4de",
+  "res_461.npz": "baedf3e212c11de8ba7c16a5f8168089d4260a48b3a2276adefa8094ebcbd4bc",
+  "res_465.npz": "7284e1c2ae6b26272396d3778bd076a817d894216356c0dbf0ba8f1a69428e14",
+  "res_469.npz": "93ac52796ca5205c2cf16e99a11387cba9482b4588dd47d03f8b15d128e92bd0",
+  "res_473.npz": "c8681d7ddf6020c3e9bd0616a8378e229a078a0ca0a35669436325c5ba3dfc1e",
+  "res_481.npz": "86cdbe3188db3762d86185cc994a299ed92d0f20ae56061821e031bf18bd777f",
+  "res_489.npz": "85845d67a9fa3b55232116c929418415c447b2130f531db9ae93f75078b0eda6",
+  "res_495.npz": "2873f35b51f2a97180439af8d25ef81438768a410ee8637691cc9b31d11db852",
+  "rows.log": "6955cc9155a9ed419a7a10837e28d30461b987d50e37418f2fa72819ee651ce7",
+  "run1.log": "dac0044c5fdb0837bfe7e133b9fa1bf188807ab437e19e67d4d1d3f71b72f54c",
+  "run2.log": "f7df5496ae209fb36acc76d809934f094e0b9dc1ce1cc451bc0f48e6347dbfd9",
   "toy0.log": "8d39eddd52a3fe17c32eb97a796458161693e80eeeed3b7f312c43e6c94e9c2e",
   "toy1.log": "df61cf327c08720bdc256b27b3ff59cdad97e1d1ea548a4b1d3717df59b1e45a",
-  "toy3.log": "3cd5bd9a864510c79381160c8a452f9836d682a59e17bfd4f507835cafeeef31"
+  "toy3.log": "3cd5bd9a864510c79381160c8a452f9836d682a59e17bfd4f507835cafeeef31",
+  "toyw.py": "68e9b2cdbd77e98797d45dab9bef39a6428f649edd2398890bc983c5a86dad5a"
  }
 }
