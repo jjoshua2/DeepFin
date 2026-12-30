@@ -11,10 +11,13 @@ from __future__ import annotations
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -243,3 +246,171 @@ def test_pid_that_vanishes_after_eacces_is_skipped(tmp_path):
     reason, _, notes = g.probe_processes(_seams(root, fd_stat=fd_stat), SELF, UID)
     assert reason is None, reason
     assert any("pid 702" in n for n in notes), notes
+
+
+# ── The look between two children of one launch: it waits, and lets a process be that the kernel is ending ──
+
+LIVES, ENDS = 0x400000, 0x40040C  # a task's flags as Linux 6.18 showed them of a live process and of one in the middle of its end; 0x4 is PF_EXITING
+TODAYS = "cannot read the fds of pid 702 ({}): [Errno 13] Permission denied: '{}/fd'; its GPU use cannot be checked"
+
+
+def _device(rdev: int) -> Any:
+    return SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=rdev)
+
+
+class Shut:
+    """Process 702, whose fds cannot be read. ``then`` comes over it after ``at`` seconds of the look's waiting."""
+
+    def __init__(self, tmp_path: Path, argv: list[str], tasks: dict[int, tuple[str, int]], then: Callable[[Shut], None] | None = None, at: float = 1.0) -> None:
+        self.root, self.slept, self.then, self.at = tmp_path / "proc", 0.0, then, at
+        _proc_dir(self.root, SELF, 1, ["python3", "-c", "pass"])
+        self.d = _proc_dir(self.root, 702, 1, argv)
+        for tid, (state, flags) in tasks.items():
+            (self.d / "task" / str(tid)).mkdir(parents=True)
+            (self.d / "task" / str(tid) / "stat").write_text(f"{tid} (a) R (b) {state} 1 702 702 0 -1 {flags} 7 7\n")
+        (self.d / "stat").write_text((self.d / "task/702/stat").read_text())
+        (self.d / "fd").mkdir()
+        (self.d / "fd/3").write_text("")
+        (self.d / "fd").chmod(0)
+        self.stats: dict[Path, Any] = {self.d / "fd/3": _device(0)}  # None: it cannot be read
+
+    def opens(self, rdev: int | None = 0) -> None:
+        """``rdev``: of the device behind its fd; None: the list of its fds can be read, and the fd itself cannot."""
+        self.stats[self.d / "fd/3"] = None if rdev is None else _device(rdev)
+        (self.d / "fd").chmod(0o755)
+
+    def goes(self) -> None:
+        (self.d / "fd").chmod(0o755)
+        shutil.rmtree(self.d)
+
+    def sleep(self, s: float) -> None:
+        self.slept += s
+        if self.then is not None and self.slept >= self.at:
+            then, self.then = self.then, None
+            then(self)
+
+    def fd_stat(self, path: Path) -> Any:
+        if self.stats[path] is None:
+            raise PermissionError("denied")
+        return self.stats[path]
+
+    def looks(self) -> tuple[str | None, list[str]]:
+        """still_alone's reason, and whom it names."""
+        named: list[str] = []
+        try:
+            return g.still_alone(_seams(self.root, sleep=self.sleep, fd_stat=self.fd_stat), asks=False, queries=named)[0], named
+        finally:
+            if self.d.exists():
+                (self.d / "fd").chmod(0o755)
+
+    def todays(self, argv: str) -> str:
+        return g.one_line(TODAYS.format(argv, self.d))  # still_alone gives one line, cut at 200 characters
+
+
+ONE = {702: ("D", LIVES)}
+
+
+def _turns_zombie(p: Shut) -> None:
+    for f in (p.d / "stat", p.d / "task/702/stat"):
+        f.write_text(_stat_line(702, "Z"))
+
+
+@pytest.mark.parametrize("then", [Shut.goes, _turns_zombie], ids=["is gone", "is a zombie"])
+def test_a_process_that_ends_during_the_look_ends_no_block(tmp_path, then):
+    p = Shut(tmp_path, [], ONE, then)
+    assert p.looks() == (None, [])
+    assert 1.0 <= p.slept < 1.2  # no longer than it has to
+
+
+def test_a_process_that_lives_and_stays_unreadable_is_refused_with_todays_words(tmp_path):
+    p = Shut(tmp_path, ["own.py", "--x"], ONE)
+    assert p.looks() == (p.todays("own.py --x"), [])
+    assert p.slept == pytest.approx(g.LOOK_AGAIN_S + 0.08)
+
+
+@pytest.mark.parametrize(("rdev", "why"), [(GPU_RDEV, "a process holds the GPU device: pid 702 via fd 3: own.py"), (0, None)], ids=["holds the card", "holds nothing"])
+def test_a_process_that_becomes_readable_is_judged_by_its_fds(tmp_path, rdev, why):
+    assert Shut(tmp_path, ["own.py"], ONE, lambda p: p.opens(rdev)).looks() == (why, [])
+
+
+def test_one_that_becomes_readable_and_is_a_query_is_let_be_like_any_query(tmp_path):
+    def shows(p: Shut) -> None:
+        p.opens(GPU_RDEV)
+        (p.d / "exe").symlink_to("/usr/lib/wsl/lib/nvidia-smi")
+        p.stats[p.d / "exe"] = SimpleNamespace(st_uid=0, st_mode=stat.S_IFREG | 0o555)
+
+    assert Shut(tmp_path, ["nvidia-smi", "-q"], ONE, shows).looks() == (None, ["pid 702: nvidia-smi -q"])
+
+
+def test_one_whose_single_fd_cannot_be_read_then_is_not_waited_for_a_second_time(tmp_path):
+    p = Shut(tmp_path, ["own.py"], ONE, lambda p: p.opens(None))
+    assert p.looks() == ("cannot read fd 3 of pid 702 (own.py): denied; its GPU use cannot be checked", [])
+    assert p.slept < 1.3
+
+
+@pytest.mark.parametrize("tasks", [{702: ("D", ENDS)}, {702: ("Z", ENDS), 703: ("D", ENDS)}, {702: ("D", ENDS), 703: ("X", LIVES)}], ids=["one task", "the leader is dead", "a thread is dead"])
+def test_a_process_that_the_kernel_is_ending_ends_no_block_and_is_named(tmp_path, tasks):
+    """As on 2026-12-29: no command line, unreadable fds, and an end that lasts until the card is free."""
+    p = Shut(tmp_path, [], tasks)
+    assert p.looks() == (None, ["pid 702: the kernel is ending it, and its fds cannot be read: <empty cmdline>"])
+    assert p.slept == pytest.approx(g.LOOK_AGAIN_S + 0.08)
+
+
+@pytest.mark.parametrize("tasks", [{702: ("Z", ENDS), 703: ("S", LIVES)}, {702: ("D", ENDS), 703: ("R", LIVES), 704: ("D", ENDS)}], ids=["behind a dead leader", "among others"])
+def test_one_thread_that_lives_is_enough_to_refuse(tmp_path, tasks):
+    p = Shut(tmp_path, [], tasks)
+    assert p.looks() == (p.todays("<empty cmdline>"), [])
+
+
+@pytest.mark.parametrize("text", ["702 (x) D 1 702", "702 (x) D 1 702 702 0 -1 many 7", ""], ids=["too short", "no number", "empty"])
+def test_what_cannot_be_read_of_a_task_is_no_end(tmp_path, text):
+    p = Shut(tmp_path, [], {702: ("D", ENDS)})
+    (p.d / "task/702/stat").write_text(text)
+    assert p.looks() == (p.todays("<empty cmdline>"), [])
+
+
+def test_one_that_goes_right_after_the_last_look_is_gone(tmp_path, monkeypatch):
+    p = Shut(tmp_path, [], ONE)
+    monkeypatch.setattr(g, "_in_its_end", lambda _: p.goes() or False)
+    assert p.looks() == (None, [])
+
+
+def test_no_task_is_no_end(tmp_path):
+    p = Shut(tmp_path, [], {702: ("D", ENDS)})
+    shutil.rmtree(p.d / "task/702")
+    assert p.looks() == (p.todays("<empty cmdline>"), [])
+
+
+def test_a_process_in_its_end_hides_no_job_behind_it(tmp_path):
+    p = Shut(tmp_path, [], {702: ("D", ENDS)})
+    d = _proc_dir(p.root, 703, 1, ["own.py"])
+    (d / "fd").mkdir()
+    (d / "fd/5").write_text("")
+    p.stats[d / "fd/5"] = _device(GPU_RDEV)
+    why, named = p.looks()
+    assert (why, len(named)) == ("a process holds the GPU device: pid 703 via fd 5: own.py", 1)
+
+
+@pytest.mark.parametrize("tasks", [{702: ("D", ENDS)}, ONE], ids=["in its end", "lives"])
+def test_the_full_check_waits_and_refuses_as_before(tmp_path, tasks):
+    """A launch asks again by itself. Only the look between two children gives a process time, and lets one be."""
+    p = Shut(tmp_path, [], tasks)
+    try:
+        assert g.probe_processes(_seams(p.root, sleep=p.sleep, fd_stat=p.fd_stat), SELF, UID)[0] == TODAYS.format("<empty cmdline>", p.d)
+    finally:
+        p.opens()
+    assert p.slept == pytest.approx(0.08)
+
+
+def test_an_allowlisted_agent_costs_no_wait(tmp_path):
+    p = Shut(tmp_path, ["/usr/bin/ssh-agent", "-s"], ONE)
+    assert p.looks() == (None, [])
+    assert p.slept == pytest.approx(0.08)
+
+
+def test_the_kernel_sets_the_flag_on_a_real_ended_process_and_not_on_a_real_live_one(zombie):
+    """The ninth field is read, and this kernel means by it what the gate does."""
+    assert g._in_its_end(Path(f"/proc/{zombie}"))
+    fields = Path(f"/proc/{zombie}/stat").read_text().rpartition(")")[2].split()
+    assert int(fields[6]) & g._PF_EXITING  # not by its state alone
+    assert not g._in_its_end(Path("/proc/self"))
