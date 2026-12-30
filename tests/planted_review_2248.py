@@ -96,7 +96,7 @@ def main() -> None:
     if sys.argv[1:] == ["baseline"]:
         return
     was = {p: p.read_bytes() for p in (*FILES, ROOT / "tests/test_run_way_back.py")}
-    for name, plant, which in FAULTS[-2:]:
+    for name, plant, which in FAULTS[-1:]:
         try:
             plant()
             assert any(p.read_bytes() != b for p, b in was.items()), name

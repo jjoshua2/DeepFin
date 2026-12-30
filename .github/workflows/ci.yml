@@ -3,7 +3,7 @@ name: CI
 # This branch only: a reviewer's look at pull request 2248.
 on:
   push:
-    branches: [checks/2248-review-walk]
+    branches: [checks/2248-review-limit]
   workflow_dispatch:
 
 jobs:
