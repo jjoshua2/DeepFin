@@ -279,6 +279,9 @@ class Shut:
         self.stats[self.d / "fd/3"] = None if rdev is None else _device(rdev)
         (self.d / "fd").chmod(0o755)
 
+    def shuts(self) -> None:
+        (self.d / "fd").chmod(0)
+
     def goes(self) -> None:
         (self.d / "fd").chmod(0o755)
         shutil.rmtree(self.d)
@@ -354,6 +357,13 @@ def test_a_process_that_the_kernel_is_ending_ends_no_block_and_is_named(tmp_path
     p = Shut(tmp_path, [], tasks)
     assert p.looks() == (None, ["pid 702: the kernel is ending it, and its fds cannot be read: <empty cmdline>"])
     assert p.slept == pytest.approx(g.LOOK_AGAIN_S + 0.08)
+
+
+@pytest.mark.parametrize(("then", "named"), [(Shut.goes, []), (Shut.shuts, ["pid 702: the kernel is ending it, and its fds cannot be read: own.py"])], ids=["it is gone", "it is still ending"])
+def test_one_whose_end_begins_between_the_list_of_its_fds_and_the_look_at_one(tmp_path, then, named):
+    p = Shut(tmp_path, ["own.py"], {702: ("D", ENDS)}, then, at=0.1)
+    p.opens(None)
+    assert p.looks() == (None, named)
 
 
 @pytest.mark.parametrize("tasks", [{702: ("Z", ENDS), 703: ("S", LIVES)}, {702: ("D", ENDS), 703: ("R", LIVES), 704: ("D", ENDS)}], ids=["behind a dead leader", "among others"])
