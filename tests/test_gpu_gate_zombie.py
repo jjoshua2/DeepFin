@@ -328,7 +328,7 @@ def test_a_process_that_ends_during_the_look_ends_no_block(tmp_path, then):
 def test_a_process_that_lives_and_stays_unreadable_is_refused_with_todays_words(tmp_path):
     p = Shut(tmp_path, ["own.py", "--x"], ONE)
     assert p.looks() == (p.todays("own.py --x"), [])
-    assert p.slept == pytest.approx(g.LOOK_AGAIN_S + 0.08)
+    assert p.slept == pytest.approx(3.08)  # the three seconds that docs/operations.md names, after the full check's tenth
 
 
 @pytest.mark.parametrize(("rdev", "why"), [(GPU_RDEV, "a process holds the GPU device: pid 702 via fd 3: own.py"), (0, None)], ids=["holds the card", "holds nothing"])
@@ -383,6 +383,34 @@ def test_one_that_goes_right_after_the_last_look_is_gone(tmp_path, monkeypatch):
     p = Shut(tmp_path, [], ONE)
     monkeypatch.setattr(g, "_in_its_end", lambda _: p.goes() or False)
     assert p.looks() == (None, [])
+
+
+class Threads:
+    """A process's folder whose threads differ from look to look; the last look stays. A thread is its flags, or None: gone before it could be read."""
+
+    def __init__(self, *looks: list[int | None], flags: int | None = None) -> None:
+        self.looks, self.flags = list(looks), flags
+
+    def __truediv__(self, _: str) -> Threads:
+        return self
+
+    def iterdir(self) -> list[Threads]:
+        now = self.looks.pop(0) if len(self.looks) > 1 else self.looks[0]
+        return [Threads(flags=flags) for flags in now]
+
+    def read_text(self) -> str:
+        if self.flags is None:
+            raise FileNotFoundError
+        return f"7 (x) D 1 7 7 0 -1 {self.flags} 0"
+
+
+@pytest.mark.parametrize(("looks", "end"), [
+    ([[ENDS, None], [ENDS]], True), ([[ENDS], [ENDS, None], [ENDS]], True), ([[ENDS], [ENDS, LIVES]], False), ([[ENDS, LIVES], [ENDS], [ENDS, LIVES]], False),
+    ([[ENDS], [ENDS, LIVES]] * 20, False),
+], ids=["a thread goes", "one goes in the second look", "a new thread was missed", "one was missed in the second look", "no two looks agree"])
+def test_one_look_alone_does_not_decide_that_a_process_is_ending(looks, end):
+    folder: Any = Threads(*looks)
+    assert g._in_its_end(folder) is end
 
 
 def test_no_task_is_no_end(tmp_path):

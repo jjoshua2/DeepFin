@@ -501,16 +501,26 @@ def _exited_holding_nothing(pdir: Path, sleep: Callable[[float], None]) -> bool:
 
 def _in_its_end(pdir: Path) -> bool:
     """Every task of the process is dead, or the kernel is ending it. Then none of them runs code of its program again: it can start no work
-    on the card. It may still hold the device, and memory there, until the kernel is done. Whatever cannot be read is no end."""
+    on the card. It may still hold the device, and memory there, until the kernel is done. Whatever cannot be read is no end.
+    Two looks in a row have to agree: between the list of the tasks and the read of one of them a task may go, or hand on to a new one."""
     def ending(task: Path) -> bool:
         fields = (task / "stat").read_text().rpartition(")")[2].split()
         return fields[0] in _DEAD_STATES or bool(int(fields[6]) & _PF_EXITING)
 
-    try:
-        tasks = list((pdir / "task").iterdir())
-        return bool(tasks) and all(ending(t) for t in tasks)
-    except (OSError, IndexError, ValueError):
-        return False
+    def look() -> bool:
+        try:
+            tasks = list((pdir / "task").iterdir())
+            return bool(tasks) and all(ending(t) for t in tasks)
+        except (OSError, IndexError, ValueError):
+            return False
+
+    before = look()
+    for _ in range(5):
+        now = look()
+        if now == before:
+            return now
+        before = now
+    return False
 
 
 def _after_a_wait(pdir: Path, sleep: Callable[[float], None]) -> str | None:
