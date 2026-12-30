@@ -425,13 +425,14 @@ def left(run: Path) -> list[int]:
 
 class World:
     """The first link of ``table``, continued from the sealed tiny VP run, in a folder of its own. Or link ``link``, continued from the sealed link ``parent`` beside it, whose
-    table and the ones before it are ``known``."""
+    table and the ones before it are ``known``. ``reading``: the decision made at the end of that link, as its recount gives it."""
 
-    def __init__(self, at: Path, vp: SimpleNamespace, table: dict, *, parent: Path | None = None, link: int = 1, known: dict[str, dict] | None = None) -> None:
+    def __init__(self, at: Path, vp: SimpleNamespace, table: dict, *, parent: Path | None = None, link: int = 1, known: dict[str, dict] | None = None,
+                 reading: dict | None = None) -> None:
         self.at, self.line = at.resolve(), table["control"]
         self.base = max(int(d.name[4:]) for d in ((parent or vp.run) / self.line / "loop").glob("gen_*"))
         with patch.object(run_table, "N_MIN", 1), rt.around(vp):
-            self.walk = rt.Walk(self.at, table, parent or vp.run, link=link, known=known)
+            self.walk = rt.Walk(self.at, table, parent or vp.run, link=link, known=known, reading=reading)
         self.run, self.permit = self.walk.run, self.walk.permit
         permit = {**read(self.permit), "gpu_python": sys.executable}
         self.permit.unlink()
@@ -442,8 +443,8 @@ class World:
         self.file, self.card = here / "world.json", here / "card.json"
         shows(self.card)
         made = programs(here, supervisor=("stand_in", "walks"), conductor=("card", "holds"), job=("stand_in", "plays"))
-        said = {"next_main_line": table["parent"]["line"], "owner_decides": [], "unread_arms": [],
-                "openings": ["openings/theirs.jsonl", sha(self.at / "bank/openings/theirs.jsonl")]}
+        said = reading or {"next_main_line": table["parent"]["line"], "owner_decides": [], "unread_arms": [],
+                           "openings": ["openings/theirs.jsonl", sha(self.at / "bank/openings/theirs.jsonl")]}
         self.file.write_text(json.dumps({  # not sorted: the digest of a table goes by its order
             "top": os.getpid(), "tables": {**(known or {}), table["name"]: table}, "probe": vp.probe, "n": dict(vp_tiny.N), "said": said, "vsc_end": sha(self.at / "VSC/end.json"),
             "programs": made}))
