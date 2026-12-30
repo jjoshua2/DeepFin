@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import subprocess
 import sys
+import time
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+LOG, LIMIT_S = ROOT / "out.log", 150
 GATE = ROOT / "chess_anti_engine/utils/gpu_gate.py"
 TESTS = ("tests/test_gpu_gate_zombie.py", "tests/test_gpu_gate.py", "tests/test_gpu_gate_sharing.py", "tests/test_gpu_gate_review2.py")
 FAULTS = [
@@ -38,7 +40,12 @@ FAULTS = [
 def failed() -> set[str]:
     out = ROOT / "out.xml"
     out.unlink(missing_ok=True)
-    subprocess.run([sys.executable, "-m", "pytest", "-q", "--tb=line", f"--junitxml={out}", *TESTS], cwd=ROOT, check=False, stdout=subprocess.DEVNULL)
+    began = time.monotonic()
+    try:
+        subprocess.run([sys.executable, "-u", "-m", "pytest", "-v", "--tb=line", f"--junitxml={out}", *TESTS], cwd=ROOT, check=False, stdout=LOG.open("w"), timeout=LIMIT_S)
+    except subprocess.TimeoutExpired:  # subprocess.run has ended it
+        return {f"HANGS for {LIMIT_S} s in " + LOG.read_text().splitlines()[-1]}
+    print("seconds", round(time.monotonic() - began, 1), flush=True)
     cases = list(ET.parse(out).getroot().iter("testcase"))
     assert len(cases) > 100, len(cases)
     return {str(c.get("name")) for c in cases if c.find("failure") is not None or c.find("error") is not None}
