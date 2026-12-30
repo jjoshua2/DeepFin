@@ -248,11 +248,11 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 | 3 | **PUCT in self-play** in place of Gumbel search, at the same number of network calls | never tried in this loop | only if [PF](2026-12-21-puct-vs-fb-equal-nodes.md), registered and not played yet, does not speak against it. Missing: the collector, and its cost |
 | 4 | **200 / 32 searches** | last, because it makes a generation 1.7 times as dear [C] and so every stage after it. Two forks read +15.9 [−5, +37] and −11.5 ±21 [M] | the search is there. Missing: a chain whose table may change it |
 
-**Note of 2026-12-30: stage 2 is passed over,** and the row above stays as it was registered.
-
-- **[What a row teaches by heart fades slowly](2026-12-30-late-second-showing.md):** after 14 to 17 generations about 60% of it is left. By the estimate from that a second showing would teach about 0.34 of a new row where today's teaches 0.17.
-- **By the rule written before that reading it is not worth it. With one of its formulas corrected afterwards, window 16 straddles the limit,** so this is the coordinator's judgement. No strength was measured, and nobody has repeated the reading.
-- **The sampler, its ledger and the replay test are not made,** and no rows are held back for them. So the stage is not ready, and by the rule below the next one that is ready begins.
+> **Note of 2026-12-30: stage 2 is passed over,** and the row above stays as it was registered.
+>
+> - **[What a row teaches by heart fades slowly](2026-12-30-late-second-showing.md):** after 14 to 17 generations about 60% of it is left. By the estimate from that a second showing would teach about 0.34 of a new row where today's teaches 0.17.
+> - **By the rule written before that reading it is not worth it. With one of its formulas corrected afterwards, window 16 straddles the limit,** so this is the coordinator's judgement. No strength was measured, and nobody has repeated the reading.
+> - **The sampler, its ledger and the replay test are not made,** and no rows are held back for them. So the stage is not ready, and by the rule below the next one that is ready begins.
 
 - **A stage that is not ready is passed over,** and the next one that is ready begins. It keeps its place for later.
 - **What the replay tests decide first.** A stage costs 20 to 40 hours, a replay on banked rows about one. A change that has a replay test begins only if that test does not speak against it.

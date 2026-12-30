@@ -60,7 +60,7 @@ All [C]. The two estimates look at the same effect from two sides and must not b
 
 - **For window 16** a second showing would teach the policy about 0.34 of a new row where today's teaches 0.17, so a generation would count for 1.15 of today's.
 - **By the rule as written both stay below +5,** so it says stop.
-- **The correction:** the rule took the noise that goes away to be in proportion to the fading. A toy, a linear net with noisy labels, says that it is more: 14 to 21% of the standing noise for window 16 and not about 10%. The toy ran after the reading, and its learning rate was then chosen so that it fades like the real net. With a target that moves, the gain is at the lower end but keeps its sign.
+- **The correction:** the rule took the noise that goes away to be in proportion to the fading. A toy, a linear net with noisy labels, says that it is more: 14 to 21% of the standing noise for window 16 and not about 10%. The toy ran after the reading, and of its four learning rates the two were then taken that fade most like the real net. With a target that moves, the gain is at the lower end but keeps its sign.
 - **The corrected numbers are upper bounds.** They take the net's whole movement in a generation for noise, 24 to 32 Elo at today's movement, and a part of it is learning.
 - **Estimate 1 is on the high side too:** it counts all strength as policy. Its interval holds only the draw of the games. Over the range of 0.17, −0.03 to 0.40, the +3.8 becomes +5.7 to +2.3.
 - **75 Elo an e-fold is the most that form B can have,** because it begins only when a reading of the line is below +30.
