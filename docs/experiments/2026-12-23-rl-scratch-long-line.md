@@ -14,6 +14,8 @@ decided this before any reading. LM takes over the fork, both readings and their
 
 **Note of 2026-12-26: day two is read, and the line goes on.** +128.3 Elo [107.4, 149.2] at 256 simulations, where the limit was +40. The numbers stand in [LO's record](2026-12-24-rl-long-line-newer-pin.md#the-reading-at-a-975), because the line runs as LO by now.
 
+**Note of 2026-12-29: day four is read, and the line goes on.** +67.3 Elo [46.9, 87.8] at 256 simulations, where the limit was +30. Since the fork it is +195.6 [174.5, 216.8]. The numbers stand in [LQ's record](2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455), because the line ran as LQ by then. Both compare across a change of the recipe: from A-1336 on an older net plays.
+
 **What this is about.** The scratch loop trains a chess net from nothing but its own games. In the last days most of its time went into testing changes: from 12-18 to 12-21 the main line itself had about 14% of
 the hours. Few of the changes helped. This run changes nothing. It lets the main line run alone for days and asks one question: does its strength keep growing as it has?
 

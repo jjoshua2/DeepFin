@@ -1,9 +1,9 @@
-"""The registered scripts of run PF (our UCI PUCT against FB at equal nodes), and the FB seat's take-effect.
+"""The registered scripts of run PF (our UCI PUCT against FB at equal nodes), and the search settings of both seats.
 
 The launcher (``pf.sh.txt``) is run stage by stage with GPF's stub in place of the match harness and its engines
 (``tests/test_gpf_fair_play_scripts.py``): it searches nothing, opens no device and has a neutral name, so a GPU gate that
 reads command lines does not see a match. The tool (``pf_tool.py.txt``) writes the books, names the net and applies the
-registered rule. The FB seat's options are also driven through the real UCI command path on the CPU, with a counting
+registered rule. Both seats' options are also driven through the real UCI command path on the CPU, with a counting
 evaluator, so the target batch of 1 is observed at the evaluator it changes, not at the option that sets it.
 """
 from __future__ import annotations
@@ -707,7 +707,7 @@ def test_the_smoke_pace_is_reported_against_f_in_sb_and_the_wall_limits(tmp_path
     assert (out["fb_256_over_f_256_in_sb"], out["puct_256_over_puct_256_in_sb"]) == (5.0, 1.0)
 
 
-# --- the FB seat reaches the search that consumes it -----------------------------------------------------
+# --- each seat reaches the search that consumes it -----------------------------------------------------
 
 
 def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str]:
@@ -716,10 +716,12 @@ def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str
     import io
 
     from chess_anti_engine.encoding import input_plane_count
+    from chess_anti_engine.mcts.gumbel import repetition_rule_code
+    from chess_anti_engine.uci.__main__ import _build_parser, _startup_engine_options
     from chess_anti_engine.uci.protocol import parse_command
     from tests import test_uci_search_options as uci
 
-    class Counting(uci._DetEval):
+    class Counting(uci._DetAsyncEval):
         calls = 0
 
         def evaluate_encoded(self, x: Any, relations: Any = None) -> Any:
@@ -727,7 +729,10 @@ def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str
             return super().evaluate_encoded(x, relations)
 
     ev = Counting(input_plane_count("v2_threats"))
-    engine = uci._make_engine(evaluator=ev)
+    command, = re.findall(r'eng="\$PY -m chess_anti_engine.uci ([^"]+)"', LAUNCHER.read_text(encoding="utf-8"))
+    args = _build_parser().parse_args(command.split())
+    startup = _startup_engine_options(args, search_parallel="pucv", restore_multi_gpu_pucv=False)
+    engine = uci._make_engine(evaluator=ev, cfg_over={"repetition_draw": startup.repetition_draw})
     try:
         said = io.StringIO()
         with contextlib.redirect_stdout(said):
@@ -737,10 +742,28 @@ def _evaluator_calls(options: str, nodes: int) -> tuple[int, dict[str, Any], str
         before = ev.calls
         engine.dispatch(parse_command(f"position fen {uci.FEN}"))
         engine.dispatch(parse_command(f"go nodes {nodes}"))
-        engine._wait_for_search()
-        return ev.calls - before, dict(engine._worker.realized_search_values()), said.getvalue()
+        thread = engine._search_thread
+        assert thread is not None
+        thread.join(30)
+        assert not thread.is_alive()
+        assert engine._worker.last_stop_reason == "max_nodes"
+
+        values = dict(engine._worker.realized_search_values())
+        tree = engine._worker._tree
+        assert tree is not None
+        assert tree.get_repetition_rule() == repetition_rule_code(str(values["repetition_draw"]))
+        return ev.calls - before, values, said.getvalue()
     finally:
         engine._worker.close()
+
+
+def test_replay_pins_the_stopped_runs_puct_rule_on_the_live_tree() -> None:
+    calls, values, said = _evaluator_calls(_seat("PUCT"), 100)
+    assert calls > 0
+    assert "path=pucv" in said
+    assert values["repetition_draw"] == "any_twofold"
+    assert "RepetitionDraw set to" not in said
+    assert "NO EFFECT on the live search" not in said
 
 
 @pytest.mark.parametrize(("nodes", "fb_least"), [(100, 25), (256, 55)])
@@ -753,9 +776,11 @@ def test_the_fb_seat_evaluates_one_halving_rep_at_a_time(nodes: int, fb_least: i
     fb_calls, fb_values, said = _evaluator_calls(fb, nodes)
     f_calls, f_values, _ = _evaluator_calls(f, nodes)
     assert f_calls <= 10 < fb_least <= fb_calls, (f_calls, fb_calls)
+    assert fb_values["repetition_draw"] == "in_tree_twofold"
     assert (fb_values["minibatch_size"], f_values["minibatch_size"]) == (1, 0)
     for values in (fb_values, f_values):
         assert (values["q_spread_floor"], values["topk"], values["c_scale"], values["vloss_weight"]) == (2.0, 16, 1.0, 1)
     # the reply GPF's reader requires: a bare "set to" line, so the option reaches the live search on this path
     assert re.search(r"(?m)^info string MinibatchSize set to 1$", said), said
+    assert re.search(r"(?m)^info string RepetitionDraw set to in_tree_twofold$", said), said
     assert "path=gumbel" in said

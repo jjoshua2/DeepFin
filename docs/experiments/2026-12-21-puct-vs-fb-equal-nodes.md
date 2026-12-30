@@ -5,6 +5,24 @@ several games at a time, is registered in [Amendment 1](#amendment-1-2026-12-21-
 and not launched.** A coordinator who did not write this record reviews it, merges it and starts it. It trains nothing, changes no
 setting of any run and builds no collector. It plays PUCT only as a *player*.
 
+## Amendment 2 (2026-12-29) · Preserve PUCT's draw rule on replay
+
+The stopped run used `any_twofold` in PUCT and `in_tree_twofold` in FB. PUCT used to enforce its rule internally.
+With [#1581](https://github.com/jjoshua2/DeepFin/issues/1581) addressed in UCI, both engines default to
+`in_tree_twofold`. Leaving PUCT's option implicit would change its search on a second occurrence from game history.
+
+The shared engine command now includes `--repetition-draw any_twofold`. PUCT keeps that setting. FB overrides it with
+`RepetitionDraw=in_tree_twofold` as before. This preserves both [option strings](#the-two-seats) and the startup replies.
+If FB's requested value were already the default, python-chess 1.11.2 would skip that command and the registered reader
+would reject the match for a missing reply.
+
+Use a PIN that includes this amendment and rebuild the extensions. The difference in draw rules remains a confound.
+No games were played for this amendment. The stopped games stay unread and the smoke comparisons, 50-game check and
+decision rules stand.
+
+Amendment 1 launcher SHA256 was `476ae414491c861d41351c93c955246fecb6dad340e7da0ca7e112132a35b3b6`.
+The [commands](#commands) list the revised hash.
+
 ## Amendment 1 (2026-12-21): `P_100` was stopped and is UNREAD; the replay plays several games at a time
 
 Registered before any game of the replay. The books, the two seats' option strings, the net, the node counts, the pairs, the
@@ -422,7 +440,7 @@ error-level line from an engine's stderr. The decision adds the seat strings.
 
 | File | SHA256 |
 |---|---|
-| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `476ae414491c861d41351c93c955246fecb6dad340e7da0ca7e112132a35b3b6` |
+| [`pf.sh.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf.sh.txt) (launcher) | `776b0678579767b29c7766c16a20e16feb7dad1c65268c621e30666c4bb2ae0c` |
 | [`pf_tool.py.txt`](source/2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt) (books, net, decision, smoke pace; as amended, the slots' readings and smokes, and the stopped run's games again) | `1a8fcfea476de60ccbb80706b2a75f3815590c13390bbcfd9277eade62bf27ce` |
 | [`gpf_read.py.txt`](source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt) (GPF's reader) | `6e514633ebc7bc4c71c115929c246fea6a72ad70130fbf0d39170310ec6835b2` |
 
@@ -506,7 +524,7 @@ outside the shield; no second reading after a cut one; no `PF_GUARD` before a co
 - **Tree reuse.** Both engines keep the subtree from move to move, as in GPF and SB's stage 4. The collector, and SB's bench,
   search a cold tree every move.
 - **Untuned PUCT.** lc0's constants, never tuned on a scratch net. The FB seat is the loop's shape with SB's fix.
-- **Rules the PUCT descent cannot change.** It keeps the any-twofold repetition rule, where FB uses the in-tree rule; it probes
+- **Differences in the registered searches.** PUCT keeps the any-twofold repetition rule, where FB uses the in-tree rule; it probes
   tablebases at leaves only at halfmove clock 0, where Gumbel probes at any clock. Gumbel returns a forced move without
   searching and stops at a proven root; PUCT searches both to N. All part of the two implementations as they are.
 - **The net's own search.** If VO names F, the net was trained on games collected with the floor and a target batch of 64, the

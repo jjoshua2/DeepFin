@@ -49,10 +49,8 @@ from chess_anti_engine.mcts.search_options import (
     SEARCH_OPTIONS,
     SearchOption,
     SearchValue,
-    default_repetition_draw,
     inert_reason,
     realized_rows,
-    scope_note,
 )
 from chess_anti_engine.uci import gc_policy, pychess_oracle, tb_leaf, tb_root, wedge
 from chess_anti_engine.uci.tb_probe_gate import TbProbeGate
@@ -967,7 +965,6 @@ class Engine:
         self._gil_probe = GilContentionProbe(interval_s=0.010) if gil_profile else None
         self._worker.set_max_tree_mb(self._options.hash_mb)
         self._leaf_tb_noted: str | None = None
-        self._rule_noted: str | None = None
   # The C table-set generation this engine loaded (``tb_root``), released on
   # clear/close only while it is still the loaded one; and the refusal line
   # of a SyzygyPath the C prober refused, repeated on every isready.
@@ -2027,7 +2024,6 @@ class Engine:
             # names the real board: its ponderhit phase searches the same one.
             ponderhit_root = search_root if cmd.args.ponder else None
         self._note_leaf_tb_inactive()
-        self._note_repetition_rule()
         self._sync_tree_root(target_moves)
         overhead = self._options.move_overhead_ms
         limits = self._effective_go_limits(cmd.args, search_root.cboard())
@@ -2968,18 +2964,11 @@ class Engine:
   # have just CROSSED a branch boundary and changed the played move. Claiming
   # otherwise is the same defect as a silently-ignored knob, sign-flipped.
             note = branch_note(opt, path, values)
-            scope = scope_note(opt, path)
             if note is not None:
                 _println(
                     f"info string {opt.name} set to {parsed} — reaches the live "
                     f"search; {note}. Use `searchconfig` to see every realized "
                     "value."
-                )
-            elif scope is not None:
-                _println(
-                    f"info string {opt.name} set to {parsed} — reaches only part "
-                    f"of the live search: {scope}. Use `searchconfig` to see "
-                    "every realized value."
                 )
             else:
                 _println(f"info string {opt.name} set to {parsed}")
@@ -4222,43 +4211,19 @@ class Engine:
             )
         self._leaf_tb_noted = mode
 
-    def _note_repetition_rule(self) -> None:
-        """Say once per path that its descent does not run the
-        `in_tree_twofold` that the options name: `UseVL` or a pool switched on
-        after the start leaves the option where it was."""
-        path = self._worker.realized_search_path()
-        if path != self._rule_noted:
-            self._rule_noted = path
-            if path != "gumbel":
-                self.announce_inert_startup_options(("repetition_draw",), when="")
-
-    def announce_inert_startup_options(self, fields: tuple[str, ...], *, when: str = " at startup") -> None:
-        """Startup twin of the `setoption` NO EFFECT / part-of-the-search
-        notices, for ``fields`` whose startup value is off the default of the
-        realized path: a startup flag the realized search path cannot read, or reads
-        in only part of the search, is reported, not silently run."""
+    def announce_inert_startup_options(self, fields: tuple[str, ...]) -> None:
+        """Report non-default startup options ignored by the realized path."""
         path = self._worker.realized_search_path()
         values = self._worker.realized_search_values()
-        if "repetition_draw" in fields:
-            self._rule_noted = path
         for opt in SEARCH_OPTIONS:
             value = self._options.search_value(opt.field)
-            default = (default_repetition_draw(classic=path == "gumbel")
-                       if opt.field == "repetition_draw" else opt.default)
-            if opt.field not in fields or value == default:
+            if opt.field not in fields or value == opt.default:
                 continue
             why = inert_reason(opt, path, values)
-            scope = scope_note(opt, path)
             if why is not None:
                 _println(
-                    f"info string {opt.name} is {value}{when} — NO EFFECT on the "
+                    f"info string {opt.name} is {value} at startup — NO EFFECT on the "
                     f"live search: {why}. Use `searchconfig` to see every realized value."
-                )
-            elif scope is not None:
-                _println(
-                    f"info string {opt.name} is {value}{when} — reaches only part "
-                    f"of the live search: {scope}. Use `searchconfig` to see every "
-                    "realized value."
                 )
 
   # -- search thread body ---------------------------------------------------
