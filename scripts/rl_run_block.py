@@ -392,7 +392,8 @@ def looks(start: dict, made: int, status: str, waits: bool = False, playing: boo
     """Before a further job: (why the block is over, or None; what was seen of the card). ``waits``: it was started ahead, and its players hold memory. ``playing``: they play
     already. Only then nvidia-smi is not asked: a card at work may answer only when they have ended, and a look that gets no answer in time ends the block and throws
     their play away. A foreign job of this system is still seen by its process, and a program of the Windows side not at all. A query of somebody else's by nvidia-smi is no
-    job (gpu_gate.card_query): it may hold the device until the players have ended. What was seen names it in ``queries``."""
+    job (gpu_gate.card_query): it may hold the device until the players have ended. What was seen names it in ``queries``, and there too a process whose open files cannot
+    be read because the kernel is still ending it."""
     if made >= start["block"]["generations"]:
         return f"it has made its {made} generations", {}
     if status != "OK":
