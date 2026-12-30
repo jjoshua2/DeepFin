@@ -167,7 +167,7 @@ it took 31 s until all processes of the block had ended
 ```
 
 - **No generation was lost.** All 120 of the link are sealed, each one by its first job. A new block began with A-2061.
-- **About three and a half minutes were lost** [calculated]. A-2061 was sealed 406 s after the generation before it. The nine around it that began no block took 194 s in the median. 170 s of play for A-2061 that had begun early were thrown away.
+- **About three and a half minutes were lost** [calculated]. A-2061 was sealed 406 s after the generation before it. The nine around it that began no block took 194 s in the median. **The author of this record calculated these three numbers from the jobs' records, and nobody else has checked them.** 170 s of play for A-2061 that had begun early were thrown away.
 - **The cause is likely and not proven: a query by `nvidia-smi`.** The author of this record had started it by mistake, with a check on the CPU that asks the card for its memory. It had no answer after 20 s and was killed. The check ended at 21:27:02, in the same second as the last process of the block. The process that the log names was gone before anybody could look at it.
 - **The weak spot is a process that is just dying.** Its command line is empty by then, and its open files cannot be read. The look between two generations waits about a tenth of a second for its end. If it is still there, the block ends, because nobody can say that it does not hold the card. The killed query seems to have hung in the driver for longer than that. The exception for such queries is not even asked, because the look comes to it only after it has read the open files.
 - **This is to be repaired at a later pin.** [`LV`](2026-12-29-rl-long-line-goes-on.md) runs with the same look.
