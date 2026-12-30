@@ -85,7 +85,7 @@ Made before the first claim and before card test 2 had its word, after a second 
 - **LS begins only after run-2 has made its whole block, so after GO ON.** SHORT GO ON, which this record accepts elsewhere, is not enough this time: that run-1 is UNREAD and not THE BLOCK BROKE was [decided after the run](2026-12-28-job-stays.md#run-1-unread).
 - **The pin is no longer 3380432df, but the commit of run-2:** the merge of the pull request with the repairs. "Before the first claim" holds for that one.
 - **What changed in the program** since 3380432df: the look between two generations, the end of a block, what a conductor says that fails, the parent in the test's own table, and the table `LU`.
-- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log.
+- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log. ([On 2026-12-29 one most likely did](#a-block-that-ended-early-in-link-4).)
 - **Until the card is free after a block's end it may now take up to four minutes,** when a player stands in the driver. The supervisor then says how long it took.
 
 ## Registered values
@@ -154,7 +154,23 @@ They stand in `scripts/runs/ls.py`.
 - **2026-12-28, 22:56:** card test 2 says [GO ON](2026-12-28-job-stays.md#verdict), a whole block. A second reader has read it by 22:58.
 - **22:59:43:** LS's driver begins. It claims link 1 from A-1695, at 4be799724, the commit of that test. The permit has 4 links and 9 days.
 - **23:12:37:** A-1696 begins.
+- **2026-12-29, about 21:26: a block of link 4 ended early,** after 4 of its 12 generations, A-2057 to A-2060. [What the log says, and why](#a-block-that-ended-early-in-link-4).
 - **2026-12-30, 03:46:** link 4 is sealed, and with it A-2175. All four links of the permit are made.
+
+### A block that ended early in link 4
+
+Added on 2026-12-30. The driver's log of 2026-12-29, about 21:26, word for word:
+
+```text
+the block is over after 4 of at most 12 generations: cannot read the fds of pid 762928 (<empty cmdline>): [Errno 13] Permission denied: '/proc/762928/fd'; its GPU use cannot be checked
+it took 31 s until all processes of the block had ended
+```
+
+- **No generation was lost.** All 120 of the link are sealed, each one by its first job. A new block began with A-2061.
+- **About three and a half minutes were lost** [calculated]. A-2061 was sealed 406 s after the generation before it. The nine around it that began no block took 194 s in the median. 170 s of play for A-2061 that had begun early were thrown away.
+- **The cause is likely and not proven: a query by `nvidia-smi`.** The author of this record had started it by mistake, with a check on the CPU that asks the card for its memory. It had no answer after 20 s and was killed. The check ended at 21:27:02, in the same second as the last process of the block. The process that the log names was gone before anybody could look at it.
+- **The weak spot is a process that is just dying.** Its command line is empty by then, and its open files cannot be read. The look between two generations waits about a tenth of a second for its end. If it is still there, the block ends, because nobody can say that it does not hold the card. The killed query seems to have hung in the driver for longer than that. The exception for such queries is not even asked, because the look comes to it only after it has read the open files.
+- **This is to be repaired at a later pin.** [`LV`](2026-12-29-rl-long-line-goes-on.md) runs with the same look.
 
 ## The first blocks: LS stays
 
