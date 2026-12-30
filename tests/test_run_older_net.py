@@ -796,9 +796,9 @@ def _thinned(w: bt.World) -> None:
             p.unlink()
 
 
-def _next(before: bt.World, vp: SimpleNamespace, table: dict, link: int, known: dict[str, dict]) -> bt.World:
+def _next(before: bt.World, vp: SimpleNamespace, table: dict, link: int, known: dict[str, dict], reading: dict | None = None) -> bt.World:
     """The link of ``table`` that goes on from the sealed one, beside it."""
-    w = bt.World(before.at, vp, table, parent=before.run, link=link, known=known)
+    w = bt.World(before.at, vp, table, parent=before.run, link=link, known=known, reading=reading)
     if "block" in table:
         w.has(meets={str(w.base + g): f"{w.base + g + 1}-early game" for g in range(1, table["lines"]["A"]["generations"])}, meets_at="last_update")
     return w

@@ -1,10 +1,14 @@
 """The way back from one job for each block (``block.stays``) to a job for each generation, with the real supervisor, conductor, jobs and players of a tiny line (tests/block_tiny.py):
 the walk that the long line takes from LS to LU, by the record of LU. The next link's generations must be those of a line that never had ``stays``.
 
-That the registered tables allow the step is tests/test_long_line_job_stays_record.py's. The walks were first made by the reviewer of #2240."""
+That the registered tables allow the step is tests/test_long_line_job_stays_record.py's. The walks were first made by the reviewer of #2240.
+
+And the way on when the line's table has ended: a chain that begins anew with one job for each block, as the long line goes from LS to LV or LW
+(docs/experiments/2026-12-29-rl-long-line-goes-on.md). Its generations must be those that the next link would have made."""
 
 from __future__ import annotations
 
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -70,3 +74,27 @@ def test_back_from_a_link_that_stopped_for_good_and_was_closed(vp, never, tmp_pa
     last = _goes_back(before, vp)
     assert last.base == before.base + 3
     _is_as_if_never(last, never)
+
+
+def test_a_chain_that_begins_anew_makes_what_the_next_link_would_have_made(vp, tmp_path):
+    """After a closing reading, with the same block, and under a table that names the two players as its own."""
+    made: dict[str, bt.World] = {}
+    for how in ("goes on", "begins anew"):
+        before = _made(_stays(vp, tmp_path / how.replace(" ", "-"), 3), [0])
+        old = read(before.file)["tables"]["TB"]
+        if how == "goes on":
+            made[how] = _made(_next(before, vp, old, 2, {}), [0])
+            continue
+        new = {**old, "name": "TV", "parent": {"kind": "TB-01", "line": "A", "chosen_by": "anew", "last_reading": [30.0, None]}, "run_change": {},
+               "base_settings": {**old["base_settings"], "collect_procs": 2}, "chain": {**old["chain"], "links": 4, "days": 4, "readings": []}}
+        new = rt.changed(new, ("lines", "A", "limits", "measured_at", "fork", "collect_procs"), 2)
+        closing = {"run": str(before.run), "generation": before.base + 3, "closing": True, "point": 31.0, "opponents": {"100": ["n1024"], "256": ["n1536"]}}
+        made[how] = _made(_next(before, vp, new, 1, {"TB": old}, closing), [0])
+    on, anew = made["goes on"], made["begins anew"]
+    chain = read(anew.run / "start.json")["parent"]["chain"]
+    assert (Path(chain["fork"]["run"]).name[:5], chain["fork"]["base"], chain["fork"]["tables"], chain["links"]) == ("TB-01", anew.base, ["TB"], [])
+    assert len(read(on.run / "start.json")["parent"]["chain"]["links"]) == 1
+    assert _places(anew) == _places(on) == [(1, 0, 1), (1, 1, 2), (1, 2, 3)]
+    assert _ledgers(anew) == _ledgers(on)
+    _nets(anew)
+    assert _bits(anew) == _bits(on)
