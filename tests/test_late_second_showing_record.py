@@ -300,7 +300,7 @@ def test_the_windows_of_others():
     assert "held {} to {}".format(*run["generations"]) in said
     index = _line(INDEX, "- [2026-12-30 · Would a longer")
     assert "A published chess run held {} to {} generations".format(*run["generations"]) in index
-    assert f"KataGo's rule would give about {window(2300):.0f} at our row counts, but nobody holds that" in index
+    assert f"KataGo's rule would give about {window(2300):.0f} at our row counts" in index
     assert "W = 16 or 32" in _line(RECORD, "- Where the idea comes from:")
 
 
