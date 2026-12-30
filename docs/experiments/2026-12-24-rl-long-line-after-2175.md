@@ -22,6 +22,13 @@
 
 **Note of 2026-12-29: [the reading at A-1455](2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455) let the line go on.** So the bridge from A-1455 is not needed any more either. What is open is the closing reading.
 
+**Amendment of 2026-12-29, before the closing reading: both tables that can begin at A-2175 are registered.** The line runs as [`LS`](2026-12-28-rl-long-line-job-stays.md) since A-1696, and its link 4 ends at A-2175.
+
+- **Form A is [`LV`](2026-12-29-rl-long-line-goes-on.md), the bridge is [`LW`](2026-12-29-rl-long-line-bridge.md).** These are the next free letters after `LU`. Both begin at `LS-04`, in place of the `LQ-07` above. `LP` itself is never claimed: its parent, LM's link 13, does not exist.
+- **Links, days, readings, limits and first opponents are those below.** The closing reading spans A-1455 to A-2175 as planned, so its limit stays +30.
+- **All else is LS's, as it runs,** with `block`, `seal_beside_ends` and `forward_helpers`, as the note of 2026-12-27 asks. A test compares every value.
+- **The room:** [LV's record](2026-12-29-rl-long-line-goes-on.md#room) carries it on from LS's four claims. The first claim wants about 145 GiB, near the 146 [below](#disk). From the third one on about 10 GiB a link have to be made free, not 8 [calculated].
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).

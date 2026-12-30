@@ -1,6 +1,6 @@
 # 2026-12-28 · LS · The long line goes on with one job for each block
 
-**[Runs since 2026-12-28, 23:00](#the-start),** after [card test 2](2026-12-28-job-stays.md#verdict) had said GO ON. **[The first blocks were read on 2026-12-29: LS stays](#the-first-blocks-ls-stays).** The closing reading is open.
+**[Runs since 2026-12-28, 23:00](#the-start),** after [card test 2](2026-12-28-job-stays.md#verdict) had said GO ON. **[The first blocks were read on 2026-12-29: LS stays](#the-first-blocks-ls-stays).** The closing reading is open. What begins after it is registered: [`LV`](2026-12-29-rl-long-line-goes-on.md) from +30 on, [`LW`](2026-12-29-rl-long-line-bridge.md) below.
 
 **LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
 

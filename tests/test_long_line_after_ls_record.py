@@ -124,3 +124,15 @@ def test_the_room_that_the_claims_will_find():
     assert f"so {left[1]:.0f} more than needed. It would be {left[2]:.0f} more at A-2295 and **{-left[3]:.0f} too few at A-2415**" in text
     assert f"about {less + more:.0f} GiB a link have to come from elsewhere,** {-left[23]:.0f} up to the last claim" in text
     assert f"the third and the fourth claim are {-left[3]:.0f} and {-left[4]:.0f} GiB short" in RECORDS["LW"].read_text()
+
+
+def test_the_plan_the_line_that_runs_and_the_index_name_both():
+    plan, index = PLAN.read_text(), (DOCS / "README.md").read_text().splitlines()
+    assert "**Form A is [`LV`](2026-12-29-rl-long-line-goes-on.md), the bridge is [`LW`](2026-12-29-rl-long-line-bridge.md).**" in plan
+    assert "Both begin at `LS-04`" in plan
+    assert "[`LV`](2026-12-29-rl-long-line-goes-on.md) from +30 on, [`LW`](2026-12-29-rl-long-line-bridge.md) below." in (DOCS / "2026-12-28-rl-long-line-job-stays.md").read_text()
+    chain = run_table.load("LV")["chain"]
+    row, = [x for x in index if f"({RECORDS['LV'].name}) — " in x]
+    assert f"to A-{ENDS + 120 * chain['links']} as a chain that begins anew, in {chain['links']} links and at most {chain['days']} days" in row
+    assert "with a reading after {:,} and after {:,} generations more, +30 each".format(*(x["generations"] for x in chain["readings"])) in row
+    assert len([x for x in index if f"({RECORDS['LW'].name}) — " in x]) == 1
