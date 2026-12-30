@@ -218,13 +218,14 @@ def test_the_estimate_for_window_32_lies_above_the_limit():
     assert "above the rule's limit" in said
     assert "extrapolation" in said
     for told in (_line(INDEX, "- [2026-12-30 · Would a longer"), _line(PLAN, "> - By the rule written before")):
-        assert re.search(r"window 32 the same estimate lies above it, as an extrapolation", told)
+        assert re.search(r"window 32 the estimate of faster learning lies above it, as an extrapolation", told)
 
 
 def test_the_decision_is_told_alike_with_its_horizon():
     """The gain of window 16: after a stage and after 14 days, each from form B's most to the law, and for a line that stands."""
     factor, (law, most, stands) = _by_the_rule(16)["rows_factor"], _slopes()
-    gains = [*(_signed(_gain(factor, 650, s)) for s in (most, law)), *(_signed(_gain(factor, _days(), s)) for s in (most, law)), _signed(_gain(factor, _days(), stands), 1)]
+    noise = [_signed(x, 1) for x in _noise(16)[2:]]  # the other estimate, corrected
+    gains = [*(_signed(_gain(factor, 650, s)) for s in (most, law)), *noise, *(_signed(_gain(factor, _days(), s)) for s in (most, law)), _signed(_gain(factor, _days(), stands), 1)]
     for told in (_line(RECORD, "PASSED OVER"), _line(PLAN, "Second note of 2026-12-30"), _line(INDEX, "- [2026-12-30 · Would a longer")):
         assert _signed_in(told) == gains
         assert re.search(r"passed over\b.*\bfor now\b", told, re.IGNORECASE)
@@ -233,7 +234,9 @@ def test_the_decision_is_told_alike_with_its_horizon():
         assert not re.search(r"\bonce\b", told)  # faster learning goes on for as long as the change stays
     text = _plain(RECORD)
     assert "Nobody has run the nets again." in text
-    assert "nobody has run the nets again" in _line(PLAN, "> - By the rule written before")
+    by_the_rule = _line(PLAN, "> - By the rule written before")
+    assert "nobody has run the nets again" in by_the_rule
+    assert "{} to {}".format(*noise) in by_the_rule
     reopened = text.partition("## What would reopen it")[2].partition("\n## ")[0]
     assert "form A" in reopened
     assert "next change of the recipe" in reopened
@@ -253,13 +256,25 @@ def test_what_a_stage_and_a_replay_test_would_see():
     training = updates / test["updates_a_second"] / 3600
     games = [test["direct_pairs"] / 400 * m / 60 for m in test["minutes_for_400_pairs"]]
     direct = seen * test["interval_of_400_pairs"] / 1.96 * math.sqrt(400 / test["direct_pairs"])
-    said = _line(RECORD, "- A replay test would leave it open.")
+    said = _line(RECORD, "- A replay test could show the one-time part, but not the faster learning.")
     assert f"{updates:,} updates, {training:.1f} card hours" in said
     assert f"{test['direct_pairs']:,} pairs, {games[0]:.1f} to {games[1]:.1f} hours" in said
     assert f"over {test['generations']} generations" in said
-    assert f"after {test['generations']} generations" in said
+    assert f"within the {test['generations']} generations" in said
+    assert "a replay test could show the one-time part but not the faster learning" in _line(RECORD, "PASSED OVER")
     faster = _gain(_by_the_rule(16)["rows_factor"], test["generations"], 160, test["from_generation"])
-    assert _signed_in(said) == [_signed(direct), _signed(direct / test["direct_elo_for_one_against_stockfish"]), _signed(faster, 1)]
+    outside = direct / test["direct_elo_for_one_against_stockfish"]
+    low, high = _noise(16)[2:]
+    assert _signed_in(said) == [_signed(direct), _signed(outside), _signed(low, 1), _signed(outside, 1), _signed(high, 1), _signed(faster, 1)]
+
+    def seen_in(interval: float) -> list[str]:
+        """In how many of 100 cases the match sees the ends of that range and what it is made for, as they are printed, by the interval of 400 pairs."""
+        error = outside / seen * interval / test["interval_of_400_pairs"]
+        return [f"{50 * (1 + math.erf((round(gain, 1) / error - 1.645) / math.sqrt(2))):.0f}" for gain in (low, outside, high)]
+
+    assert "{0} in {3}% of cases, {1} in {4}% and {2} in {5}%".format(*(_signed(x, 1) for x in (low, outside, high)), *seen_in(test["interval_of_400_pairs"])) in said
+    assert f"±{test['interval_of_400_pairs']} for 400 pairs, is the author's own figure" in said
+    assert "The studies have ±22, and with that the three cases are {}, {} and {}%".format(*seen_in(22)) in said
 
     hours, law, most = [training + x for x in games], *_slopes()[:2]
     price = _line(RECORD, "- The price of a test is not the reason.")
@@ -283,7 +298,9 @@ def test_the_windows_of_others():
     said = _line(RECORD, "- What others hold.")
     assert f"about {window(2300):.0f} generations at A-2300 and {window(3255):.0f} at A-3255, with our {rows:,} rows a generation" in said
     assert "held {} to {}".format(*run["generations"]) in said
-    assert f"Others hold {run['generations'][0]} to about {window(2300):.0f} generations" in _line(INDEX, "- [2026-12-30 · Would a longer")
+    index = _line(INDEX, "- [2026-12-30 · Would a longer")
+    assert "A published chess run held {} to {} generations".format(*run["generations"]) in index
+    assert f"KataGo's rule would give about {window(2300):.0f} at our row counts, but nobody holds that" in index
     assert "W = 16 or 32" in _line(RECORD, "- Where the idea comes from:")
 
 

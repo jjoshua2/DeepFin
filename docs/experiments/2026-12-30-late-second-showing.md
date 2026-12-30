@@ -1,8 +1,8 @@
 # 2026-12-30 · Would a longer replay window with the same two showings teach the long line more?
 
-**PASSED OVER as a stage of form B, for now (2026-12-30).** The coordinator decided that on a CPU reading of banked nets. By its estimate a window of 16 generations gives about +2 to +4 Elo after one stage of 650 generations [C]. The gain grows for as long as the change stays: about +7 to +15 after 14 days, and +2.5 in a line that stands. No reading of a stage would show it, a replay test would leave the question open, and the stages' own rule can take the gain back.
+**PASSED OVER as a stage of form B, for now (2026-12-30).** The coordinator decided that on a CPU reading of banked nets. By its estimates a window of 16 generations gives about +2 to +4 Elo after one stage of 650 generations by faster learning, or +3.4 to +7.7 one time by less noise, corrected afterwards and an upper bound [C]. The faster learning grows for as long as the change stays: about +7 to +15 after 14 days, and +2.5 in a line that stands. No reading of a stage would show it, a replay test could show the one-time part but not the faster learning, and the stages' own rule can take the gain back.
 
-- **This does not show that a longer window brings little.** Others hold far longer ones, and for 32 generations the same estimate, carried on beyond the rule, lies above the rule's limit.
+- **This does not show that a longer window brings little.** Others hold far longer ones, and for 32 generations the estimate of faster learning, carried on beyond the rule, lies above the rule's limit.
 - **The rule was written down before the reading, and it said stop** for windows up to 16. But one of its two formulas gives only about half of what it should, as a check showed afterwards. **With that corrected, window 16 straddles the limit of +5.** So stopping is a judgement and no clear verdict of the rule.
 - **Nothing was played or trained,** no sampler was written, and the line was not touched.
 - **Nobody has run the nets again.** A review has calculated the tables again from the stored losses of every row, with a program of its own, and found the same.
@@ -61,7 +61,7 @@ Rows of generations 452 to 456 of [run VP](2026-12-21-rl-scratch-vp-value-blend-
 | 8 | +1.7 | +0.8 | +1.0 to +1.3 | +2.4 to +4.5 |
 | 16 | +3.8 [2.9, 4.8] | +1.8 | +2.3 to +3.1 | **+3.4 to +7.7** |
 
-All [C]. The two estimates look at the same effect from two sides and must not be added.
+All [C]. The two estimates overlap, nobody knows how far, so they are not added.
 
 - **For window 16** a second showing would teach the policy about 0.34 of a new row where today's teaches 0.17, so a generation would count for 1.15 of today's.
 - **By the rule as written both stay below +5,** so it says stop.
@@ -90,7 +90,7 @@ Form B has at most 75, because it begins only when a reading of the line is belo
 
 - **No reading of a stage can show it.** One reading has a standard deviation of 10.7 Elo, and only about +27 is seen in four cases of five [C].
 - **The stages' own rule can take it back.** If the change is worth +3 at the end of its stage and the line gains +5 by itself, the stage reads below 0 and goes BACK in 23% of cases. Then the line's own gain is lost, and with the change all that it would have brought later. Against a bridge about +1 is left at that moment, or +3 if the change is worth +5 [C].
-- **A replay test would leave it open.** Two arms with two seeds over 48 generations are 54,720 updates, 2.1 card hours. A match of 2,800 pairs, 2.9 to 3.5 hours, sees +10 direct Elo, about +5 against Stockfish, in four cases of five. But after 48 generations the faster learning would be worth only about +0.5. So the match could see estimate 2 and nothing else, and that only if it came quickly and near its upper end [C].
+- **A replay test could show the one-time part, but not the faster learning.** Two arms with two seeds over 48 generations are 54,720 updates, 2.1 card hours. A match of 2,800 pairs, 2.9 to 3.5 hours, sees +10 direct Elo, about +5 against Stockfish, in four cases of five. Of estimate 2's range it would see +3.4 in 54% of cases, +4.9 in 80% and +7.7 in 99%, if that gain came within the 48 generations. The faster learning would be worth only about +0.5 by then, so a null result would leave it open [C]. The updates a second, the time of a match and two direct Elo for one against Stockfish are taken from the studies of 2026-12-24 [R], the updates a generation from the line [M]. The error of the match, ±20.3 for 400 pairs, is the author's own figure. The studies have ±22, and with that the three cases are 48, 75 and 98%.
 - **The price of a test is not the reason.** Its 5 to 5.6 hours are about 100 generations, paid once: 2.3 to 4.8 Elo at A-3255, of which 0.8 to 1.7 are left after 14 days [C]. That is less than estimate 1 gives by then.
 - **It mostly makes learning faster,** and that is worth least when growth has died, which is when form B begins.
 - **The work is not small:** the sampler, the count of showings (it is carried on from one earlier generation only), the reading ahead, the packer and the claims.
