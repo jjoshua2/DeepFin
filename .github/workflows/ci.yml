@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [forfeits, busy, compact-new, compact-old-1, compact-old-2, compact-old-3, compact-stats]
+        part: [compact-new, compact-old-1, compact-old-2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5

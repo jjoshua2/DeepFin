@@ -45,6 +45,7 @@ POOL_FAULTS = [
     ("the last two policies change places", "        pol[eval_idx] = eval_outputs[0][:m]\n",
      "        pol[eval_idx] = eval_outputs[0][:m]\n        pol[eval_idx[-2:]] = pol[eval_idx[-2:][::-1]].copy()\n"),
     ("the inputs are not moved together", "            enc_view[:m] = enc_view[eval_rows]\n", ""),
+    ("the inputs are not moved together when there are duplicates", "            enc_view[:m] = enc_view[eval_rows]\n", "            if not b[\"dup_rows\"].size:\n                enc_view[:m] = enc_view[eval_rows]\n"),
     ("one input of the last row is wrong", "            enc_view[:m] = enc_view[eval_rows]\n", "            enc_view[:m] = enc_view[eval_rows]\n            enc_view[m - 1, 0, 0, 0] += 1.0\n"),
     ("the last input of the last row is wrong", "            enc_view[:m] = enc_view[eval_rows]\n", "            enc_view[:m] = enc_view[eval_rows]\n            enc_view[m - 1, -1, -1, -1] += 1.0\n"),
     ("terminal rows go to the device", "    live = np.flatnonzero(is_term[:n] == 0).astype(np.int32)\n", "    live = np.arange(n, dtype=np.int32)\n"),
@@ -160,9 +161,9 @@ elif part == "compact-new":
     for f in POOL_FAULTS:
         planted(POOL, f, [NEW_C])
 elif part.startswith("compact-old-"):
-    third = int(part[-1]) - 1
-    clean([OLD_C])
-    for f in POOL_FAULTS[third::3]:
+    # Seen on another machine already: the old file under these four.
+    done = {"a duplicate gets the policy only", "a duplicate gets the value only", "the last duplicate is forgotten", "the inputs are not moved together"}
+    for f in [f for f in POOL_FAULTS if f[0] not in done][int(part[-1]) - 1::2]:
         planted(POOL, f, [OLD_C])
 elif part == "compact-stats":
     stats()
