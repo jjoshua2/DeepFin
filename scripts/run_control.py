@@ -22,6 +22,8 @@ What waits and what ends, beside VP's rules:
     With ``players_ahead`` in it the conductor may start a job before this supervisor asks for it, and that job waits. With ``older_net``
     too its players play meanwhile. A generation's folder may then be there before its job's turn; only the conductor or the job itself says
     whether it is gone on with, and what is not lies aside and stands in the end record (``thrown_away``).
+  - A link whose permit names an earlier one's identity collect (``identity_played``: scripts/run_identity.py) makes none: its first job is
+    a generation. The claim refuses that after a boot, or with another pin, driver or set of packages.
   - In such a run a player that writes nothing for two minutes is named in this log (``SILENT PLAYERS``), and again every ten. Nothing is stopped for that.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
@@ -56,7 +58,7 @@ if __name__ == "__main__":
     sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from chess_anti_engine.simple_rl.phase_stamps import PREFIX, QUOTED
-from scripts import run_ahead, run_block, run_chain, run_checks, run_close, run_panel, run_reading, run_table, vm_control, vn_checks
+from scripts import run_ahead, run_block, run_chain, run_checks, run_close, run_identity, run_panel, run_reading, run_table, vm_control, vn_checks
 from scripts import vn_control, vp_checks, vp_control, vp_panel
 from scripts.run_checks import Checks
 from scripts.tied_prepare import check, read, sha
@@ -473,6 +475,8 @@ class Command:
         if checks.link is not None:
             run_chain.permitted(a.get("line_permit"), a["revision"], checks.t, checks.definition, checks.link)
             more = {"line_permit": a["line_permit"]}
+            if run_identity.FIELD in a:
+                more[run_identity.FIELD] = run_identity.played(a[run_identity.FIELD], a)
         with _hidden_card(self.offline):
             start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
         if checks.t.seal_beside_ends:
@@ -500,6 +504,8 @@ class Command:
         checks = self.Run.CHECKS
         checks.fits_the_card(a["parent"], a["table"])
         checks.say_hours(a["parent"])
+        if run_identity.FIELD in a:
+            run_identity.still(a[run_identity.FIELD], a["gpu_python"])
         if checks.link is not None:
             run_chain.may_claim(a, checks.t, time.time_ns())
             chain = a["parent"]["chain"]

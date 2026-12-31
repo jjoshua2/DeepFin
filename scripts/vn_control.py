@@ -1016,7 +1016,7 @@ class Run:
 
     def finish(self) -> dict:
         results = self.begun()
-        identity: dict = {}
+        identity: dict = dict(self.si.get("identity_played", {}))
         prepared: dict = {}
         for index, spec in enumerate(self.plan):
             if self.pending is not None and not self.overlaps(spec):
@@ -1046,7 +1046,7 @@ class Run:
             last = self.stopped[line] if line in self.stopped else vn_checks.fork(self.si, line) + self.si["n"][line]
             expected = {f"gen_{g:04d}" for g in range(last + 1)}
             check({p.name for p in (self.run / line / "loop").glob("gen_*")} == expected, "generation roster")
-        check({p.name for p in (self.run / "identity").iterdir()} == {IDENTITY_LABEL}, "identity roster")
+        check({p.name for p in (self.run / "identity").iterdir()} == ({IDENTITY_LABEL} if any(j["kind"] == "identity" for j in self.plan) else set()), "identity roster")
         check({p.name for p in self.jobs.iterdir()} == {r["name"] + ext for r in self.trace for ext in (".json", ".log")},
               "job roster")
         check(not os.path.lexists(self.run / "active.json"), "open request")

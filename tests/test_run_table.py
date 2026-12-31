@@ -951,7 +951,7 @@ def test_the_child_audits_by_the_table_of_its_run(monkeypatch, tmp_path):
     assert (checks.RUN_PREFIX, phase, gate.func, gate.args, kw) == ("WB", checks.phase, rl_run_phase.gate, (tmp_path / "WB-20261231",), {"exit_after_receipt": True})
     monkeypatch.setattr(sys, "argv", ["child", "identity", "--run", str(tmp_path / "WB-20261231"), "--start-sha", "s"])
     assert rl_run_phase.main() == 0
-    assert [x[0][2].keywords for x in seen] == [{}, {"identity": True}]
+    assert (seen[1][0][2].func, seen[1][0][2].args, seen[1][0][2].keywords) == (rl_run_phase._admits_the_identity, (tmp_path / "WB-20261231",), {})
     monkeypatch.setattr(sys, "argv", ["child", "generation", "--run"])
     with pytest.raises(ValueError, match="no --run"):
         rl_run_phase.main()
