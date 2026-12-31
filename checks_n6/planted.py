@@ -5,6 +5,7 @@ from pathlib import Path
 
 M = Path("chess_anti_engine/selfplay/manager.py")
 C = Path("chess_anti_engine/mcts/_mcts_tree.c")
+NAME = "chess-anti-engine"
 TEST = "tests/test_selfplay_tree_reset_memory.py"
 FAULTS = [
     ("main's own manager.py", M, None, Path("checks_n6/manager_main.txt").read_text()),
@@ -27,7 +28,7 @@ FAULTS = [
 
 
 def build() -> None:
-    subprocess.run([sys.executable, "scripts/build_production_extensions.py"], check=True, capture_output=True)
+    subprocess.run(["uv", "sync", "--locked", "--extra", "dev", "--extra", "cpu", "--reinstall-package", NAME], check=True)
 
 
 missed = 0
