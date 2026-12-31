@@ -5394,18 +5394,20 @@ class SearchWorker:
         topk = int(getattr(getattr(self, "_cfg", None), "topk", 0) or 0)
         return max(_MIN_TIME_CAPPED_CHUNK, 2 * topk - 1)
 
-    def _survivor_visits(self) -> tuple[int, int] | None:
-        """``(action, visits)`` of the current halving survivor, or None when
-        no visited root child is one (a PUCT path, a pruned draw)."""
+    def _survivor_to_hold(self, chunk: int) -> tuple[int, int] | None:
+        """``(action, visits)`` of the current halving survivor, for
+        `_survivor_was_not_ranked` after ``chunk``. None when that chunk
+        decides anyway (it ranks ``topk`` root moves) or when no visited root
+        child is the survivor (a PUCT path, a pruned draw)."""
         gi = self._last_gumbel_action_idx
-        if gi is None:
+        if gi is None or int(chunk) >= self._full_width_chunk_sims():
             return None
         actions, visits = self._filtered_root_visits(None)
         mine = visits[actions == int(gi)]
         return (int(gi), int(mine[0])) if mine.size and mine[0] > 0 else None
 
     def _survivor_was_not_ranked(self, held: tuple[int, int]) -> bool:
-        """Whether the chunk just run left ``held`` (`_survivor_visits` before
+        """Whether the chunk just run left ``held`` (`_survivor_to_hold` before
         it) out of its candidates, so that its own survivor never competed with
         that move. Every ranked candidate gets at least one simulation, so an
         unranked move is one with the same visits as before (a tree replaced
@@ -5943,8 +5945,8 @@ class SearchWorker:
   # The carried subtree's choices, before the first chunk can make this search
   # unreachable (see `reply_book_bestmove`).
         self._snapshot_reply_book(root, force=True)
-  # Size of the chunk that chose the current halving survivor, counted up to the
-  # full-width chunk: a wider one ranks no more root moves.
+  # At most this many root moves were ranked by the chunk that chose the current
+  # halving survivor.
         survivor_width = 0
         adopted: SearchResult | None = None
         classic_timing: _RestrictedTiming | None = None
@@ -6035,8 +6037,8 @@ class SearchWorker:
   # chose: `go nodes 2049` ended on a 1-simulation chunk and played the top prior
   # move instead of the free queen 2048 simulations had found. Such a chunk adds
   # its simulations to the tree and leaves the chosen move alone.
-            chunk_width = min(int(chunk), self._full_width_chunk_sims())
-            held = self._survivor_visits() if chunk_width < survivor_width else None
+            chunk_width = min((int(chunk) + 1) // 2, _root_move_count(root, allowed_root_indices))
+            held = self._survivor_to_hold(chunk) if chunk_width < survivor_width else None
             held_value = last_value
             try:
                 if mate_hunt is not None and mate_hunt.current is not None:
