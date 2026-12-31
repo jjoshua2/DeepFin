@@ -34,8 +34,9 @@ FAULTS = {
 
 
 def run(files: list[str]) -> str:
-    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", *files], capture_output=True, text=True, check=False)
-    return r.stdout.strip().splitlines()[-1] if r.stdout.strip() else r.stderr[-300:]
+    r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-rf", "--tb=no", "-p", "no:cacheprovider", *files], capture_output=True, text=True, check=False)
+    failed = sorted({x.split("::")[1].split("[")[0].split(" ")[0] for x in r.stdout.splitlines() if x.startswith("FAILED ")})
+    return f"exit {r.returncode}, failed: {failed}"
 
 
 clean = GATE.read_text()
@@ -48,7 +49,7 @@ try:
         GATE.write_text(text)
         said = run(NEW)
         print(f"{name}: new file: {said}", flush=True)
-        if "failed" not in said:
+        if said.startswith("exit 0"):
             print(f"    older gate tests: {run(OLDER)}", flush=True)
 finally:
     GATE.write_text(clean)
