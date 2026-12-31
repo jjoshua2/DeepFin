@@ -52,6 +52,14 @@
 - **"Nothing new is needed" from +30 on leaves out the room.** Link 10's claim wants about 160 GiB, as LX's first one does [C]. [LV's record](2026-12-29-rl-long-line-goes-on.md#room) says how much has to be made free for it.
 - **No limit, no order and no other length changes.**
 
+**Note of 2026-12-31, before the reading at A-3255: from +30 on the line may go on faster, as [`LY`](2026-12-31-rl-long-line-faster.md).**
+
+- **LY is form A with a faster loop,** by [the rule for that](#how-a-faster-loop-comes-in): LV's table with the leaf cache for players that stay and without the work that nobody reads, from `LV-09` on. It `continues` LV's chain, so the reading at A-4935, its limit of +30 and the 14 days stay. The code that this needed came with [the next pin](2026-12-30-shorter-generation-next-pin.md).
+- **What the rule asks for is played in the pause after the reading:** the cache's own word by the clock, and both changes together once, in a block of three generations beside the line. If one of the proofs fails or is missing, LV goes on with its link 10, and nothing is lost.
+- **The way back** is registered too: [`LZ`](2026-12-31-rl-long-line-faster-back.md), LV's values again from LY's first link on.
+- **Below +30 nothing changes:** that is `LX`, and UNREAD is LV's own rule.
+- **No limit, length or order changes.**
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).
