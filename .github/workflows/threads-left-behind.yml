@@ -1,0 +1,33 @@
+name: thread counts left behind
+
+# This branch only: main's tests with the thread counts planted that one test file leaves in the test process.
+on:
+  push:
+    branches: [checks/threads-left-behind]
+
+jobs:
+  shard:
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - name: Install package + dev deps
+        run: uv sync --locked --extra dev --extra cpu
+      - name: CPU suite with the counts planted
+        env:
+          CAE_TEST_THREADS: auto
+          CAE_EXPECT_SLIDER_BACKEND: magic
+        run: python scripts/validate.py cpu --require-cpu-wheel --shard "${{ matrix.shard }}/10"
+      - name: Who changes them
+        if: always()
+        run: grep -m1 "model name" /proc/cpuinfo; cat thread-leaks.txt || echo "nobody"

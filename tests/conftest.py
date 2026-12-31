@@ -1324,3 +1324,35 @@ def _reset_tablebase_label_handles() -> Iterator[None]:
     module = sys.modules.get("chess_anti_engine.tb.label_tables")
     if module is not None:
         module.reset_for_tests()
+
+
+# ── This branch only: every test runs with the thread counts that tests/test_ceres_materialize.py leaves behind, and whoever changes them is named ──
+import torch as _torch  # noqa: E402
+
+_torch.get_num_threads()  # as in the real case torch is there before
+_LEFT = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMEXPR_NUM_THREADS")
+
+
+def _plants(where: str = "") -> None:
+    got = {n: os.environ.get(n) for n in _LEFT}
+    if where and any(v != "02" for v in got.values()):  # "02" is two threads too, and tells who wrote "2"
+        with (_REPO_ROOT / "thread-leaks.txt").open("a") as f:
+            f.write(f"{where} {got}\n")
+    for n in _LEFT:
+        os.environ[n] = "02"
+
+
+_plants()
+
+
+@pytest.hookimpl(specname="pytest_runtest_protocol", hookwrapper=True, tryfirst=True)
+def _names_a_test(item, nextitem):
+    del nextitem
+    yield
+    _plants(item.nodeid)
+
+
+@pytest.hookimpl(specname="pytest_make_collect_report", hookwrapper=True)
+def _names_a_file(collector):
+    yield
+    _plants(f"collecting {collector.nodeid}")
