@@ -3,6 +3,7 @@ the sha-cache seeding at manifest write, and generation 1's optional start from
 the init checkpoint's optimizer state."""
 from __future__ import annotations
 
+import argparse
 import json
 import os
 from pathlib import Path
@@ -13,8 +14,8 @@ import pytest
 import torch
 
 from chess_anti_engine.simple_rl import lineage
-from chess_anti_engine.simple_rl.common import MANIFEST, input_ref, sha256_tree, write_manifest
-from chess_anti_engine.simple_rl.evaluate import LEDGER
+from chess_anti_engine.simple_rl.common import MANIFEST, generation_dirs, input_ref, run_dir_of, sha256_tree, write_manifest
+from chess_anti_engine.simple_rl.evaluate import LEDGER, tripwire_table
 from tests.simple_rl_helpers import tiny_model_config
 
 
@@ -85,6 +86,37 @@ def test_resume_flushes_before_the_first_new_stage_and_preserves_its_cache_entri
     data = json.loads(cache_path.read_text())
     assert data[str(model.resolve())]["sha256"] == sha256_tree(model)
     assert data[str(init.resolve())]["sha256"] == sha256_tree(init)
+
+
+def test_the_generations_go_on_in_the_order_of_their_numbers_past_9999(tmp_path: Path) -> None:
+    """From 10000 on a name has five digits, and as text it comes before ``gen_9999``."""
+    from scripts import simple_rl_loop as loop
+
+    run = tmp_path / "run"
+    gens = (9998, 9999, 10000, 10001)
+    for g in gens:
+        for stage in ("collect", "train", "eval"):
+            d = _seal(run, g, stage)
+            settings = {"q_spread_floor": float(g)}
+            (d / MANIFEST).write_text(json.dumps({"stage": stage, "inputs": {}, "outputs": {}, "config": {"settings": settings},
+                                                  "stats": {"draw_rate": g}, "summary": {"heldout_after": {}}}))
+    for other in ("gen_10001.part", "gen_12", "gen_x"):
+        (run / other / "collect").mkdir(parents=True)
+        (run / other / "collect" / MANIFEST).write_text("{}")
+    assert [d.name for d in generation_dirs(run)] == ["gen_9998", "gen_9999", "gen_10000", "gen_10001"]
+    assert lineage.sealed_stages(run) == [(g, s) for g in gens for s in ("collect", "train", "eval")]
+    assert lineage.later_sealed(run, 9999, "eval") == [(g, s) for g in (10000, 10001) for s in ("collect", "train", "eval")]
+    assert [(r["generation"], r["draw_rate"]) for r in tripwire_table(run)] == [(g, g) for g in gens]
+    assert [run_dir_of(run / f"gen_{g}" / "train") for g in gens] == [run] * 4
+    # The hand-driven loop asks for the newest record, and for the oldest one of a run that has no pinned settings.
+    (run / "gen_10002" / "collect").mkdir(parents=True)
+    (run / "gen_10002" / "collect" / "plan.json").write_text(json.dumps({"settings": {"q_spread_floor": 7.0}}))
+    assert [(name, x["q_spread_floor"]) for name, x in loop._collect_records(run)] == [
+        ("gen_10001/collect/manifest.json", 10001.0), ("gen_10002/collect/plan.json", 7.0)]
+    assert loop._collect_manifest_value(run, "q_spread_floor", None) == 9998.0
+    assert loop.eval_q_spread_floor(argparse.Namespace(run_dir=run, eval_q_spread_floor=None)) == 10001.0
+    assert len(lineage.unseal_after(run, 9999, "eval", include_self=False)["moved"]) == 6
+    assert lineage.sealed_stages(run) == [(g, s) for g in (9998, 9999) for s in ("collect", "train", "eval")]
 
 
 def test_two_redos_in_the_same_utc_second_get_distinct_superseded_dirs(

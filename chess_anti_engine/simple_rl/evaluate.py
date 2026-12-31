@@ -21,6 +21,7 @@ from chess_anti_engine.simple_rl.common import (
     REPO_ROOT,
     append_jsonl,
     fsync_path,
+    generation_dirs,
     input_ref,
     read_manifest,
     write_manifest,
@@ -282,7 +283,7 @@ TRIPWIRE_FIELDS: dict[str, tuple[str, str]] = {
 def tripwire_table(run_dir: Path, *, through: int | None = None) -> list[dict[str, Any]]:
     """One row per generation with a finished collect (and train, if done)."""
     rows = []
-    for gen_dir in sorted(Path(run_dir).glob("gen_[0-9][0-9][0-9][0-9]")):
+    for gen_dir in generation_dirs(run_dir):
         g = int(gen_dir.name.split("_")[1])
         if g == 0 or (through is not None and g > through):
             continue
