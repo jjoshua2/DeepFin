@@ -8,6 +8,8 @@ and each candidate config, then reports per config:
   - **flag-safety**: how many games each side LOST ON TIME. This must be 0 — a
     flag is a whole point and the catastrophic failure mode of any
     time-management change, so the harness exits non-zero if any side flags.
+    A flag scored as a draw (the other side could not mate) counts too, and a
+    config without a finished game is not safe: nothing was shown.
   - **relative strength**: candidate score + crude Elo (with a 95% CI) vs the
     baseline.
   - **clock usage**: min time left at game end and average move time per side
@@ -36,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import io
+import itertools
 import json
 import math
 import shlex
@@ -44,6 +47,10 @@ import sys
 import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
+
+import chess.pgn
+
+from scripts.match_vs_uci import _score_ci
 
 # name -> deepfin CLI flag. The sweep only knows these knobs; an unknown knob in
 # a --candidate/--baseline spec is rejected so a typo fails loudly.
@@ -151,15 +158,16 @@ def _elo_from_score(score: float) -> float | None:
     return -400.0 * math.log10(1.0 / score - 1.0)
 
 
-def _score_ci95(points: list[float]) -> tuple[float, float] | None:
-    """95% CI on the mean score (normal approx). None for <2 games."""
-    n = len(points)
-    if n < 2:
+def _score_ci95(points: list[float], openings: list[str]) -> tuple[float, float] | None:
+    """95% CI on the mean score, by the match driver's own estimator.
+
+    The two games of a pair share an opening, and a repeated opening is not a
+    new sample, so the interval is clustered by opening. None when the games do
+    not form pairs, or when there are fewer than two different openings (every
+    match without ``--openings``)."""
+    if len(points) % 2 or openings[::2] != openings[1::2]:
         return None
-    mean = sum(points) / n
-    var = sum((p - mean) ** 2 for p in points) / (n - 1)
-    half = 1.96 * math.sqrt(var / n)
-    return (max(0.0, mean - half), min(1.0, mean + half))
+    return _score_ci(points, clusters=openings[::2])
 
 
 @dataclass
@@ -178,6 +186,7 @@ class ConfigResult:
   # opponent flag is not OUR bug, so flag-safety gates on the candidate only.
     opponent_mode: bool = False
     _points: list[float] = field(default_factory=list)
+    _openings: list[str] = field(default_factory=list)  # start position of each counted game
 
     @property
     def score(self) -> float:
@@ -189,26 +198,38 @@ class ConfigResult:
 
     @property
     def elo_ci95(self) -> tuple[float | None, float | None] | None:
-        ci = _score_ci95(self._points)
+        ci = _score_ci95(self._points, self._openings)
         if ci is None:
             return None
         return (_elo_from_score(ci[0]), _elo_from_score(ci[1]))
 
     @property
     def flag_safe(self) -> bool:
+        if not self.games:
+            return False  # no game, so nothing was shown
         if self.opponent_mode:
             return self.candidate_flags == 0
         return self.candidate_flags == 0 and self.baseline_flags == 0
 
 
-def _flagger_label(result: str, white: str, black: str) -> str | None:
+def _flagger_label(result: str, white: str, black: str, *, white_to_move: bool) -> str:
     """Which engine lost on time, given the game result. match_vs_uci returns
-    result ``0-1`` when White flags and ``1-0`` when Black flags."""
+    result ``0-1`` when White flags and ``1-0`` when Black flags. It scores the
+    flag as a draw when the other side cannot mate; the late move is not in the
+    PGN, so the side to move at its end is the one that flagged."""
     if result == "1-0":
         return black
     if result == "0-1":
         return white
-    return None  # a timed-out draw shouldn't happen, but don't guess
+    return white if white_to_move else black
+
+
+def _opening_epd(game: chess.pgn.Game) -> str:
+    """The position both games of a pair start from (match_vs_uci tags its book plies)."""
+    board = game.board()
+    for move in itertools.islice(game.mainline_moves(), int(game.headers.get("OpeningPlyCount", 0))):
+        board.push(move)
+    return board.epd()
 
 
 def aggregate_pgn(
@@ -222,8 +243,8 @@ def aggregate_pgn(
     candidate, and on ``Termination == "time"`` attributes the flag to whichever
     engine lost on the clock. ``opponent_mode`` marks the baseline as a fixed
     external opponent so the flag-safety gate ignores its (non-ours) flags."""
-    import chess.pgn  # heavy-ish; deferred so --help stays light
-
+    if label_baseline == label_candidate:
+        raise ValueError(f"both sides are named {label_candidate!r}: no game can be attributed")
     res = ConfigResult(
         label=label if label is not None else label_candidate,
         knobs=knobs if knobs is not None else {},
@@ -250,8 +271,11 @@ def aggregate_pgn(
             res.cand_losses += int(not cand_won)
         res.candidate_points += point
         res._points.append(point)
+        res._openings.append(_opening_epd(game))
         if h.get("Termination") == "time":
-            flagger = _flagger_label(result, white, black)
+            flagger = _flagger_label(
+                result, white, black, white_to_move=game.end().board().turn == chess.WHITE,
+            )
             if flagger == label_candidate:
                 res.candidate_flags += 1
             elif flagger == label_baseline:
@@ -260,7 +284,8 @@ def aggregate_pgn(
 
 
 def validation_passed(results: list[ConfigResult]) -> bool:
-    """The harness's gate: every config must be flag-safe (no side lost on time)."""
+    """The harness's gate: every config must have played and be flag-safe (no side
+    lost on time)."""
     return all(r.flag_safe for r in results)
 
 
@@ -271,7 +296,7 @@ def format_summary(results: list[ConfigResult], *, baseline_label: str) -> str:
     lines.append("-" * len(header))
     for r in results:
         elo = "n/a" if r.elo is None else f"{r.elo:+.0f}"
-        flag = "" if r.flag_safe else "  <-- FLAGGED"
+        flag = "" if r.flag_safe else "  <-- FLAGGED" if r.games else "  <-- NO GAME"
         lines.append(
             f"{r.label:28} {r.games:>5} {r.score:>7.3f} {elo:>9} "
             f"{r.candidate_flags:>9} {r.baseline_flags:>9}{flag}"
@@ -279,7 +304,7 @@ def format_summary(results: list[ConfigResult], *, baseline_label: str) -> str:
     lines.append("")
     lines.append(
         "PASS — no flags" if validation_passed(results)
-        else "FAIL — a config lost on time (see <-- FLAGGED)"
+        else "FAIL — a config lost on time or finished no game (see <--)"
     )
     return "\n".join(lines)
 
@@ -410,16 +435,19 @@ def main() -> int:
         # GPU launch gate (docs/operations.md). The match_vs_uci children inherit the pass marker.
         require_gpu_idle("validate_time_mgmt", allow_reason=args.allow_busy_gpu, device=args.device)
     baseline_knobs = parse_knobs(args.baseline)
+    baseline_label = (
+        str(args.opponent_label) if args.opponent_engine else knobs_label(baseline_knobs)
+    )
     for spec in args.candidate:
-        parse_knobs(spec)  # validate all up front so a typo fails before any game
+        # validate all up front so a typo fails before any game
+        if knobs_label(parse_knobs(spec)) == baseline_label:
+            p.error(f"--candidate {spec!r} and the baseline are both named {baseline_label!r}: "
+                    "the PGN could not tell which side lost on time")
 
     results = [_run_one(args, baseline_knobs, spec) for spec in args.candidate]
     if args.dry_run:
         return 0
 
-    baseline_label = (
-        str(args.opponent_label) if args.opponent_engine else knobs_label(baseline_knobs)
-    )
     print("\n" + format_summary(results, baseline_label=baseline_label), flush=True)
     if args.out is not None:
         with args.out.open("a") as fh:
