@@ -89,7 +89,7 @@ def collects() -> int:
     return int(bad)
 
 
-def replay() -> int:
+def replay(only: str = "") -> int:
     """At full size, with the real limits: main's manager, this one, and this one with rubbish in every kept buffer."""
     head, main = M.read_text(), Path("review_2259/manager_main.txt").read_text()
     assert head != main
@@ -100,6 +100,8 @@ def replay() -> int:
     for name, extra, args, plies in (("as the line plays now", "{}", ["256"], "450"), ("as the next pin may play", next_pin, ["256"], "450"),
                                      ("trees carried, any twofold", '{"tree_reuse": true, "repetition_draw": "any_twofold"}', ["128"], "200"),
                                      ("800 simulations a ply", "{}", ["128", "800", "800"], "22")):
+        if only not in name:
+            continue
         print("==", name, flush=True)
         seen = set()
         for arm in ("main", "head", "rubbish"):
@@ -133,4 +135,4 @@ def faults() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults}[sys.argv[1]]()))
+    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults, "carried": lambda: replay("carried")}[sys.argv[1]]()))
