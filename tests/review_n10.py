@@ -119,6 +119,25 @@ if part == "new":
 elif part.startswith("old-"):
     for f in [*AUTHORS, *MINE][int(part[-1]) - 1::2]:
         planted(POOL, f, [OLD_C])
+elif part == "extra":
+    late = (LATE_THREAD[0].replace("60", "200"), LATE_THREAD[1], LATE_THREAD[2].replace("0.06", "0.2"))
+    early = ("A: the eval comes before the known moves", "        for source, name, extra in tiers:\n            reader = getattr(self._worker, name, None)\n",
+             "        if fresh_eval is not None and isinstance(early := fresh_eval(), str):\n            return early, \"fresh_root_eval\"\n        for source, name, extra in tiers:\n            reader = getattr(self._worker, name, None)\n")
+    planted(ENGINE, early, [OLD_F, NEW_F, NEXT_F])
+    nought = next(f for f in ENGINE_FAULTS if f[0] == "the wait is always nought")
+    for f in (late, nought):
+        for _ in range(3):
+            planted(ENGINE, f, [NEW_F])
+            print("\n".join(line[:300] for line in (ROOT / "out.log").read_text().splitlines() if "Error" in line or line.startswith("FAILED")), flush=True)
+    load = [subprocess.Popen([sys.executable, "-c", "while True: pass"]) for _ in range(4 * (os.cpu_count() or 1))]
+    try:
+        for k in range(8):
+            seen, took = failed(NEW_F)
+            print(f"BUSY | {k} | {took} s | {seen}", flush=True)
+            print("\n".join(line[:300] for line in (ROOT / "out.log").read_text().splitlines() if line.startswith("FAILED")), flush=True)
+    finally:
+        for p in load:
+            p.kill()
 else:
     raise SystemExit(part)
 print("DONE", part)
