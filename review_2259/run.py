@@ -134,8 +134,10 @@ def replay(only: str = "") -> int:
     return int(bad)
 
 
-def faults() -> int:
+def faults(only: Path | None = None) -> int:
     for name, path, old, new in FAULTS:
+        if only not in (None, path):
+            continue
         text = change(path, old, new)
         try:
             if path is C:
@@ -152,4 +154,4 @@ def faults() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults, "tables": tables, "carried": lambda: replay("carried")}[sys.argv[1]]()))
+    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults, "python": lambda: faults(M), "tables": tables, "carried": lambda: replay("carried")}[sys.argv[1]]()))
