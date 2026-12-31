@@ -92,7 +92,7 @@ def starts(made: Path) -> Iterator[Any]:
 
     def start(out: Path, *more: str) -> subprocess.Popen[bytes]:
         argv = ["setsid", "--wait", sys.executable, "-B", str(TOOL), "run", "--inputs", str(made), "--out", str(out), "--code", str(REPO), "--device", "cpu", "--scale", "0.1", "--least-gib", "1", *more]
-        begun.append(subprocess.Popen(argv, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
+        begun.append(subprocess.Popen(argv, env={**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1", "MKL_NUM_THREADS": "1"}, stdout=subprocess.PIPE, stderr=subprocess.STDOUT))
         return begun[-1]
 
     yield start

@@ -21,12 +21,14 @@ def fails(some: list[str], what: str, last: str = one) -> bool:
                        env=env, text=True, capture_output=True)
     lines = r.stdout.splitlines()
     bad = any(x.startswith("FAILED " + one) for x in lines)
-    print("FAILS " if bad else "passes", what, f"{time.time() - t:.0f} s", [x for x in lines if x.startswith("STATE")][:1], [x[-160:] for x in lines if "OTHER NET" in x or "GO ON ->" in x][:1], lines[-1:], flush=True)
+    print("FAILS " if bad else "passes", what, f"{time.time() - t:.0f} s", [x for x in lines if x.startswith("STATE")][:1], [x[-160:] for x in lines if "OTHER NET" in x or "GO ON ->" in x][:1], lines[-1:], [x for x in lines if " passed" in x][-1:], flush=True)
     return bad
 
 
 before = files[:files.index(T)]
 print(subprocess.run("lscpu | grep -E 'Model name|^CPU\\(s\\)|Flags' | cut -c1-1500", shell=True, text=True, capture_output=True).stdout)
+if sys.argv[1] == "head":
+    sys.exit(fails(files, "the whole shard as CI runs it, with the pull request's code and one more word in the rehearsal's environment", ""))
 fails([], "alone")
 if sys.argv[1] == "main":
     sys.exit(not fails(files, "the whole shard as CI runs it, with main's manager.py", ""))
