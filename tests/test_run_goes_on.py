@@ -239,11 +239,15 @@ def test_a_link_may_keep_its_programs_in_a_folder_that_others_share(line):
 @pytest.mark.parametrize(("at", "why"), [
     ("programs/forward-cache", "a folder forward-cache in a folder of its own"), ("/programs", "a folder forward-cache in a folder of its own"), ("{tmp}/forward-cache", "a folder of its own"),
     ("{run}/forward-cache", "a folder of its own"), ("{tmp}/x/../forward-cache", "a folder of its own"), (None, "a folder of its own"), ("{tmp}/missing/forward-cache", "needs a parent folder that is there"),
-    ("{tmp}/linked/forward-cache", "is no link itself")])
+    ("{tmp}/linked/forward-cache", "is no link itself"), ("{tmp}/LM-01-20261231/A/loop/forward-cache", "lies in the run .*/LM-01-20261231, and would be emptied there"),
+    ("{tmp}/to-a-run/loop/forward-cache", "lies in the run .*/LM-01-20261231, and would be emptied there")])
 def test_a_folder_that_cannot_be_shared(line, tmp_path, at, why):
     tmp = tmp_path.resolve()
     (tmp / "linked").mkdir()
     (tmp / "linked/forward-cache").symlink_to(tmp)
+    (tmp / "LM-01-20261231/A/loop/forward-cache").mkdir(parents=True)
+    (tmp / "LM-01-20261231/start.json").write_text("{}")
+    (tmp / "to-a-run").symlink_to(tmp / "LM-01-20261231/A")
     named = None if at is None else at.format(tmp=tmp, run=tmp / "LM-02-20261231")
     with pytest.raises(ValueError, match=why), _around(line.vp), patch.object(run_control.run_chain, "may_claim", lambda *a: None), patch.object(run_control.run_chain, "passed_by", lambda *a: []), \
             rt.Walk(tmp, line.known["LM"], line.runs[1], link=2, known=line.known, permit={"programs": named},
