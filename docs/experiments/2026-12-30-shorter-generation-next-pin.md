@@ -49,18 +49,21 @@ A record holds `None` where something was left out, so a reader that was forgott
 
 ### 3. The identity collect
 
-Each link first plays a few registered games again and compares them with a sealed run's. **The guarantee stays,** because the answer goes by the code, the native modules, the interpreter with its packages, the driver, the card and the reference, and by nothing of the line: no net, no
-opening and no setting of the table. Where none of these is another one, the same games come out again. So a permit may name the sealed link that has made the collect, and the claim compares:
+Each link first plays a few registered games again and compares them with a sealed run's. **The guarantee stays,** because the answer goes by the code, the native modules, the interpreter with its packages, the driver, the card, Stockfish, the tablebases and the reference, and by nothing of the
+line: no net, no opening and no setting of the table. Where none of these is another one, the same games and the same rows come out again. So a permit may name the sealed link that has made the collect, and the claim compares:
 
 | What the collect goes by | How it is compared |
 |---|---|
 | code, native modules, the interpreter's path, bank, reference | by the permits and start records of the two links, also in every recount |
 | packages | names, versions and times of installation, written into the job's log when it made the collect, and read again at the claim |
-| interpreter, and the C, mathematics and C++ libraries of the system | place, size and time of the interpreter's own file behind its links, and of every library that it says it has loaded with those three, in the same way. An upgrade of the system puts others in the same places without a boot |
+| interpreter, and the C, mathematics, C++ and OpenMP libraries of the system | place, size and time of the interpreter's own file behind its links, and of every library that it says it has loaded with those four, in the same way. An upgrade of the system puts others in the same places without a boot |
+| Stockfish | place, size and time of the file behind its links, in the same way. The registered recipe names only where it lies. The collect labels every row with it at one node, and the labels are compared: with a later build in the same place a small collect had the same games and other rows [measured by the review]. The line's own rows have no such labels |
+| tablebases | place, size and time of every table behind its links, in each folder of the registered path, in the same way. A table more or less is seen, too. The collect plays with them, and so does the line. These are 1,020 files, and the look takes 0.05 s [measured] |
 | driver | its files, in the same way. The card is not asked |
 | card | by the boot, whose number is compared: a card is not changed without one |
 
 Anything else than equality refuses the claim, and a permit without the name makes the collect. A collect that was itself only named cannot be named again. A boot in the middle of a link is as before: a resume does not repeat the collect.
+**The environment's variables are not compared:** a job has them from the shell that starts its link, so a link that names a collect has to be started as the one that made it. Nor is the content read of a file whose place, size and time are the same.
 What the job cannot look at is written down as `null`. That ends no job, because the collect itself does not need it, but it is never the same later, so such a collect cannot be named.
 **It takes effect from the second link of the new pin on:** older jobs did not write down what they saw of the machine.
 
@@ -87,7 +90,8 @@ On the processor, without a card:
 - Three generations by players that stay and keep leaves, with both forms of the net: rows, games, statistics and the cache's own counters are those of fresh processes. With a net that gives each row the same answer in any batch they are those without a cache. A player that forgets nothing plays
   other games, and the audit rejects it.
 - The tiny line with real processes: a block of three generations with `drop_unread` has the games, rows, nets, averages and optimizers of single jobs without it. With the cache as well the block is whole, every generation hits, and the audit and the recount pass.
-- Three links, of which the later two name the first one's identity collect, through claim, walk and recount. Refused: another boot, driver, interpreter, system library or set of packages, a part that one of the two did not see, another pin, a link that made none, a changed log.
+- Three links, of which the later two name the first one's identity collect, through claim, walk and recount. Refused: another boot, driver, interpreter, system library, Stockfish, table or set of packages, a part that one of the two did not see, another pin, a link that made none, a changed log.
+  Stockfish and the tables are stand-ins there: each is swapped by size, by time and by a link that leads elsewhere.
 - A second run finds the programs in the shared folder when the first run is gone. Then all of its files are cut in the middle: the third run makes them anew and plays, and the fourth finds them.
 - With everything off, the tiny line and four whole collects give the games, rows, nets, averages and optimizers of `LV`'s pin, each with its own native module [measured by the review].
 
@@ -105,13 +109,17 @@ On the processor, without a card:
 |---|---|---|
 | 1. **A replay of the last generation before the change,** at the new pin, from its own net, openings and seeds, with the settings that the next link will have: `drop_unread` on if its table asks for it, else off | `games.jsonl` is equal byte for byte and `content_digest` gives the same digest for the rows | about 5 minutes [calculated: 85 s of compiling, 150 to 200 s of play] |
 | The same with `drop_unread` off, only if it was on and the first is not equal | as above. It tells the pin from the setting | 5 minutes |
-| 2. **The same net, openings and seeds with the leaf cache as well** | read: the share of the leaves that hit, the number of network calls and the seconds of play, against those of 1. The table asks for the cache if the play is shorter. If it is shorter by less than 10%, both are played once more in the other order, and both pairs have to say so | about 5 minutes, or 15 with the second pair [calculated as above] |
+| 2. **The same net, openings and seeds with the leaf cache as well** | read against 1, in this order. **First the network's work, which is counted:** the number of its calls, and the rows that the cache took out of them. If neither is less by more than 3.4%, the table does not ask for the cache, whatever the clock says. **Second the seconds of play:** the table asks for the cache if the play is shorter, too. If it is shorter by less than 10%, both are played once more in the other order, and both pairs have to say so | about 5 minutes, or 15 with the second pair [calculated as above] |
 | 3. **One block of three generations with players that stay and the cache,** on a copy of the line | from the second generation on every player held answers and had none left at the new net, all of them hit, and `leaf_cache_never_hit` is empty. No replay shows this, because its players are new | about 15 minutes [calculated: 85 s of compiling, 148 s to start a block, 3 times 210 s], and 4 to 6 more if the copy has to make the identity collect |
-| The first link at the new pin | makes the identity collect and fills the shared folder, as every link does today. Its log names all four parts of the machine, none as `null` | none beyond today's |
+| The first link at the new pin | makes the identity collect and fills the shared folder, as every link does today. Its log names all six parts of the machine, none as `null` | none beyond today's |
 | The second link | names the collect and finds the programs: its first job is a generation without `forward_fill`, and its first block has twelve | none |
 
 Nothing else works on the machine during 1 to 3. **What the line gains by a shorter play follows from the sealed times of its learn step and its check, and not from a race of short blocks.** The first plan had one: four cells of five generations, off, on, on, off, 65 minutes. It could not have told what it was for. The same contrast over seven sealed links
 in which nothing was changed (628 windows, which overlap) has two standard deviations of 21% from seal to seal and of 20% for the play alone, and 1.4% for the number of network calls [measured by the review, beside other work on the machine]. The gain that is expected is 4 to 10%.
+
+**Why the count decides before the clock in 2.** From one generation of the line to the next, with nothing changed, two standard deviations are 3.4% for the number of network calls and 37% for the seconds of play [measured, 754 pairs in the same seven links]. With a cache that saves nothing, two pairs would still both look shorter one time in four by luck
+[calculated by the review]. **Why the rows are counted beside the calls:** the cache takes rows out of a call, and a whole call only where it answers all of its rows. In a small run on the processor it left out 5.2% of the rows and 1.1% of the calls ([measured](2026-12-21-speed-lever-gpu-qualification.md#cpu-smoke-2026-12-21)).
+So the calls alone could hardly speak for it. They are `gumbel_leaf_batches` in `stats.json`, and the rows left out are `hits` of `leaves` in each player's `leaf_cache`.
 
 **Without the card,** as the rule for later pins asks: two small generations at both pins on the processor, and the list below, read by somebody who did not write the changes.
 
