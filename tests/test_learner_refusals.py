@@ -190,7 +190,7 @@ def test_a_kill_while_the_probe_is_written_leaves_no_probe(tmp_path: Path, monke
 
 
 def test_the_probe_has_the_bytes_that_it_always_had(tmp_path: Path) -> None:
-    arrays = {"x": np.arange(24, dtype=np.float32).reshape(2, 3, 4), "legal_mask": np.ones((2, 5), np.uint8),
+    arrays: dict[str, Any] = {"x": np.arange(24, dtype=np.float32).reshape(2, 3, 4), "legal_mask": np.ones((2, 5), np.uint8),
               "source": np.asarray("holdout")}
     np.savez(tmp_path / "old.npz", **arrays)
     learn.write_probe(tmp_path / "probe.npz", **arrays)

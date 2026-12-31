@@ -3444,7 +3444,7 @@ class FirstUpdateStamp:
         self._handle.remove()
 
 
-def write_probe(path: Path, **arrays: np.ndarray) -> None:
+def write_probe(path: Path, **arrays: Any) -> None:
     """Whole or not at all: every later phase of the run reads this file, and none writes it again."""
     tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
     with tmp.open("wb") as fh:
