@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import threading
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import numpy as np
 import pytest
@@ -84,7 +84,7 @@ def slow_worker(
     evaluator = SlowMaterialEvaluator(clock, **device)
     cfg = GumbelConfig(
         simulations=chunk_sims, add_noise=False, temperature=0.0, input_history_encoding="lc0_root",
-        input_extra_features="v2_threats", policy_encoding="lc0_1858", **PLAY_SEARCH_DEFAULTS,
+        input_extra_features="v2_threats", policy_encoding="lc0_1858", **cast(Any, PLAY_SEARCH_DEFAULTS),
     )
     worker = SearchWorker(evaluator, device="cpu", gumbel_cfg=cfg, chunk_sims=chunk_sims)
     monkeypatch.setattr(worker, "_net_history_can_be_filled", lambda: False)
