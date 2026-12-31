@@ -84,11 +84,13 @@ python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --d
 - **Measured at LS's four claims.** The need grows by 1.6 GiB a link, so A-2175 wants about 145.4 [calculated]. The plan had said 146.
 - **Between the last two claims the free space fell by 8.6 GiB.** If that goes on, about 164 GiB are free at A-2175, so 19 more than needed. It would be 8 more at A-2295 and **2 too few at A-2415** [calculated].
 - **So from the third claim on about 10 GiB a link have to come from elsewhere,** 206 up to the last claim [calculated]. The plan has 8 a link. Nothing is deleted by this record.
+- **Added on 2026-12-31: LV's own claims show a faster fall.** The first four asked for 145.4, 147.0, 148.7 and 150.3 GiB, and 184.6, 159.0, 200.0 and 183.4 were free [measured]. Before the third, room had been made. From the third to the fourth the free space fell by 16.6 GiB.
+- **The claim after A-3255 wants about 160 GiB,** link 10's or LX's first. If the free space falls by 10 to 16.6 GiB at each of the six claims until then, 84 to 123 are free. **So 37 to 76 GiB have to be made free before** [calculated].
 
 ## What ends LV, and the way back
 
 - **What ends it:** a reading below +30, the last link, the 14 days, `LV-REVOKED`, or a stop that `close` does not allow.
-- **Added on 2026-12-30: after a reading below +30 at A-3255 the line runs on as [`LX`](2026-12-30-rl-long-line-bridge-at-3255.md),** a bridge of four links, because no stage of form B is ready.
+- **Added on 2026-12-30: after a reading below +30 at A-3255 the line runs on as [`LX`](2026-12-30-rl-long-line-bridge-at-3255.md),** a bridge of four links, because no stage of form B is ready. **Since 2026-12-31 it has [six](2026-12-30-rl-long-line-bridge-at-3255.md#amendment-of-2026-12-31-six-links),** to A-3975.
 - **If LV cannot begin,** nothing is lost: A-2175 is sealed and its last two generations stay whole. The line stands until the cause is found. LS cannot go on by itself, because its permit ends there.
 - **If one job for each block has to be given up,** a table goes on from LV's last sealed link with [LQ's block](2026-12-27-rl-long-line-whole-set.md), as [`LU`](2026-12-28-rl-long-line-back.md) does after LS. No game changes by that. It gets later letters than all tables before it and a record of its own.
 - **Every end seal** is a point to go back to, as in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery).
