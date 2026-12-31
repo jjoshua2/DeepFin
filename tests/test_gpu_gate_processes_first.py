@@ -99,11 +99,13 @@ REFUSES = [
 
 @pytest.mark.parametrize(("who", "why"), REFUSES)
 def test_a_launch_that_a_process_refuses_does_not_ask_the_card(world, who, why):
+    world.proc.add(800, 1, ["python3", "scripts/match_checkpoints.py"], environ=["CUDA_VISIBLE_DEVICES="])  # refuses nobody, and is noted
     world.add(who)
     d = world.decide()
     assert not [x for x in world.did if x.startswith("asks")]
     assert [x for x in world.did if x in ("looks", f"waits {WAIT}")] == ["looks", f"waits {WAIT}", "looks"]
     assert (d.code, d.status, d.reasons, d.marker, d.readings) == (g.EXIT_REFUSED, "REFUSED", [why], None, {})
+    assert [n.partition(" runs")[0] for n in d.notes] == ["pid 800 (match_checkpoints.py)"]
     before = world.decide(BEFORE)
     assert [x for x in world.did if x.startswith("asks")]  # until 2026-12-30: the card first
     assert (d.code, d.status, d.reasons, d.notes) == (before.code, before.status, before.reasons, before.notes)
