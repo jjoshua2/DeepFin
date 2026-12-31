@@ -18,6 +18,7 @@ RECORDS = {"LY": DOCS / "2026-12-31-rl-long-line-faster.md", "LZ": DOCS / "2026-
 NEXT_PIN = DOCS / "2026-12-30-shorter-generation-next-pin.md"
 IN_THE_PERMIT = "1f5a83b2d3b3b9aa17e76c6f073b23391a3ee6c6a5d7eb068a49b82d84284c26"  # the digest of LV's table in the permit under which it runs
 FORK, STARTS, LINK, ENDS = 2175, 3255, 120, 4935
+LYS_PIN, ANOTHER_PIN = "a" * 40, "b" * 40
 
 
 def _table(name: str) -> run_table.Table:
@@ -119,6 +120,68 @@ def test_the_lines_permit_ends_it_where_lv_would_have_ended(tmp_path):
     back = RECORDS["LZ"].read_text()
     assert f"| **{links - 1} of 120,** so it also ends at A-{ENDS}." in back
     assert f"**A-{STARTS + LINK},** the end of LY's link 1" in back
+
+
+def _lzs_first_claim(at: Path, k: int, cause: str | None, generations: bool, named: str = "", repinned: bool = False) -> dict[str, Any]:
+    """What the claim of LZ's first link would say after LY's link ``k``: that ended whole (no ``cause``), or was closed for ``cause`` by a permit that names the pin ``named``."""
+    chain = json.loads(json.dumps(_lv()).replace("/o/", f"{at}/"))
+    last = {**_link("LY", k, STARTS + LINK * (k - 1)), "run": f"{at}/LY-{k:02d}-20270101", "revision": LYS_PIN}
+    chain["links"] += [{**_link("LY", i, STARTS + LINK * (i - 1)), "run": f"{at}/LY-{i:02d}-20270101", "revision": LYS_PIN} for i in range(1, k)]
+    closed = None if cause is None else {"cause": cause, "revision": named, "rejected": cause == "rejection"}
+    if generations:
+        chain["links"].append({**last, "closed": closed})
+    else:  # it is in no chain and stands beside the links
+        run = Path(last["run"])
+        run.mkdir()
+        (run / "start.json").write_text(json.dumps({"lines": ["A"], "bases": {"A": last["base"]}, "wall": 1, "revision": LYS_PIN, "parent": {"run": chain["links"][-1]["run"]}}))
+        (run / "closed.json").write_text(json.dumps(closed))
+    (at / "permit.json").write_text(json.dumps({"folder": str(at), "days": 14, "skipped": [], "repinned": [Path(last["run"]).name] if repinned else [], "goes_on_unread": []}))
+    return {"run": f"{at}/LZ-01-20270101", "line_permit": {"file": str(at / "permit.json")}, "parent": {"chain": chain}}
+
+
+@pytest.mark.parametrize(("k", "generations"), [(1, True), (2, True), (2, False), (5, True), (5, False)])
+def test_the_way_back_runs_at_lys_pin_only_where_nothing_was_rejected(tmp_path, k, generations):
+    """The table of LZ's record. LY's next own link is refused at that pin, too."""
+    lz = _table("LZ")
+
+    def claims(pin: str, **ended: Any) -> None:
+        at = tmp_path / f"{len(list(tmp_path.iterdir()))}"
+        at.mkdir()
+        run_chain.may_claim({**_lzs_first_claim(at, k, generations=generations, **ended), "revision": pin}, lz, 2)
+
+    if generations:
+        claims(LYS_PIN, cause=None)
+    for cause in ("failures", "budget"):
+        claims(LYS_PIN, cause=cause, named=LYS_PIN)
+    claims(ANOTHER_PIN, cause="rejection", named=ANOTHER_PIN)
+    for repinned in (False, True):  # the line's permit cannot allow it either
+        with pytest.raises(ValueError, match="a rejected generation is not played again at the same pin" if repinned else f"was closed for the pin {ANOTHER_PIN}, and this is {LYS_PIN}"):
+            claims(LYS_PIN, cause="rejection", named=ANOTHER_PIN, repinned=repinned)
+    text = RECORDS["LZ"].read_text()
+    assert "| **a close for a rejection** | **the merge commit,** never LY's pin | the amendment's commit |" in text
+    assert "**no later claim runs at the pin at which a generation was rejected, LZ's neither.**" in RECORDS["LY"].read_text()
+
+
+def test_the_way_back_has_as_many_links_as_its_record_says():
+    """From wherever LY ends to the first change of link at which the second reading is due."""
+    text, lz = RECORDS["LZ"].read_text(), _table("LZ")
+    for row in ("| whole | link `k` | 14 − `k` | at A-4935 |", "| closed, with generations of its own | link `k` | 15 − `k` | later than A-4935,", "| closed without one, `k` from 2 on | link `k` − 1 | 15 − `k` | at A-4935 |"):
+        assert row in text
+    for k in range(1, 15):
+        for sealed in (0, 1, 60, LINK - 1, LINK):
+            links = 14 - k if sealed == LINK else 15 - k
+            if links == 0 or (k, sealed) == (1, 0):  # LY's own end, or LV's own link 10
+                continue
+            chain = run_chain.with_reading(_lv(), _reading(_lv(), 30.0), {})
+            chain["links"] += [_link("LY", i, STARTS + LINK * (i - 1)) for i in range(1, k)]
+            if sealed:
+                chain["links"].append({**_link("LY", k, STARTS + LINK * (k - 1)), "n": sealed})
+            due = []
+            for i in range(1, links + 1):
+                chain["links"].append(_link("LZ", i, run_chain.generation(chain)))
+                due.append(run_chain.due(chain, lz))
+            assert due == [None] * (links - 1) + [1], (k, sealed)
+            assert run_chain.generation(chain) == ENDS + sealed % LINK
 
 
 def test_which_net_plays_first():
