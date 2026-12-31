@@ -72,11 +72,11 @@ def tests() -> int:
 
 
 def collects() -> int:
-    bad, _ = pytest("-s", "review_2259/test_collects.py", quiet=False)
+    bad, _ = pytest("-s", "tests/test_review_2259_collects.py", quiet=False)
     text = change(C, RESET_END, POISON)
     build()
     print("== the same, with every kept buffer filled with rubbish at the reset", flush=True)
-    bad += pytest("-s", "review_2259/test_collects.py", env={**ENV, "REVIEW_BUILD": "yes"}, quiet=False)[0]
+    bad += pytest("-s", "tests/test_review_2259_collects.py", env={**ENV, "REVIEW_BUILD": "yes"}, quiet=False)[0]
     bad += pytest(NEW, "tests/test_mcts_c_tree_reset_lifecycle.py", "tests/test_mcts_c_tree.py", env={**ENV, "REVIEW_POISON": "1"}, quiet=False)[0]
     # Is the rubbish really there? A node that keeps it has to be seen.
     before = change(C, FAULTS[2][2], "")
@@ -87,6 +87,23 @@ def collects() -> int:
     C.write_text(before)
     C.write_text(text)
     return int(bad)
+
+
+def tables() -> int:
+    """The strict tablebase cases, one process each: the tables are loaded once a process."""
+    bad = 0
+    for build_ in ("no", "yes"):
+        if build_ == "yes":
+            change(C, RESET_END, POISON)
+            build()
+        for case in ("strict tables", "strict tables, moves drawn"):
+            for drop in ("all", "drop"):
+                for cache in ("no cache", "cache"):
+                    node = f"tests/test_review_2259_collects.py::test_equal[{case}-{drop}-{cache}]"
+                    code, out = pytest("-s", node, env={**ENV, "REVIEW_BUILD": build_})
+                    print("PASSED" if code == 0 else "FAILED", *[x for x in out.splitlines() if "resets" in x and "rows" in x][:1], out[-900:] if code else "", flush=True)
+                    bad += code != 0
+    return bad
 
 
 def replay(only: str = "") -> int:
@@ -135,4 +152,4 @@ def faults() -> int:
 
 
 if __name__ == "__main__":
-    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults, "carried": lambda: replay("carried")}[sys.argv[1]]()))
+    sys.exit(bool({"tests": tests, "collects": collects, "replay": replay, "faults": faults, "tables": tables, "carried": lambda: replay("carried")}[sys.argv[1]]()))
