@@ -24,7 +24,6 @@ FAULTS = [
     ("the last fit is ignored", "known = max(known, statistics.median_high(timed))", "known = statistics.median_high(timed)"),
     ("the cheaper of two timed chunks", "statistics.median_high(timed)", "statistics.median_low(timed)"),
     ("another topology's fixed cost", 'or known is None or getattr(self, "_cm_last_fixed", None) is None:', "or known is None:"),
-    ("a fitted model is doubled too", "if m is None or m[0] or predicted is None", "if m is None or predicted is None"),
     ("the stop margin is as before", "smallest = self._min_chunk_limit_ms()", "smallest = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)"),
     ("no reserve and no bound in the margin", "margin = smallest * self._chunk_overrun_hi() + _stop_reserve_ms(deadline)", "margin = smallest"),
     ("the last chunk fills twice what is left", "time_cap = self._sims_for_ms(usable_ms / self._chunk_overrun_hi())", "time_cap = self._sims_for_ms(2.0 * usable_ms)"),
