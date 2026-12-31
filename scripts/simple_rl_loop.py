@@ -1430,7 +1430,8 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                    help="Aurora/Muon: matrix group lr = --lr x this (Trainer default 20)")
     t.add_argument("--matrix-weight-decay", type=float, default=None, help="Aurora/Muon matrix group (default 1e-4)")
     t.add_argument("--aux-weight-decay", type=float, default=None,
-                   help="Aurora/Muon AdamW decay group (default 1e-4)")
+                   help="Aurora/Muon AdamW decay group (default 1e-4); refused with any other optimizer, where this "
+                        "loop keeps the decay fixed at 1e-4")
     t.add_argument("--aurora-pp-iterations", type=int, default=None, help="Aurora (Trainer default 2; SL base 3)")
     t.add_argument("--aurora-pp-beta", type=float, default=None, help="Aurora (Trainer default 0.5; SL base 0.25)")
     t.add_argument("--aurora-polar-steps", type=int, default=None, help="Aurora (Trainer default 12; SL base 8)")

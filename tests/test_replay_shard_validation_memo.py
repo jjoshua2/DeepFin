@@ -8,7 +8,7 @@ path (the refresh runs on the trainer's prefetch WORKER thread, warm cache,
 3 shards): **7.467s with validation, 1.022s without — 7.31x**.
 
 ⚑ THE MEMO KEY IS THE WHOLE DESIGN, because the obvious key does not work. A
-``.zarr`` shard is a DIRECTORY of ~291 chunk files, so ``stat(shard)`` reports
+``.zarr`` shard is a DIRECTORY of chunk files, so ``stat(shard)`` reports
 the directory's mtime — which does NOT move when a chunk inside is rewritten
 in place. A path+dir-mtime memo would therefore be a gate that cannot fire on
 the one mutation that matters, which is this repo's signature defect wearing a

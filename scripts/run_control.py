@@ -23,7 +23,8 @@ What waits and what ends, beside VP's rules:
     too its players play meanwhile. A generation's folder may then be there before its job's turn; only the conductor or the job itself says
     whether it is gone on with, and what is not lies aside and stands in the end record (``thrown_away``).
   - A link whose permit names an earlier one's identity collect (``identity_played``: scripts/run_identity.py) makes none: its first job is
-    a generation. The claim refuses that after a boot, or with another pin, driver, interpreter, C library or set of packages.
+    a generation. The claim refuses that after a boot, or with another pin, driver, interpreter, C library, Stockfish, tablebase or set of
+    packages.
   - The links of a line whose permits name the same folder (``programs``) share the compiled net's programs: the first of them makes them, and the others
     begin with players that stay at once. The folder is emptied and filled anew by the rule of compiled_forward.py alone, so it may lie in no run.
   - In such a run a player that writes nothing for two minutes is named in this log (``SILENT PLAYERS``), and again every ten. Nothing is stopped for that.
