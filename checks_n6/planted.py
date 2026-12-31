@@ -23,6 +23,7 @@ FAULTS = [
      "        memset(self->tree.cb_slot, -1, (size_t)self->tree.cb_slot_cap * sizeof(int32_t));\n    self->tree.cb_pool_count = 0;",
      "        (void)0;\n    self->tree.cb_pool_count = 0;"),
     ("C: a reused node keeps its solved state", C, "    t->solved[id] = SOLVED_UNKNOWN;\n", ""),
+    ("C: a reused node keeps the mark of a solved child", C, "    t->has_solved_child[id] = 0;\n", ""),
     ("C: a reused node keeps its visits", C, "    __atomic_store_n(&t->N[id], 0, __ATOMIC_RELAXED);\n", ""),
 ]
 
