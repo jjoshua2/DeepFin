@@ -1,0 +1,41 @@
+name: pairs of tests in both orders
+
+# This branch only: the tests that compare one-thread results, before and after the test that leaves MKL_NUM_THREADS=2 behind.
+on:
+  push:
+    branches: [checks/rehearsal-pairs]
+
+jobs:
+  pair:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "after, ceres first", old: "", first: tests/test_ceres_materialize.py, then: tests/test_trainer_holds_rehearsal.py}
+          - {name: "after, rehearsal first", old: "", first: tests/test_trainer_holds_rehearsal.py, then: tests/test_ceres_materialize.py}
+          - {name: "only the rehearsal mended, ceres first", old: tests/test_ceres_materialize.py, first: tests/test_ceres_materialize.py, then: tests/test_trainer_holds_rehearsal.py}
+          - {name: "only ceres mended, ceres first", old: tests/test_trainer_holds_rehearsal.py, first: tests/test_ceres_materialize.py, then: tests/test_trainer_holds_rehearsal.py}
+          - {name: "known games, before (red is expected), ceres first", old: "tests/test_ceres_materialize.py tests/test_beside_play_tool.py", first: tests/test_ceres_materialize.py, then: "tests/test_beside_play_tool.py::test_the_known_games_are_played_from_a_copy_of_new_programs"}
+          - {name: "known games, only this test mended, ceres first", old: tests/test_ceres_materialize.py, first: tests/test_ceres_materialize.py, then: "tests/test_beside_play_tool.py::test_the_known_games_are_played_from_a_copy_of_new_programs"}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - name: Install package + dev deps
+        run: uv sync --locked --extra dev --extra cpu
+      - name: The files of main
+        if: matrix.old != ''
+        run: git checkout a23597acbc28ec9dc81192c210b3bc76252e6634 -- ${{ matrix.old }} && git diff --cached --stat
+      - name: The two in this order
+        env:
+          CAE_TEST_THREADS: auto
+        run: grep -m1 "model name" /proc/cpuinfo; nproc; python -m pytest -p no:cacheprovider --tb=short -rs ${{ matrix.first }} ${{ matrix.then }}
