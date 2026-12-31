@@ -239,20 +239,31 @@ def test_a_link_may_keep_its_programs_in_a_folder_that_others_share(line):
 @pytest.mark.parametrize(("at", "why"), [
     ("programs/forward-cache", "a folder forward-cache in a folder of its own"), ("/programs", "a folder forward-cache in a folder of its own"), ("{tmp}/forward-cache", "a folder of its own"),
     ("{run}/forward-cache", "a folder of its own"), ("{tmp}/x/../forward-cache", "a folder of its own"), (None, "a folder of its own"), ("{tmp}/missing/forward-cache", "needs a parent folder that is there"),
-    ("{tmp}/linked/forward-cache", "is no link itself"), ("{tmp}/LM-01-20261231/A/loop/forward-cache", "lies in the run .*/LM-01-20261231, and would be emptied there"),
-    ("{tmp}/to-a-run/loop/forward-cache", "lies in the run .*/LM-01-20261231, and would be emptied there")])
+    ("{tmp}/linked/forward-cache", "is no link itself")])
 def test_a_folder_that_cannot_be_shared(line, tmp_path, at, why):
     tmp = tmp_path.resolve()
     (tmp / "linked").mkdir()
     (tmp / "linked/forward-cache").symlink_to(tmp)
-    (tmp / "LM-01-20261231/A/loop/forward-cache").mkdir(parents=True)
-    (tmp / "LM-01-20261231/start.json").write_text("{}")
-    (tmp / "to-a-run").symlink_to(tmp / "LM-01-20261231/A")
     named = None if at is None else at.format(tmp=tmp, run=tmp / "LM-02-20261231")
     with pytest.raises(ValueError, match=why), _around(line.vp), patch.object(run_control.run_chain, "may_claim", lambda *a: None), patch.object(run_control.run_chain, "passed_by", lambda *a: []), \
             rt.Walk(tmp, line.known["LM"], line.runs[1], link=2, known=line.known, permit={"programs": named},
                     reading={"run": str(line.runs[1]), "generation": 5, "reading": 1, "goes_on": True, "point": 52.0, "least": 40.0, "opponents": {"100": ["n1024"], "256": ["n1536"]}}) as w:
         w.command.only_a_claim(w.a)
+
+
+def test_a_folder_in_a_run_is_not_shared(tmp_path):
+    """It is emptied when its programs are due to be made anew, and a sealed run's is a part of that run. Also when a link leads there, and wherever the run lies."""
+    tmp = tmp_path.resolve()
+    for run in ("LM-01-20261231", "elsewhere/LK-07-20261231"):
+        (tmp / run / "A/loop").mkdir(parents=True)
+        (tmp / run / "start.json").write_text("{}")
+    (tmp / "to-a-run").symlink_to(tmp / "LM-01-20261231/A")
+    (tmp / "programs").mkdir()
+    for at, of in (("LM-01-20261231/A/loop", "LM-01-20261231"), ("LM-01-20261231", "LM-01-20261231"), ("to-a-run/loop", "LM-01-20261231"), ("elsewhere/LK-07-20261231/A/loop", "elsewhere/LK-07-20261231")):
+        with pytest.raises(ValueError, match=f"lies in the run {tmp}/{of}, and would be emptied there"):
+            run_control.programs_at(str(tmp / at / CACHE), tmp / "LM-02-20261231")
+    for at in ("programs", "elsewhere"):
+        assert run_control.programs_at(str(tmp / at / CACHE), tmp / "LM-02-20261231") == tmp / at / CACHE
 
 
 def test_players_of_the_loaded_net_share_no_programs(line, tmp_path):
