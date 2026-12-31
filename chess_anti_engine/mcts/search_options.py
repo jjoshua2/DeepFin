@@ -41,7 +41,6 @@ from chess_anti_engine.mcts.gumbel import (
     PLAY_PUCT_DEFAULTS,
     PLAY_SEARCH_DEFAULTS,
     PLAY_SEARCH_VLOSS_WEIGHT,
-    REPETITION_DRAW_ANY_TWOFOLD,
     REPETITION_DRAW_IN_TREE_TWOFOLD,
     REPETITION_DRAW_RULES,
 )
@@ -66,12 +65,6 @@ PATH_DESCRIPTIONS: Mapping[str, str] = {
 _GUMBEL_PATHS = frozenset({"gumbel", "rpg"})
 _PUCT_PATHS = frozenset({"pucv", "pucv_pool", "rpg"})
 _ALL_PATHS = frozenset(SEARCH_PATHS)
-# Paths where RepetitionDraw reaches the search only in part (`scope_note`):
-# there it decides whether `go mate N` hunts (`_mate_hunt_keeps_tree`). rpg is
-# not one: it runs no `go mate` hunt, and the classic-Gumbel chunks a go is
-# routed to (`searchmoves`, the hunt) are per-go routing, which this registry
-# does not count (`SearchWorker.realized_search_path`).
-_REPETITION_DRAW_PARTIAL_PATHS = ("pucv", "pucv_pool")
 
 
 @dataclass(frozen=True)
@@ -166,13 +159,6 @@ _PUCT = PLAY_PUCT_DEFAULTS
 DEFAULT_REPETITION_DRAW = REPETITION_DRAW_IN_TREE_TWOFOLD
 
 
-def default_repetition_draw(*, classic: bool) -> str:
-    """The twofold rule of an engine that was given none: the one its search
-    runs. Only the classic Gumbel search has the in-tree rule; the multi-GPU
-    pools and `UseVL` descend with `any_twofold` whatever the option says."""
-    return DEFAULT_REPETITION_DRAW if classic else REPETITION_DRAW_ANY_TWOFOLD
-
-
 # The default chunk budget, mirrored from `uci/__main__.py --chunk-sims`.
 DEFAULT_CHUNK_SIMS = 2048
 # Largest chunk the int32 tree-id headroom covers: the UCI search stops while
@@ -248,24 +234,10 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
     ),
     SearchOption(
         "RepetitionDraw", "combo", "repetition_draw", DEFAULT_REPETITION_DRAW,
-        frozenset({"gumbel", *_REPETITION_DRAW_PARTIAL_PATHS}), None, None,
-        "Search-time twofold rule (#1581). in_tree_twofold (default, lc0's "
-        "rule): only an earlier occurrence at or after the root counts; "
-        "repeating pre-root history alone needs a genuine threefold. "
-        "any_twofold (the legacy rule): a position seen anywhere earlier in "
-        "the game, the history before the root included, is scored as an "
-        "exact draw the first time the search reaches it. The PUCT descents (pucv, "
-        "the multi-GPU pool, rpg's intra-candidate search) keep the legacy "
-        "rule, so an engine that starts on a multi-GPU pool has any_twofold as "
-        "its default. It still reaches the classic-Gumbel searches a go can be "
-        "routed to (`go ... searchmoves` on every path, the `go mate N` hunt "
-        "on pucv / pool) and the later gos that search a carried "
-        "tree such a search rebuilt. Which notice an option gets is judged "
-        "from the path's own search, not from that routing: rpg reports NO "
-        "EFFECT, as Topk does on pucv / pool, although the "
-        "`searchmoves` and hunt chunks there read it. Under in_tree_twofold, "
-        "`go mate N` on pucv / pool hunts for a shorter mate only on "
-        "a carried tree such a search rebuilt (see scope_note).",
+        _ALL_PATHS, None, None,
+        "Search-time twofold rule (#1581). in_tree_twofold (default) counts "
+        "only an earlier occurrence at or after the search root. any_twofold "
+        "also counts pre-root history. A genuine threefold is a draw either way.",
         choices=tuple(REPETITION_DRAW_RULES),
     ),
     SearchOption(
@@ -357,34 +329,6 @@ SEARCH_OPTIONS: tuple[SearchOption, ...] = (
 )
 
 OPTIONS_BY_NAME: Mapping[str, SearchOption] = {o.lower: o for o in SEARCH_OPTIONS}
-
-
-def scope_note(option: SearchOption, path: str) -> str | None:
-    """Which part of the ``path`` search ``option`` reaches, when it is not all
-    of it; None otherwise.
-
-    For an option that is live on ``path`` (`inert_reason` is None: some value
-    changes the path's own search -- per-go classic-Gumbel routing, such as
-    `go ... searchmoves`, is not counted -- so `NO EFFECT` would be false) but
-    that the path's main descent does not read. A bare "set to X" would claim
-    the whole search reads it, so the engine and `realized_rows` print this
-    instead.
-    """
-    if option.field == "repetition_draw" and path in _REPETITION_DRAW_PARTIAL_PATHS:
-        return (
-            f"the {path} PUCT descent keeps any_twofold whatever this says; the "
-            "rule reaches only the classic-Gumbel chunks this path runs for "
-            "`go ... searchmoves` and the `go mate N` hunt, and the later gos "
-            "that search a carried tree those chunks rebuilt (under "
-            "in_tree_twofold the first `go ... searchmoves` chunk rebuilds the "
-            "carried tree under that rule, which the tree keeps while it is "
-            "carried; a later go's descent here runs through the positions "
-            "those chunks expanded, so its result can depend on the rule); "
-            "under in_tree_twofold `go mate N` "
-            "here hunts for a mate shorter than one already proven only on a "
-            "tree so rebuilt"
-        )
-    return None
 
 
 def branch_note(
@@ -506,8 +450,7 @@ def realized_rows(
                 equivalent. Filing this under ``INERT`` told an operator that a
                 load-bearing parameter was doing nothing — ``QVisitExpRoot =
                 -1.0`` is what selects the shipped log root transform.
-    ``LIVE``    varying it can change the search. The reason is empty, or
-                `scope_note` when the path reads it in only part of the search.
+    ``LIVE``    varying it can change the search. The reason is empty.
     """
     rows: list[tuple[str, str, str, str]] = []
     for opt in SEARCH_OPTIONS:
@@ -521,5 +464,5 @@ def realized_rows(
         if note:
             rows.append((opt.name, shown, "BRANCH", note))
         else:
-            rows.append((opt.name, shown, "LIVE", scope_note(opt, path) or ""))
+            rows.append((opt.name, shown, "LIVE", ""))
     return rows

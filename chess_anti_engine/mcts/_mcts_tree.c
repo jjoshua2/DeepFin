@@ -3126,9 +3126,12 @@ typedef struct {
     /* The capsule the provider came from, kept for the typed exception it
      * carries. Module-lifetime storage in the publishing extension. */
     const CaeValueProviderExport *value_provider_export;
-    /* REPETITION_DRAW_* for the Gumbel search (set_repetition_rule). Object
+    /* REPETITION_DRAW_* for Gumbel and PUCT (set_repetition_rule). Object
      * configuration, not tree state: survives reset()/reset_compact(). */
     int repetition_rule;
+    /* Root-parallel Gumbel starts PUCT one move below the search root.
+     * A line back to the actual root must still count as an in-tree cycle. */
+    int puct_root_offset;
     /* The root (node id, and the root board: absolute ply and game history)
      * whose subtree holds no twofold DRAW mark that
      * tree_invalidate_pre_root_twofold would revert; rep_clean_root -1 for
@@ -3155,7 +3158,7 @@ typedef struct {
  *
  * Everything else that can add a visit or a solved mark forgets it: a Gumbel
  * search on another root, on several roots or under the legacy rule; the PUCT
- * descents, which terminal-test under the legacy rule; backprop and leaf
+ * descents, which may start at a candidate node; backprop and leaf
  * integration called from Python; mark_solved_path. So does anything that
  * renumbers nodes (reset, reset_compact, compact_to_subtree). (mark_tb_solved
  * does not need to: it marks leaves of the running search, which
@@ -3464,6 +3467,7 @@ static int MCTSTree_init(MCTSTreeObject *self, PyObject *args, PyObject *kwds) {
      * unmapping it. */
     MCTSTree_drop_value_provider(self);
     self->repetition_rule = REPETITION_DRAW_ANY_TWOFOLD;
+    self->puct_root_offset = 0;
     rep_clean_forget(self);
     self->rep_walks = 0;
     if (tree_init(&self->tree) < 0) {
@@ -3752,6 +3756,8 @@ static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int w
         return NULL;
     }
     const CBoard *root_cb = &((PyCBoard *)root_cb_obj)->board;
+    const int rep_rule = self->repetition_rule;
+    const int root_ply = (int)root_cb->ply - self->puct_root_offset;
 
     PyArrayObject *enc_arr = FROMANY_4D_RW(enc_obj, NPY_FLOAT32);
     if (!enc_arr) return NULL;
@@ -3805,7 +3811,7 @@ static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int w
     {
         double term_q;
         int8_t term_solved;
-        if (cboard_search_terminal(&cb, &term_q, &term_solved)) {
+        if (cboard_search_terminal_rule(&cb, rep_rule, root_ply, &term_q, &term_solved)) {
             /* Terminal: no vloss (caller backprops immediately), no encoding,
              * empty legal array. Also mark the leaf solved and propagate up.
              * Includes LC0-style 2-fold-as-draw inside the search tree. */
@@ -3826,7 +3832,7 @@ static PyObject *walker_descend_puct(MCTSTreeObject *self, PyObject *args, int w
      * + advance leaf_id/cb in place. The path output array was already built
      * above; if we collapse, rebuild it. */
     if (try_forced_collapse(t, &leaf_id, &cb, path_buf, &path_len, 16,
-                            REPETITION_DRAW_ANY_TWOFOLD, 0, NULL, NULL)) {
+                            rep_rule, root_ply, NULL, NULL)) {
         /* Chain hit terminal: same shape as the cboard_is_game_over branch. */
         Py_XDECREF(rel_arr);
         Py_DECREF(enc_arr);
@@ -4121,6 +4127,8 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
         return NULL;
     }
     const CBoard *root_cb = &((PyCBoard *)root_cb_obj)->board;
+    const int rep_rule = self->repetition_rule;
+    const int root_ply = (int)root_cb->ply - self->puct_root_offset;
 
     PyArrayObject *enc_arr = FROMANY_4D_RW(enc_obj, NPY_FLOAT32);
     PyArrayObject *leaf_ids_arr = FROMANY_1D_RW(leaf_ids_obj, NPY_INT32);
@@ -4228,7 +4236,7 @@ static PyObject *batch_descend_puct(MCTSTreeObject *self, PyObject *args, int wi
 
         double term_q;
         int8_t term_solved;
-        if (cboard_search_terminal(&cb, &term_q, &term_solved)) {
+        if (cboard_search_terminal_rule(&cb, rep_rule, root_ply, &term_q, &term_solved)) {
             is_term[i] = 1;
             term_qs[i] = term_q;
             legal_lens[i] = 0;
@@ -5690,19 +5698,23 @@ static PyObject *MCTSTree_abandon_gumbel_sims(MCTSTreeObject *self, PyObject *Py
     Py_RETURN_TRUE;
 }
 
-/* set_repetition_rule(rule) -> None. 0 = any earlier occurrence is a twofold
- * draw (legacy), 1 = only an occurrence at or after the root (LC0). Read by the
- * next start_gumbel_sims; survives reset(). */
+/* Configure before starting any workers. A normal search starts at the root,
+ * a root-parallel PUCT descent at a child. Snapshot both under the GIL. */
 static PyObject *MCTSTree_set_repetition_rule(MCTSTreeObject *self, PyObject *args) {
-    int rule;
-    if (!PyArg_ParseTuple(args, "i", &rule)) return NULL;
+    int rule, offset = 0;
+    if (!PyArg_ParseTuple(args, "i|i", &rule, &offset)) return NULL;
     if (rule != REPETITION_DRAW_ANY_TWOFOLD && rule != REPETITION_DRAW_IN_TREE_TWOFOLD) {
         PyErr_Format(PyExc_ValueError,
                      "repetition rule must be %d (any_twofold) or %d (in_tree_twofold), got %d",
                      REPETITION_DRAW_ANY_TWOFOLD, REPETITION_DRAW_IN_TREE_TWOFOLD, rule);
         return NULL;
     }
+    if (offset != 0 && offset != 1) {
+        PyErr_SetString(PyExc_ValueError, "PUCT root offset must be 0 or 1");
+        return NULL;
+    }
     self->repetition_rule = rule;
+    self->puct_root_offset = offset;
     Py_RETURN_NONE;
 }
 
@@ -7449,8 +7461,8 @@ static PyMethodDef MCTSTree_methods[] = {
     {"gumbel_eval_batches", (PyCFunction)MCTSTree_gumbel_eval_batches, METH_NOARGS,
      "Leaf batches the last Gumbel search handed to the evaluator."},
     {"set_repetition_rule", (PyCFunction)MCTSTree_set_repetition_rule, METH_VARARGS,
-     "set_repetition_rule(rule) -> None. Gumbel search twofold rule: 0 = any earlier occurrence "
-     "(legacy), 1 = only at or after the root (LC0). Survives reset()."},
+     "set_repetition_rule(rule, puct_root_offset=0) -> None. 0 = any earlier occurrence "
+     "(legacy), 1 = only at or after the root (LC0). Offset 1 for PUCT from a root child. Survives reset()."},
     {"get_repetition_rule", (PyCFunction)MCTSTree_get_repetition_rule, METH_NOARGS,
      "get_repetition_rule() -> int"},
     {"invalidate_repetition_draws", (PyCFunction)MCTSTree_invalidate_repetition_draws, METH_VARARGS,
@@ -9035,6 +9047,11 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
      * would leave the leaves' missing history empty while the root's is filled:
      * uci/selfcheck.UCI_EXTRA_SYMBOLS refuses a build without the marker. */
     if (PyModule_AddIntConstant(m, "CBOARD_HISTORY_FILL", 1) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+    /* Older trees accepted set_repetition_rule but ignored it in PUCT. */
+    if (PyModule_AddIntConstant(m, "PUCT_REPETITION_RULE", 1) < 0) {
         Py_DECREF(m);
         return NULL;
     }

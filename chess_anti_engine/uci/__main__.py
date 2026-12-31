@@ -64,7 +64,7 @@ from chess_anti_engine.mcts.gumbel import (
 )
 from chess_anti_engine.position import startpos
 from chess_anti_engine.mcts.search_options import (
-    default_repetition_draw,
+    DEFAULT_REPETITION_DRAW,
     MAX_CHUNK_SIMS,
     SEARCH_OPTIONS,
     SearchOption,
@@ -1172,8 +1172,7 @@ def _build_engine(
     root_noise_scale: float = 0.0,
   # What the net sees before the oldest known position (UCI `HistoryFill`).
     history_fill: bool = True,
-  # Search-time twofold rule (UCI `RepetitionDraw`, #1581); None = the rule of
-  # the search that is built (`default_repetition_draw`).
+  # Search-time twofold rule (UCI `RepetitionDraw`, #1581).
     repetition_draw: str | None = None,
   # Completed-Q spread floor (UCI `QSpreadFloor`, #1582); 1e-8 = legacy.
     q_spread_floor: float = 1e-8,
@@ -1199,8 +1198,7 @@ def _build_engine(
     verify_evaluator=None,
 ) -> Engine:
     if repetition_draw is None:
-        pool = rebuild_multi_gpu_pucv_factories is not None and (use_multi_gpu_pucv or use_root_parallel_gumbel)
-        repetition_draw = default_repetition_draw(classic=not pool)
+        repetition_draw = DEFAULT_REPETITION_DRAW
     worker = SearchWorker(
         evaluator,
         device=primary_device,
@@ -1289,10 +1287,7 @@ def _build_engine(
       # advertises it for a search that is about to run on the RPG pool's.
         for _opt in SEARCH_OPTIONS:
             opts.set_search_value(_opt.field, worker.realized_search_values()[_opt.field])
-      # Startup flags with no path-specific warning of their own: say NO EFFECT
-      # when the realized path (pool installed above) cannot read them, or which
-      # part of the search it does read them in.
-        engine.announce_inert_startup_options(("repetition_draw", "interior_raw_value", "history_fill"))
+        engine.announce_inert_startup_options(("interior_raw_value", "history_fill"))
         return engine
     except BaseException:
         # The caller retains the primary until a complete Engine is returned.
@@ -1459,22 +1454,11 @@ def _build_parser() -> argparse.ArgumentParser:
     )
     p.add_argument(
         "--repetition-draw", choices=tuple(REPETITION_DRAW_RULES),
-        default=None,
-        help="Search-time twofold rule (#1581): in_tree_twofold (lc0, the "
-             "default: only an occurrence at or after the root is a draw) or "
-             "any_twofold (legacy, the default when a multi-GPU pool starts: an "
-             "earlier occurrence anywhere in the game, pre-root "
-             "history included). The PUCT descents (UseVL, "
-             "multi-GPU PUCT, root-parallel's intra-candidate search) keep "
-             "any_twofold. Off classic Gumbel it reaches only the classic-"
-             "Gumbel searches a go is routed to (`go ... searchmoves`, and on "
-             "UseVL / multi-GPU PUCT the `go mate` hunt) and, on "
-             "those two, the later gos that search a carried tree such a "
-             "search rebuilt; which notice an option gets ignores that routing, "
-             "so root-parallel's says NO EFFECT. On those two, under "
-             "in_tree_twofold `go mate` hunts for a shorter mate only on a "
-             "carried tree such a search rebuilt. "
-             "Also UCI `RepetitionDraw`.",
+        default=DEFAULT_REPETITION_DRAW,
+        help="Search-time twofold rule on every path (UCI RepetitionDraw). "
+             "in_tree_twofold (default) counts repeats at or after the search "
+             "root. any_twofold also counts positions from the earlier game. "
+             "Both count a genuine threefold.",
     )
     p.add_argument(
         "--q-spread-floor", type=float, default=1e-8,
@@ -1767,7 +1751,7 @@ def _engine_search_kwargs(args: argparse.Namespace) -> _EngineSearchKwargs:
         "root_noise_scale": float(args.gumbel_scale),
         "history_fill": bool(args.history_fill),
         "vloss_weight": int(args.vloss_weight),
-        "repetition_draw": args.repetition_draw,      # `_startup_engine_options` has filled in the default
+        "repetition_draw": args.repetition_draw,
         "q_spread_floor": float(args.q_spread_floor),
         "interior_raw_value": bool(args.interior_raw_value),
     }
@@ -1958,9 +1942,6 @@ def _startup_engine_options(
         optimum_fraction=min(1.0, float(args.optimum_fraction)),
         moves_horizon=max(1, int(args.moves_horizon)),
     )
-    if args.repetition_draw is None:
-        args.repetition_draw = default_repetition_draw(
-            classic=search_parallel != "gumbel" and not restore_multi_gpu_pucv)
   # The whole search surface — including the CPuct family, which used to be
   # spelled out as three constructor keywords here.
     _seed_search_options_from_args(options, args)

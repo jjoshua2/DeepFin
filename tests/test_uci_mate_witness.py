@@ -319,23 +319,16 @@ def _hunt_path_worker(path: str) -> SearchWorker:
     return worker
 
 
-@pytest.mark.parametrize(("path", "rule", "hunts"), [
-    ("pool", "any_twofold", True),  # control: this search does reach a hunt
-    ("pool", "in_tree_twofold", False),
-    ("classic", "in_tree_twofold", True),
+@pytest.mark.parametrize(("path", "rule"), [
+    ("pool", "any_twofold"),
+    ("pool", "in_tree_twofold"),
+    ("classic", "in_tree_twofold"),
 ])
-def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
-    out: _Out, monkeypatch, path: str, rule: str, hunts: bool,
+def test_go_mate_hunts_on_the_tree_built_under_the_configured_repetition_rule(
+    out: _Out, monkeypatch, path: str, rule: str,
 ) -> None:
-    """#1593: a hunt chunk is restricted, so classic Gumbel, which resets a
-    carried tree IN PLACE when its repetition rule is not the configured one
-    (same object, every node renumbered from 0): each saved root id would then
-    name another node. The walker and pool descents build their trees under
-    the default rule whatever `RepetitionDraw` says, so under `in_tree_twofold`
-    there is no hunt on such a tree and the go answers the proven mate from the
-    whole root at its bound, as before the hunt (a tree a `go ... searchmoves`
-    rebuilt is another matter: see the next test). Classic Gumbel applies the
-    rule every chunk: it still hunts."""
+    """A restricted hunt uses classic Gumbel. Its rule must match the
+    original search so the proven mate survives the switch (#1593)."""
     supports: list[set[int] | None] = []
     hooked = SearchWorker._run_one_chunk
 
@@ -361,21 +354,10 @@ def test_go_mate_hunts_only_on_a_tree_kept_under_the_configured_repetition_rule(
         assert worker.realized_search_path() == realized  # searched on that path
         assert worker._cfg.repetition_draw == rule
         assert worker.last_stop_reason == "max_nodes"
-        assert any(sup is not None for sup in supports) is hunts, supports
-        mate = _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None)
-        if hunts:
-            assert mate == 3
-            return
-        # No mate in 2 exists: any proven mate shown is real and at least 3.
-        assert mate >= 3
-        board = chess.Board(ONLY_MATE_IN_3)
-        tree, root = worker._tree, worker._root_id
-        assert tree is not None
-        assert root is not None
-        assert tree.get_repetition_rule() == 0  # the premise: not the configured 1
-        actions, _ = tree.get_children_visits(root)
-        assert {int(a) for a in actions.tolist()} == {
-            int(move_to_index(m, board)) for m in board.legal_moves}
+        assert any(sup is not None for sup in supports), supports
+        assert _assert_mate_lines_deliver(seg, best, ONLY_MATE_IN_3, None) == 3
+        assert worker._tree is not None
+        assert worker._tree.get_repetition_rule() == int(rule == "in_tree_twofold")
     finally:
         engine.close()
 
@@ -385,12 +367,8 @@ BEFORE_ONLY_MATE_IN_3 = "8/1K4R1/8/8/8/2Q5/k7/8 w - - 0 1"
 
 
 def test_go_mate_on_the_pool_hunts_on_a_tree_a_searchmoves_go_rebuilt(out: _Out, monkeypatch) -> None:
-    """The no-hunt above is about the tree the PUCT descent built. A
-    `go ... searchmoves` runs classic Gumbel, whose first chunk rebuilds the
-    carried tree under `in_tree_twofold`, and the tree keeps that rule while
-    it is carried: after 1.Qc4+ Ka3 the pool go searches it, the hunt can
-    run on it without a rebuild, and it does (finding no mate in 2). (Pinned
-    on the walker pool until it was deleted, #1786.)"""
+    """After a classic searchmoves search and 1.Qc4+ Ka3, the pool
+    can reuse that tree to hunt for a mate in two."""
     supports: list[set[int] | None] = []
     hooked = SearchWorker._run_one_chunk
 

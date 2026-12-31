@@ -1,6 +1,8 @@
 # 2026-12-28 · LT · LS, one link later
 
-**Registration. Not launched.** [`LS`](2026-12-28-rl-long-line-job-stays.md) goes on from A-1695, the end of LQ's link 3. If the line is not ready for it by then, LT takes its place at A-1815, the end of LQ's link 4.
+**Not needed: [LS was claimed at A-1695](2026-12-28-rl-long-line-job-stays.md#the-start) on 2026-12-28,** and only one of the two is ever claimed. What follows is the registration as it stood.
+
+[`LS`](2026-12-28-rl-long-line-job-stays.md) goes on from A-1695, the end of LQ's link 3. If the line is not ready for it by then, LT takes its place at A-1815, the end of LQ's link 4.
 
 **Everything in LS's record holds here,** with `LT` for `LS`, A-1815 for A-1695, LQ's link 5 for its link 4 and 3 links in the permit for 4. Only one of the two is ever claimed. It has a record of its own because a claim wants every value of a table to stand in one record, once and alone.
 
