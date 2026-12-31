@@ -41,6 +41,7 @@ import hashlib
 import itertools
 import json
 import math
+import os
 import shutil
 import sys
 import time
@@ -56,6 +57,7 @@ from chess_anti_engine.replay.augment import (
 )
 from chess_anti_engine.simple_rl.collect import (
     LoadedShard,
+    _make_durable,
     concat_arrays,
     gather_rows,
     generation_shards,
@@ -135,6 +137,10 @@ VALUE_SOURCES = ("survivor_q", "stored_search_wdl")
 DRAW_SOURCES = ("net", "zero")
 PRIOR_MIX_SOURCES = ("reference", "actor")
 INIT_OPTIMIZER_STATES = ("fresh", "checkpoint")
+OPTIMIZER_STATES = ("fresh", "continue")
+# What the Trainer can build. It refuses any other name itself, but only when it is built: after a whole collect.
+OPTIMIZERS = ("nadamw", "adamw", "muon", "aurora", "soap")
+WEIGHT_DECAY_MODES = ("weight_decay", "soda")
 # Canonical Trainer matrix_optimizer_scope names (train/trainer.py
 # _matrix_optimizer_filter; the aliases it also accepts are not offered here).
 MATRIX_OPTIMIZER_SCOPES = ("default", "block_all", "mlp_only", "mlp_out", "mlp_out_v", "mlp_attn_all")
@@ -424,6 +430,15 @@ class TrainSettings:
             _loss_weight(name, float(getattr(self, name)))
         self.search_wdl_frac()
 
+    def validate_policy_target_temp(self) -> None:
+        """The Trainer's own range check of the temperature, which it makes only when it is built: after a collect."""
+        if float(self.policy_target_temp) != 1.0:  # 1.0 is off, and needs no import
+            import torch
+
+            from chess_anti_engine.train.losses import retemper_main_policy_target
+
+            retemper_main_policy_target(torch.ones(1, 2), temp=self.policy_target_temp)
+
     def validate(self) -> None:
         self.validate_loss_weights()
         if not 0.0 <= self.holdout_frac < 1.0:
@@ -450,6 +465,15 @@ class TrainSettings:
             raise ValueError(f"prior_mix_source must be one of {PRIOR_MIX_SOURCES}")
         if not 0.0 <= float(self.policy_prior_mix) <= 1.0:
             raise ValueError("policy_prior_mix must be in [0, 1]")
+        self._validate_unread_sources()
+        self._validate_rates()
+        self.validate_policy_target_temp()
+        if self.optimizer_state not in OPTIMIZER_STATES:
+            raise ValueError(f"optimizer_state must be one of {OPTIMIZER_STATES}, got {self.optimizer_state!r}")
+        if str(self.optimizer).lower() not in OPTIMIZERS:
+            raise ValueError(f"optimizer must be one of {OPTIMIZERS}, got {self.optimizer!r}")
+        if str(self.weight_decay_mode).lower() not in WEIGHT_DECAY_MODES:
+            raise ValueError(f"weight_decay_mode must be one of {WEIGHT_DECAY_MODES}, got {self.weight_decay_mode!r}")
         if self.init_optimizer_state not in INIT_OPTIMIZER_STATES:
             raise ValueError(f"init_optimizer_state must be one of {INIT_OPTIMIZER_STATES}")
         if self.reapply_optimizer_hparams and self.adopt_checkpoint_optimizer_hparams:
@@ -476,6 +500,10 @@ class TrainSettings:
                              f"optimizer {self.optimizer!r} they would be ignored")
         if self.lr_schedule not in LR_SCHEDULES:
             raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}, got {self.lr_schedule!r}")
+        if self.lr_schedule == "flat" and self.lr_floor is not None and float(self.lr_floor) != float(self.lr):
+            # lr_floor == lr says what flat does, and many recorded runs pass both.
+            raise ValueError(f"lr_floor {self.lr_floor} with lr_schedule flat would be ignored: the rate stays at lr "
+                             f"{self.lr}; use lr_schedule cosine-phase, or leave lr_floor out")
         if self.lr_schedule == "cosine-phase":
             if self.sample_with_replacement:
                 raise ValueError("lr_schedule cosine-phase needs the exact-once schedule's planned updates")
@@ -548,6 +576,39 @@ class TrainSettings:
                                  "sample_with_replacement")
             if snaps[0] < 1 or any(b <= a for a, b in itertools.pairwise(snaps)):
                 raise ValueError(f"snapshot_updates must be strictly increasing positive update counts, got {snaps}")
+
+    def _validate_rates(self) -> None:
+        """A rate that is no number, or below 0, would reach the Trainer only after a whole collect."""
+        for name, above_zero in (("lr", True), ("lr_floor", False), ("warmup_start", False),
+                                 ("matrix_lr_multiplier", True), ("matrix_weight_decay", False),
+                                 ("aux_weight_decay", False)):
+            rate = getattr(self, name)
+            if rate is None:
+                continue
+            if not math.isfinite(float(rate)) or float(rate) < 0 or (above_zero and float(rate) == 0):
+                raise ValueError(f"{name} must be a finite number {'> 0' if above_zero else '>= 0'}, got {rate!r}")
+        if int(self.warmup_steps) < 0:
+            raise ValueError(f"warmup_steps must be >= 0, got {self.warmup_steps}")
+        if float(self.warmup_start) != 0 and int(self.warmup_steps) == 0:
+            raise ValueError(f"warmup_start {self.warmup_start} is read only with warmup_steps > 0; with warmup_steps 0 "
+                             "it would be ignored")
+
+    def _validate_unread_sources(self) -> None:
+        """Refuse a source that nothing reads because its weight is off. ``sl_mix_dir`` is not one of them: a run may
+        pause its mix with ``sl_mix_frac`` 0 and go on with it later (``_check_sl_cursor``)."""
+        search, mixes = float(self.value_search_weight) > 0, float(self.policy_prior_mix) < 1.0
+        survivor = search and self.value_search_source == "survivor_q"
+        for name, given, read, needs in (
+                ("value_search_source", self.value_search_source != "survivor_q", search, "value_search_weight > 0"),
+                ("value_draw_source", self.value_draw_source != "net", survivor,
+                 "value_search_weight > 0 and value_search_source survivor_q"),
+                ("prior_mix_source", self.prior_mix_source != "reference", mixes, "policy_prior_mix < 1"),
+                ("prior_mix_reference", bool(self.prior_mix_reference), mixes and self.prior_mix_source == "reference",
+                 "policy_prior_mix < 1 and prior_mix_source reference"),
+                ("kl_reference", bool(self.kl_reference), float(self.kl_policy) > 0 or float(self.kl_wdl) > 0,
+                 "kl_policy > 0 or kl_wdl > 0")):
+            if given and not read:
+                raise ValueError(f"{name} {getattr(self, name)!r} is read only with {needs}; it would be ignored")
 
     def _validate_value_game_weighting(self) -> None:
         _value_game_weighting_refusals(self)
@@ -2366,10 +2427,8 @@ def schedule_period(settings: TrainSettings, phase_updates: int | None) -> int:
 
 
 def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None) -> dict[str, Any]:
-    from chess_anti_engine.train.losses import policy_target_temp_active
-
     settings.validate_loss_weights()  # also covers direct build_trainer callers
-    policy_target_temp_active(settings.policy_target_temp)  # range check, raises on a typo
+    settings.validate_policy_target_temp()
     floor = settings.lr if settings.lr_floor is None else settings.lr_floor
     return {
         "optimizer": settings.optimizer, "weight_decay_mode": settings.weight_decay_mode,
@@ -3385,6 +3444,16 @@ class FirstUpdateStamp:
         self._handle.remove()
 
 
+def write_probe(path: Path, **arrays: Any) -> None:
+    """Whole or not at all: every later phase of the run reads this file, and none writes it again."""
+    tmp = path.with_name(f".{path.name}.tmp{os.getpid()}")
+    with tmp.open("wb") as fh:
+        np.savez(fh, **arrays)
+        fh.flush()
+        os.fsync(fh.fileno())
+    tmp.replace(path)
+
+
 def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
                      replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
@@ -3405,7 +3474,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
 
     ``resume_files=False``: the snapshots keep no resume files (``write_snapshot``), for a caller whose supervisor
     never resumes a partial phase. Not a setting: it changes no update, weight, metric or manifest, only
-    ``snapshot.json``'s two resume fields, and a killed phase then restarts from its first update."""
+    ``snapshot.json``'s two resume fields, and a killed phase then restarts from its first update. Such a supervisor
+    trusts its own receipt, which it writes after a sync, and not this phase's manifest; so the phase does not sync
+    before its seal. With the default it does: driven by hand, the manifest is all there is."""
     import torch
 
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
@@ -3490,8 +3561,6 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
             run_dir, row_ids, train_rows, settings.value_game_weighting)
     refuse_masked_heads_under_accumulation(train_rows, settings)
     holdout = {k: v for k, v in holdout.items() if k not in TARGET_SOURCE_KEYS}
-    if settings.optimizer_state not in ("fresh", "continue"):
-        raise ValueError("optimizer_state must be fresh or continue")
 
     if settings.lr_schedule != "flat" and planned is None:
         raise ValueError(f"generation {generation}: lr_schedule {settings.lr_schedule} needs the phase's planned "
@@ -3571,8 +3640,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         # (its training rows only if nothing was held out).
         source = holdout if int(holdout["x"].shape[0]) > 0 else train_rows
         n = min(int(settings.probe_rows), int(source["x"].shape[0]))
-        np.savez(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
-                 source=np.asarray("holdout" if source is holdout else "train"))
+        write_probe(probe_path, x=source["x"][:n], legal_mask=source["legal_mask"][:n],
+                    source=np.asarray("holdout" if source is holdout else "train"))
     with np.load(probe_path) as z:
         probe = {k: z[k] for k in ("x", "legal_mask")}
 
@@ -3963,6 +4032,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                                          "capped_collect_rows": summary["capped_collect_rows"],
                                          "capped_lineage_collects": summary["capped_lineage_collects"],
                                          "generations": histograms, "sl_rows_used": sl_end})
+    if resume_files:
+        # The seal vouches for the nets: without this a crash of the machine can keep it and lose them.
+        _make_durable(out_dir, [out_dir])
     write_manifest(out_dir, stage="train",
                    config={"settings": recorded_settings(settings), "arch": arch,
                            # realised, read off the objects that consumed them
