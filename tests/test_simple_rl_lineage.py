@@ -109,8 +109,10 @@ def test_the_generations_go_on_in_the_order_of_their_numbers_past_9999(tmp_path:
     assert [(r["generation"], r["draw_rate"]) for r in tripwire_table(run)] == [(g, g) for g in gens]
     assert [run_dir_of(run / f"gen_{g}" / "train") for g in gens] == [run] * 4
     # The hand-driven loop asks for the newest record, and for the oldest one of a run that has no pinned settings.
-    (run / "gen_10002" / "collect").mkdir(parents=True)
-    (run / "gen_10002" / "collect" / "plan.json").write_text(json.dumps({"settings": {"q_spread_floor": 7.0}}))
+    # Generation 10002 was interrupted, and an attempt at 9999 had been moved aside long before.
+    for left, floor in (("gen_10002/collect", 7.0), ("gen_9999/collect.1", 5.0)):
+        (run / left).mkdir(parents=True)
+        (run / left / "plan.json").write_text(json.dumps({"settings": {"q_spread_floor": floor}}))
     assert [(name, x["q_spread_floor"]) for name, x in loop._collect_records(run)] == [
         ("gen_10001/collect/manifest.json", 10001.0), ("gen_10002/collect/plan.json", 7.0)]
     assert loop._collect_manifest_value(run, "q_spread_floor", None) == 9998.0
