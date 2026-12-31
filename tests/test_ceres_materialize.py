@@ -9,6 +9,7 @@ import sys
 import time
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import patch
 
 import pytest
 
@@ -347,7 +348,8 @@ def test_explicit_lane_reaches_child_while_shared_lock_is_held(prepared):
     plan = Path(p['state']).parent / 'plan.json'
     plan.write_text(json.dumps(p))
     try:
-        with tool.LOCK.open('a') as lock:
+        # main() sets the thread counts of its whole process, which here is the test process
+        with patch.dict(os.environ), tool.LOCK.open('a') as lock:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             assert tool.main(['--plan', str(plan), '--expected-plan-sha256', tool.sha(plan),
                               '--deadline', str(time.time() + 120), '--execute']) == 0

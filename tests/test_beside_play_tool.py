@@ -1316,7 +1316,7 @@ def test_the_known_games_are_played_from_a_copy_of_new_programs(tmp_path, monkey
 
     def plays() -> tuple[int, dict, str]:
         done = subprocess.run([sys.executable, "-B", str(scripts / "known.py"), "run", "--out", str(tmp_path / "known"), "--pin", str(pin), "--dry", str(given / "generations.json")],
-                              env=gpu_free_env(dict(os.environ)), capture_output=True, text=True, timeout=MOST_S, check=False)
+                              env=gpu_free_env({**os.environ, "MKL_NUM_THREADS": "1"}), capture_output=True, text=True, timeout=MOST_S, check=False)  # torch follows it before OMP_NUM_THREADS
         logs = "".join(p.read_text()[-3000:] for p in (tmp_path / "known/logs").glob("*.log"))
         assert (tmp_path / "known/answer.json").exists(), done.stdout + done.stderr + logs
         return done.returncode, read(tmp_path / "known/answer.json"), done.stdout
