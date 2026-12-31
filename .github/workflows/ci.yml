@@ -1,9 +1,9 @@
-name: CI
+name: review 2254 side check
 
-# This branch only: two test files, as they were and as they are, with one fault planted at a time.
+# This branch only: a reviewer plants faults for #2254.
 on:
   push:
-    branches: [checks/n10-tests]
+    branches: [checks/n10-review]
 
 jobs:
   faults:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [compact-new, compact-old-1, compact-old-2]
+        part: [new, old-1, old-2]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -26,4 +26,4 @@ jobs:
       - env:
           CAE_TEST_THREADS: auto
           PYTHONPATH: .
-        run: python -u tests/planted_n10.py "${{ matrix.part }}"
+        run: python -u tests/review_n10.py "${{ matrix.part }}"
