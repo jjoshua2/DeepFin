@@ -108,6 +108,7 @@ RECORD_TESTS = (
     "tests/test_nets_side_by_side_record.py",
     "tests/test_player_count_record.py",
     "tests/test_players_ahead_record.py",
+    "tests/test_puct_vs_default_cell.py",
     "tests/test_no_absolute_home_paths.py",
     "tests/test_raised_net_route.py",
     "tests/test_recorded_pass_record.py",
