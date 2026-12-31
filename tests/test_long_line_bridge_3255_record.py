@@ -180,8 +180,28 @@ def test_the_plan_lvs_record_and_the_index_name_it(study):
     plan, link = PLAN.read_text(), f"[`LX`]({RECORD.name})"
     assert f"**The bridge from A-3255 is registered: {link},** four links from `LV-09` to A-3735." in plan
     assert f"for the length of a stage, {study.stage(3735)} generations from A-3735 [C]" in plan
+    assert "**Amendment of 2026-12-31, before the reading at A-3255: the bridge from there has six links, not four.** It ends at A-3975 at the latest." in plan
+    assert study.stage(3975) == study.stage(3735)
+    assert f"has {study.stage(3975)} generations from A-3975 [C], as many as from A-3735" in plan
     rows = [x.split("|")[1].strip(" *")[:1] for x in plan.partition("#### What the queue waits for\n")[2].partition("\n## ")[0].splitlines() if x.startswith("| ")]
     assert rows == ["S", "1", "2", "3", "4", "a"]  # the four stages of the queue, and what all of them wait for
-    assert f"after a reading below +30 at A-3255 the line runs on as {link},**" in (DOCS / "2026-12-29-rl-long-line-goes-on.md").read_text()
+    lv = (DOCS / "2026-12-29-rl-long-line-goes-on.md").read_text()
+    assert f"after a reading below +30 at A-3255 the line runs on as {link},**" in lv
+    assert f"**Since 2026-12-31 it has [six]({RECORD.name}#amendment-of-2026-12-31-six-links),** to A-3975." in lv
     row, = [x for x in (DOCS / "README.md").read_text().splitlines() if f"({RECORD.name}) — " in x]
     assert "**REGISTERED before the reading at A-3255, not launched.**" in row
+    assert "for six links in at most four days, to A-3975" in row
+
+
+def test_the_room_that_the_claim_after_a_3255_wants():
+    """From LV's first four claims: six more until A-3255."""
+    text = (DOCS / "2026-12-29-rl-long-line-goes-on.md").read_text()
+    numbers = re.findall(r"asked for ([\d.]+), ([\d.]+), ([\d.]+) and ([\d.]+) GiB, and ([\d.]+), ([\d.]+), ([\d.]+) and ([\d.]+) were free \[measured\]", text)[0]
+    needs, free = [float(x) for x in numbers[:4]], [float(x) for x in numbers[4:]]
+    want = needs[0] + 9 * (needs[3] - needs[0]) / 3
+    fall = free[2] - free[3]
+    assert f"fell by {fall:.1f} GiB" in text
+    assert f"The claim after A-3255 wants about {want:.0f} GiB" in text
+    least, most = (free[3] - 6 * x for x in (fall, 10))
+    assert f"falls by 10 to {fall:.1f} GiB at each of the six claims until then, {least:.0f} to {most:.0f} are free." in text
+    assert f"So {want - most:.0f} to {want - least:.0f} GiB have to be made free before" in text
