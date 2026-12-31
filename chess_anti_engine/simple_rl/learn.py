@@ -160,7 +160,9 @@ GRAD_CLIP_MODES = ("none", "zclip")
 LR_SCHEDULES = ("flat", "cosine-phase")
 # The Aurora knobs the driver passes to the Trainer when set. Each is read by
 # the Aurora optimizer only (matrix_lr_multiplier / the weight decays by the
-# Aurora and Muon splits); validate() refuses one that would be ignored.
+# Aurora and Muon splits); validate() refuses one that would be ignored. The
+# Trainer reads aux_weight_decay under every optimizer; this loop refuses it
+# outside Aurora and Muon, so the decay stays at the Trainer's 1e-4 there.
 AURORA_KNOBS = ("aurora_pp_iterations", "aurora_pp_beta", "aurora_polar_steps", "aurora_polar_method",
                 "aurora_polar_dtype")
 SPLIT_KNOBS = ("matrix_lr_multiplier", "matrix_weight_decay", "aux_weight_decay")
@@ -494,10 +496,14 @@ class TrainSettings:
             raise ValueError("optimizer_hparams_source init-checkpoint reproduces an Aurora split; with optimizer "
                              f"{self.optimizer!r} it would be ignored")
         unread = [k for k in AURORA_KNOBS if getattr(self, k) is not None and opt != "aurora"]
-        unread += [k for k in SPLIT_KNOBS if getattr(self, k) is not None and opt not in ("aurora", "muon")]
+        no_split = opt not in ("aurora", "muon")
+        unread += [k for k in SPLIT_KNOBS if k != "aux_weight_decay" and getattr(self, k) is not None and no_split]
         if unread:
             raise ValueError(f"{unread} are read only by the Aurora split (matrix knobs also by Muon); with "
                              f"optimizer {self.optimizer!r} they would be ignored")
+        if self.aux_weight_decay is not None and no_split:
+            raise ValueError("aux_weight_decay can be set only with optimizer aurora or muon; with optimizer "
+                             f"{self.optimizer!r} this loop keeps the decay fixed at 1e-4")
         if self.lr_schedule not in LR_SCHEDULES:
             raise ValueError(f"lr_schedule must be one of {LR_SCHEDULES}, got {self.lr_schedule!r}")
         if self.lr_schedule == "flat" and self.lr_floor is not None and float(self.lr_floor) != float(self.lr):

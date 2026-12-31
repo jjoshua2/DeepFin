@@ -100,16 +100,17 @@ LV runs at `763e392d4`. [The next pin's record](2026-12-30-shorter-generation-ne
 | `utils/gpu_gate.py` | #2258: the processes are looked at first, and when they refuse the card is not asked | no. It refuses in the same cases |
 | `selfplay/manager.py` | #2259: the search tree keeps its memory at a reset, up to 256 MiB | no: the tree is empty after either way. The replay plays with it |
 | `replay/shard.py`, `replay/dataset.py` | #2262: a small field of a shard is one file and not many. A number with a fraction in a field of whole numbers is refused. A row without the mark `is_network_turn` counts as the net's turn | the rows are the same, only their files are others; the digest goes by the content. Every row of the line has that mark |
-| `simple_rl/learn.py` | #2260: settings that nothing would read are refused before the collect; the probe file is written whole or not at all; a sync before the seal when no supervisor follows | no. The line's recorded settings are accepted and give the trainer the same values [M]. Its probe exists already, and its jobs run under a supervisor, so there is no further sync |
+| `simple_rl/learn.py`, `scripts/simple_rl_loop.py` | #2260: settings that nothing would read are refused before the collect; the probe file is written whole or not at all; a sync before the seal when no supervisor follows. #2267: the text of one refusal | no. The line's recorded settings are accepted and give the trainer the same values [M]. Its probe exists already, and its jobs run under a supervisor, so there is no further sync |
 | `train/trainer.py` | #2255: a decay setting takes effect under nadamw, adamw and soap | no. The line leaves it at its default, the 1e-4 that was fixed there |
 | `scripts/arena_standard.py` | #2256: a sealed mode that nobody could start is gone, and a timed run's row says less | no. The program that plays the readings takes its evaluator and its search shape from this file, and neither changed |
+| `replay/disk_buffer.py`, `scripts/run_control.py`, `scripts/run_pack.py` | #2267: comments and help texts | no |
 | `stockfish/pid.py`, `utils/config_yaml.py` | #2257: limits of the old loop's controller are checked | not used by the line |
 | `scripts/runs/lx.py` | #2266: six links | no. A table of its own |
 | `scripts/runs/ly.py`, `lz.py` (new) | this record and [the way back](2026-12-31-rl-long-line-faster-back.md) | |
 
 - **Of the native modules only `mcts/_mcts_tree.c` changed,** in the two descents of the PUCT search (#2243), so all of them are built anew. The line plays and is read with Gumbel.
 - **The yardstick is the same.** The program that plays the readings did not change, and of what it loads nothing that it calls does anything else than before [by reading]. That matters, because the reading at A-4935 may take games of 3,252–3,255 from LV's reading.
-- **Not loaded by any of them:** the engine for UCI (#2243, #2263), the tools for other matches (#2261).
+- **Not loaded by any of them** [M]: the engine for UCI (`uci/`: #2243, #2263), `eval/arena_durable.py` and `strict_arena_history.py`, `tune/trainable_init.py`, and the tools `elo_vs_sims.py`, `match_vs_handicapped_sf.py`, `ordo_pooled_fit.py`, `ratchet_slope.py`, `shrink_ffn_checkpoint.py`, `status.py`, `validate.py` and `validate_time_mgmt.py`.
 
 **The pin is the commit that has this table and record and no other program file than the ones above.** A later commit of main needs a new list and new proofs.
 
