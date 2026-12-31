@@ -1,0 +1,317 @@
+"""Reader of run PD (docs/experiments/2026-12-30-puct-vs-engine-default.md). Standard library and python-chess only.
+
+    pd_read.py books <eval.jsonl> <out dir> <earlier run>...   the opening books: lines that no earlier search match uses
+    pd_read.py next <run dir> 1|2                              the next cell up to the look (1) or after it (2), "done", or a refusal (exit 2)
+    pd_read.py spec <run dir> <cell>                           what the launcher needs to play a cell
+    pd_read.py cell <run dir> <cell>                           a cell's checks, then its numbers. Exit 0 valid, 1 UNREAD
+    pd_read.py clock <run dir>                                 the default's nodes at PUCT's time, from the pace cells
+    pd_read.py decide <run dir>                                the registered rule. Exit 0 with a verdict, 1 for UNREAD
+
+<run dir>/run.json holds what setup fixed: the slots, the device and the net's sha256.
+"""
+import collections, csv, importlib.machinery, importlib.util, io, json, math, os, re, statistics, sys
+
+# The two seats. A is GPF's fair PUCT seat, unchanged. B is the engine as it starts: no search option at all. `Threads` changes no search;
+# its answer names the search path that the engine really runs. Two values, neither the default, or python-chess would not send them.
+PUCT = {"UseVL": "true", "VLGather": "32", "VLStopAtPending": "true", "PUCVPendingMode": "virtual-mean", "VLossWeight": "1"}
+SEATS = {"A": ("pucv", PUCT, "2"), "B": ("gumbel", {}, "3")}
+NODES = 800
+PACE = (800, 3200, 12800, 25600)        # the default's node counts whose time is taken, each against PUCT at 800
+LOOK, PAIRS = 30, 100                   # the look comes after the first LOOK opening pairs; with the rest they are PAIRS
+BOOKS = (("spare", 100), ("time", 100), ("smoke", 1), ("pace", 1))     # in this order from the pool; this run plays no spare line
+PF_LINES = 302                          # the first lines of the same pool belong to match PF, which may still be played
+RULE = (f"Equal time. The look, after {LOOK} opening pairs: if the upper end of PUCT's 95 % interval is below 0, PUCT is NOT AHEAD and nothing more is "
+        f"played. Else the rest up to {PAIRS} pairs is played and all pairs are read together: PUCT is AHEAD if the lower end is above 0 and the "
+        "default had PUCT's time. No result changes the engine's default.")
+# The engine's words for a fault, for a search that did not end and for a move that no search chose. They are looked for in what an engine said
+# outside its moves, which python-chess logs, and in the last info string of every move: what it says during a move is in no log.
+FAULT = (r"NO EFFECT on the live|keeping |ignored|advertised m|fell back|unhealthy|failed|info string error|info string warning|WARNING|REFUSED|"
+         r"fallback_used|search (not started|incomplete|error|did not stop)|stopping search|go refused|tablebase .*disabled")
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return None
+
+
+def module(name, *paths):
+    """A registered tool of an earlier run, used unchanged: beside this file in a run, else from the repository."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    for path in (f"{here}/{x}" for x in paths):
+        if os.path.exists(path):
+            loader = importlib.machinery.SourceFileLoader(name, path)
+            got = importlib.util.module_from_spec(importlib.util.spec_from_loader(name, loader))
+            loader.exec_module(got)
+            return got
+    sys.exit(f"pd_read: {paths[0]} is missing")
+
+
+def elo(x):
+    return -400 * math.log10(1 / x - 1) if 0 < x < 1 else math.copysign(math.inf, x - 0.5)
+
+
+def estimate(p):
+    """PUCT's score over opening pairs, and in Elo with the ends of its 95 % interval."""
+    mean, half = statistics.fmean(p), 1.96 * statistics.stdev(p) / math.sqrt(len(p))
+    return {"score": round(mean, 5), "pair_sd": round(statistics.stdev(p), 4),
+            "elo": [round(elo(x), 1) for x in (mean, max(mean - half, 1e-6), min(mean + half, 1 - 1e-6))]}
+
+
+def books(source, out, *runs):
+    pf = module("pf_tool", "pf_tool.py", "../2026-12-21-puct-vs-fb-equal-nodes/pf_tool.py.txt")
+    with open(source, encoding="utf-8") as f:
+        rows = [json.loads(x)["line"] for x in f]
+    taken = pf.played_lines(runs) | set(pf.t2_lines(rows))
+    pool = sorted((x for x in rows if x not in taken), key=pf.digest)[PF_LINES:]
+    if len(pool) < sum(n for _, n in BOOKS):
+        sys.exit(f"pd_read: only {len(pool)} lines are left")
+    for name, n in BOOKS:
+        with open(f"{out}/book_{name}.txt", "w", encoding="utf-8") as f:
+            f.write("\n".join(pool[:n]) + "\n")
+        pool = pool[n:]
+
+
+def cells(run):
+    """Every cell: PUCT's nodes, the default's nodes, pairs, fewest pairs that are read, wall limit in seconds; book, lines before its first, lines; slots, compiled."""
+    slots, theirs = load(f"{run}/run.json")["slots"], (load(f"{run}/clock.json") or {}).get("default_nodes")
+    return {"smoke": (NODES, NODES, slots, slots, 1200, "smoke", 0, 1, slots, False),      # the same line in every slot at once
+            **{f"pace{n}": (NODES, n, 1, 1, 900, "pace", 0, 1, 1, True) for n in PACE},
+            "time1": (NODES, theirs, LOOK, 20, 3000, "time", 0, LOOK, slots, False),
+            "time2": (NODES, theirs, PAIRS - LOOK, 30, 5400, "time", LOOK, PAIRS - LOOK, slots, False)}
+
+
+def reading(run, name):
+    return load(f"{run}/readings/{name}.json") or {}
+
+
+def stops(run):
+    """The look after the first pairs: whether play ends there. None while they have no reading."""
+    t = reading(run, "time1")
+    return t["elo"][2] < 0 if t.get("verdict") == "READ" else None
+
+
+def following(run, stage):
+    names = ["smoke", *(f"pace{n}" for n in PACE), "time1"]
+    if stage == "2":
+        if stops(run) is None:
+            sys.exit(2)
+        names = [] if stops(run) else ["time2"]
+    return next((x for x in names if reading(run, x).get("verdict") != "READ"), "done")
+
+
+def moves_of(d):
+    """The banked moves by (game, ply), the PUCT counts line of each, and the moves of either seat whose last info string reports a fault."""
+    with open(f"{d}/moves.csv", newline="", encoding="utf-8") as f:
+        rows = {(int(r["game"]), int(r["ply"])): r for r in csv.DictReader(f)}
+    with open(f"{d}/info.jsonl", encoding="utf-8") as f:
+        last = [json.loads(x) for x in f]
+    faults = [f"game {r['game']} ply {r['ply']} ({r['engine']}): {r['string']}" for r in last if re.search(FAULT, f"info string {r['string']}")]
+    return rows, {(r["game"], r["ply"]): r["string"] for r in last if r["string"].startswith("pucv search ")}, faults
+
+
+def engines(log, slots, need):
+    """What each engine said about itself, by its process id: the search path it runs, and every option it took."""
+    seat_of = {int(m[3]): m[2] for x in log if (m := re.match(r"\[match\] slot (\d+) ([AB]) pid (\d+)$", x))}
+    said, errs = collections.defaultdict(list), collections.defaultdict(list)
+    for x in log:
+        if m := re.match(r"<UciProtocol \(pid=(\d+)\)>: (Unexpected engine output: |stderr >> )(.*)$", x):
+            (said if m[2].startswith("U") else errs)[int(m[1])].append(m[3].strip("'\""))
+    path = {p: m[1] for p, lines in said.items() for x in lines if (m := re.search(r"NO EFFECT on the search: the search path is path=(\w+) ", x))}
+    need(sorted(path.values()) == ["gumbel"] * slots + ["pucv"] * slots, f"the engines name the search paths {sorted(path.values())}")
+    for p, ran in sorted(path.items()):
+        seat = "A" if ran == "pucv" else "B"
+        need(slots == 1 or seat_of.get(p) == seat, f"engine {p} runs {ran} on seat {seat_of.get(p)}")
+        options = {k: "UseVL on (" if k == "UseVL" else f"{k} set to {v}" for k, v in SEATS[seat][1].items()}
+        options["Threads"] = f"Threads set to {SEATS[seat][2]} "
+        took = [x.removeprefix("info string ") for x in said[p] if re.match(r"info string \w+ (set to|on|off|already) ?", x)]
+        need(len(took) == len(options) and all(any(x.startswith(o) for x in took) for o in options.values()), f"engine {p} ({seat}) took {took}")
+        need(sum(x.startswith("info string SyzygyPath loaded from ") for x in said[p]) == 1, f"engine {p} ({seat}): tablebases")
+        fault = [x for x in said[p] if re.search(FAULT, x)]
+        fault += [x for x in errs[p] if re.search(r"\b(ERROR|CRITICAL)\b|^Traceback ", x)]
+        need(not fault, f"engine {p} ({seat}): {fault[:1]}")
+
+
+def cell(run, name):
+    import chess
+    import chess.pgn
+
+    gpf, d, fixed, bad = module("gpf_read", "gpf_read.py", "../2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"), f"{run}/cells/{name}", load(f"{run}/run.json"), []
+    nodes_a, nodes_b, pairs, floor, _, _, before, lines_given, slots, compiled = cells(run)[name]
+    nodes = {"A": nodes_a, "B": nodes_b}
+
+    def need(ok, what):
+        if not ok:
+            bad.append(what)
+
+    with open(f"{d}/match.log", encoding="utf-8", errors="replace") as f:
+        log = f.read().splitlines()
+    with open(f"{d}/match.rc", encoding="utf-8") as f:
+        rc = f.read().strip()
+    need(rc in ("0", "3"), f"exit code {rc}")
+    gate = [x for x in log if x.startswith("gpu_gate:") and ": note: " not in x]
+    need(gate == ["gpu_gate: match_vs_uci: OK" if fixed["device"] == "cuda" else "gpu_gate: match_vs_uci: OK cpu-only"], f"GPU gate {gate}")
+    with open(f"{d}/games.jsonl", encoding="utf-8") as f:
+        head, *games = map(json.loads, f)
+    s, played = head["settings"], len(games) // 2
+    need(len(games) == 2 * pairs or rc == "3" and len(games) == 2 * played and played >= floor, f"{len(games)} of {2 * pairs} games")
+    need([g["game_index"] for g in games] == list(range(2 * played)), "the games are not the first of the schedule")
+    need(all(g["a_is_white"] == (i % 2 == 0) for i, g in enumerate(games)), "colours")
+    need(len({g["opening_fen"] for g in games}) == (1 if name == "smoke" else played)
+         and all(a["opening_fen"] == b["opening_fen"] for a, b in zip(games[::2], games[1::2])), "openings")
+    command = s["engine_a"].split()
+    need(s["engine_a"] == s["engine_b"] and command[1:] == ["-m", "chess_anti_engine.uci", "--checkpoint", f"{run}/net.pt", "--device", fixed["device"],
+                                                           *(["--compile-mode", "reduce-overhead"] if compiled else ["--no-compile"])], "the engine commands")
+    tables = {"SyzygyPath": s["syzygy_adjudicate_path"]}
+    for seat, (_, options, threads) in SEATS.items():
+        need(tables["SyzygyPath"] and s[f"options_{seat.lower()}"] == {**options, **tables, "Threads": threads}, f"seat {seat} was given {s[f'options_{seat.lower()}']}")
+    need((s["nodes_a"], s["nodes_b"], s["games"], s["max_plies"], s.get("draw_rule"), s["syzygy_adjudication_rule"])
+         == (nodes_a, nodes_b, 2 * pairs, 600, "threefold", "rule50_match_v1") and not s["enforce_nodes_a"] and not s["enforce_nodes_b"],
+         "nodes, draw rule or tablebase rule")
+    need((s["openings_offset"], s["openings_limit"]) == (before, lines_given), f"openings from line {s['openings_offset']} on, {s['openings_limit']} of them")
+    engines(log, slots, need)
+    ends = collections.Counter(g["termination"] for g in games)
+    need(ends["illegal_or_null"] == ends["time"] == 0 and ends["max_plies"] <= 0.01 * len(games), f"terminations {dict(ends)}")
+
+    # Every move: the position from the PGN, node count and time from the move log. Each full PUCT move must have its own count of batches,
+    # with this seat's settings; no other move may have one. A move with fewer nodes needs one of GPF's reasons.
+    rows, told, faults = moves_of(d)
+    need(not faults, f"{len(faults)} moves on which an engine reported a fault or a search that did not end, the first: {faults[:1]}")
+    kinds, seconds, forwards, lines, uncounted = {x: collections.Counter() for x in SEATS}, {x: [] for x in SEATS}, [], [], []
+    with open(f"{d}/match.pgn", encoding="utf-8") as f:
+        pgn = io.StringIO(f.read())
+    while (game := chess.pgn.read_game(pgn)) is not None:
+        number, board, moves = int(game.headers["Round"]), game.board(), list(game.mainline_moves())
+        skip, proven, turns = int(game.headers.get("OpeningPlyCount", 0)), dict.fromkeys(SEATS, False), collections.Counter()
+        line = []
+        for m in moves[:skip]:
+            board.push(m)
+        for ply, m in enumerate(moves[skip:], 1):
+            seat, r, text = "A" if (board.turn == chess.WHITE) == (number % 2 == 1) else "B", rows.get((number, ply)), told.get((number, ply))
+            if r is None or r["move"] != m.uci():
+                bad.append(f"game {number} ply {ply}: the move log and the PGN disagree")
+                break
+            score = int(r["score_cp_white"]) if r["score_cp_white"] else None
+            k = gpf.kind(SEATS[seat][0], int(r["nodes"]) if r["nodes"] else None, nodes[seat], board, m, score, proven[seat])
+            kinds[seat][k] += 1
+            turns[seat] += 1
+            if k == "full" and turns[seat] > 2:      # an engine's first two moves of a game may still warm up
+                seconds[seat].append(float(r["elapsed_s"]))
+            counted = gpf.counts_ok(text, nodes_a, PUCT) if text else None
+            if (counted is None) == (seat == "A" and k == "full") or text and not (seat == "A" and k == "full"):
+                uncounted.append(f"game {number} ply {ply} (seat {seat}, {k}): {text}")
+            elif counted:
+                forwards.append(counted["forwards"])
+            proven[seat] = k in gpf.PROOF_KINDS or gpf.proven_score(score)
+            line.append((m.uci(), r["nodes"], text))
+            board.push(m)
+        lines.append(line)
+    need(len(lines) == len(games) and all(map(len, lines)), "PGN game count")
+    need(not uncounted, f"{len(uncounted)} moves whose PUCT count is missing, wrong or out of place, the first: {uncounted[:1]}")
+    for seat, c in kinds.items():
+        need(c["full"] > 0.5 * sum(c.values()) and c["over"] == c["no_count"] == 0, f"node counts of seat {seat}: {dict(c)}")
+        need(c["unexplained"] + c["unverified_zero"] <= (0 if seat == "A" else 0.01 * sum(c.values())), f"moves of seat {seat} without a reason for few nodes: {dict(c)}")
+
+    out = {"cell": name, "device": fixed["device"], "net_sha256": fixed["net_sha256"], "nodes": nodes, "pairs": played, "pairs_scheduled": pairs,
+           "stopped_at_wall_limit": rc == "3", "slots": slots, "compiled": compiled, "moves_by_kind": {k: dict(v) for k, v in kinds.items()},
+           "terminations": dict(ends), "mean_plies": round(statistics.fmean(g["plies"] for g in games), 1),
+           "seconds_a_game": round(statistics.fmean(g["duration_s"] for g in games), 1), "wall_s": (load(f"{d}/seconds.json") or {}).get("s"),
+           "puct_forwards_a_move": round(statistics.fmean(forwards), 1) if forwards else None,
+           "seconds_a_move": {k: {"mean": round(statistics.fmean(v), 4), "median": round(statistics.median(v), 4), "moves": len(v)} for k, v in seconds.items() if v}}
+    if name == "smoke":        # the same pair in every slot: the engines must choose the same moves, whatever runs beside them
+        need(all(x == lines[i % 2] for i, x in enumerate(lines)), "the slots did not play the same games")
+    elif name.startswith("pace"):
+        need(len(out["seconds_a_move"]) == 2, "no move was timed")
+    else:
+        same = sum(a == b for a, b in zip([[m for m, *_ in x] for x in lines[::2]], [[m for m, *_ in x] for x in lines[1::2]])) / max(1, played)
+        need(same <= 0.1, f"{same:.2f} of the pairs are the same game twice")
+        p = [(a["score_a"] + b["score_a"]) / 2 for a, b in zip(games[::2], games[1::2])]
+        if not bad:
+            out.update(estimate(p), wdl=[sum(g["score_a"] == x for g in games) for x in (1.0, 0.5, 0.0)], pair_scores=" ".join(map(str, p)))
+    out.update(verdict="UNREAD" if bad else "READ", invalid=bad)
+    print(json.dumps(out, indent=1, ensure_ascii=False))
+    return int(bool(bad))
+
+
+def clock(run):
+    """The default's node count that takes as long as PUCT's 800, on a straight line in log nodes and log seconds between the pace cells."""
+    r = [reading(run, f"pace{n}") for n in PACE]
+    if any(x.get("verdict") != "READ" for x in r):
+        sys.exit("pd_read: a pace cell has no reading")
+    puct = [x["seconds_a_move"]["A"] for x in r]
+    ours = sum(x["mean"] * x["moves"] for x in puct) / sum(x["moves"] for x in puct)
+    theirs = [x["seconds_a_move"]["B"]["mean"] for x in r]
+    nodes = PACE[0] if ours <= theirs[0] else PACE[-1]
+    for (n0, t0), (n1, t1) in zip(zip(PACE, theirs), zip(PACE[1:], theirs[1:])):
+        if t0 < ours <= t1:
+            nodes = int(n0 * (n1 / n0) ** (math.log(ours / t0) / math.log(t1 / t0)) / 50) * 50
+            break
+    print(json.dumps({"default_nodes": nodes, "puct_nodes": NODES, "puct_s": round(ours, 4), "default_s": dict(zip(map(str, PACE), theirs)),
+                      "puct_still_slower": ours > theirs[-1]}, indent=1))
+
+
+def together(run):
+    """The estimate over all pairs, those before the look and those after it."""
+    return estimate([float(x) for name in ("time1", "time2") for x in reading(run, name)["pair_scores"].split()])
+
+
+def verdict(run):
+    """(the word, what follows)."""
+    rest, stopped = reading(run, "time2"), stops(run)
+    if stopped is None or rest and rest.get("verdict") != "READ":
+        return "UNREAD", "No statement. Find the reason; the same start command plays the cell again."
+    if stopped:
+        return "NOT AHEAD AT EQUAL TIME, SEEN AT THE LOOK", STAYS
+    if not rest:
+        return "THE LOOK LETS IT GO ON: PLAY THE REST", "The rest of the pairs, in this gap or a later one. Nothing changes yet."
+    if together(run)["elo"][1] <= 0:
+        return "NOT AHEAD AT EQUAL TIME", STAYS
+    if load(f"{run}/clock.json")["puct_still_slower"]:
+        return "AHEAD, BUT WITH MORE TIME THAN THE DEFAULT", "Equal time stays open and the engine's default stays. More nodes for the default need a record of their own."
+    return "AHEAD AT EQUAL TIME", ("Register a match at the engine's own working point: a clock, one engine a side, the net that the engine then plays with. "
+                                   "Only that one may change the default.")
+
+
+STAYS = "The engine's default stays, PUCT stays an option. It is worth another look only with cheaper network calls."
+
+
+def decide(run):
+    word, action = verdict(run)
+    fixed = load(f"{run}/run.json")
+    out = {"verdict": word if fixed["device"] == "cuda" else f"REHEARSAL, NO RESULT: {word}", "what_follows": action, "rule": RULE,
+           "net_sha256": fixed["net_sha256"], "clock": load(f"{run}/clock.json"),
+           "all_pairs": together(run) if all(reading(run, x).get("verdict") == "READ" for x in ("time1", "time2")) else None,
+           "cells": {x: {k: r.get(k) for k in ("verdict", "nodes", "elo", "score", "wdl", "pairs", "pair_sd", "seconds_a_move", "puct_forwards_a_move", "invalid")}
+                     for x in ("time1", "time2") if (r := reading(run, x))}}
+    print(json.dumps(out, indent=1))
+    return int(word == "UNREAD")
+
+
+def main():
+    mode, args = sys.argv[1] if len(sys.argv) > 1 else "", sys.argv[2:]
+    if mode == "books" and len(args) > 2:
+        books(*args)
+    elif mode == "next" and len(args) == 2 and args[1] in ("1", "2"):
+        print(following(*args))
+    elif mode == "spec" and len(args) == 2:
+        a, b, pairs, _, limit, book, before, lines, slots, compiled = cells(args[0])[args[1]]
+        print(a, b, pairs, limit, book, before, lines, slots, "compile" if compiled else "no-compile")
+    elif mode == "cell" and len(args) == 2:
+        try:
+            return cell(*args)
+        except (OSError, ValueError, KeyError, TypeError, IndexError) as exc:      # a cell that cannot be read is UNREAD, never empty
+            print(json.dumps({"cell": args[1], "verdict": "UNREAD", "invalid": [f"{type(exc).__name__}: {exc}"]}, indent=1))
+            return 1
+    elif mode == "clock" and len(args) == 1:
+        clock(*args)
+    elif mode == "decide" and len(args) == 1:
+        return decide(*args)
+    else:
+        sys.exit(__doc__)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
