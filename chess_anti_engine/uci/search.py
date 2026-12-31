@@ -2487,13 +2487,13 @@ class SearchWorker:
         the dearer of the last fit's (`_modelled_min_chunk_ms`) and the median
         of the last minimal chunks timed. Twice, because both date from before
         the row of equal chunks and losing on time is worse than unused time.
-        Only with a fit on this topology: another one's says nothing here. The
-        minimal chunk that follows separates the terms again, so the chunk
+        Only with a fit on this topology: another one's says nothing here. While
+        the model is fitted both prices are the same one, and nothing changes.
+        The minimal chunk that follows separates the terms again, so the chunk
         after it is sized from a fresh measurement."""
-        m = self._chunk_model()
         predicted = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
         known = self._modelled_min_chunk_ms()
-        if m is None or m[0] or predicted is None or known is None or getattr(self, "_cm_last_fixed", None) is None:
+        if predicted is None or known is None or getattr(self, "_cm_last_fixed", None) is None:
             return predicted
         timed = self._recent_min_chunks
         if timed:
