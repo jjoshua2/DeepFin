@@ -1,9 +1,15 @@
-# 2026-12-30 · PD · Does our PUCT play stronger than the engine's default search at 800 nodes, and at equal time?
+# 2026-12-30 · PD · Does our PUCT with 800 nodes play stronger than the engine's default search at equal time?
 
-**Registered before any game. Not launched.** One net plays itself through UCI: our PUCT search against the engine as it starts.
-Part 1 is one cell at equal nodes. Part 2, at equal time, is played only if part 1 is clear. It is about the engine's play only: nothing
-is trained, no setting of any run changes, and no reading of the training line uses this search. A coordinator who did not write this record
-reviews, merges and starts it, in a planned gap of the line.
+**Registered before any game. Not launched. The plan was changed on 2026-12-31 after a review, also before any game.** One net plays itself
+through UCI: our PUCT search with 800 nodes against the engine as it starts, which gets as many nodes as take the same time. After 30 opening
+pairs the match ends if PUCT is clearly behind; else it goes on to 100. It is about the engine's play only: nothing is trained, no setting of
+any run changes, and no reading of the training line uses this search. A coordinator who did not write this record reviews, merges and starts
+it, in a planned gap of the line.
+
+**What the review changed.** The first plan had a cell at equal nodes in front, with a bar of +50 Elo. No result of it could change anything:
+it only opened the question of equal time, and a pass at +50 would almost surely have been lost there ([why](#why-equal-time-at-once)). That
+cell is gone. Also new are a pace cell at 25,600 nodes, longer times in the table, the reason for the net, and a look at the training line's
+marker before every cell.
 
 [M] measured, [C] calculated, [G] guessed. Intervals are 95 %.
 
@@ -35,15 +41,34 @@ I counted the banked games again with a script that shares no code with the read
 - **One thing speaks for PUCT:** the default's scale was tuned at 8,000 nodes. In June's puzzle test at 256 nodes a scale four times as large
   solved 69 % against 60 % [M]. So at 800 the default is probably not at its best.
 - **One thing speaks against a large gap:** at 12 positions both seats chose the same move 11 times [M, [below](#seen-on-the-processor)]. Twelve are few.
-- **My odds** [G]: at least +50 at equal nodes 1 in 2, at least +100 2 in 5, at least +200 1 in 8; ahead at equal time 1 in 5. The list of ideas that
-  asked for this cell had +100 at 1 in 2 and +200 at 1 in 5. Nothing of ours stands behind either above 400 nodes.
+- **My odds** [G]: ahead at equal time 1 in 10. (At equal nodes: at least +100 2 in 5, at least +200 1 in 8. The list of ideas that asked for this
+  match had 1 in 2 and 1 in 5. Nothing of ours stands behind either above 400 nodes.)
 
-**Hypothesis.** At 800 nodes PUCT is at least 50 Elo stronger than the default. The default spreads a round's visits over many moves that are
-already refuted; PUCT follows the best line and looks deeper.
+**Hypothesis.** PUCT with 800 nodes is stronger than the default with the nodes that take the same time. The default spreads a round's visits over
+many moves that are already refuted; PUCT follows the best line and looks deeper. **The likely end is that it is not,** and then the default stays.
+
+### Why equal time at once
+
+- **PUCT asks the network far more often.** Counted on the processor with the real engine and this net, new trees: PUCT with 800 nodes makes 77 calls a move, the
+  default 13.5 with 800 (6 positions each) and 23.5 with 3,200 (2 positions) [M, by the reviewer; my own 12 positions gave 74 and 12]. With a small net the
+  default's calls grow 3.2 times from 3,200 to 12,800 nodes and 1.8 times from there to 25,600 [M, 6 positions], so with this net to about 75 and 140 [C].
+- **So equal time lies far above 800 nodes for the default:** at about 12,800 if a call costs the same whatever its size, at about 4,500 if a call with 140 positions
+  costs 2.5 times one with 10 [C from a G]. That is 2.5 to 4 doublings. The pace cells measure it.
+- **A doubling is worth much.** The loop's search gained 94 Elo from 256 to 512 nodes [C, from the +59.3 and −34.3 of the
+  [search bench](2026-12-20-gumbel-search-bench.md)]. Even at 50 a doubling [G], PUCT would have to be 125 to 200 Elo ahead at equal nodes to break even.
+- **What is given up:** the lead at equal nodes stays unknown. It would tell how good the method is, and no decision waits for it. The 100 opening lines that were
+  meant for it stay unplayed, for the match that would follow a lead.
 
 ## What is played
 
 **Net:** the playing average of generation 2175, sha256 `f3fbed8d0abf57fa41e260236d8a8eabc9815cc675232082b35dffebbb215026`, on both seats.
+
+- **Why the line's net and not the SL base,** which the [record of the search switches](2026-12-23-uci-search-switches.md#what-is-played) called the one the engine
+  would play with. Two days after that record was written the owner decided that [the line stays pure self-play and the SL base is a yardstick and no
+  route](2026-12-24-unit-link.md#what-follows). I read that as: the engine's own net will be one of the line. This is its newest that was read. The earlier matches of
+  our PUCT used nets of the same line and size too, so their numbers can be set beside this one.
+- **What that costs:** the result holds for this net. The SL base is larger, so a call costs more and equal time may lie elsewhere. A match that may change the
+  default must be played with the net that the engine then plays with, and its record must name it.
 
 | Seat | Options on top of the engine's start |
 |---|---|
@@ -55,20 +80,24 @@ already refuted; PUCT follows the best line and looks deeper.
 - **The code** is main at `a86fb9eed79e3d16ad8ffb16dab71e4ae56a3d65`. It holds #2243, so both seats use the same repetition rule
   (`in_tree_twofold`). In the matches of the table above the two seats had different rules.
 - PUCT's constants are lc0's and were never tuned. No noise, trees kept from move to move, threefold, 600 plies at most.
-- **Openings:** 100 lines for each part, played with both colours. They are the 202 lines of the loop's held-out set that are left after the
+- **Openings:** 100 lines, played with both colours, the first 30 before the look. They come from the 202 lines of the loop's held-out set that are left after the
   lines played in GP, GPF, SB and SB2, SB's held book and PF's three books. The tool's `books` mode makes them; the launcher checks their hashes.
+  The other 100 are the spare book.
 - Both searches are deterministic, so the opening is the only source of variation, and the interval covers the book.
 
 | Cell | PUCT's nodes | Default's nodes | Pairs | Read from | Wall limit |
 |---|---:|---:|---:|---:|---:|
 | smoke | 800 | 800 | the same line in each of six slots | all | 20 min |
-| **1: `nodes`** | 800 | 800 | 100 | 60 pairs | 90 min |
-| 2: `pace800`, `pace3200`, `pace12800` | 800 | 800, 3,200, 12,800 | 1 each | all | 15 min each |
-| 2: `time` | 800 | as many as take PUCT's time | 100 | 60 pairs | 90 min |
+| `pace800`, `pace3200`, `pace12800`, `pace25600` | 800 | 800, 3,200, 12,800, 25,600 | 1 each | all | – |
+| **`time1`**, up to the look | 800 | as many as take PUCT's time | 30 | 20 pairs | 50 min |
+| **`time2`**, the rest | 800 | the same | 70 | 30 pairs | 90 min |
+
+At a wall limit no further pair is started. The pairs under way are played to their end, so a cell takes a few minutes more than its limit.
 
 ## The rule, fixed before any game
 
-**The one deciding measure is the cell `nodes`:** PUCT minus the default, over opening pairs. The command, with `O` the run's folder:
+**The one deciding measure is PUCT minus the default at equal time,** over all opening pairs of `time1` and `time2` together, with its 95 % interval.
+There is one look, after `time1`, and it can only end the match against PUCT. The command, with `O` the run's folder:
 
 ```sh
 "$PY" "$O/pd_read.py" decide "$O"
@@ -76,30 +105,32 @@ already refuted; PUCT follows the best line and looks deeper.
 
 | Verdict | When | What follows |
 |---|---|---|
-| **CLEARLY AHEAD AT EQUAL NODES** | the interval's lower end is above 0 **and** the estimate is at least **+50** | part 2. Nothing changes yet |
-| **NOT CLEARLY AHEAD AT EQUAL NODES** | any other reading | the default stays, PUCT stays an option. No part 2 and no cell at 3,200 nodes |
-| **AHEAD AT EQUAL TIME** | part 2's lower end is above 0, and the default had PUCT's time | a match at the engine's own working point is registered: a clock, one engine a side. Only that one may change the default |
-| **AHEAD, BUT WITH MORE TIME THAN THE DEFAULT** | part 2's lower end is above 0, but PUCT was slower even than 12,800 nodes of the default | equal time stays open and the default stays. More nodes for the default need a record of their own |
-| **AHEAD AT EQUAL NODES, NOT AT EQUAL TIME** | any other reading of part 2 | the default stays. PUCT is worth another look only with cheaper network calls |
+| **NOT AHEAD AT EQUAL TIME, SEEN AT THE LOOK** | after `time1` the interval's upper end is below 0 | the default stays, PUCT stays an option; `time2` is not played. PUCT is worth another look only with cheaper network calls |
+| **THE LOOK LETS IT GO ON** | any other reading of `time1` | `time2` is played. No verdict yet, also if PUCT is clearly ahead here |
+| **NOT AHEAD AT EQUAL TIME** | the lower end over all pairs is 0 or below | as in the first row |
+| **AHEAD AT EQUAL TIME** | the lower end over all pairs is above 0, and the default had PUCT's time | a match at the engine's own working point is registered: a clock, one engine a side, the net that the engine then plays with. Only that one may change the default |
+| **AHEAD, BUT WITH MORE TIME THAN THE DEFAULT** | the same, but PUCT was slower even than 25,600 nodes of the default | equal time stays open and the default stays. More nodes for the default need a record of their own |
 | **UNREAD** | a cell failed a check | no statement. The reason is found first, then the cell is played again. An UNREAD cell shows no score |
 
-- **Why +50.** PUCT needs several times the default's time for the same nodes, and the default gets stronger with that time. A lead below 50
-  would hardly outlive that, and part 2 costs more than an hour of the card.
-- **What 100 pairs can show** [C]: about ±45 Elo near zero and ±48 near +100, at the spread of 0.29 to 0.33 a pair of earlier matches.
+**What this can show** [C], at a spread of 0.31 a pair (earlier matches had 0.29 to 0.33): near zero about ±78 Elo after 30 pairs and ±42 after 100.
 
-| True lead at equal nodes | 0 | +50 | +100 | +150 |
-|---|---:|---:|---:|---:|
-| Chance of CLEARLY AHEAD [C] | 1 % | 50 % | 99 % | > 99 % |
+| True difference at equal time | −150 | −100 | −50 | 0 | +50 | +100 |
+|---|---:|---:|---:|---:|---:|---:|
+| The match ends at the look [C] | 95 % | 69 % | 24 % | 2.5 % | < 1 % | < 1 % |
+| AHEAD at the end [C] | < 1 % | < 1 % | < 1 % | 2 % | 64 % | 99 % |
 
-## Equal time, the second question
+A small lead can be missed. That is accepted: a search that is only a little better would not be worth a new default with other constants.
 
-Time in part 1 is recorded for every move, but it is not the engine's: six games share the machine and the net is not compiled. So:
+## How equal time is found
 
-1. **Three pace cells**, one after the other, one game at a time, with the compiled engine. PUCT has 800 nodes, the default 800, 3,200 and 12,800.
+The time of a move in the counted cells is not the engine's: six games share the machine and the net is not compiled. So:
+
+1. **Four pace cells**, one after the other, one game at a time, with the compiled engine. PUCT has 800 nodes, the default 800, 3,200, 12,800 and 25,600.
    The mean seconds of a full move are taken, without each engine's first two moves of a game.
-2. **The default's nodes for the cell `time`** are read off a straight line in log nodes and log seconds between these points, rounded down to 50.
-   If even 12,800 nodes are faster than PUCT, it gets 12,800. PUCT then has more time, and a lead does not count as one at equal time.
-3. The cell itself is played at these fixed nodes, six games at a time like part 1. The machine's load can therefore change no move.
+2. **The default's nodes for `time1` and `time2`** are read off a straight line in log nodes and log seconds between these points, rounded down to 50.
+   I expect 4,500 to 12,800 [C, [above](#why-equal-time-at-once)]. If even 25,600 nodes are faster than PUCT, the default gets 25,600. PUCT then has more time, and a
+   lead does not count as one at equal time.
+3. The two cells are played at these fixed nodes, six games at a time. The machine's load can therefore change no move.
 
 The pace cells use the compile mode `reduce-overhead`. The engine's own mode picks its kernels by trials, which took about two minutes for each
 batch size from an empty cache [M, #1721], so half an hour of the card. Both seats have the same command, so the ratio of their times should
@@ -129,47 +160,55 @@ The real engine at the pin with this net, on a CPU build of torch, both seats st
   for PUCT `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739, `FpuReduction` 0.33, `VLossWeight` 1. Both have `RepetitionDraw` `in_tree_twofold`.
 - **12 positions** from plies 16 to 60 of banked games, 800 nodes, new trees: PUCT made 74 forwards a move (54 to 129), the default 12 (10 to 13) [M].
   24 were planned; the probe's time limit ended it at half.
-- **The run was rehearsed** [M] with its launcher, reader, harness, engine and tablebases, but with a small untrained net, one slot, 24 nodes and 2 pairs, and
-  with a rule that opens part 2 whatever part 1 reads. A stop in the middle of `nodes` left no process, and the same command played that cell again. All five
-  cells that were played read clean, and each engine named its path.
-- **Not rehearsed with the real engine:** the cell `time` (at these sizes the default was the slower seat, so the rule left it out), several slots at once, and
-  anything on the card. The test below plays `time` and three slots with scripted engines; the smoke is the first proof on the card.
+- **The changed plan was rehearsed** [M] with its launcher, reader, harness, engine and tablebases, but with a small untrained net, one slot, PUCT with 200 nodes, the default
+  timed with 100 to 800 and played with 150, 2 pairs up to the look and 2 after it, and a look that always lets the match go on.
+  - The line's marker (a stand-in) was taken away during the first pace cell: that cell was played to its end and read, and no other was started.
+  - A stop in the middle of `time1` left no process. The same command then played that cell again and went on to the end.
+  - All seven cells read clean, and each engine named its path. A further start played nothing.
+- **Not rehearsed with the real engine:** several slots at once, and anything on the card. The test below plays the whole run with three slots and scripted engines; the
+  reviewer played four games at the real sizes (800 against 3,350 nodes) with the small net on the first plan's launcher, and 268 of 268 full PUCT moves had a good count
+  line. The smoke is the first proof on the card.
 
 ## Time on the card
 
 | Part | Minutes | From |
 |---|---:|---|
 | smoke | 4 to 6 | [C] |
-| `nodes` | **45 to 85** | [C] 86 forwards for a move of each seat, 21 to 41 ms a forward [M, in the earlier matches], 85 plies, six slots |
-| **Part 1** | **50 to 90, likely about 60** | the smoke tells which |
-| pace cells, with a first compilation | 15 to 20 | [G] |
-| `time` | 55 to 90 | [C] at 3,200 to 6,400 nodes for the default [G]; the wall limit is 90 |
-| **Part 2** | **70 to 110** | |
+| pace cells, with a first compilation | 20 to 30 | [G] |
+| `time1`, 30 pairs | 18 to 46 | [C] 122 to 157 calls for a move of each seat, 21 to 41 ms a call [M, in the earlier matches], 85 plies, six slots |
+| **Up to the look** | **40 to 85** | |
+| `time2`, 70 pairs | 42 to 100 | [C] the same; the wall limit is 90 |
+| **To the end** | **85 to 185** | |
+
+If the match has to be split over two gaps, it is split at the look.
 
 Twelve engines take about 20 GB of the card and 17 GB of the machine's memory [C, from PF's one engine].
 
 ## Limits
 
-- One net against itself, at 800 nodes. The engine has many thousands in a real game. That is why no result here changes the default.
+- One net against itself, at PUCT's 800 nodes. The engine has many thousands in a real game. That is why no result here changes the default.
 - PUCT's constants are untuned and the default's were tuned at 8,000 nodes. The match compares the two as they are, not the two methods at their best.
 - A default with 16 root moves may be better at this depth (an outside project reads +89 ± 41 at 400 nodes). It is not played: the question is the
   engine as it is.
-- The openings are the last unused lines of this set. A further match needs another set.
+- 100 unused lines of this set are left after this match, the spare book. The match after the next needs another set.
 
 ## Commands and files
 
 The run's folder has the pin's worktree, the net, the books and these files, and its `run.sh` starts them: `STAGE=setup`, `1`, `2`.
-**Recovery:** a cell that was stopped or cut off is moved aside and played again from its start; cells with a reading are kept. Nothing else is touched,
-so there is nothing to undo.
+**Recovery:** a cell that was stopped or cut off is moved aside and played again from its start; cells with a reading are kept. So a stop costs the time of
+the cell that is being played, at most that of `time2`. Nothing else is touched, so there is nothing to undo.
+
+**Beside the training line:** the run has the card only while the line's marker lies there. `run.sh` looks at it before every attempt and the launcher before every
+cell; if it has gone, nothing more is started and the exit code is 9.
 
 | File | sha256 |
 |---|---|
-| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `46bb977261ab2f398887660a47a93ac58b9236231dfcd1b5f1aa959dd1357249` |
-| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `60913775cb8a055e519bfb0bca6b8dc73381efce498a7979868044258419cfb4` |
-| `book_nodes.txt` | `25f24b2e6dd7d17b4a2cda5f2f619e89fadcef032a18086094e3d7f692ce88df` |
+| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `cd42df1003bf650896f5d1f621c8ee5b99bd5736f62e60455cb207c0ab77a503` |
+| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `80cc3e6e4cfb167dfbb138b953fd30cf98563a12673f83029d051934722cb7a0` |
+| `book_spare.txt`, not played in this run | `25f24b2e6dd7d17b4a2cda5f2f619e89fadcef032a18086094e3d7f692ce88df` |
 | `book_time.txt` | `b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41` |
 | `book_smoke.txt` | `f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea` |
 | `book_pace.txt` | `eca3a9c583cefb532b58198fcaef243f78c92c7a1c19036fc6c48c11ea4da8b5` |
 
-[`tests/test_puct_vs_default_cell.py`](../../tests/test_puct_vs_default_cell.py) plays both parts with the real harness and scripted engines,
+[`tests/test_puct_vs_default_cell.py`](../../tests/test_puct_vs_default_cell.py) plays the whole run with the real harness and scripted engines,
 changes the banked files one by one and sees the reader refuse, and holds the rule and the estimate to known values.

@@ -1,10 +1,10 @@
 """Reader of run PD (docs/experiments/2026-12-30-puct-vs-engine-default.md). Standard library and python-chess only.
 
     pd_read.py books <eval.jsonl> <out dir> <earlier run>...   the opening books: lines that no earlier search match uses
-    pd_read.py next <run dir> 1|2                              the next cell of part 1 or 2, "done", or a refusal (exit 2)
+    pd_read.py next <run dir> 1|2                              the next cell up to the look (1) or after it (2), "done", or a refusal (exit 2)
     pd_read.py spec <run dir> <cell>                           what the launcher needs to play a cell
     pd_read.py cell <run dir> <cell>                           a cell's checks, then its numbers. Exit 0 valid, 1 UNREAD
-    pd_read.py clock <run dir>                                 the default's nodes at PUCT's time, from the three pace cells
+    pd_read.py clock <run dir>                                 the default's nodes at PUCT's time, from the pace cells
     pd_read.py decide <run dir>                                the registered rule. Exit 0 with a verdict, 1 for UNREAD
 
 <run dir>/run.json holds what setup fixed: the slots, the device and the net's sha256.
@@ -16,13 +16,13 @@ import collections, csv, importlib.machinery, importlib.util, io, json, math, os
 PUCT = {"UseVL": "true", "VLGather": "32", "VLStopAtPending": "true", "PUCVPendingMode": "virtual-mean", "VLossWeight": "1"}
 SEATS = {"A": ("pucv", PUCT, "2"), "B": ("gumbel", {}, "3")}
 NODES = 800
-PACE = (800, 3200, 12800)               # the default's node counts whose time is taken, each against PUCT at 800
-AHEAD_ELO = 50.0                        # part 2 is played only if PUCT's estimate reaches this and its lower end is above 0
-BOOKS = (("nodes", 100), ("time", 100), ("smoke", 1), ("pace", 1))     # in this order from the pool
+PACE = (800, 3200, 12800, 25600)        # the default's node counts whose time is taken, each against PUCT at 800
+LOOK, PAIRS = 30, 100                   # the look comes after the first LOOK opening pairs; with the rest they are PAIRS
+BOOKS = (("spare", 100), ("time", 100), ("smoke", 1), ("pace", 1))     # in this order from the pool; this run plays no spare line
 PF_LINES = 302                          # the first lines of the same pool belong to match PF, which may still be played
-RULE = (f"Part 1: PUCT is CLEARLY AHEAD at equal nodes if the lower end of its 95 % interval is above 0 and its estimate is at least "
-        f"+{AHEAD_ELO:.0f} Elo. Only then part 2 is played, at equal time: PUCT is AHEAD there if the lower end is above 0. "
-        "Neither changes the engine's default.")
+RULE = (f"Equal time. The look, after {LOOK} opening pairs: if the upper end of PUCT's 95 % interval is below 0, PUCT is NOT AHEAD and nothing more is "
+        f"played. Else the rest up to {PAIRS} pairs is played and all pairs are read together: PUCT is AHEAD if the lower end is above 0 and the "
+        "default had PUCT's time. No result changes the engine's default.")
 
 
 def load(path):
@@ -71,28 +71,31 @@ def books(source, out, *runs):
 
 
 def cells(run):
-    """Every cell: PUCT's nodes, the default's nodes, pairs, fewest pairs that are read, wall limit in seconds, book, slots, compiled."""
-    slots, clock = load(f"{run}/run.json")["slots"], load(f"{run}/clock.json") or {}
-    return {"smoke": (NODES, NODES, slots, slots, 1200, "smoke", slots, False),      # the same line in every slot at once
-            "nodes": (NODES, NODES, 100, 60, 5400, "nodes", slots, False),
-            **{f"pace{n}": (NODES, n, 1, 1, 900, "pace", 1, True) for n in PACE},
-            "time": (NODES, clock.get("default_nodes"), 100, 60, 5400, "time", slots, False)}
+    """Every cell: PUCT's nodes, the default's nodes, pairs, fewest pairs that are read, wall limit in seconds; book, lines before its first, lines; slots, compiled."""
+    slots, theirs = load(f"{run}/run.json")["slots"], (load(f"{run}/clock.json") or {}).get("default_nodes")
+    return {"smoke": (NODES, NODES, slots, slots, 1200, "smoke", 0, 1, slots, False),      # the same line in every slot at once
+            **{f"pace{n}": (NODES, n, 1, 1, 900, "pace", 0, 1, 1, True) for n in PACE},
+            "time1": (NODES, theirs, LOOK, 20, 3000, "time", 0, LOOK, slots, False),
+            "time2": (NODES, theirs, PAIRS - LOOK, 30, 5400, "time", LOOK, PAIRS - LOOK, slots, False)}
 
 
 def reading(run, name):
     return load(f"{run}/readings/{name}.json") or {}
 
 
-def following(run, part):
-    names = ["smoke", "nodes"] if part == "1" else [f"pace{n}" for n in PACE] + ["time"]
-    if part == "2" and not clearly_ahead(run):
-        sys.exit(2)
-    for name in names:
-        if name == "time" and (load(f"{run}/clock.json") or {}).get("default_nodes") == NODES:
-            break      # the default needs PUCT's time for the same nodes: equal nodes was equal time
-        if reading(run, name).get("verdict") != "READ":
-            return name
-    return "done"
+def stops(run):
+    """The look after the first pairs: whether play ends there. None while they have no reading."""
+    t = reading(run, "time1")
+    return t["elo"][2] < 0 if t.get("verdict") == "READ" else None
+
+
+def following(run, stage):
+    names = ["smoke", *(f"pace{n}" for n in PACE), "time1"]
+    if stage == "2":
+        if stops(run) is None:
+            sys.exit(2)
+        names = [] if stops(run) else ["time2"]
+    return next((x for x in names if reading(run, x).get("verdict") != "READ"), "done")
 
 
 def moves_of(d):
@@ -132,7 +135,7 @@ def cell(run, name):
     import chess.pgn
 
     gpf, d, fixed, bad = module("gpf_read", "gpf_read.py", "../2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt"), f"{run}/cells/{name}", load(f"{run}/run.json"), []
-    nodes_a, nodes_b, pairs, floor, _, _, slots, compiled = cells(run)[name]
+    nodes_a, nodes_b, pairs, floor, _, _, before, lines_given, slots, compiled = cells(run)[name]
     nodes = {"A": nodes_a, "B": nodes_b}
 
     def need(ok, what):
@@ -163,6 +166,7 @@ def cell(run, name):
     need((s["nodes_a"], s["nodes_b"], s["games"], s["max_plies"], s.get("draw_rule"), s["syzygy_adjudication_rule"])
          == (nodes_a, nodes_b, 2 * pairs, 600, "threefold", "rule50_match_v1") and not s["enforce_nodes_a"] and not s["enforce_nodes_b"],
          "nodes, draw rule or tablebase rule")
+    need((s["openings_offset"], s["openings_limit"]) == (before, lines_given), f"openings from line {s['openings_offset']} on, {s['openings_limit']} of them")
     engines(log, slots, need)
     ends = collections.Counter(g["termination"] for g in games)
     need(ends["illegal_or_null"] == ends["time"] == 0 and ends["max_plies"] <= 0.01 * len(games), f"terminations {dict(ends)}")
@@ -243,33 +247,29 @@ def clock(run):
                       "puct_still_slower": ours > theirs[-1]}, indent=1))
 
 
-def clearly_ahead(run):
-    """Part 1's half of the rule. It alone opens part 2, also when a cell of part 2 is UNREAD or everything is read."""
-    n = reading(run, "nodes")
-    return n.get("verdict") == "READ" and n["elo"][1] > 0 and n["elo"][0] >= AHEAD_ELO
+def together(run):
+    """The estimate over all pairs, those before the look and those after it."""
+    return estimate([float(x) for name in ("time1", "time2") for x in reading(run, name)["pair_scores"].split()])
 
 
 def verdict(run):
     """(the word, what follows)."""
-    n, t, c = reading(run, "nodes"), reading(run, "time"), load(f"{run}/clock.json") or {}
-    if n.get("verdict") != "READ":
+    rest, stopped = reading(run, "time2"), stops(run)
+    if stopped is None or rest and rest.get("verdict") != "READ":
         return "UNREAD", "No statement. Find the reason; the same start command plays the cell again."
-    if not clearly_ahead(run):
-        return "NOT CLEARLY AHEAD AT EQUAL NODES", "The engine's default stays. Part 2 is not played, nor a cell at more nodes."
-    if c.get("default_nodes") == NODES:
-        return "AHEAD AT EQUAL TIME", "At 800 nodes the default takes as long as PUCT, so part 1 answers both questions. " + DEEPER
-    if not t:
-        return "CLEARLY AHEAD AT EQUAL NODES: PLAY PART 2", "Part 2, in this gap or a later one. Nothing changes yet."
-    if t.get("verdict") != "READ":
-        return "UNREAD", "Part 1 stands. Find the reason; the same start command plays part 2's cell again."
-    if t["elo"][1] > 0 and c.get("puct_still_slower"):
+    if stopped:
+        return "NOT AHEAD AT EQUAL TIME, SEEN AT THE LOOK", STAYS
+    if not rest:
+        return "THE LOOK LETS IT GO ON: PLAY THE REST", "The rest of the pairs, in this gap or a later one. Nothing changes yet."
+    if together(run)["elo"][1] <= 0:
+        return "NOT AHEAD AT EQUAL TIME", STAYS
+    if load(f"{run}/clock.json")["puct_still_slower"]:
         return "AHEAD, BUT WITH MORE TIME THAN THE DEFAULT", "Equal time stays open and the engine's default stays. More nodes for the default need a record of their own."
-    if t["elo"][1] > 0:
-        return "AHEAD AT EQUAL TIME", DEEPER
-    return "AHEAD AT EQUAL NODES, NOT AT EQUAL TIME", "The engine's default stays. PUCT is worth another look only with cheaper network calls."
+    return "AHEAD AT EQUAL TIME", ("Register a match at the engine's own working point: a clock, one engine a side, the net that the engine then plays with. "
+                                   "Only that one may change the default.")
 
 
-DEEPER = "Register a match at the engine's own working point (a clock, one engine a side). Only that one may change the default."
+STAYS = "The engine's default stays, PUCT stays an option. It is worth another look only with cheaper network calls."
 
 
 def decide(run):
@@ -277,8 +277,9 @@ def decide(run):
     fixed = load(f"{run}/run.json")
     out = {"verdict": word if fixed["device"] == "cuda" else f"REHEARSAL, NO RESULT: {word}", "what_follows": action, "rule": RULE,
            "net_sha256": fixed["net_sha256"], "clock": load(f"{run}/clock.json"),
+           "all_pairs": together(run) if all(reading(run, x).get("verdict") == "READ" for x in ("time1", "time2")) else None,
            "cells": {x: {k: r.get(k) for k in ("verdict", "nodes", "elo", "score", "wdl", "pairs", "pair_sd", "seconds_a_move", "puct_forwards_a_move", "invalid")}
-                     for x in ("nodes", "time") if (r := reading(run, x))}}
+                     for x in ("time1", "time2") if (r := reading(run, x))}}
     print(json.dumps(out, indent=1))
     return int(word == "UNREAD")
 
@@ -290,8 +291,8 @@ def main():
     elif mode == "next" and len(args) == 2 and args[1] in ("1", "2"):
         print(following(*args))
     elif mode == "spec" and len(args) == 2:
-        a, b, pairs, _, limit, book, slots, compiled = cells(args[0])[args[1]]
-        print(a, b, pairs, limit, book, slots, "compile" if compiled else "no-compile", 1 if args[1] == "smoke" else pairs)
+        a, b, pairs, _, limit, book, before, lines, slots, compiled = cells(args[0])[args[1]]
+        print(a, b, pairs, limit, book, before, lines, slots, "compile" if compiled else "no-compile")
     elif mode == "cell" and len(args) == 2:
         try:
             return cell(*args)
