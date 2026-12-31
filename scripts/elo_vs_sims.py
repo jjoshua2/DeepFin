@@ -27,10 +27,14 @@ import sys
 from pathlib import Path
 
 from scripts.arena_standard import (
+    AUTO_COMPILE_WORK_THRESHOLD,
     SEARCH_SHAPES,
+    _configure_shared_compile_cache,
     add_common_args,
     apply_search_overrides,
+    default_compile_cache_dir,
     default_openings_path,
+    graphs_can_run,
     resolve_search_shape,
     run_arena,
 )
@@ -107,6 +111,16 @@ def main() -> None:
         args.openings if args.openings is not None else default_openings_path()
     )
 
+    # The arena's `--compile auto`, which only its main() resolves: run_arena
+    # alone compiles, and a compiled model turns off the CUDA graphs, the fast
+    # path. Decided once from the largest rung, so one ladder is one mode.
+    compile_models = (
+        not graphs_can_run(device=args.device, eval_max_batch=args.eval_max_batch, volatility=False)
+        and args.games_per_rung * sims[-1] >= AUTO_COMPILE_WORK_THRESHOLD
+    )
+    if compile_models:
+        _configure_shared_compile_cache(default_compile_cache_dir())
+
     suffix = f":{args.label}" if args.label else ""
     rows: list[tuple[int, dict]] = []
     for lo, hi in itertools.pairwise(sims):
@@ -138,6 +152,10 @@ def main() -> None:
             # SEARCH-SHAPE knob, so a dropped value would silently change what
             # the ladder measured rather than only how much VRAM it used.
             eval_max_batch=args.eval_max_batch,
+            compile_models=compile_models,
+            # Forwarded, so run_arena refuses `draw`: a ladder has no tablebases,
+            # and without them the flag changes nothing.
+            on_max_plies=args.on_max_plies,
             # Each rung has its own game log (the label and the sims are both
             # in the default path), so --resume replays only the rung that was
             # interrupted: a completed rung reloads its pairs and plays nothing.

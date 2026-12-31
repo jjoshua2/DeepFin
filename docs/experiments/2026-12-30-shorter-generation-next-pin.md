@@ -133,6 +133,8 @@ LV runs at `763e392d4`. In everything that a job, its supervisor, the audit and 
 |---|---|
 | `utils/gpu_gate.py`, `scripts/rl_run_block.py` (a comment) | #2251: a process that is ending does not end a block by itself |
 | `mcts/_mcts_tree.c` and `.pyi`, `mcts/search_options.py`, `uci/__main__.py`, `engine.py`, `root_parallel_gumbel.py`, `search.py`, `selfcheck.py` | #2243: the repetition rule in the engine's PUCT search. **Self-play and the readings search with Gumbel;** of the C code only the two PUCT descents and the setter of the rule changed. The native module has to be built anew |
+| `simple_rl/common.py`, `evaluate.py`, `lineage.py`, `scripts/simple_rl_loop.py` | #2261: a run's generations are listed by their numbers. As text, 10,000 would come before 9,999. It plays and trains nothing otherwise [by reading the diff] |
+| `scripts/runs/lx.py` (new) | #2253: a table for after A-3255, which only a permit for it uses |
 | `scripts/validate.py` | lists of tests |
 | `selfplay/network_turn.py`, `state.py`, `finalize.py`, `resume.py`, `config.py`, `mcts/gumbel_c.py` | 2: what is left out, behind `drop_unread` |
 | `tablebase.py`, `tb/label_tables.py` | 2: a distance only where it is needed, behind the same setting |
