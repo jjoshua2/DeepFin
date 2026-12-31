@@ -35,6 +35,8 @@
 - **Form B begins only if a reading of LV is below its limit.** The next one is at A-3255.
 - **The card stood idle for about two and a half minutes,** from the reading's last cell at 06:00:50 to LV's first job at 06:03:22.
 
+**Second note of 2026-12-30: stage 2 of [form B's queue](#the-queue), the longer window, is passed over for now.** By [a CPU reading](2026-12-30-late-second-showing.md) a window of 16 generations gives about +2 to +4 Elo after one stage by faster learning, or +3.4 to +7.7 one time by less noise, an upper bound. The faster learning grows: about +7 to +15 after 14 days, and +2.5 in a line that stands. No reading of a stage would show that, and the sampler is not built. A longer window is not refuted by it. Nothing that was registered changes.
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).
@@ -245,6 +247,12 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 | 2 | **A longer window with the same showings:** the second showing of a row at a random age of 1 to 16 generations instead of always 1 | costs no time. [VW](2026-12-11-rl-scratch-gumbel-interleaved-arms-ve-vw.md) changed three things at once and does not answer it | against it: old rows carry the targets of a weaker net. Missing: the sampler, its ledger, and first a replay on banked rows |
 | 3 | **PUCT in self-play** in place of Gumbel search, at the same number of network calls | never tried in this loop | only if [PF](2026-12-21-puct-vs-fb-equal-nodes.md), registered and not played yet, does not speak against it. Missing: the collector, and its cost |
 | 4 | **200 / 32 searches** | last, because it makes a generation 1.7 times as dear [C] and so every stage after it. Two forks read +15.9 [−5, +37] and −11.5 ±21 [M] | the search is there. Missing: a chain whose table may change it |
+
+> **Note of 2026-12-30: stage 2 is passed over for now,** and the row above stays as it was registered.
+>
+> - **[What a row teaches by heart fades slowly](2026-12-30-late-second-showing.md):** after 14 to 17 generations about 60% of it is left. By the estimate from that a second showing would teach about 0.34 of a new row where today's teaches 0.17. That is faster learning: its gain grows for as long as the change stays, and is small in the time of one stage.
+> - **By the rule written before that reading window 16 is not worth a stage. With one of its formulas corrected afterwards, +3.4 to +7.7, it straddles the limit,** and for window 32 the estimate of faster learning lies above it, as an extrapolation. So this is the coordinator's judgement. No strength was measured, and nobody has run the nets again.
+> - **The sampler, its ledger and the replay test are not made,** and no rows are held back for them. So the stage is not ready, and by the rule below the next one that is ready begins. [What would reopen it](2026-12-30-late-second-showing.md#what-would-reopen-it): form A, or the next change of the recipe.
 
 - **A stage that is not ready is passed over,** and the next one that is ready begins. It keeps its place for later.
 - **What the replay tests decide first.** A stage costs 20 to 40 hours, a replay on banked rows about one. A change that has a replay test begins only if that test does not speak against it.
