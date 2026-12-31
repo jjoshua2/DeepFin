@@ -194,7 +194,6 @@ B_THREADS = "info string Threads set to 3 -- NO EFFECT on the search: the search
     ("info.jsonl", COUNT, '"string": "other', "PUCT count is missing, wrong or out of place"),
     ("info.jsonl", "stop_at_pending=true", "stop_at_pending=false", "PUCT count is missing, wrong or out of place"),
     ("match.log", "the search path is path=pucv ", "the search path is path=gumbel ", "name the search paths"),
-    ("match.log", B_THREADS, f"info string CScale set to 1.0'\n<UciProtocol (pid=1)>: x\n{B_THREADS}", "name the search paths"),
     ("match.log", "info string VLStopAtPending set to true", "info string VLStopAtPending set to false", "took"),
     ("match.log", "gpu_gate: match_vs_uci: OK", "gpu_gate: match_vs_uci: OK shared", "GPU gate"),
     ("match.rc", "0", "124", "exit code 124"),
@@ -236,6 +235,45 @@ def test_the_rule(tmp_path: Path, reader: ModuleType, nodes: Any, clock: int | N
     if clock:
         (tmp_path / "clock.json").write_text(json.dumps({"default_nodes": clock}))
     assert reader.verdict(str(tmp_path))[0] == word
+
+
+def test_an_option_that_nobody_asked_for_is_seen(tmp_path: Path, played: Rig) -> None:
+    run = _copy(played, tmp_path)
+    file = run / "cells/nodes/match.log"
+    text, n = re.subn(rf"(?m)^(<UciProtocol .*?)({re.escape(B_THREADS)})", r"\1info string CScale set to 1.0'\n\1\2", file.read_text(encoding="utf-8"), count=1)
+    assert n == 1
+    file.write_text(text, encoding="utf-8")
+    got = json.loads(played.tool("cell", str(run), "nodes").stdout)
+    assert got["verdict"] == "UNREAD"
+    assert len(got["invalid"]) == 1
+    assert "(B) took ['CScale set to 1.0'" in got["invalid"][0]
+
+
+@pytest.mark.parametrize("nodes", [800, 799])
+def test_a_count_on_a_move_of_the_default_is_seen(tmp_path: Path, played: Rig, nodes: int) -> None:
+    """A good count and a wrong one, on the default's answer to PUCT's first banked move."""
+    run = _copy(played, tmp_path)
+    file = run / "cells/nodes/info.jsonl"
+    lines = file.read_text(encoding="utf-8").splitlines()
+    row = json.loads(lines[0])
+    assert row["string"].startswith("pucv search nodes=800 ")
+    lines.append(json.dumps({**row, "ply": row["ply"] + 1, "string": row["string"].replace("nodes=800 ", f"nodes={nodes} ")}))
+    file.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    got = json.loads(played.tool("cell", str(run), "nodes").stdout)
+    assert (got["verdict"], len(got["invalid"])) == ("UNREAD", 1)
+    assert got["invalid"][0].startswith("1 moves whose PUCT count is missing, wrong or out of place, the first: ['game "
+                                        f"{row['game']} ply {row['ply'] + 1} (seat B, ")
+
+
+def test_the_score_takes_both_games_of_a_pair(tmp_path: Path, played: Rig) -> None:
+    run = _copy(played, tmp_path)
+    file = run / "cells/nodes/games.jsonl"
+    head, *games = map(json.loads, file.read_text(encoding="utf-8").splitlines())
+    for g in games:      # PUCT wins every game as White and loses every game as Black
+        g["score_a"] = float(g["a_is_white"])
+    file.write_text("".join(json.dumps(x) + "\n" for x in (head, *games)), encoding="utf-8")
+    got = json.loads(played.tool("cell", str(run), "nodes").stdout)
+    assert (got["verdict"], got["score"], got["pair_sd"], got["elo"][0], got["wdl"]) == ("READ", 0.5, 0.0, 0.0, [PAIRS, 0, PAIRS])
 
 
 def test_part_2_is_open_by_part_1_alone(tmp_path: Path, reader: ModuleType) -> None:
