@@ -217,6 +217,23 @@ def test_a_chunk_of_full_width_always_decides(monkeypatch: pytest.MonkeyPatch) -
     assert root.parse_uci(result.bestmove_uci) == chosen[1]
 
 
+def test_a_small_tail_that_ranks_every_allowed_move_decides(monkeypatch: pytest.MonkeyPatch) -> None:
+    """`searchmoves` with three moves: 8 simulations rank them all."""
+    worker, _ = slow_worker(monkeypatch)
+    chunks = spy_chunks(monkeypatch, worker)
+    root = from_fen(FREE_QUEEN)
+    asked: list[int] = []
+    monkeypatch.setattr(worker, "_survivor_to_hold", asked.append)
+    result = worker.run(
+        root, stop_event=threading.Event(), deadline=Deadline(None), max_nodes=2048 + 8,
+        root_moves=(BEST, TOP_PRIOR, "e2e4"),
+    )
+    assert [sims for sims, _ in chunks] == [2048, 8]
+    assert not asked
+    assert result.bestmove_uci == BEST
+    assert root.parse_uci(BEST) == chunks[1][1]
+
+
 class _FakeTree:
     """A root (id 0) with children 10 + i for action i."""
 
@@ -251,7 +268,7 @@ def test_when_a_chunk_counts_as_not_having_ranked_the_move(
     worker._root_id = 0
     worker._tree = _FakeTree([9, 50])
     worker._last_gumbel_action_idx = 1
-    held = worker._survivor_visits()
+    held = worker._survivor_to_hold(1)
     assert held == (1, 50)
     worker._tree = _FakeTree(visits, root_status, child_status)
     assert worker._survivor_was_not_ranked(held) is unranked
@@ -262,4 +279,4 @@ def test_no_survivor_among_the_visited_root_moves_is_held() -> None:
     worker._root_id, worker._tree = 0, _FakeTree([9, 0])
     for action in (None, 1, 7):  # a PUCT path, an unvisited move, a pruned draw (no child)
         worker._last_gumbel_action_idx = action
-        assert worker._survivor_visits() is None
+        assert worker._survivor_to_hold(1) is None

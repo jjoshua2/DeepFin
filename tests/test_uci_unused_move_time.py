@@ -2,8 +2,8 @@
 
 After about ten equal chunks the chunk-time model cannot separate the fixed
 cost from the cost per simulation. It then priced a 16-simulation chunk like a
-whole one, and a move stopped with most of a whole chunk's time left. A small
-chunk is now priced from the last known fixed cost, twice over.
+whole one, and a move stopped with most of a whole chunk's time left. The stop
+margin now allows such a chunk twice its last known price.
 
 Losing on time is far worse than unused time, so most tests here are about the
 other side: how late a move ends when the device is noisy, has become slower or
@@ -51,75 +51,61 @@ def _after_a_long_think(fixed: float = 8.0, rate: float = 17.0) -> Any:
     return worker
 
 
-# -- the price of a small chunk ------------------------------------------------
+# -- what the stop margin allows for a minimal chunk -----------------------------
 
 
-def test_a_small_chunk_after_equal_ones_is_priced_from_the_last_fixed_cost() -> None:
+def test_after_equal_chunks_a_minimal_chunk_is_allowed_twice_its_last_known_price() -> None:
     worker = _after_a_long_think()
     whole = 8.0 + 2048 / 17.0
+    assert worker._predict_chunk_ms(16) == pytest.approx(whole, rel=0.03)  # the sizing: unchanged
     known = 8.0 + 32 / 17.0  # the dearer of the two minimal chunks timed at the start
     assert statistics.median_high(worker._recent_min_chunks) == pytest.approx(known)
-    assert worker._cm_last_fixed < known
-    # Twice the known fixed cost, then the mean chunk's rate up to its own time.
-    assert worker._price_chunk_ms(16) == pytest.approx(2.0 * known + (whole - 2.0 * known) / 128, abs=0.1)
-    assert worker._price_chunk_ms(16) > 2.0 * (8.0 + 16 / 17.0)  # still over twice what it costs
-    assert worker._price_chunk_ms(2048) == pytest.approx(whole, rel=0.01)
-    assert worker._price_chunk_ms(4096) == worker._predict_chunk_ms(4096)
-    # The size for a time is the size whose price that time is.
-    for ms in (30.0, 60.0, 100.0, whole, 300.0):
-        sims = worker._sims_for_price(ms)
-        assert worker._price_chunk_ms(sims) <= ms + 0.01
-        assert worker._price_chunk_ms(sims + 2) > ms
-    assert worker._sims_for_price(10.0) == 0
+    assert worker._modelled_min_chunk_ms() < known
+    assert worker._min_chunk_limit_ms() == pytest.approx(2.0 * known)
 
 
-def test_the_dearer_of_the_two_known_costs_counts_and_the_mean_chunk_is_the_limit() -> None:
+def test_the_dearer_of_the_two_known_prices_counts_and_the_whole_chunk_is_the_limit() -> None:
     worker = _after_a_long_think()
-    mean = worker._chunk_model()[4]
+    whole = worker._predict_chunk_ms(16)
     worker._cm_last_fixed = 0.0  # a noisy fit may end at zero
     worker._recent_min_chunks = collections.deque([9.0, 30.0], maxlen=3)
-    assert worker._small_chunk_fixed_ms() == 60.0
+    assert worker._min_chunk_limit_ms() == 60.0
     worker._cm_last_fixed = 40.0
-    assert worker._small_chunk_fixed_ms() == 80.0
+    modelled = worker._modelled_min_chunk_ms()
+    assert modelled > 40.0
+    assert worker._min_chunk_limit_ms() == 2.0 * modelled
     worker._recent_min_chunks.clear()
-    assert worker._small_chunk_fixed_ms() == 80.0
+    assert worker._min_chunk_limit_ms() == 2.0 * modelled
     worker._cm_last_fixed = 100.0
-    assert worker._small_chunk_fixed_ms() == mean
-    assert worker._price_chunk_ms(16) == pytest.approx(mean)
-    assert worker._sims_for_price(mean - 1.0) == 0
+    assert worker._min_chunk_limit_ms() == whole
 
 
-def test_without_a_fit_on_this_topology_a_small_chunk_still_costs_a_whole_one() -> None:
+def test_without_a_fit_on_this_topology_a_minimal_chunk_still_counts_as_a_whole_one() -> None:
     """A rebuilt evaluator, or a pool that lost a device: nothing is known of
-    its fixed cost, so the last chunk is not bet on the old one's."""
+    its fixed cost, so the end of the move is not bet on the old one's."""
     worker = _after_a_long_think()
     worker._evaluator = object()
     for _ in range(4):
         _feed(worker, 2048, 240.0)
     assert worker._cm_prior_fixed is not None
-    assert worker._small_chunk_fixed_ms() is None
-    assert worker._price_chunk_ms(16) == worker._predict_chunk_ms(16) == pytest.approx(240.0)
-    assert worker._sims_for_price(200.0) == 0
+    assert worker._min_chunk_limit_ms() == worker._predict_chunk_ms(16) == pytest.approx(240.0)
 
 
-def test_a_fitted_model_prices_as_before() -> None:
+def test_a_fitted_model_and_an_untimed_worker_are_read_as_before() -> None:
     worker = _bare_worker()
+    assert worker._min_chunk_limit_ms() is None
     for sims in _START_UP:
         _feed(worker, sims, 8.0 + sims / 17.0)
     assert worker._chunk_model()[0]
-    for sims in (16, 63, 500, 2048, 4096):
-        assert worker._price_chunk_ms(sims) == worker._predict_chunk_ms(sims)
-    for ms in (5.0, 30.0, 100.0, 300.0):
-        assert worker._sims_for_price(ms) == worker._sims_for_ms(ms)
+    assert worker._min_chunk_limit_ms() == worker._predict_chunk_ms(16)
 
 
-def test_a_small_chunk_is_judged_by_the_price_it_was_sized_with() -> None:
-    """Judged against a whole chunk's time, one small chunk that ran as expected
-    reads as a wild one, and the next moves shrink their chunks for nothing."""
+def test_the_minimal_chunk_at_the_end_lets_the_next_one_be_sized_again() -> None:
     worker = _after_a_long_think()
-    before = worker._chunk_overrun_hi()
-    _feed(worker, 512, 8.0 + 512 / 17.0)
-    assert worker._chunk_overrun_hi() < before + 0.1
+    assert worker._sims_for_ms(80.0) == 0  # less than a whole chunk's time: nothing fits
+    _feed(worker, 16, 8.0 + 16 / 17.0)
+    assert worker._chunk_model()[0]
+    assert worker._sims_for_ms(80.0) == pytest.approx((80.0 - 8.0) * 17.0, rel=0.02)
 
 
 # -- whole moves on a made-up device -------------------------------------------
@@ -204,7 +190,7 @@ def test_little_time_is_left_over_and_moves_do_not_end_late(device: _Device, bud
     assert float(end.max()) < 100.0
 
 
-def test_the_stop_margin_covers_a_minimal_chunk_at_twice_its_known_cost() -> None:
+def test_the_stop_margin_covers_a_minimal_chunk_at_twice_its_known_price() -> None:
     worker = _after_a_long_think()
     clock: Any = _MoveClock(2000)
     clock.now = 1900.0
