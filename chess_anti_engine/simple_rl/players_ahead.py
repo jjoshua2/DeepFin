@@ -86,10 +86,11 @@ class Loaded:
     record: dict[str, Any]
     plays: int = 0  # of a process that stays: which of its generations this is, from 1. 0: it ends after this one
     compared: dict[str, int] = field(default_factory=dict)  # of a process that stays: how many tensors were compared, with the ``file`` and in the running ``programs``
+    leaf_cache: dict[str, int] = field(default_factory=dict)  # of one that stays and keeps leaves (mcts/leaf_cache.py): how many answers it ``held`` from the generation before, and how many were ``left`` with the new net
 
     def stays(self) -> dict[str, Any]:
         """What the record of a process that stays says of it."""
-        return {"plays": self.plays, "compared": self.compared, **holds()}
+        return {"plays": self.plays, "compared": self.compared, **({"leaf_cache": self.leaf_cache} if self.leaf_cache else {}), **holds()}
 
 
 def holds() -> dict[str, int]:
@@ -172,8 +173,6 @@ class Crew:
         """``specs``: those of the collect that was sealed last (``of``), one for each process. ``stays``: they play several generations."""
         if not specs or any(s.settings.collect_evaluator != "per-process" or s.settings.sf_opponent_one_in for s in specs):
             raise ValueError("processes can load ahead when each has a network of its own and plays its whole share at once")
-        if stays and any(s.settings.gumbel_leaf_cache_entries for s in specs):
-            raise ValueError("processes that stay change their net in place, and the leaf cache was never tried under that: it has to be off")
         if stays and any(s.settings.carry_games for s in specs):
             raise ValueError("processes that stay are seen to live by the journal of their games, and carried games have none: they have to be off")
         ctx = multiprocessing.get_context("spawn")  # as collect._run_procs

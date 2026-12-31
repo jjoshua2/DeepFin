@@ -255,7 +255,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
         collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
         start_lines=a.start_lines, start_share=a.start_share, forward_form=a.forward_form,
-        forward_helpers=a.forward_helpers,
+        forward_helpers=a.forward_helpers, drop_unread=a.drop_unread,
     )
 
 
@@ -646,7 +646,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --forward-form ran the loaded net as it is.
                        "forward_form": "module",
                        # Every run before --no-forward-helpers had torch's compile helpers beside a compiled net.
-                       "forward_helpers": True}
+                       "forward_helpers": True,
+                       # Every run before --drop-unread did the work of play that nothing reads.
+                       "drop_unread": False}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -970,7 +972,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
-    for key, off in (("search_heads_only", False), ("forward_form", "module"), ("forward_helpers", True)):
+    for key, off in (("search_heads_only", False), ("forward_form", "module"), ("forward_helpers", True), ("drop_unread", False)):
         if recorded.get(key, off) == off:
             recorded.pop(key, None)
     path = run_dir / RUN_CONFIG
@@ -1358,6 +1360,10 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--no-forward-helpers", dest="forward_helpers", action="store_false",
                    help="with a compiled --forward-form: keep torch's compile helpers (33 processes on a machine with 32 processors) away from each "
                         "collect process, which finds its programs in forward-cache. The process that fills it has them. The same programs run. Pinned")
+    c.add_argument("--drop-unread", action="store_true",
+                   help="leave out the work of play that no game and no row reads: planes, prior and search statistics of plies "
+                        "without a row, policies that no row trains on, diagnostics, tablebase questions whose answer changes "
+                        "nothing. The same games and rows, byte for byte. Off by default; not with --carry-games. Pinned")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "

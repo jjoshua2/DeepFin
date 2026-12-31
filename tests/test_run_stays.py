@@ -470,13 +470,24 @@ def test_a_table_may_ask_for_a_job_that_stays(monkeypatch, order):
     assert not run_block.players_stay({})
 
 
+def test_players_that_stay_may_keep_leaves(monkeypatch):
+    """The base line's players may have done so, or the table says that its own do, whatever number of answers it is."""
+    monkeypatch.setattr(run_table, "N_MIN", 1)
+    assert run_table.Table(_two(_table(cache=4096))).lines["A"].settings["gumbel_leaf_cache_entries"] == 4096
+    t = _two(_table())
+    t = rt.changed({**t, "run_change": {**t["run_change"], "gumbel_leaf_cache_entries": 16384}}, ("lines", "A", "limits", "measured_at", "line", "gumbel_leaf_cache_entries"), 16384)
+    assert run_table.Table(t).lines["A"].settings["gumbel_leaf_cache_entries"] == 16384
+    with pytest.raises(ValueError, match="a chain changes nothing but the number of players, their leaf cache and how the network runs"):
+        run_table.Table(rt.changed({**t, "run_change": {**t["run_change"], "resign_threshold": -0.8}}, ("lines", "A", "limits", "measured_at", "line", "resign_threshold"), -0.8))
+
+
 def _two(t: dict) -> dict:
     return rt.changed({**t, "run_change": {**t["run_change"], "collect_procs": 2}}, ("lines", "A", "limits", "measured_at", "line", "collect_procs"), 2)
 
 
 @pytest.mark.parametrize(("change", "why"), [
     ({"stays": "at once"}, "is no value of it"), ({"stays": True}, "is no value of it"), ({"trainer_holds": None}, "block.stays needs block.trainer_holds"), ({"trainer_holds": False}, "block.stays needs block.trainer_holds"),
-    ({"beside": False}, "block.stays needs seal_beside_ends"), ({"cache": 4096}, "block.stays needs gumbel_leaf_cache_entries 0")])
+    ({"beside": False}, "block.stays needs seal_beside_ends")])
 def test_a_table_may_not_ask_for_it_without_what_it_needs(monkeypatch, change, why):
     monkeypatch.setattr(run_table, "N_MIN", 1)
     with pytest.raises(ValueError, match=why):

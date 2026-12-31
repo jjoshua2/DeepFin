@@ -371,8 +371,8 @@ def claim(a: dict, argv: list[str], kind: type[Run] = Run) -> int:
         print(f"continues {p['run']} after {({x: b['base'] for x, b in p['lines'].items()})}, whose {p['failed']['label']} "
               f"failed; {(p['deadline'] - si['wall']) / 3.6e12:.1f} of the {si['budget_s'] / 3600:.0f} hours are left", flush=True)
     print(f"claim needs {need / GIB:.1f} GiB free and {free / GIB:.1f} are: {len(a['lines'])} lineage copies of "
-          f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {len(jobs) - 1} generation jobs, the identity collect "
-          f"and the {limits.DISK_FLOOR_GIB} GiB floor, and at least {limits.CLAIM_MIN_GIB} GiB", flush=True)
+          f"{sum(a['lineage_bytes'].values()) / GIB:.2f} GiB in all, {sum(j['kind'] == 'generation' for j in jobs)} generation jobs, "
+          f"{'' if 'identity_played' in a else 'the identity collect '}and the {limits.DISK_FLOOR_GIB} GiB floor, and at least {limits.CLAIM_MIN_GIB} GiB", flush=True)
     check(free >= need, f"claim needs {need / GIB:.1f} GiB free")
     return vn_control.open_run(si, argv, kind)
 

@@ -464,6 +464,9 @@ class RunPhase(VpPhase):
         due = {"file"} if self.collect.get("forward_form", OFF["forward_form"]) == OFF["forward_form"] else {"file", "programs"}
         compared = [p["compared"] for p in own if p is not None]
         require(all(set(c) == due and min(c.values()) > 0 for c in compared), f"line {self.line}: the players of generation {self.g} compared {compared} tensors, and {sorted(due)} are due")
+        cache = [p.get("leaf_cache") for p in own if p is not None]
+        require(all(c is not None and c.get("left") == 0 for c in cache) if self.collect.get("gumbel_leaf_cache_entries") else not any(cache),
+                f"line {self.line}: what the players of generation {self.g} kept in their leaf caches of the net before: {cache}")
         return stays["plays"] > 1
 
     def collect_check(self) -> dict:
@@ -489,10 +492,14 @@ class RunPhase(VpPhase):
         require(("played_ahead" in stats) <= bool(older and ahead), f"line {self.line}: players had played before their job's turn")
         want = {k: self.collect.get(k, OFF[k]) for k in FORWARD}
         for x in (stats, *stats["procs"]):
-            ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD}
+            ran = {k: x.get(f"{k}_realised", OFF[k]) for k in FORWARD if k != "drop_unread"} | {"drop_unread": "unread_dropped" in x}
             other = [k for k in FORWARD if ran[k] != want[k]]
             require(not other, f"line {self.line}: the network ran as { {k: ran[k] for k in other} }, not as { {k: want[k] for k in other} }")
-        if any(x != OFF[k] for k, x in want.items()):
+        if want["drop_unread"]:  # counted by each player where it was left out
+            left = [p["unread_dropped"] for p in stats["procs"]]
+            require(all(x["turns"] > 0 for x in left), f"line {self.line}: the players were to leave out what nothing reads, and what they left out is {left}")
+            self.collected["unread_dropped"] = stats["unread_dropped"]
+        if want["forward_form"] != OFF["forward_form"]:
             made = [p["compiled_forward"] for p in stats["procs"]]
             require(all(m["breaks"] == 0 and m["programs"] == len(m["sizes"]) for m in made), f"line {self.line}: compiled programs {made}")
             self.collected["forward"] = {**{k: x for k, x in want.items() if x != OFF[k]}, "prior_mean": max(m["prior_mean"] for m in made), "value_mean": max(m["value_mean"] for m in made),

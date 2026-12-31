@@ -78,11 +78,12 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
 # What a chain may change, in all its links: how its games are played on the machine, which is no part of the recipe. That is the number of
-# players, among whom the same openings are shared out otherwise (so the games are other draws), and how the network runs. No base settings
-# name the second, so that the tables before it keep their digests; the claim reads the base line's own from its manifest
-# (run_checks._base_as_claimed).
-PLAYERS = ("collect_procs",)
-FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG}
+# players, among whom the same openings are shared out otherwise (so the games are other draws), the leaf cache, whose answers are those of
+# the net but for the rounding of the batch that they came from (so on a card the games are other draws too), how the network runs, and
+# whether the players leave out what nothing reads. No base settings name the last two, so that the tables before them keep their digests;
+# the claim reads the base line's own from its manifest (run_checks._base_as_claimed).
+PLAYERS = ("collect_procs", "gumbel_leaf_cache_entries")
+FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG, "drop_unread": FLAG}
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
 # A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
 # join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
@@ -193,7 +194,7 @@ class Table:
             check("-" not in self.parent_kind, "only a chain goes on from a link of another one")
         else:
             check(names == [self.parent_line], f"a chain is one line, which keeps the parent's letter {self.parent_line}")
-            check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players and how the network runs")
+            check(set(changed) <= set(PLAYERS), "run_change: a chain changes nothing but the number of players, their leaf cache and how the network runs")
         self.block: dict[str, Any] | None = self._block(r)
         # Left out by every table before it, which keep their digests.
         self.seal_beside_ends: bool = r.take("seal_beside_ends", of=FLAG) if "seal_beside_ends" in r.table else False
@@ -210,8 +211,6 @@ class Table:
               "seal_beside_ends: a single player with the loaded net plays in its job's own process, so there is no end to wait for")
         if run_block.stays({"block": self.block}) is not None:
             check(self.seal_beside_ends, "block.stays needs seal_beside_ends: a job that waits for its players until they are idle is one that seals before it waits")
-            check(all(x.settings["gumbel_leaf_cache_entries"] == 0 for x in self.lines.values()),
-                  "block.stays needs gumbel_leaf_cache_entries 0: players that stay change their net in place, and the cache would answer for the one before")
         self.arms = tuple(names[1:])
         if self.chain is not None:
             each = self.lines[self.control].n  # a reading is held at the first end of a link that is far enough

@@ -3,6 +3,7 @@ from __future__ import annotations
 import io
 from contextlib import contextmanager
 import json
+import math
 import os
 import secrets
 import shutil
@@ -246,6 +247,16 @@ _OPTIONAL_DISTRIBUTION_FIELDS = frozenset({
 _SHARD_FIELDS: tuple[str, ...] = (
     *_REQUIRED_STORAGE_FIELDS,
     *(name for s in _OPTIONAL_FIELD_SPECS for name in (s.arr, s.flag)),
+)
+
+# Fields the schema stores as integers. Readers cast them to an integer type,
+# so `validate_arrays` refuses a value that the cast would change (an outcome of
+# 1.9 would read as 1).
+_INTEGER_STORAGE_FIELDS: tuple[str, ...] = (
+    "wdl_target",
+    "has_policy",
+    *(s.arr for s in _OPTIONAL_FIELD_SPECS if s.dtype.kind in "iu"),
+    *(s.flag for s in _OPTIONAL_FIELD_SPECS),
 )
 
 
@@ -1021,7 +1032,9 @@ def pack_shard_for_upload(shard_path: str | Path) -> tuple[str, io.BytesIO]:
 
 # MEASURED, not guessed: a real 2000-position production shard
 # (`runs/pbt2_small/.../replay_shards/shard_001224.zarr`) tars to 513 members --
-# 85 arrays x (4 chunks + `.zarray`) plus directories. At the server's own
+# 85 arrays x (4 chunks + `.zarray`) plus directories. (That was before small
+# fields got one chunk each, see `_local_chunks`; such a shard has fewer members,
+# but a worker with the older writer still sends this many.) At the server's own
 # position ceiling (`DEFAULT_MAX_SHARD_POSITIONS`, 50,000) the same shape gives
 # ~8,500, so this cap sits ~2.35x above the largest upload the server will
 # accept. ⚑ That margin shrinks as arrays are ADDED (an older shard has 75
@@ -1278,13 +1291,6 @@ def samples_to_arrays(samples: list[ReplaySample]) -> dict[str, np.ndarray]:
     )
     x_planes = int(arrs["x"].shape[1])
     for spec in _OPTIONAL_FIELD_SPECS:
-        if spec.arr == "x_lc0_root":
-  # Alternate-input planes follow x's width (146 v1 / 175 v2_threats).
-            shape: tuple[int, ...] = (x_planes, 8, 8)
-        elif spec.arr in POLICY_SIZED_FIELDS:
-            shape = (policy_size,)
-        else:
-            shape = spec.shape
         arrs[spec.flag] = np.zeros((n,), dtype=np.uint8)
         # Skip the (often policy-sized) dense allocation when no sample carries
         # the field. A default-off optional field (e.g. sf_p0_policy_target)
@@ -1293,8 +1299,13 @@ def samples_to_arrays(samples: list[ReplaySample]) -> dict[str, np.ndarray]:
         # save_local_shard_arrays) and the loader both tolerate a missing dense
         # array, keying presence off the flag. The populate loops below only
         # write arrs[spec.arr] when a sample's value is not None (=> allocated).
+        # A row without a value keeps the schema's default. For `is_network_turn`
+        # that is 1: the losses read the value and not the flag, so a 0 would
+        # drop an untagged row from every loss.
         if any(getattr(s, spec.arr, None) is not None for s in samples):
-            arrs[spec.arr] = np.zeros((n, *shape), dtype=spec.dtype)
+            arrs[spec.arr] = zeros_for_storage_field(
+                spec.arr, n=n, x_planes=x_planes, policy_size=policy_size,
+            )
 
     for i, s in enumerate(samples):
         for src, target, has, cast in _SCALAR_FIELDS:
@@ -1625,6 +1636,11 @@ def validate_arrays(arrs: dict[str, Any], *, content: Collection[str] | None = N
     policy_size = int(policy_shape[1])
     n = int(_shape_of(arrs["x"])[0])
     x_planes = int(_shape_of(arrs["x"])[1])
+    for name in _INTEGER_STORAGE_FIELDS:
+        if name in arrs and checked(name) and _dtype_of(arrs[name]).kind == "f":
+            value = np.asarray(arrs[name])
+            if not (np.isfinite(value) & (value == np.trunc(value))).all():
+                raise ValueError(f"{name} must hold whole numbers; got other {value.dtype} values")
     if checked("x"):
         x = np.asarray(arrs["x"])
         if not all_finite(x):
@@ -1901,11 +1917,16 @@ def save_npz(
 
 
 def _local_chunks(arr: np.ndarray) -> tuple[int, ...]:
-    n = int(arr.shape[0])
-    lead = min(max(1, n), 512)
-    if arr.ndim == 1:
-        return (lead,)
-    return (lead, *arr.shape[1:])
+    """512 rows a chunk, but one chunk for a field under 512 bytes a row.
+
+    Every chunk is a file. Cutting flags of one byte a row into 512-row chunks
+    made most of a shard's files, and every digest, copy and seal check pays by
+    the file. Shards of either layout read the same: the chunk shape is in
+    each array's own ``.zarray``.
+    """
+    rows = max(1, int(arr.shape[0]))
+    row_bytes = int(arr.dtype.itemsize) * math.prod(arr.shape[1:])
+    return (rows if row_bytes < 512 else min(rows, 512), *arr.shape[1:])
 
 
 def save_local_shard_arrays(

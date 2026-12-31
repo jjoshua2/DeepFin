@@ -23,12 +23,15 @@ last generation fails.
     parent.last_reading only for "anew": [least, below], between which the point of the last reading at that link must lie, registered or
                         closing; null for no limit on that side
     base_settings       the six settings that a table can change, as that line's last generation recorded them
-    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing. A chain may change
-                        neither. It may say how its games are played on the machine, in all its links: collect_procs, the number of
-                        players, and forward_form, how the network runs. That one is named whenever it, or the base line's, is not
+    run_change          what every line changes alike: gumbel_leaf_cache_entries, resign_threshold; {} for nothing. A chain may not change
+                        the second. It may say how its games are played on the machine, in all its links: collect_procs, the number of
+                        players, gumbel_leaf_cache_entries, how many answers of the net each of them keeps, and forward_form, how the
+                        network runs. That one is named whenever it, or the base line's, is not
                         "module", also when it stays as it is. forward_helpers: false keeps the helper processes that torch compiles with away
                         from the players of a compiled net, whose programs are on disk: one that is missing there ends the job, and the next
-                        try makes them anew. It is named beside forward_form, and also when it stays false
+                        try makes them anew. It is named beside forward_form, and also when it stays false. drop_unread: true leaves out
+                        the work of play that no game and no row reads (GameConfig.drop_unread); it changes no bit of either, and is
+                        named from then on, as forward_form is
     block               may be left out, and is for a chain only: its generations are made in blocks (scripts/run_block.py)
       generations       how many at most share one pass of the GPU gate, at least 2
       lanes             1: a generation begins when the one before it is sealed and checked, as without a block. 2 is refused: not built
@@ -48,7 +51,7 @@ last generation fails.
       stays             may be left out: every generation is a job of its own. "at_seal" or "after_first_update": one job makes the whole block,
                         with the same players and with a trainer that takes its memory once. It says when the players begin with the next
                         generation; the first learn step of a block has the second order in both cases, because its trainer has no memory
-                        yet. Refused without trainer_holds, without seal_beside_ends and with a leaf cache. It changes no bit. The end
+                        yet. Refused without trainer_holds and without seal_beside_ends. It changes no bit. The end
                         record says under cut_short which blocks ended early, and why
     seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
                         last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
