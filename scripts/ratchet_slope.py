@@ -25,7 +25,9 @@ sum spans the whole trial rather than silently restarting at the rotation.
 WEIGHTING. Each ratchet row carries its own 95% CI, and they differ a lot (the
 first row is +-49 Elo on 200 games, later ones +-33 on 314). An unweighted fit
 would treat them as equally informative. This does weighted least squares with
-w = 1/se^2, se = (ci_hi - ci_lo) / (2 * 1.96).
+w = 1/se^2, se = (ci_hi - ci_lo) / (2 * 1.96). The slope's own interval is the
+WIDER of two: what the rows' own errors allow, and what their scatter about the
+line shows (see ``weighted_slope``).
 
 Read-only. Touches nothing but CSVs.
 """
@@ -40,6 +42,8 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import numpy as np
+
+from chess_anti_engine.tune.promotion_gate import _t_quantile
 
 ROOT = Path(__file__).resolve().parent.parent
 Z95 = 1.959963985
@@ -115,7 +119,15 @@ def load_cumulative_steps(run_dir: Path) -> dict[int, float]:
 
 
 def weighted_slope(x: np.ndarray, y: np.ndarray, se: np.ndarray) -> tuple[float, float, float, float]:
-    """WLS slope of y on x. Returns (slope, se_slope, lo95, hi95)."""
+    """WLS slope of y on x. Returns (slope, se_slope, lo95, hi95).
+
+    The interval is the wider of two: normal, from the rows' own errors; and
+    Student's t with n - 2 degrees of freedom, from their scatter about the
+    line. The scatter covers errors that are understated, but at few rows it is
+    often small by luck: with 1.96 in place of t and without the first interval,
+    a true slope of 0 was excluded in 18.7% of cases at 4 rows, 9.8% at 8.
+    ``se_slope`` is the half width / 1.96.
+    """
     w = 1.0 / np.maximum(se, 1e-9) ** 2
     sw = w.sum()
     xbar = float((w * x).sum() / sw)
@@ -126,14 +138,12 @@ def weighted_slope(x: np.ndarray, y: np.ndarray, se: np.ndarray) -> tuple[float,
     slope = float((w * (x - xbar) * (y - ybar)).sum() / sxx)
     resid = y - (ybar + slope * (x - xbar))
     n = len(x)
+    se_slope = float(1.0 / np.sqrt(sxx))
     if n > 2:
         # Scale by the weighted residual spread so an over-optimistic set of CIs
         # cannot manufacture a tight slope CI on its own.
         chi2 = float((w * resid**2).sum()) / (n - 2)
-        var = chi2 / sxx
-    else:
-        var = 1.0 / sxx
-    se_slope = float(np.sqrt(max(var, 0.0)))
+        se_slope *= max(1.0, float(np.sqrt(chi2)) * _t_quantile(0.025, n - 2) / Z95)
     return slope, se_slope, slope - Z95 * se_slope, slope + Z95 * se_slope
 
 

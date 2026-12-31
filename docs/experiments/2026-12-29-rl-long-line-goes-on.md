@@ -88,6 +88,7 @@ python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --d
 ## What ends LV, and the way back
 
 - **What ends it:** a reading below +30, the last link, the 14 days, `LV-REVOKED`, or a stop that `close` does not allow.
+- **Added on 2026-12-30: after a reading below +30 at A-3255 the line runs on as [`LX`](2026-12-30-rl-long-line-bridge-at-3255.md),** a bridge of four links, because no stage of form B is ready.
 - **If LV cannot begin,** nothing is lost: A-2175 is sealed and its last two generations stay whole. The line stands until the cause is found. LS cannot go on by itself, because its permit ends there.
 - **If one job for each block has to be given up,** a table goes on from LV's last sealed link with [LQ's block](2026-12-27-rl-long-line-whole-set.md), as [`LU`](2026-12-28-rl-long-line-back.md) does after LS. No game changes by that. It gets later letters than all tables before it and a record of its own.
 - **Every end seal** is a point to go back to, as in [LL's record](2026-12-23-rl-scratch-long-line.md#recovery).
