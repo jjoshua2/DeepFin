@@ -326,6 +326,25 @@ def test_only_a_cache_folder_is_ever_emptied(tmp_path: Path) -> None:
     assert kept.exists()
 
 
+def test_a_link_to_the_folder_that_runs_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Triton's lists of files hold whole paths. So no process may see the folder by the path of the run that it plays for."""
+    shared, own = tmp_path / "shared" / cf.CACHE, tmp_path / "run" / cf.CACHE
+    own.parent.mkdir()
+    own.symlink_to(shared)
+    assert cf.why_fill(own) == "there was none"
+    cf.empty_cache(own)
+    (shared / "old").write_text("x")
+    cf.mark_filled(own, "a test", 1.0)
+    assert cf.why_fill(own) is cf.why_fill(shared) is None
+    for k in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH", "CUDA_CACHE_MAXSIZE"):
+        monkeypatch.setenv(k, "before")
+    cf.use_cache(own)
+    assert [os.environ[k] for k in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH")] == [str(shared / x) for x in ("inductor", "triton", "cuda")]
+    cf.empty_cache(own)
+    assert own.is_symlink()
+    assert not list(shared.iterdir())
+
+
 def test_the_sizes_that_a_collect_needs() -> None:
     assert [cf.sizes_for(n) for n in (1, 64, 65, 300)] == [(64,), (64,), (64, 96), (64, 96, 128, 170, 256, 340)]
     assert cf.sizes_for(512) == cf.SIZES
@@ -728,6 +747,23 @@ def test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs(
         filled.append((folder / cf.FILLED).read_text())
     assert filled[0] == filled[1]
     assert json.loads(filled[0])["why"] == "there was none"
+
+
+def test_a_later_run_finds_the_programs_in_the_folder_that_both_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real thing on the CPU, also when the first run is there no more. Its players make no program themselves."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    shared, filled = tmp_path / "shared" / cf.CACHE, []
+    for n in (1, 2):
+        run = tmp_path / f"{n}/run"
+        run.mkdir(parents=True)
+        (run / cf.CACHE).symlink_to(shared)
+        _checkpoint(run.parent / "net1.pt", n)  # each run has a net of its own
+        stats, _ = _collect(run.parent, _settings(eval_chunk_rows=96, forward_helpers=False))
+        assert (stats.get("forward_fill") or {}).get("why") == ("there was none" if n == 1 else None)
+        assert [p["compiled_forward"]["from_disk"] for p in stats["procs"]] == [2, 2]
+        filled.append((shared / cf.FILLED).read_text())
+        shutil.rmtree(run.parent)
+    assert filled[0] == filled[1]
 
 
 @pytest.mark.parametrize(("switch", "said"), [("TORCH_COMPILE_DISABLE", ("0 compiled programs", "skipfiles")), ("TORCHDYNAMO_DISABLE", ("this one runs eager",))])

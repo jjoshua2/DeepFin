@@ -76,11 +76,13 @@ def reading(run: Path, line: str, g: int, checks: Any = vp_checks) -> dict:
 
 
 def before_permit(a: argparse.Namespace, checks: Any = vp_checks, control: Any = vp_control) -> dict:
-    more = {} if a.continues is None else {"predecessor": vp_continue.permit_entry(a.continues)}
+    more: dict = {} if a.continues is None else {"predecessor": vp_continue.permit_entry(a.continues)}
     if a.line_permit is not None:
         more["line_permit"] = {"file": str(a.line_permit), "sha256": sha(a.line_permit)}
     if a.identity_played is not None:
         more["identity_played"] = {"run": str(a.identity_played), "end_sha256": sha(a.identity_played / "end.json")}
+    if a.programs is not None:
+        more["programs"] = str(a.programs)
     check((a.decision is None) is (a.decision_sha256 is None) and (a.decision is not None or a.line_permit is not None),
           "--decision and --decision-sha256 belong together, and only a chain's link goes without")
     if a.decision is None:
@@ -107,6 +109,7 @@ def parser() -> argparse.ArgumentParser:
     p = vo_operator.parser(__doc__, decision=False)
     p.add_argument("--line-permit", type=Path, help="given before the action: the permit of a chain's line")
     p.add_argument("--identity-played", type=Path, help="given before the action: the sealed link whose identity collect this one names (scripts/run_identity.py)")
+    p.add_argument("--programs", type=Path, help="given before the action: the folder of compiled programs that the links share (scripts/run_control.py)")
     p.add_argument("--continues", type=Path, help="given before the action: the stopped first part")
     return p
 

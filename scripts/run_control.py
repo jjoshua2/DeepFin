@@ -24,6 +24,8 @@ What waits and what ends, beside VP's rules:
     whether it is gone on with, and what is not lies aside and stands in the end record (``thrown_away``).
   - A link whose permit names an earlier one's identity collect (``identity_played``: scripts/run_identity.py) makes none: its first job is
     a generation. The claim refuses that after a boot, or with another pin, driver or set of packages.
+  - The links of a line whose permits name the same folder (``programs``) share the compiled net's programs: the first of them makes them, and the others
+    begin with players that stay at once. The folder is emptied and filled anew by the rule of compiled_forward.py alone.
   - In such a run a player that writes nothing for two minutes is named in this log (``SILENT PLAYERS``), and again every ten. Nothing is stopped for that.
 
 Commands (absolute paths, CPython 3.13 with CPU-only PyTorch):
@@ -72,6 +74,7 @@ TOOL, TAG = "rl_run_phase", "RUN"
 NOT_PLAYED = "no move played"  # the job record's word for a child that ended before its first move
 NOT_PLAYED_TRIES = 3  # so many of them are pauses
 CONDUCTOR = "conductor"  # and for a job in a block that had finished when the block's conductor was lost
+PROGRAMS = "programs"  # of a permit: the folder of compiled programs that the links share
 SAY_EVERY_NS = 600 * NS
 LOOK_S = 5  # between two looks after the players
 LIMITED = 3  # so many blocks in a row that ended at a memory limit are worth a line of their own
@@ -164,7 +167,10 @@ class Run(vp_control.Run):
     def prepared(self) -> dict:
         if self.live and not os.path.lexists(self.run / "prepared.json"):
             self.hold("the copy of the lineage", vn_control.RESERVE_S["generation"])
-        return super().prepared()
+        out = super().prepared()
+        if self.live and PROGRAMS in self.si:
+            shares_programs(self.run / self.CHECKS.CONTROL / "loop", Path(self.si[PROGRAMS]))
+        return out
 
     # A child that ended before its first move
     def unplayed(self, label: str) -> int:
@@ -433,6 +439,22 @@ class Run(vp_control.Run):
         return self.ahead.take(*key) if self.ahead is not None and key in self.ahead else super().values(line, g)
 
 
+def programs_at(named: Any, run: Path) -> Path:
+    from chess_anti_engine.simple_rl.compiled_forward import CACHE
+
+    at = Path(str(named))
+    check(at.is_absolute() and at.name == CACHE and ".." not in at.parts and at.parent != run.parent and not at.is_relative_to(run), f"{PROGRAMS}: a folder {CACHE} in a folder of its own, beside the runs")
+    return at
+
+
+def shares_programs(loop: Path, at: Path) -> None:
+    """The line's folder of compiled programs is the one that the permit names."""
+    own = loop / at.name
+    if not os.path.lexists(own):
+        own.symlink_to(at)
+    check(own.is_symlink() and own.readlink() == at, f"{own} is not the link to {at}")
+
+
 @contextlib.contextmanager
 def _hidden_card(offline: bool) -> Generator[None]:
     """A verify may be started with ``CUDA_VISIBLE_DEVICES=`` (empty), so that the GPU gate does not take it for GPU work and hold back
@@ -477,6 +499,9 @@ class Command:
             more = {"line_permit": a["line_permit"]}
             if run_identity.FIELD in a:
                 more[run_identity.FIELD] = run_identity.played(a[run_identity.FIELD], a)
+            if PROGRAMS in a:
+                check(checks.t.run_change.get("forward_form", "module") != "module", f"{PROGRAMS}: this table's players run no compiled net")
+                more[PROGRAMS] = str(programs_at(a[PROGRAMS], Path(a["run"])))
         with _hidden_card(self.offline):
             start = vp_control.registered_start({k: x for k, x in a.items() if k not in more}, checks, recount_decision)
         if checks.t.seal_beside_ends:
@@ -506,6 +531,8 @@ class Command:
         checks.say_hours(a["parent"])
         if run_identity.FIELD in a:
             run_identity.still(a[run_identity.FIELD], a["gpu_python"])
+        if PROGRAMS in a:
+            check(Path(a[PROGRAMS]).parent.is_dir() and not Path(a[PROGRAMS]).is_symlink(), f"{PROGRAMS}: {a[PROGRAMS]} needs a parent folder that is there, and is no link itself")
         if checks.link is not None:
             run_chain.may_claim(a, checks.t, time.time_ns())
             chain = a["parent"]["chain"]

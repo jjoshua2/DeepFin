@@ -21,6 +21,7 @@ from unittest.mock import patch
 
 import pytest
 
+from chess_anti_engine.simple_rl.compiled_forward import CACHE, why_fill
 from chess_anti_engine.utils import gpu_gate
 from chess_anti_engine.utils.gpu_gate import argv_entry_point
 from scripts import run_chain, run_checks, run_close, run_control, run_pack, run_reading, run_table, tied_control, vo_search
@@ -173,7 +174,9 @@ def line(tmp_path_factory) -> Iterator[SimpleNamespace]:
             if name == "LN":
                 out.refused = _given_up(out, parent)
             again = (name, link) == ("LM", 1)
-            with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known, child=_fails_in_training_once if again else None) as w:
+            (tmp / "programs").mkdir(exist_ok=True)
+            shares = {"programs": str(tmp / "programs" / CACHE)} if (name, link) == ("LM", 2) else {}
+            with rt.Walk(tmp, known[name], parent, link=link, reading=reading, known=known, child=_fails_in_training_once if again else None, permit=shares) as w:
                 if name != "LL":  # a first link looks for four nets of the fork, which made one here
                     w.command.only_a_claim(w.a)
                 code = w.start()
@@ -221,7 +224,50 @@ def test_a_resumed_link_finds_the_programs_and_plays_its_generation_anew(line):
     assert [j["code"] for j in read(line.runs[1] / "end.json")["jobs"] if j["name"].startswith("A-")] == [1, 0]
     assert "forward_fill" not in first  # the failed job made them
     assert first["procs_resumed"] == []
-    assert second["forward_fill"]["why"] == "there was none"  # once in every link
+    assert second["forward_fill"]["why"] == "there was none"  # once in every link, or once for all that share a folder
+
+
+def test_a_link_may_keep_its_programs_in_a_folder_that_others_share(line):
+    """That the next one finds them there: tests/test_collect_compiled_forward.py."""
+    own, theirs = line.runs[2] / "A/loop" / CACHE, line.tmp / "programs" / CACHE
+    assert (own.is_symlink(), own.readlink()) == (True, theirs)
+    assert why_fill(theirs) is None
+    assert not (line.runs[1] / "A/loop" / CACHE).is_symlink()
+    assert [read(run / "start.json").get("programs") for run in line.runs] == [None, None, str(theirs), None]
+
+
+@pytest.mark.parametrize(("at", "why"), [
+    ("programs/forward-cache", "a folder forward-cache in a folder of its own"), ("/programs", "a folder forward-cache in a folder of its own"), ("{tmp}/forward-cache", "a folder of its own"),
+    ("{run}/forward-cache", "a folder of its own"), ("{tmp}/x/../forward-cache", "a folder of its own"), (None, "a folder of its own"), ("{tmp}/missing/forward-cache", "needs a parent folder that is there"),
+    ("{tmp}/linked/forward-cache", "is no link itself")])
+def test_a_folder_that_cannot_be_shared(line, tmp_path, at, why):
+    tmp = tmp_path.resolve()
+    (tmp / "linked").mkdir()
+    (tmp / "linked/forward-cache").symlink_to(tmp)
+    named = None if at is None else at.format(tmp=tmp, run=tmp / "LM-02-20261231")
+    with pytest.raises(ValueError, match=why), _around(line.vp), patch.object(run_control.run_chain, "may_claim", lambda *a: None), patch.object(run_control.run_chain, "passed_by", lambda *a: []), \
+            rt.Walk(tmp, line.known["LM"], line.runs[1], link=2, known=line.known, permit={"programs": named},
+                    reading={"run": str(line.runs[1]), "generation": 5, "reading": 1, "goes_on": True, "point": 52.0, "least": 40.0, "opponents": {"100": ["n1024"], "256": ["n1536"]}}) as w:
+        w.command.only_a_claim(w.a)
+
+
+def test_players_of_the_loaded_net_share_no_programs(line, tmp_path):
+    with pytest.raises(ValueError, match="programs: this table's players run no compiled net"):
+        _claim(line, line.known["LN"], line.runs[2], tmp=tmp_path, permit={"programs": "/p/forward-cache"})
+
+
+def test_a_folder_of_its_own_is_not_taken_for_the_shared_one(tmp_path):
+    loop, at = tmp_path / "loop", tmp_path / "programs" / CACHE
+    loop.mkdir()
+    for _ in range(2):  # a resume finds it
+        run_control.shares_programs(loop, at)
+        assert (loop / CACHE).readlink() == at
+    with pytest.raises(ValueError, match="is not the link to"):
+        run_control.shares_programs(loop, tmp_path / "others" / CACHE)
+    (loop / CACHE).unlink()
+    (loop / CACHE).mkdir()
+    with pytest.raises(ValueError, match="is not the link to"):
+        run_control.shares_programs(loop, at)
 
 
 def test_the_way_back_is_open_once_the_failed_link_is_closed(line):

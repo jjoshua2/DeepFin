@@ -14,7 +14,10 @@ and used only if that process finished (``FILLED`` is written last). It is throw
 - torch, its CUDA version, Python or the network's code is another one than at the fill,
 - it has grown over ``LIMIT_BYTES``.
 
-torch itself looks a program up by its content, so a stale one is never run; the rule keeps the folder small."""
+torch itself looks a program up by its content, so a stale one is never run; the rule keeps the folder small.
+
+The links of a line may share one folder (``programs`` in a link's permit, scripts/run_control.py): then ``<run>/forward-cache`` is a
+symbolic link to it, and the same rule holds for all of them."""
 from __future__ import annotations
 
 import hashlib
@@ -100,7 +103,8 @@ def why_fill(folder: Path) -> str | None:
 
 
 def empty_cache(folder: Path) -> None:
-    if folder.name != CACHE or folder.is_symlink():
+    folder = folder.resolve()  # a run that shares its programs with others holds a link to their folder
+    if folder.name != CACHE:
         raise ValueError(f"not a folder of compiled programs: {folder}")
     if folder.exists():
         shutil.rmtree(folder)
@@ -121,7 +125,9 @@ def use_cache(folder: Path, helpers: bool = True) -> None:
     """Point torch, triton and the CUDA driver at the folder. For a process that has not opened the card yet: the driver
     reads its variable once. ``helpers``: False keeps torch's compile helpers away from this process. It then loads its programs
     itself, and is to end when one is missing (``start``'s ``only_from``). Which programs run does not depend on it: torch leaves the
-    number of helpers out of the keys by which it finds them."""
+    number of helpers out of the keys by which it finds them. Triton's lists of files hold whole paths: a folder that several runs share has
+    to be named by its own, and not by a run's link to it."""
+    folder = folder.resolve()
     os.environ.update(TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TRITON_CACHE_DIR=str(folder / "triton"),
                       CUDA_CACHE_PATH=str(folder / "cuda"), CUDA_CACHE_MAXSIZE=str(DRIVER_BYTES))
     if not helpers:
@@ -152,7 +158,7 @@ def compiled(model: Any, folder: Path) -> Any:
 
     from chess_anti_engine.model.fast_forward import FastForward
 
-    if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder / "inductor"):
+    if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder.resolve() / "inductor"):  # as use_cache names it
         raise NotCompiled(f"this process does not keep its programs in {folder} (use_cache)")
     if threading.current_thread() is not threading.main_thread():
         raise NotCompiled("compile in the main thread: before torch 2.12 a thread that imports cudagraph_trees damages the "

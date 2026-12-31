@@ -24,11 +24,7 @@ class Walk(rt.Walk):
     """Its identity job says what it sees of the machine. ``names``: the run whose identity collect its permit names."""
 
     def __init__(self, *a: Any, names: Path | None = None, **kw: Any) -> None:
-        super().__init__(*a, **kw)
-        if names is not None:
-            permit = {**read(self.permit), run_identity.FIELD: {"run": str(names), "end_sha256": sha(names / "end.json")}}
-            self.permit.unlink()
-            write(self.permit, permit)
+        super().__init__(*a, **kw, permit={} if names is None else {run_identity.FIELD: {"run": str(names), "end_sha256": sha(names / "end.json")}})
 
     def sees(self) -> str:
         return run_identity.SAYS + json.dumps(SEEN) + "\n"
@@ -218,7 +214,8 @@ def test_the_operator_names_it(line: SimpleNamespace, monkeypatch: pytest.Monkey
         a = read(w.permit)
         monkeypatch.setattr(vp_operator.vo_operator, "before_permit", lambda args, checks, control, more: seen.append(more) or {})
         monkeypatch.setattr(vp_operator.vo_operator, "report", lambda out: 0)
-        monkeypatch.setattr(sys, "argv", ["operator", "--line-permit", str(w.line_permit), "--identity-played", str(line.runs[0]), "before-permit", "--run", str(w.run), "--bank", a["bank"],
+        monkeypatch.setattr(sys, "argv", ["operator", "--line-permit", str(w.line_permit), "--identity-played", str(line.runs[0]), "--programs", "/p/forward-cache", "before-permit", "--run", str(w.run), "--bank", a["bank"],
                                           "--gpu-python", "/py", "--vsc", a["vsc"], "--parent", a["parent"]["run"], "--end-sha256", a["parent"]["end_sha256"]])
         assert vp_operator.main() == 0
+    assert seen[0]["programs"] == "/p/forward-cache"
     assert seen[0][run_identity.FIELD] == {"run": str(line.runs[0]), "end_sha256": sha(line.runs[0] / "end.json")}
