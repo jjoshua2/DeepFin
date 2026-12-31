@@ -325,11 +325,22 @@ def _wait_for_starved_sf(
         )
 
 
+# The selfplay tree is reset once it holds more nodes than this.
+_TREE_RESET_NODES = 500_000
+# A reset keeps the tree's memory up to this footprint and gives a larger one back. A tree
+# of 128 games at 100 and 16 simulations is reset at about 100 MiB.
+_TREE_KEEP_BYTES = 256 * 1024 * 1024
+
+
 def _reset_search_tree(tree: Any) -> None:
-    """Drop every node of the selfplay tree, compacting its arena.
+    """Drop every node of the selfplay tree, and keep its memory for the next plies.
+
+    ``reset()`` and ``reset_compact()`` leave the same empty tree. Only the second gives
+    the memory back, and the next few plies then take it again page by page. So it is
+    used only where one large step has grown the tree past ``_TREE_KEEP_BYTES``.
 
     ``MCTSTree.reset_compact`` is required (``ext_check``); an old build
-    without it used to fall back to ``reset()`` silently, and is now refused.
+    without it is refused, whatever the tree's size.
     """
     reset_compact = getattr(tree, "reset_compact", None)
     if reset_compact is None:
@@ -337,7 +348,10 @@ def _reset_search_tree(tree: Any) -> None:
             "play_batch tree reset", "MCTSTree.reset_compact",
             "MCTSTree.reset() without compaction",
         )
-    reset_compact()
+    if tree.footprint_bytes() > _TREE_KEEP_BYTES:
+        reset_compact()
+    else:
+        tree.reset()
 
 
 def _require_compiled_search() -> None:
@@ -824,7 +838,7 @@ def play_batch(
             # >1 slot since at least one root_id stays >= 0 at all times).
             if (
                 state.mcts_tree is not None
-                and state.mcts_tree.node_count() > 500_000
+                and state.mcts_tree.node_count() > _TREE_RESET_NODES
             ):
                 t0 = time.perf_counter()
                 _reset_search_tree(state.mcts_tree)
