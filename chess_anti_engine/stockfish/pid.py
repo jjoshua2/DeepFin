@@ -40,6 +40,29 @@ def positive_node_count(value: object) -> int | None:
     return n if n >= 1 else None
 
 
+def regret_limits(lo: object, hi: object) -> tuple[float, float] | None:
+    """``(lo, hi)`` as the limits of the regret lever, or None when they cannot be.
+
+    Both must be finite numbers (numeric strings count, as ``float()`` has always
+    taken them here), and ``lo`` must not exceed ``hi``. ``_clamp`` answers a
+    swapped pair with ``lo``: the regret would sit above its own ceiling and
+    Stockfish would play too weakly. The yaml loader, ``pid_from_config`` and the
+    live refresh share this rule.
+    """
+    out: list[float] = []
+    for raw in (lo, hi):
+        if isinstance(raw, bool) or not isinstance(raw, (int, float, str)):
+            return None
+        try:
+            value = float(raw)
+        except (ValueError, OverflowError):
+            return None
+        if not math.isfinite(value):
+            return None
+        out.append(value)
+    return (out[0], out[1]) if out[0] <= out[1] else None
+
+
 # Floor on per-observation SE to prevent saturated (all-win/all-loss/all-draw)
 # batches from dominating the weighted fit with 1/SE^2 weights.
 _OBSERVATION_SE_FLOOR = 0.01
@@ -692,12 +715,31 @@ class DifficultyPID:
             self.min_games_between_adjust = int(config["sf_pid_min_games_between_adjust"])
         if "sf_pid_min_games_for_adjust" in config:
             self.min_games_for_adjust = int(config["sf_pid_min_games_for_adjust"])
-        if "sf_pid_wdl_regret_min" in config:
-            self.wdl_regret_min = float(config["sf_pid_wdl_regret_min"])
-            self.regret_lever.min_value = self.wdl_regret_min
-        if "sf_pid_wdl_regret_max" in config:
-            self.wdl_regret_max = float(config["sf_pid_wdl_regret_max"])
-            self.regret_lever.max_value = self.wdl_regret_max
+        # A changed limit moves the value at once, like the node bounds below. The
+        # lever's own step clamps as well, but not while the win rate is on target.
+        # Bad limits keep the previous two: the loader refuses them first, and a
+        # raise here would kill the trial. A regret that is not steered (start
+        # below 0) keeps its value.
+        raw_lo = config.get("sf_pid_wdl_regret_min", self.wdl_regret_min)
+        raw_hi = config.get("sf_pid_wdl_regret_max", self.wdl_regret_max)
+        limits = regret_limits(raw_lo, raw_hi)
+        if limits is None:
+            _LOG.warning(
+                "PID regret limits NOT changed: sf_pid_wdl_regret_min=%r "
+                "sf_pid_wdl_regret_max=%r must be finite, the first not above the "
+                "second; keeping [%g, %g]",
+                raw_lo, raw_hi, self.wdl_regret_min, self.wdl_regret_max,
+            )
+        elif limits != (self.wdl_regret_min, self.wdl_regret_max):
+            old_lo, old_hi, old_regret = self.wdl_regret_min, self.wdl_regret_max, self.wdl_regret
+            self.wdl_regret_min, self.wdl_regret_max = limits
+            self.regret_lever.min_value, self.regret_lever.max_value = limits
+            if self._regret_enabled:
+                self.wdl_regret = old_regret  # the setter clamps
+            _LOG.warning(
+                "PID regret limits [%g,%g] -> [%g,%g], regret %g -> %g",
+                old_lo, old_hi, *limits, old_regret, self.wdl_regret,
+            )
         if self._regret_gate_enabled and "sf_pid_wdl_regret_stage_end" in config:
             self.wdl_regret_stage_end = _clamp(
                 float(config["sf_pid_wdl_regret_stage_end"]),
@@ -1106,6 +1148,14 @@ def _seed_lever_history(lever: _Lever, *, target_wr: float) -> None:
 
 def pid_from_config(config: dict) -> DifficultyPID:
     """Construct a DifficultyPID from a flat config dict (yaml-flattened)."""
+    raw_lo = config.get("sf_pid_wdl_regret_min", 0.01)
+    raw_hi = config.get("sf_pid_wdl_regret_max", 1.0)
+    limits = regret_limits(raw_lo, raw_hi)
+    if limits is None:
+        raise ValueError(
+            f"sf_pid_wdl_regret_min={raw_lo!r} and sf_pid_wdl_regret_max={raw_hi!r} "
+            "must be finite numbers, the first not above the second"
+        )
     return DifficultyPID(
         initial_nodes=int(config.get("sf_nodes", 500)),
         target_winrate=float(config.get("sf_pid_target_winrate", 0.60)),
@@ -1115,8 +1165,8 @@ def pid_from_config(config: dict) -> DifficultyPID:
         min_nodes=int(config.get("sf_pid_min_nodes", 100)),
         max_nodes=int(config.get("sf_pid_max_nodes", 50000)),
         initial_wdl_regret=float(config.get("sf_pid_wdl_regret_start", -1.0)),
-        wdl_regret_min=float(config.get("sf_pid_wdl_regret_min", 0.01)),
-        wdl_regret_max=float(config.get("sf_pid_wdl_regret_max", 1.0)),
+        wdl_regret_min=limits[0],
+        wdl_regret_max=limits[1],
         wdl_regret_stage_end=float(config.get("sf_pid_wdl_regret_stage_end", -1.0)),
         regret_window=int(config.get("sf_pid_regret_window", 20)),
         regret_max_step=float(config.get("sf_pid_regret_max_step", 0.01)),

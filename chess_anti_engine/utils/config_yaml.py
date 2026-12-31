@@ -728,6 +728,7 @@ def flatten_run_config_defaults(
     _check_pb2_bounds(flat)
     _check_exploit_replay_share_fraction(flat)
     _check_pid_node_bounds(flat)
+    _check_pid_regret_limits(flat)
     _check_self_register_cap(flat)
     validate_fresh_rl_config(flat)
     validate_sequential_selfplay_config(flat)
@@ -985,6 +986,24 @@ def _check_pid_node_bounds(flat: dict[str, Any]) -> None:
     if lo > hi:
         raise ValueError(
             f"YAML sf_pid_min_nodes ({lo}) must not exceed sf_pid_max_nodes ({hi})"
+        )
+
+
+def _check_pid_regret_limits(flat: dict[str, Any]) -> None:
+    """Refuse a regret floor above its ceiling, or a limit that is no finite number.
+
+    A swapped pair used to load, and the controller then held the regret at the
+    floor, above its own ceiling: games too easy for the net. An absent key counts
+    with the default that ``pid_from_config`` gives it.
+    """
+    from chess_anti_engine.stockfish.pid import regret_limits
+
+    lo = flat.get("sf_pid_wdl_regret_min", 0.01)
+    hi = flat.get("sf_pid_wdl_regret_max", 1.0)
+    if regret_limits(lo, hi) is None:
+        raise ValueError(
+            f"YAML sf_pid_wdl_regret_min ({lo!r}) and sf_pid_wdl_regret_max ({hi!r}) "
+            "must be finite numbers, and the first must not exceed the second"
         )
 
 

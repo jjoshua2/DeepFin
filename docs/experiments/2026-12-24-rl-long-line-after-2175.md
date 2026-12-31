@@ -46,6 +46,12 @@
 - **If the reading is +30 or more, nothing new is needed.** Link 10 is in LV's table and in its permit, and its claim counts the reading again.
 - **No limit, length or order changes.**
 
+**Amendment of 2026-12-31, before the reading at A-3255: the bridge from there has six links, not four.** It ends at A-3975 at the latest. [The reasons](2026-12-30-rl-long-line-bridge-at-3255.md#amendment-of-2026-12-31-six-links) stand in its record: growth is seen more often, no stage waits longer for it, and it is as long as a stage from there.
+
+- **What changes above:** `LX` runs from `LV-09` to A-3975, not to A-3735, so its links are no longer the four of the table of the bridges. A bridge after it for the length of a stage has 840 generations from A-3975 [C], as many as from A-3735.
+- **"Nothing new is needed" from +30 on leaves out the room.** Link 10's claim wants about 160 GiB, as LX's first one does [C]. [LV's record](2026-12-29-rl-long-line-goes-on.md#room) says how much has to be made free for it.
+- **No limit, no order and no other length changes.**
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).

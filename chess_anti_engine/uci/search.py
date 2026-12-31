@@ -2476,6 +2476,30 @@ class SearchWorker:
         fixed = min(float(last_fixed), mean_t)
         return fixed + (mean_t - fixed) * sims / mean_s
 
+    def _min_chunk_limit_ms(self) -> float | None:
+        """What the stop margin allows for one more minimal chunk, before the
+        overrun bound; None before a chunk is timed.
+
+        After about ten equal chunks the model cannot separate its two terms,
+        and `_predict_chunk_ms` prices a minimal chunk like a whole one: a move
+        stopped with most of a whole chunk's time (~100 ms) unused. Then allow
+        twice the last known price instead, never more than the whole chunk:
+        the dearer of the last fit's (`_modelled_min_chunk_ms`) and the median
+        of the last minimal chunks timed. Twice, because both date from before
+        the row of equal chunks and losing on time is worse than unused time.
+        Only with a fit on this topology: another one's says nothing here. While
+        the model is fitted both prices are the same one, and nothing changes.
+        The minimal chunk that follows separates the terms again, so the chunk
+        after it is sized from a fresh measurement."""
+        predicted = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+        known = self._modelled_min_chunk_ms()
+        if predicted is None or known is None or getattr(self, "_cm_last_fixed", None) is None:
+            return predicted
+        timed = self._recent_min_chunks
+        if timed:
+            known = max(known, statistics.median_high(timed))
+        return min(predicted, _DEFAULT_CHUNK_OVERRUN * known)
+
     def _note_chunk_overrun(self, completed: int, dt_ms: float) -> None:
         """Fold actual / predicted time of one completed chunk into the running
         overrun estimate. Call BEFORE `_note_chunk_time` folds the same chunk
@@ -2528,7 +2552,7 @@ class SearchWorker:
         if restricted is not None:
             smallest = restricted.predict(_MIN_TIME_CAPPED_CHUNK)
             return (smallest or 0.0) * _DEFAULT_CHUNK_OVERRUN + _stop_reserve_ms(deadline)
-        smallest = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+        smallest = self._min_chunk_limit_ms()
         if smallest is None:
             elapsed = deadline.elapsed_ms()
             if total_nodes <= 0 or elapsed <= 0:
@@ -5394,6 +5418,34 @@ class SearchWorker:
         topk = int(getattr(getattr(self, "_cfg", None), "topk", 0) or 0)
         return max(_MIN_TIME_CAPPED_CHUNK, 2 * topk - 1)
 
+    def _survivor_to_hold(self, chunk: int) -> tuple[int, int] | None:
+        """``(action, visits)`` of the current halving survivor, for
+        `_survivor_was_not_ranked` after ``chunk``. None when that chunk
+        decides anyway (it ranks ``topk`` root moves) or when no visited root
+        child is the survivor (a PUCT path, a pruned draw)."""
+        gi = self._last_gumbel_action_idx
+        if gi is None or int(chunk) >= self._full_width_chunk_sims():
+            return None
+        actions, visits = self._filtered_root_visits(None)
+        mine = visits[actions == int(gi)]
+        return (int(gi), int(mine[0])) if mine.size and mine[0] > 0 else None
+
+    def _survivor_was_not_ranked(self, held: tuple[int, int]) -> bool:
+        """Whether the chunk just run left ``held`` (`_survivor_to_hold` before
+        it) out of its candidates, so that its own survivor never competed with
+        that move. Every ranked candidate gets at least one simulation, so an
+        unranked move is one with the same visits as before (a tree replaced
+        under the chunk has none for it). False on a solved root and for a move
+        proven lost: there the proof decides, not this rule."""
+        action, visits = held
+        tree, root_id = self._tree, self._root_id
+        if tree is None or root_id is None or int(tree.get_solved_status(root_id)) != 0:
+            return False
+        actions, now = self._filtered_root_visits(None)
+        if int(now[actions == action].sum()) != visits:
+            return False
+        return int(tree.get_solved_status(tree.find_child(root_id, action))) != 1
+
     def _ensure_shared_tree_headroom(self, upcoming_sims: int) -> int:
         """Pre-grow the shared tree for the next concurrent chunk and return the
         sim budget that actually fits under the Hash cap (0 = stop the search).
@@ -5917,6 +5969,9 @@ class SearchWorker:
   # The carried subtree's choices, before the first chunk can make this search
   # unreachable (see `reply_book_bestmove`).
         self._snapshot_reply_book(root, force=True)
+  # At most this many root moves were ranked by the chunk that chose the current
+  # halving survivor.
+        survivor_width = 0
         adopted: SearchResult | None = None
         classic_timing: _RestrictedTiming | None = None
         while True:
@@ -6001,6 +6056,14 @@ class SearchWorker:
             _footprint_before = self._tree_footprint_bytes()
             _visits_before = self._root_visit_snapshot()
             _nodes_before_chunk = self._tree_node_count()
+  # Each chunk is its own sequential halving over the top ``(sims + 1) // 2``
+  # root moves by prior, so a small last chunk may not rank the move a wider one
+  # chose: `go nodes 2049` ended on a 1-simulation chunk and played the top prior
+  # move instead of the free queen 2048 simulations had found. Such a chunk adds
+  # its simulations to the tree and leaves the chosen move alone.
+            chunk_width = min((int(chunk) + 1) // 2, _root_move_count(root, allowed_root_indices))
+            held = self._survivor_to_hold(chunk) if chunk_width < survivor_width else None
+            held_value = last_value
             try:
                 if mate_hunt is not None and mate_hunt.current is not None:
                     # Only the chunk itself runs on the group's root (a new
@@ -6103,6 +6166,10 @@ class SearchWorker:
                     )
                     total_nodes += int(completed)
                     continue
+            if held is not None and self._survivor_was_not_ranked(held):
+                self._last_gumbel_action_idx, last_value = held[0], held_value
+            else:
+                survivor_width = chunk_width
   # Time the (un-interruptible) chunk so the batch-time clock margin below can
   # reserve one worst-case batch before the hard deadline. A chunk that did no
   # work (declined/forced root) took ~0 ms and would drag the batch-time
