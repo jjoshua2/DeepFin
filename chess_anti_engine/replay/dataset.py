@@ -125,7 +125,8 @@ def _build_collate_arrays(samples: list[ReplaySample]) -> dict[str, np.ndarray]:
         "has_sf_move": np.zeros((n,), dtype=np.float32),
         "moves_left": np.zeros((n,), dtype=np.float32),
         "has_moves_left": np.zeros((n,), dtype=np.float32),
-        "is_network_turn": np.zeros((n,), dtype=np.bool_),
+        # A sample without the tag is a network turn, as in shard.zeros_for_storage_field.
+        "is_network_turn": np.ones((n,), dtype=np.bool_),
         "is_selfplay": np.zeros((n,), dtype=np.bool_),
         "has_is_selfplay": np.zeros((n,), dtype=np.float32),
     }
