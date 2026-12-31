@@ -356,6 +356,7 @@ _MIN_FIRST_CHUNK = 64
 # enough to separate the two terms (relative sd >= `_CHUNK_MODEL_MIN_SPREAD`,
 # >= 3 chunks), it predicts conservatively from the mean chunk: never faster
 # than the mean chunk for a smaller one, never faster per sim for a larger one.
+# (`_price_chunk_ms` prices a smaller one from the last fit's fixed cost.)
 _CHUNK_MODEL_DECAY = 0.85
 # Chunk sizes `calibrate_chunk_model` times after the startup warmup: several
 # sizes, so the model fits and the overrun bound has three judged chunks; the
@@ -2335,6 +2336,40 @@ class SearchWorker:
             return int((ms - fixed) / per_sim)
         return int(mean_s * ms / mean_t) if ms >= mean_t else 0
 
+    def _small_chunk_fixed_ms(self) -> float | None:
+        """The fixed cost to assume for a chunk smaller than the mean one while
+        the model cannot separate its two terms, or None: no such chunk can be
+        priced (never fitted on this topology), or the model is fitted.
+
+        After about ten equal chunks `_predict_chunk_ms` prices a 16-simulation
+        chunk like a whole one, so a move stopped with most of a whole chunk's
+        time (~100 ms) unused. The dearer of the last fit's fixed cost and the
+        median of the last minimal chunks timed, twice over: both date from
+        before the row of equal chunks, and a last chunk that is too slow costs
+        more than time left over. Never dearer than the mean chunk."""
+        m = self._chunk_model()
+        last_fixed = getattr(self, "_cm_last_fixed", None)
+        if m is None or m[0] or last_fixed is None:
+            return None
+        timed = self._recent_min_chunks
+        known = max(float(last_fixed), statistics.median_high(timed)) if timed else float(last_fixed)
+        return min(m[4], _DEFAULT_CHUNK_OVERRUN * known)
+
+    def _price_chunk_ms(self, sims: int) -> float | None:
+        """`_predict_chunk_ms`, with a chunk smaller than the mean one priced
+        from `_small_chunk_fixed_ms` when that is known."""
+        fixed, m = self._small_chunk_fixed_ms(), self._chunk_model()
+        if fixed is None or m is None or sims >= m[3]:
+            return self._predict_chunk_ms(sims)
+        return fixed + (m[4] - fixed) * float(sims) / m[3]
+
+    def _sims_for_price(self, ms: float) -> int | None:
+        """`_sims_for_ms` by the same price (`_price_chunk_ms`)."""
+        fixed, m = self._small_chunk_fixed_ms(), self._chunk_model()
+        if fixed is None or m is None or ms >= m[4]:
+            return self._sims_for_ms(ms)
+        return int(m[3] * (ms - fixed) / (m[4] - fixed)) if ms > fixed else 0
+
     def calibrate_chunk_model(self, *, abort_factor: float | None = None) -> None:
         """Time a few small real chunks (`_CALIBRATION_CHUNK_SIMS`, capped by
         ChunkSims), each from a fresh tree on the start position, so the
@@ -2482,7 +2517,7 @@ class SearchWorker:
         into the model it is judged against."""
         if completed <= 0 or dt_ms <= 0.0:
             return
-        pred = self._predict_chunk_ms(completed)
+        pred = self._price_chunk_ms(completed)
         if pred is None or pred <= 0.0:
             return
         ratio = float(dt_ms) / pred
@@ -2528,7 +2563,7 @@ class SearchWorker:
         if restricted is not None:
             smallest = restricted.predict(_MIN_TIME_CAPPED_CHUNK)
             return (smallest or 0.0) * _DEFAULT_CHUNK_OVERRUN + _stop_reserve_ms(deadline)
-        smallest = self._predict_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
+        smallest = self._price_chunk_ms(_MIN_TIME_CAPPED_CHUNK)
         if smallest is None:
             elapsed = deadline.elapsed_ms()
             if total_nodes <= 0 or elapsed <= 0:
@@ -5348,7 +5383,7 @@ class SearchWorker:
         if rpg:
             return min(chunk, max(self._chunk_sims, int(nps * remaining_ms)))
         usable_ms = max(0.0, remaining_ms - _stop_reserve_ms(deadline))
-        time_cap = self._sims_for_ms(usable_ms / self._chunk_overrun_hi())
+        time_cap = self._sims_for_price(usable_ms / self._chunk_overrun_hi())
         if time_cap is None:  # no model on this topology yet: this search's nps
             time_cap = int(nps * usable_ms / self._chunk_overrun_hi())
         return min(chunk, max(_MIN_TIME_CAPPED_CHUNK, time_cap))
@@ -6023,7 +6058,7 @@ class SearchWorker:
 
             _chunk_pred_ms = None
             if chunk_log is not None:
-                predict = restricted.predict if restricted is not None else self._predict_chunk_ms
+                predict = restricted.predict if restricted is not None else self._price_chunk_ms
                 _chunk_pred_ms = predict(int(chunk))
             _chunk_restricted = allowed_root_indices is not None
             _chunk_t0 = time.monotonic()
