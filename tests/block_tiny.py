@@ -31,7 +31,7 @@ from unittest.mock import patch
 
 from chess_anti_engine.simple_rl import collect, held_memory, phase_stamps, players_ahead
 from chess_anti_engine.utils import gpu_gate
-from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_table, vm_control, vn_control, vo_search, vp_values
+from scripts import rl_run_block, rl_run_phase, rl_vn_phase, run_ahead, run_block, run_checks, run_control, run_reading, run_table, vm_control, vn_control, vo_search, vp_values
 from scripts.simple_rl_collect_gates import content_digest
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
@@ -186,6 +186,8 @@ def stand_in() -> None:
     if any((t.get("block") or {}).get("trainer_holds") for t in w["tables"].values()):
         held_memory.Card = LearnsOnACard  # the real one refuses a trainer on the CPU
     run_control.recount_decision = lambda *a: w["said"]
+    nets = run_reading.nets_there
+    run_reading.nets_there = lambda home, wanted: nets(home, wanted[-1:])  # the tiny fork made one net, not four
     run_control.CONTROL = run_control.Run.CONTROL = Path(w["programs"]["supervisor"])
     run_control.Run.PHASE, run_block.PROGRAM = Path(w["programs"]["job"]), Path(w["programs"]["conductor"])
     vn_control.shutil.disk_usage = lambda path: ROOM
