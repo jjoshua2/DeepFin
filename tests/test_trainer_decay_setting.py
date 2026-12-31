@@ -76,6 +76,14 @@ def test_the_setting_in_a_config_reaches_the_optimizer(tmp_path: Path, optimizer
 
 
 @pytest.mark.parametrize("optimizer", NO_MATRIX_GROUP)
+def test_a_config_that_names_only_the_optimizer_keeps_its_decay(tmp_path: Path, optimizer: str) -> None:
+    """The config route has a default of its own, beside the constructor's."""
+    trainer = Trainer(_TinyModel(), **trainer_kwargs_from_config({"optimizer": optimizer}, log_dir=tmp_path))
+    trainer.writer.close()
+    assert _decays(trainer) == [1e-4, 0.0]
+
+
+@pytest.mark.parametrize("optimizer", NO_MATRIX_GROUP)
 def test_a_run_that_does_not_set_it_keeps_its_decay(
     tmp_path: Path, optimizer: str, caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -94,6 +102,18 @@ def test_the_scratch_line_keeps_its_decay(tmp_path: Path) -> None:
     trainer.writer.close()
     assert type(trainer.opt) is torch.optim.NAdam
     assert _decays(trainer) == [1e-4, 0.0]
+
+
+@pytest.mark.parametrize("optimizer", NO_MATRIX_GROUP)
+def test_the_scratch_learner_refuses_the_setting_and_says_why(optimizer: str) -> None:
+    with pytest.raises(ValueError, match="this loop keeps the decay fixed at 1e-4") as refused:
+        TrainSettings(optimizer=optimizer, aux_weight_decay=1e-4, device="cpu").validate()
+    assert "ignored" not in str(refused.value)
+
+
+@pytest.mark.parametrize("optimizer", ["aurora", "muon"])
+def test_the_scratch_learner_takes_the_setting_for_a_split(optimizer: str) -> None:
+    TrainSettings(optimizer=optimizer, aux_weight_decay=3e-5, device="cpu").validate()
 
 
 @pytest.mark.parametrize("optimizer", NO_MATRIX_GROUP)

@@ -1,6 +1,7 @@
 """Pack the generations of a long line to an external drive, and thin its sealed links (scripts/run_chain.py).
 
-A generation is 0.58 GB in 13,000 files, and 13 MB of it is all that later runs ever read of an old one. This program packs each
+A generation is 0.58 GB in 13,000 to 14,000 files, or in about 2,900 [calculated] when its pin writes a small field of a shard as one chunk
+(#2262). 13 MB of it is all that later runs ever read of an old one. This program packs each
 generation, in full, while its files are still in memory, and deletes the rest of them here once nothing can ask for them.
 
   packed        one tar a generation, written straight to the drive when the next generation is sealed. Every file is checked against the
@@ -325,7 +326,7 @@ class Packer:
         return self.books / run.name / f"{self.line(run)[0]}-{g}.json"
 
     def names(self, run: Path, g: int) -> Path:
-        """The pack's file list, 13,000 names: a file of its own, because the books are read at every look."""
+        """The pack's file list, thousands of names: a file of its own, because the books are read at every look."""
         return self.books / run.name / f"names/{self.line(run)[0]}-{g}.json"
 
     def held(self, run: Path, book: dict) -> dict[str, list]:
@@ -457,7 +458,7 @@ class Packer:
             kept = {"train/model_avg.pt"} if g in own[-NETS_KEPT:] else set()
             rows = self.rows_from is not None and g >= self.rows_from
             if self.thinned(run, f"{line}-{g}") or not (os.path.lexists(book := self.book(run, g)) and read(book)["read_again"]):
-                continue  # asked before 13,000 files are listed
+                continue  # asked before thousands of files are listed
             large = [p for p in files(gen) if not stays(rel := str(p.relative_to(gen))) and rel not in kept
                      and not (rows and rel.startswith("collect/shards/"))]
             if large:

@@ -611,11 +611,12 @@ class DiskReplayBuffer:
   # already single-threaded while `validate_arrays` is uncompensated numpy.
   #
   # Keyed on the shard's CONTENT FOOTPRINT, not its directory mtime: a `.zarr`
-  # shard is a DIRECTORY of ~291 chunk files, and rewriting a chunk in place
-  # leaves the directory's own mtime untouched -- so a path+dir-mtime key would
-  # be a gate that cannot fire. `_shard_validation_fingerprint` walks the tree
-  # instead (file count, total size, newest mtime_ns), measured at 3.4 ms
-  # against a 878 ms load: 0.39%.
+  # shard is a DIRECTORY of chunk files (~291 when this was measured; fewer now
+  # in one of more than 512 rows, where a small field is one chunk), and
+  # rewriting one in place leaves the directory's own mtime untouched -- so a
+  # path+dir-mtime key would be a gate that cannot fire.
+  # `_shard_validation_fingerprint` walks the tree instead (file count, total
+  # size, newest mtime_ns), measured at 3.4 ms against a 878 ms load: 0.39%.
   #
   # ⚑ WHAT THIS GIVES UP, STATED: a shard mutated in place with its size AND
   # every file's mtime preserved is validated once and trusted thereafter. That
