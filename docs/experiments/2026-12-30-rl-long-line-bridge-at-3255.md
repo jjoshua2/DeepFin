@@ -2,18 +2,20 @@
 
 **Registered before the reading at A-3255. Not launched.** A coordinator who did not write this record reviews it, merges it and starts what it prepares. If that reading is +30 Elo or more, or has no point, LX is not used.
 
+**Amendment of 2026-12-31, before the reading at A-3255: six links, not four.** [The reasons](#amendment-of-2026-12-31-six-links). What follows from it is changed in the text below: the end, the hours, the closing reading's nets, the permit and `chain.links`. No other registered value changes.
+
 **LX is [the bridge](2026-12-24-rl-long-line-after-2175.md#no-standstill) of the plan for the time after A-2175, for the next reading.** The line runs as [`LV`](2026-12-29-rl-long-line-goes-on.md). Its first reading is due after link 9, at A-3255. Below +30 LV ends, and the plan wants single changes on the line itself, one after the other.
-**None of these stages is ready.** So the line runs on unchanged for four links, and the card is not idle. It is no way round the reading: the line has ended as the line that was asked about.
+**None of these stages is ready.** So the line runs on unchanged for six links, and the card is not idle. It is no way round the reading: the line has ended as the line that was asked about.
 
 | | [`LW`](2026-12-29-rl-long-line-bridge.md), not used | LX |
 |---|---|---|
 | Begins after | LS's closing reading at A-2175, below +30 | **LV's registered reading at A-3255, below +30** |
 | Starts from | `LS-04`, A-2175 | **`LV-09`, A-3255** |
-| Links and days | 4 and 4, to A-2655 | 4 and 4, **to A-3735** |
+| Links and days | 4 and 4, to A-2655 | **6** and 4, **to A-3975** |
 | Readings on the way | none. One closing reading at its end | the same |
 | How a generation is made | as in LS | as in LV, which is as in LS |
 
-**Only the name, the record and the parent differ from LW's table.** Every value that LW does not change is LV's. A test compares both.
+**Only the name, the record, the parent and the number of links differ from LW's table.** Every value that LW does not change is LV's. A test compares both.
 
 Numbers are marked **[M]** measured, **[C]** calculated.
 
@@ -27,8 +29,8 @@ As of 2026-12-30. What each one lacks stands in [the plan's queue](2026-12-24-rl
 
 ## What follows
 
-- **It ends at the first change of link at which a stage is ready,** at the latest at A-3735.
-- **Its closing reading** compares the last four nets with 3,252–3,255. After four links these are 3,732–3,735. The command is LL's, with `--closing`:
+- **It ends at the first change of link at which a stage is ready,** at the latest at A-3975.
+- **Its closing reading** compares the last four nets with 3,252–3,255. After six links these are 3,972–3,975. The command is LL's, with `--closing`:
 
 ```bash
 python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --closing --decision-out O/decision.json
@@ -40,18 +42,37 @@ python scripts/run_reading.py decide --run R --bank B --out O --end-sha256 E --c
 | +19 or more | the queue waits, and a second bridge runs for the length of a stage |
 | UNREAD | the missing cells are played again |
 
-**Hypothesis:** the line has stopped growing, so the reading is near 0. **Alternative:** it still grows by the old law, which gives +22 over this distance [C].
+**Hypothesis:** the line has stopped growing, so the reading is near 0. **Alternative:** it still grows by the old law, which gives +32 over this distance [C].
 
-**Four links tell the two apart less well than from A-2175.** The same distance is a smaller part of the way [C]:
+**Six links tell the two apart as well from here as four did from A-2175** [C]. Four would be a smaller part of the way:
 
 | Links | Up to | By the old law | It reads +19 or more, if the line grows by the law | if it stands |
 |---:|---|---:|---:|---:|
-| **4** | **A-3735** | **+22** | **61%** | **5%** |
-| 6, the length of a stage from here | A-3975 | +32 | 89% | 6% |
+| 4, as first registered | A-3735 | +22 | 61% | 5% |
+| **6, the length of a stage from here** | **A-3975** | **+32** | **89%** | **6%** |
 
-So a reading below +19 does not show that the line stands. **While no stage is ready that costs nothing,** because another bridge follows either way. It counts once a stage is ready.
+So a reading below +19 does not prove that the line stands. **While no stage is ready, missed growth costs little, but not nothing.** Another bridge follows either way. It costs a reading of one to three hours, a table and a record, and the count of two readings at +19, after which form A returns, begins anew. It costs more once a stage is ready.
 
-**The bridge after this one needs a table of its own,** ready before A-3735. That is 28 to 34 hours after LX's first claim [C].
+**The bridge after this one needs a table of its own,** ready before A-3975. That is 42 to 52 hours after LX's first claim [C].
+
+### Amendment of 2026-12-31: six links
+
+Written before the reading at A-3255. The independent review of this record's first version, which had four links, proposed it.
+
+- **Six links see growth more often, and false alarms stay rare.** That is the table above.
+- **LX starts only after a low reading, and that shifts the odds.** The four nets at A-3255 are the newer side of that reading and the older side of LX's. If they are weak by chance, the first reads too low and the second too high. With that carried along [C]:
+
+| The line grows | +19 or more after 4 links | after 6 links |
+|---|---:|---:|
+| by the old law | 86% | 98% |
+| at half of it | 29% | 47% |
+| 10 Elo an e-fold, so it stands | 5% | 6% |
+
+- **No stage waits longer for it.** LX still ends at the first change of link at which a stage is ready.
+- **The 4 days stay.** Six links take [42 to 52 hours](#budget) of them.
+- **It is the plan's own length:** a stage from A-3255 has 720 generations.
+- **Four links stay possible.** The line's permit may name fewer links than the table, never more.
+- **The price is room on the disk for two more links,** [see below](#before-the-first-claim).
 
 ## Before the first claim
 
@@ -60,11 +81,11 @@ So a reading below +19 does not show that the line stands. **While no stage is r
 | LV's link 9 is sealed and the reading that is due there is decided | its point at 256 searches is below +30. The claim recounts it from its games and refuses otherwise. A closing reading does not take its place |
 | Only one goes on from A-3255 | LV cannot: its own claim refuses after such a reading |
 | The pin | [below](#the-pin) |
-| The line's permit | table, pin, folder, 4 links, 4 days |
+| The line's permit | table, pin, folder, 6 links, 4 days |
 | The driver's kit | knows LX, `LV-09` as its fork, and the decision file of LV's reading as the fork's decision |
 | `LV-REVOKED` | lies beside the links once the first generation is sealed |
 | The packer | knows the names of all tables of the line, this one as the last. Else LV's last link is never thinned |
-| The room | about 160 GiB, and 1.6 more for each later claim [C]. LV's first two claims asked for 145.4 and 147.0 [M] |
+| The room | about 160 GiB, and 1.6 more for each later claim [C]. LV's first two claims asked for 145.4 and 147.0 [M]. So the sixth asks for about 168 [C]. **Each link after the first wants about 10 to 27 GiB made free elsewhere** [C]: from one claim to the next the free space fell by 8.6 GiB at the end of LS, by 25.6 from LV's first claim to its second and by 16.6 from its third to its fourth [M] |
 
 ### If the reading is held at another link
 
@@ -80,6 +101,8 @@ In the first two cases, if the point there is below +30, `parent.kind` becomes t
 
 **The pin is a commit that adds this table to LV's own pin,** `763e392d4`: a table, this record and a test, and nothing that plays, trains, seals or judges. So it needs no proofs of its own, [as LV's did not](2026-12-29-rl-long-line-goes-on.md#the-pin). Somebody who did not write it compares the two lists of files.
 
+**Since the amendment of 2026-12-31 it is the commit that makes this amendment,** directly on `a847ee91f`, which added the table with four links. `a847ee91f` itself is not used as the pin. Both reach main by merge commits.
+
 **If LV runs at a later pin by then,** the same table goes on top of that one. No value changes.
 
 ## What ends LX, and the way back
@@ -88,7 +111,7 @@ A stage that is ready, the last link, the 4 days, `LX-REVOKED`, or a stop that `
 
 ## Budget
 
-LV's link 1 ran at 408 generations a day, and the first 90 of link 2 at 335 [M, 2026-12-30]. So 480 generations take 28 to 34 hours [C]. The closing reading takes one to three more.
+LV's link 1 ran at 408 generations a day, and the first 90 of link 2 at 335 [M, 2026-12-30]. So 720 generations take 42 to 52 hours [C]. The closing reading takes one to three more.
 
 ## Registered values
 
@@ -111,7 +134,7 @@ They stand in `scripts/runs/lx.py`. A test compares the table with this block, a
 | `base_settings.value_search_weight` | `0.0` |
 | `run_change.forward_form` | `"lean16_compiled"` |
 | `run_change.forward_helpers` | `false` |
-| `chain.links` | `4` |
+| `chain.links` | `6` |
 | `chain.days` | `4` |
 | `chain.readings` | `[]` |
 | `chain.band` | `[0.45, 0.58]` |

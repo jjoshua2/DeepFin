@@ -1,9 +1,11 @@
-"""docs/experiments/2026-12-30-rl-long-line-bridge-at-3255.md: LX is the bridge LW one reading later. It begins at LV's ninth link, only after LV's registered reading there, and only below its
+"""docs/experiments/2026-12-30-rl-long-line-bridge-at-3255.md: LX is the bridge LW one reading later, with six links. It begins at LV's ninth link, only after LV's registered reading there, and only below its
 limit. That its registered block is its table is tests/test_run_table_record.py's; that a registered reading recounts for a bridge, tests/test_run_reading.py's."""
 
 from __future__ import annotations
 
 import importlib.util
+import json
+import math
 import re
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -42,11 +44,11 @@ def _other(name: str) -> set[str]:
 
 def test_it_is_lws_table_at_another_link_and_else_lvs():
     assert _table("LV").digest == IN_THE_PERMIT
-    assert _other("LW") == {"name", "record", "parent.kind"}
+    assert _other("LW") == {"name", "record", "parent.kind", "chain.links"}
     assert _other("LV") == {"name", "record", "parent.kind", "parent.last_reading", "chain.links", "chain.days", "chain.readings"}
     t = run_table.load("LX")
     assert t["parent"] == {"kind": "LV-09", "line": "A", "chosen_by": "anew", "last_reading": [None, 30.0]}
-    assert (t["chain"]["links"], t["chain"]["days"], t["chain"]["readings"]) == (4, 4, [])
+    assert (t["chain"]["links"], t["chain"]["days"], t["chain"]["readings"]) == (6, 4, [])
 
 
 def test_every_table_with_a_later_name_was_made_later():
@@ -93,17 +95,33 @@ def test_a_closing_reading_does_not_take_the_registered_ones_place():
         run_chain.begun_anew(chain, _table("LV"), _reading(chain, 0.0, closing=True), {}, _table("LX"))
 
 
-def test_it_ends_at_a_3735_without_a_reading_on_the_way():
+def test_it_ends_at_a_3975_without_a_reading_on_the_way():
     lx, chain = _table("LX"), _ended()
     new = run_chain.begun_anew(chain, _table("LV"), _reading(chain, 0.0), {}, lx)
     assert lx.chain is not None
     for k in range(1, lx.chain.links + 1):
         new["links"].append({"run": f"/o/LX-{k:02d}-20270102", "base": ENDS + LINK * (k - 1), "n": LINK})
         assert run_chain.due(new, lx) is None
-    assert run_chain.generation(new) == 3735
+    assert run_chain.generation(new) == 3975
     text = RECORD.read_text()
-    assert "| Links and days | 4 and 4, to A-2655 | 4 and 4, **to A-3735** |" in text
-    assert "compares the last four nets with 3,252–3,255. After four links these are 3,732–3,735." in text
+    assert "| Links and days | 4 and 4, to A-2655 | **6** and 4, **to A-3975** |" in text
+    assert "compares the last four nets with 3,252–3,255. After six links these are 3,972–3,975." in text
+    assert "at the latest at A-3975." in text
+    assert "ready before A-3975." in text
+    assert "| The line's permit | table, pin, folder, 6 links, 4 days |" in text
+
+
+def test_the_lines_permit_may_name_fewer_links_than_the_table_and_never_more(tmp_path):
+    lx, file = _table("LX"), tmp_path / "permit.json"
+    said = {"line": "LX", "table": lx.digest, "revision": "f" * 40, "folder": "/o", "days": 4, "skipped": [], "repinned": [], "goes_on_unread": []}
+    for links in (4, 6, 7):
+        file.write_text(json.dumps({**said, "links": links}))
+        entry = {"file": str(file), "sha256": run_checks.sha(file)}
+        if links > 6:
+            with pytest.raises(ValueError, match="goes beyond the table's 6 links and 4 days"):
+                run_chain.permitted(entry, "f" * 40, lx, {"sha256": lx.digest}, 1)
+        else:
+            assert run_chain.permitted(entry, "f" * 40, lx, {"sha256": lx.digest}, links)["links"] == links
 
 
 def test_which_net_plays_first():
@@ -124,12 +142,34 @@ def test_no_chain_changes_the_recipe_so_no_stage_of_the_queue_can_begin(path, va
 def test_the_records_numbers_are_the_plans_study(study):
     text = RECORD.read_text()
     assert study.stage(ENDS) == 6 * LINK
-    for k, row in ((4, "| **4** | **A-{}** | **+{:.0f}** | **{:.0f}%** | **{:.0f}%** |"), (6, "| 6, the length of a stage from here | A-{} | +{:.0f} | {:.0f}% | {:.0f}% |")):
+    for k, row in ((4, "| 4, as first registered | A-{} | +{:.0f} | {:.0f}% | {:.0f}% |"), (6, "| **6, the length of a stage from here** | **A-{}** | **+{:.0f}** | **{:.0f}%** | **{:.0f}%** |")):
         law, stands = (x * study.ends(ENDS, ENDS + k * LINK) for x in (study.LAW, 10))
         assert row.format(ENDS + k * LINK, law, 100 * study.above(study.AGAIN, law), 100 * study.above(study.AGAIN, stands)) in text
-    assert f"which gives +{study.LAW * study.ends(ENDS, 3735):.0f} over this distance [C]" in text
+    assert f"which gives +{study.LAW * study.ends(ENDS, 3975):.0f} over this distance [C]" in text
     first, second = (float(x) for x in re.findall(r"asked for ([\d.]+) and ([\d.]+) \[M\]", text)[0])
     assert f"about {first + 9 * (second - first):.0f} GiB, and {second - first:.1f} more for each later claim [C]" in text
+    assert f"So the sixth asks for about {first + 14 * (second - first):.0f} [C]" in text
+    fell = [float(x) for x in re.findall(r"the free space fell by ([\d.]+) GiB at the end of LS, by ([\d.]+) from LV's first claim to its second and by ([\d.]+) from", text)[0]]
+    assert f"wants about {min(fell) + second - first:.0f} to {max(fell) + second - first:.0f} GiB made free elsewhere** [C]" in text
     fast, slow = (int(x) for x in re.findall(r"ran at (\d+) generations a day, and the first 90 of link 2 at (\d+)", text)[0])
-    hours = "{:.0f} to {:.0f} hours".format(*(480 / x * 24 for x in (fast, slow)))
-    assert text.count(hours) == 2
+    hours = "{:.0f} to {:.0f} hours".format(*(720 / x * 24 for x in (fast, slow)))
+    assert text.count(hours) == 3
+
+
+def _after_a_low_reading(study: Any, rate: float, links: int) -> float:
+    """How often LX's closing reading is +19 or more, given that the one at A-3255 is below +30. Both hold the luck of the four nets there: summed over it."""
+    rest = math.hypot(study.GAMES, study.LUCK)
+    first, second = rate * study.ends(STARTS, ENDS), rate * study.ends(ENDS, ENDS + links * LINK)
+    low = both = 0.0
+    for i in range(-300, 301):
+        luck = study.LUCK * i / 50
+        w = math.exp(-0.5 * (i / 50) ** 2) * (1 - study.above(30.0, first + luck, rest))
+        low, both = low + w, both + w * study.above(study.AGAIN, second - luck, rest)
+    return both / low
+
+
+def test_the_chances_after_a_low_reading(study):
+    text = RECORD.read_text()
+    for says, rate in (("by the old law", study.LAW), ("at half of it", study.LAW / 2), ("10 Elo an e-fold, so it stands", 10)):
+        four, six = (100 * _after_a_low_reading(study, rate, k) for k in (4, 6))
+        assert f"| {says} | {four:.0f}% | {six:.0f}% |" in text
