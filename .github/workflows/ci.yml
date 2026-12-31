@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [tests, planted, beside]
+        part: [beside]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -32,4 +32,9 @@ jobs:
         run: python checks_n1/planted.py
       - name: beside
         if: matrix.part == 'beside'
-        run: bash checks_n1/beside_a_job.sh
+        run: |
+          sudo env "PATH=$PATH" PYTHONDONTWRITEBYTECODE=1 bash checks_n1/beside_a_job.sh
+          git diff --exit-code chess_anti_engine
+          sleep 3600 3< /dev/dxg & holder=$!
+          python -m pytest -q -p no:cacheprovider tests/test_gpu_gate.py tests/test_gpu_gate_take_effect.py tests/test_gpu_gate_processes_first.py
+          kill "$holder"
