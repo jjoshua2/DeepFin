@@ -1,6 +1,7 @@
 """Side branch only. The new test file against main's two modules, then with one fault planted at a time."""
 from __future__ import annotations
 
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -57,7 +58,7 @@ def main() -> None:
     kept = {p: p.read_text() for p in (S, D)}
     ok = run("unchanged", expect_failure=False)
     for path in kept:
-        path.write_text(subprocess.run(["git", "show", f"main-ref:{path}"], capture_output=True, text=True,
+        path.write_text(subprocess.run(["git", "show", f"{os.environ.get('N5_BASE', 'main-ref')}:{path}"], capture_output=True, text=True,
                                        check=True).stdout)
     ok &= run("main's two modules", expect_failure=True)
     for name, edits in FAULTS.items():
