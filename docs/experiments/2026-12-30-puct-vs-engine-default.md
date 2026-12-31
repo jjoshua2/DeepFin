@@ -78,7 +78,8 @@ already refuted; PUCT follows the best line and looks deeper.
 |---|---|---|
 | **CLEARLY AHEAD AT EQUAL NODES** | the interval's lower end is above 0 **and** the estimate is at least **+50** | part 2. Nothing changes yet |
 | **NOT CLEARLY AHEAD AT EQUAL NODES** | any other reading | the default stays, PUCT stays an option. No part 2 and no cell at 3,200 nodes |
-| **AHEAD AT EQUAL TIME** | part 2's lower end is above 0 | a match at the engine's own working point is registered: a clock, one engine a side. Only that one may change the default |
+| **AHEAD AT EQUAL TIME** | part 2's lower end is above 0, and the default had PUCT's time | a match at the engine's own working point is registered: a clock, one engine a side. Only that one may change the default |
+| **AHEAD, BUT WITH MORE TIME THAN THE DEFAULT** | part 2's lower end is above 0, but PUCT was slower even than 12,800 nodes of the default | equal time stays open and the default stays. More nodes for the default need a record of their own |
 | **AHEAD AT EQUAL NODES, NOT AT EQUAL TIME** | any other reading of part 2 | the default stays. PUCT is worth another look only with cheaper network calls |
 | **UNREAD** | a cell failed a check | no statement. The reason is found first, then the cell is played again. An UNREAD cell shows no score |
 
@@ -97,7 +98,7 @@ Time in part 1 is recorded for every move, but it is not the engine's: six games
 1. **Three pace cells**, one after the other, one game at a time, with the compiled engine. PUCT has 800 nodes, the default 800, 3,200 and 12,800.
    The mean seconds of a full move are taken, without each engine's first two moves of a game.
 2. **The default's nodes for the cell `time`** are read off a straight line in log nodes and log seconds between these points, rounded down to 50.
-   If even 12,800 nodes are faster than PUCT, it gets 12,800 and the reading says so: then PUCT was favoured.
+   If even 12,800 nodes are faster than PUCT, it gets 12,800. PUCT then has more time, and a lead does not count as one at equal time.
 3. The cell itself is played at these fixed nodes, six games at a time like part 1. The machine's load can therefore change no move.
 
 The pace cells use the compile mode `reduce-overhead`. The engine's own mode picks its kernels by trials, which took about two minutes for each
@@ -163,8 +164,8 @@ so there is nothing to undo.
 
 | File | sha256 |
 |---|---|
-| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `08d78eed8e8bdfba9f27ad81df46f618bb1ef4563fb02a22cf54272954f7db74` |
-| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `b7a80a001b3b66699f20880fd9ed9246a0786a9bdfe2935ac096165a3f42153f` |
+| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `46bb977261ab2f398887660a47a93ac58b9236231dfcd1b5f1aa959dd1357249` |
+| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `60913775cb8a055e519bfb0bca6b8dc73381efce498a7979868044258419cfb4` |
 | `book_nodes.txt` | `25f24b2e6dd7d17b4a2cda5f2f619e89fadcef032a18086094e3d7f692ce88df` |
 | `book_time.txt` | `b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41` |
 | `book_smoke.txt` | `f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea` |

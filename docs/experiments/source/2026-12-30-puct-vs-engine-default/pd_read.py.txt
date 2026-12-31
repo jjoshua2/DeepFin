@@ -262,6 +262,8 @@ def verdict(run):
         return "CLEARLY AHEAD AT EQUAL NODES: PLAY PART 2", "Part 2, in this gap or a later one. Nothing changes yet."
     if t.get("verdict") != "READ":
         return "UNREAD", "Part 1 stands. Find the reason; the same start command plays part 2's cell again."
+    if t["elo"][1] > 0 and c.get("puct_still_slower"):
+        return "AHEAD, BUT WITH MORE TIME THAN THE DEFAULT", "Equal time stays open and the engine's default stays. More nodes for the default need a record of their own."
     if t["elo"][1] > 0:
         return "AHEAD AT EQUAL TIME", DEEPER
     return "AHEAD AT EQUAL NODES, NOT AT EQUAL TIME", "The engine's default stays. PUCT is worth another look only with cheaper network calls."

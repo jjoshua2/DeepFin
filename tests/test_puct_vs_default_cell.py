@@ -213,6 +213,9 @@ def test_the_reader_refuses(tmp_path: Path, played: Rig, name: str, old: str, ne
     assert "elo" not in got
 
 
+CAP = 12800      # here: the default's largest node count, and PUCT is slower still
+
+
 @pytest.mark.parametrize(("nodes", "clock", "time", "word"), [
     (None, None, None, "UNREAD"),
     ("UNREAD", None, None, "UNREAD"),
@@ -225,6 +228,8 @@ def test_the_reader_refuses(tmp_path: Path, played: Rig, name: str, old: str, ne
     ([50, 1, 99], 5000, "UNREAD", "UNREAD"),
     ([50, 1, 99], 5000, [40, 0.1, 80], "AHEAD AT EQUAL TIME"),
     ([150, 90, 220], 5000, [30, -10, 70], "AHEAD AT EQUAL NODES, NOT AT EQUAL TIME"),
+    ([150, 90, 220], CAP, [40, 0.1, 80], "AHEAD, BUT WITH MORE TIME THAN THE DEFAULT"),
+    ([150, 90, 220], CAP, [30, -10, 70], "AHEAD AT EQUAL NODES, NOT AT EQUAL TIME"),
 ])
 def test_the_rule(tmp_path: Path, reader: ModuleType, nodes: Any, clock: int | None, time: Any, word: str) -> None:
     (tmp_path / "readings").mkdir()
@@ -233,7 +238,7 @@ def test_the_rule(tmp_path: Path, reader: ModuleType, nodes: Any, clock: int | N
         if x is not None:
             (tmp_path / f"readings/{name}.json").write_text(json.dumps({"verdict": "UNREAD"} if x == "UNREAD" else {"verdict": "READ", "elo": x}))
     if clock:
-        (tmp_path / "clock.json").write_text(json.dumps({"default_nodes": clock}))
+        (tmp_path / "clock.json").write_text(json.dumps({"default_nodes": clock, "puct_still_slower": clock == CAP}))
     assert reader.verdict(str(tmp_path))[0] == word
 
 
