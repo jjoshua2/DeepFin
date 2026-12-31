@@ -31,7 +31,7 @@ from pathlib import Path
 from typing import Any
 
 from chess_anti_engine.simple_rl.common import (
-    COLLECT_REFERENCE, MANIFEST, SHA_CACHE, read_manifest, sha256_tree, stat_stamp, verified_shard_refs, write_json_atomic,
+    COLLECT_REFERENCE, MANIFEST, SHA_CACHE, generation_dirs, read_manifest, sha256_tree, stat_stamp, verified_shard_refs, write_json_atomic,
 )
 from chess_anti_engine.simple_rl.weight_average import AVERAGE_MODEL_FILE, recorded_shas
 
@@ -53,7 +53,7 @@ def stage_key(generation: int, stage: str) -> tuple[int, int]:
 
 def sealed_stages(run_dir: Path) -> list[tuple[int, str]]:
     out: list[tuple[int, str]] = []
-    for gdir in sorted(Path(run_dir).glob("gen_[0-9][0-9][0-9][0-9]")):
+    for gdir in generation_dirs(run_dir):
         g = int(gdir.name.split("_")[1])
         if g == 0:
             if (gdir / MANIFEST).is_file():
