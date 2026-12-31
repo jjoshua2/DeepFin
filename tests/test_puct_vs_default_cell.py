@@ -198,7 +198,7 @@ B_THREADS = "info string Threads set to 3 -- NO EFFECT on the search: the search
     ("match.log", "info string VLStopAtPending set to true", "info string VLStopAtPending set to false", "took"),
     ("match.log", "gpu_gate: match_vs_uci: OK", "gpu_gate: match_vs_uci: OK shared", "GPU gate"),
     ("match.rc", "0", "124", "exit code 124"),
-    ("games.jsonl", '"options_b": {', '"options_b": {"CScale": "1.0", ', "seat B was given"),
+    ("games.jsonl", '"options_b":{', '"options_b":{"CScale":"1.0",', "seat B was given"),
     ("games.jsonl", '"nodes_b":800', '"nodes_b":1600', "nodes, draw rule"),
     ("games.jsonl", " --no-compile", "", "engine commands"),
     ("games.jsonl", '"termination":"rules"', '"termination":"illegal_or_null"', "terminations"),

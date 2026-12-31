@@ -127,7 +127,12 @@ The real engine at the pin with this net, on a CPU build of torch, both seats st
   default `Topk` 32, `CScale` 0.025, `CVisit` 50, `CScaleRoot` 7, `CVisitRoot` 900, `QVisitExpRoot` −1, `QSpreadFloor` 1e-8, `MinibatchSize` 0, `VLossWeight` 3, and
   for PUCT `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739, `FpuReduction` 0.33, `VLossWeight` 1. Both have `RepetitionDraw` `in_tree_twofold`.
 - **12 positions** from plies 16 to 60 of banked games, 800 nodes, new trees: PUCT made 74 forwards a move (54 to 129), the default 12 (10 to 13) [M].
-- REHEARSED
+  24 were planned; the probe's time limit ended it at half.
+- **The run was rehearsed** [M] with its launcher, reader, harness, engine and tablebases, but with a small untrained net, one slot, 24 nodes and 2 pairs, and
+  with a rule that opens part 2 whatever part 1 reads. A stop in the middle of `nodes` left no process, and the same command played that cell again. All five
+  cells that were played read clean, and each engine named its path.
+- **Not rehearsed with the real engine:** the cell `time` (at these sizes the default was the slower seat, so the rule left it out), several slots at once, and
+  anything on the card. The test below plays `time` and three slots with scripted engines; the smoke is the first proof on the card.
 
 ## Time on the card
 
