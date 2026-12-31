@@ -44,7 +44,11 @@ class _RowNet:
         return self._policy[index], wdl
 
 
-def _boards(seed: int, n: int = 16) -> list[chess.Board]:
+# Endings whose search meets proven nodes: a stalemate, a bare king after the queen is taken, a mate on the last rank.
+_ENDINGS = ("7k/8/8/5K2/8/8/6Q1/8 w - - 0 1", "6k1/5ppp/8/8/8/8/8/K2R4 b - - 0 1")
+
+
+def _boards(seed: int, n: int = 14) -> list[chess.Board]:
     rng = np.random.default_rng(seed)
     boards: list[chess.Board] = []
     while len(boards) < n:
@@ -56,7 +60,7 @@ def _boards(seed: int, n: int = 16) -> list[chess.Board]:
             board.push(moves[int(rng.integers(len(moves)))])
         if not board.is_game_over():
             boards.append(board)
-    return boards
+    return [*boards, *map(chess.Board, _ENDINGS)]
 
 
 def _search(tree: MCTSTree, seed: int) -> list[bytes]:
@@ -66,9 +70,10 @@ def _search(tree: MCTSTree, seed: int) -> list[bytes]:
         None, boards, device="cpu", rng=np.random.default_rng(0), evaluator=_RowNet(), tree=tree, root_node_ids=None,
         cfg=GumbelConfig(simulations=100, topk=16, temperature=0.0, c_scale=1.0, c_visit=50.0, q_spread_floor=2.0,
                          add_noise=True, gumbel_scale=1.0, repetition_draw="in_tree_twofold"),
-        per_game_simulations=[100 if i % 4 == 0 else 16 for i in range(len(boards))],
+        per_game_simulations=[100 if i % 4 == 0 or i >= 14 else 16 for i in range(len(boards))],
         per_game_rng=[np.random.default_rng((seed, i)) for i in range(len(boards))], target_batch=64, vloss_weight=1,
     )
+    assert {tree.get_solved_status(node) for node in range(tree.node_count())} == {-1, 0, 1, 2}
     out = [np.stack(probs).tobytes(), np.asarray(actions).tobytes(), np.asarray(values).tobytes(), repr(roots).encode()]
     for node in range(tree.node_count()):
         out += [a.tobytes() for a in tree.get_children_q(node, 0.0)]
