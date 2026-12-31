@@ -91,6 +91,7 @@ def opens(out: Path, plan: dict) -> int:
     collect._make_durable = lambda *a: None  # after a crash of the machine the proof is made anew, so nothing has to be on the disk
     vn_control.execute = fills
     links, permits, name, table = out / "links", out / "permits", given["name"], run_table.Table(run_table.load(given["name"]))
+    shared = out / "shared/forward-cache"  # cells.py programs has laid it there, or the try has ended. A line without a compiled net has none
     links.mkdir()
     permits.mkdir()
     run = links / f"{name}-01-{time.strftime('%Y%m%d')}"
@@ -98,7 +99,7 @@ def opens(out: Path, plan: dict) -> int:
                                           "skipped": [], "repinned": [], "goes_on_unread": []})
     write(permits / f"{name}-01.json", {
         "bank": given["bank"], "gpu_python": given["gpu_python"], "vsc": given["vsc"], "native": tc.native_inventory(Path(plan["pin"])), "revision": plan["revision"], "run": str(run),
-        "programs": str(out / "shared/forward-cache"), "line_permit": {"file": str(permits / f"{name}-line.json"), "sha256": tc.sha(permits / f"{name}-line.json")},
+        **({"programs": str(shared)} if shared.is_dir() else {}), "line_permit": {"file": str(permits / f"{name}-line.json"), "sha256": tc.sha(permits / f"{name}-line.json")},
         "parent": {"run": plan["link"], "end_sha256": tc.sha(Path(plan["link"]) / "end.json"),
                    "decision": {"file": given["decision"], "sha256": tc.sha(Path(given["decision"]))} if given["decision"] else None}})
     this, permit = Opens(), permits / f"{name}-01.json"

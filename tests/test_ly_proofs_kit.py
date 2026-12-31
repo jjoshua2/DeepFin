@@ -45,6 +45,17 @@ if __name__ == "__main__":
     sys.argv[0] = {real!r}
     runpy.run_path({real!r}, run_name="__main__")
 '''
+QUIET = '''def quiet():  # the tiny line has no Stockfish
+    sys.path.insert(0, {root!r})
+    from chess_anti_engine.simple_rl import collect
+    from tests.simple_rl_helpers import quiet_stockfish
+
+    collect._open_stockfish = quiet_stockfish
+
+
+if __name__ == "__mp_main__":  # a player that the cell's collect starts
+    quiet()
+'''
 SUPERVISOR = '''import sys
 from pathlib import Path
 
@@ -67,6 +78,15 @@ def play(c):  # a tiny game says nothing about the clock
 
 
 LEAST_COUNT = 0.0
+as_it_is = three
+
+
+def three(f):  # only a compiled net stays in its player, and its cache with it (tests/test_players_stay.py). Here nothing can be held, and the rule must have seen that
+    for r in f["rows"][1:]:
+        assert as_it_is({**f, "rows": [r]})[1].endswith("held no answer of the net before: [0, 0]")
+        for p in r["players"]:
+            p["held"] = 1
+    return as_it_is(f)
 '''
 
 
@@ -94,6 +114,9 @@ class Kit:
             shutil.copyfile(SOURCE / f"{name}.txt", self.kit / name)
         shutil.move(self.kit / "block.py", self.kit / "block_itself.py")
         (self.kit / "block.py").write_text(OPENER.format(root=str(ROOT), real=str(self.kit / "block_itself.py")))
+        cells, gate, main = (self.kit / "cells.py").read_text(), '    gpu_gate.require_gpu_idle("ly_proofs")\n', 'if __name__ == "__main__":\n'
+        assert (cells.count(gate), cells.count(main)) == (1, 1)
+        (self.kit / "cells.py").write_text(cells.replace(gate, gate + "    quiet()\n").replace(main, QUIET.format(root=str(ROOT)) + "\n\n" + main))
         (self.kit / "rules.py").write_text((self.kit / "rules.py").read_text() + CLOCK)
         made = {**bt.programs(here, conductor=("card", "holds"), job=("stand_in", "plays")), "supervisor": str(here / "walks.py")}
         Path(made["supervisor"]).write_text(SUPERVISOR.format(root=str(ROOT), kit=str(self.kit), me=made["supervisor"]))
@@ -188,7 +211,7 @@ def test_from_the_start_to_the_word(kit):
     assert copied
     assert all(q.stat().st_nlink == 1 for q in copied)
     assert [(r["generation"], r["plays"], r["place"][1]) for r in block["rows"]] == [(side["base"] + i, i, i - 1) for i in (1, 2, 3)]
-    assert all(p["held"] > 0 for r in block["rows"][1:] for p in r["players"])
+    assert all((p["left"], p["hits"] > 0) == (0, True) for r in block["rows"] for p in r["players"])
     assert not (kit.out / "two-b.json").exists()
     assert not (run / f"A/loop/gen_{side['base'] + 4:04d}/phase.json").exists()
 
@@ -199,7 +222,7 @@ def test_other_games_end_it_at_the_first_proof(kit):
     assert asked in text
     (kit.kit / "cells.py").write_text(text.replace(asked, asked + "seed=recorded.seed + 1, "))
     code, last = kit.ends(kit.begins())
-    assert (code, last[20:54]) == (1, "FAIL: proof 1: other than the line's"), kit.words.read_text()[-3000:]
+    assert (code, last[20:55]) == (1, "FAIL: proof 1: other than the line's"), kit.words.read_text()[-3000:]
     assert read(kit.kit / "verdict.json")["word"] == "FAIL"
     assert not any((kit.out / x).exists() for x in ("two", "links", "side.json"))
     code, last = kit.ends(kit.begins("why", "run-2"))

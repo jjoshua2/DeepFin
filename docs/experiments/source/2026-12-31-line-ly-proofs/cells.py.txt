@@ -124,7 +124,7 @@ def cell(out: Path, plan: dict, name: str) -> int:
     gpu_gate.require_gpu_idle("ly_proofs")
     from dataclasses import replace
 
-    from chess_anti_engine.simple_rl import collect
+    from chess_anti_engine.simple_rl import collect, compiled_forward
     from scripts.bench_collect_owner import load_settings
     from scripts.simple_rl_collect_gates import content_digest
 
@@ -143,9 +143,9 @@ def cell(out: Path, plan: dict, name: str) -> int:
     ends = [p["started_at"] + p["wall_seconds"] for p in s["procs"]]
     write(out / f"{name}.json", {
         "cell": name, **asked, "digest": d["content_sha256"], "rows": d["rows"], "games": s["games"], "games_sha256": sha(folder / "games.jsonl"), "openings": openings(folder / "games.jsonl"),
-        "calls": s["gumbel_leaf_batches"], "leaves": s["leaf_cache"]["leaves"], "hits": s["leaf_cache"]["hits"], "never_hit": s["leaf_cache_never_hit"], "last_record": max(ends),
+        "calls": s["gumbel_leaf_batches"], "leaves": s["leaf_cache"]["leaves"], "hits": s["leaf_cache"]["hits"], "never_hit": s["leaf_cache_never_hit"] if asked["cache"] else [], "last_record": max(ends),
         "collect_seconds": round(seconds, 1), "undisturbed": s["timing_independent"], "fill": s.get("forward_fill"), "dropped_turns": s.get("unread_dropped", {}).get("turns"),
-        "form": [recorded.forward_form, s["forward_form_realised"]], "from_disk": [[p["compiled_forward"]["from_disk"], p["compiled_forward"]["programs"]] for p in s["procs"] if p.get("compiled_forward")],
+        "form": [recorded.forward_form, s.get("forward_form_realised", compiled_forward.MODULE)], "from_disk": [[p["compiled_forward"]["from_disk"], p["compiled_forward"]["programs"]] for p in s["procs"] if p.get("compiled_forward")],
         "players": len(s["procs"]), "ended": load(folder / collect.PLAYERS_ENDED)["exit_codes"], "look": {k: s[k] for k in ("draw_rate", "mean_game_plies", "target_entropy", "prior_entropy")}})
     return 0
 
