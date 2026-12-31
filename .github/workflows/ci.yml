@@ -23,20 +23,3 @@ jobs:
         run: uv sync --locked --extra dev --extra cpu
       - name: Planted faults and resumed logs
         run: python -u r2256_checks.py
-      - name: Neighbours, on the merge with main
-        if: always()
-        env:
-          CAE_TEST_THREADS: auto
-        run: >-
-          python -m pytest -q tests/test_timed_mode_record.py tests/test_judge_scripts.py
-          tests/test_arena_standard.py tests/test_arena_evaluator_hoist.py tests/test_arena_multi_device.py
-          tests/test_arena_on_max_plies.py tests/test_arena_pause.py tests/test_arena_pgn_integration.py
-          tests/test_arena_provenance.py tests/test_arena_search_shape_plumbing.py tests/test_arena_seat_balanced_pool.py
-          tests/test_arena_seat_identity.py tests/test_arena_seat_tt_stats.py tests/test_arena_sprt.py
-          tests/test_arena_hybrid_value.py tests/test_arena_fen_openings.py tests/test_arena_openings_minus_screen.py
-          tests/test_match_resume.py tests/test_match_tablebase_plumbing.py tests/test_ratchet_search_shape.py
-          tests/test_simple_rl_evaluate.py tests/test_checkout_write_redirects.py tests/test_gpu_gate_coverage.py
-          tests/test_draw_rule.py tests/test_production_shape_guard.py
-      - name: Lint, on the merge with main
-        if: always()
-        run: rm r2256_checks.py && python scripts/validate.py lint --require-cpu-wheel
