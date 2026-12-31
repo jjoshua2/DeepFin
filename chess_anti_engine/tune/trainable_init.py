@@ -1018,6 +1018,9 @@ def _maybe_load_bootstrap(
 ) -> None:
     """Load pre-trained bootstrap model weights on fresh start (no checkpoint/warmstart).
 
+    No ``bootstrap_checkpoint`` means random weights on purpose. One that is named
+    but missing is refused: the run would train a random net in its place.
+
     IMPORTANT: Only loads MODEL WEIGHTS — skips optimizer/scheduler/step.
     The bootstrap was trained for ~13k steps with its own LR schedule; carrying that
     state causes: (1) step=13323 skips warmup entirely, (2) scheduler resumes
@@ -1056,9 +1059,14 @@ def _maybe_load_bootstrap(
     if not (tc.bootstrap_checkpoint and ckpt is None and (not restore.seed_warmstart_used)):
         return
     bp = Path(tc.bootstrap_checkpoint)
-    if not bp.exists():
-        print(f"[trial] WARNING: bootstrap checkpoint not found: {bp}")
-        return
+    if not bp.is_file():
+        raise RuntimeError(
+            f"bootstrap_checkpoint names a file that is not there: {bp} (looked at "
+            f"{bp.absolute()}; a relative path is read from the trial's own folder). "
+            "Refusing to train from random weights in its place. Put the file back or "
+            "name another one by its absolute path; for random weights on purpose, set "
+            "bootstrap_checkpoint: null and start with --fresh."
+        )
     print(f"[trial] Loading pre-trained bootstrap model weights: {bp}")
     ckpt_data = torch.load(str(bp), map_location=device)
     model_sd = ckpt_data.get("model") or ckpt_data.get("model_state_dict") or ckpt_data
