@@ -9,7 +9,7 @@ Every number says whether it was measured, calculated or guessed.
 |---|---|---|---|
 | 1. Leaf cache for players that stay | a chain's table: `run_change.gumbel_leaf_cache_entries: 16384` | on a card **other draws of the same kind** | a generation takes 0.90 to 0.96 times as long [calculated, for a learn step and a check that keep up] |
 | 2. Work that nobody reads | a chain's table: `run_change.drop_unread: true` | the same, byte for byte | 7 to 9 s of a play of about 150 s [calculated] |
-| 3. No second identity collect | a link's permit: `identity_played` | the same | 258 s a link [measured, `LV`'s first two links: 258 and 268 s]; 263 to 726 s in `LS`'s |
+| 3. No second identity collect | a link's permit: `identity_played` | the same | 258, 268 and 354 s in `LV`'s first three links, 263 to 726 s in `LS`'s four [measured] |
 | 4. One folder of compiled programs | a link's permit: `programs` | the same | about 230 s a link [calculated: 77 to 89 s of compiling and one start of a block, which costs 148 s, both measured in `LV`] |
 
 A link of `LV` has 120 generations and takes about seven hours, so 3 and 4 are worth about 1% each [calculated]. **1 and 2 shorten the play. The line gains by them only as far as the learn step and the supervisor's check do not already end after the play.**
@@ -54,19 +54,28 @@ opening and no setting of the table. Where none of these is another one, the sam
 
 | What the collect goes by | How it is compared |
 |---|---|
-| code, native modules, interpreter, bank, reference | by the permits and start records of the two links, also in every recount |
+| code, native modules, the interpreter's path, bank, reference | by the permits and start records of the two links, also in every recount |
 | packages | names, versions and times of installation, written into the job's log when it made the collect, and read again at the claim |
+| interpreter, and the C, mathematics and C++ libraries of the system | place, size and time of the interpreter's own file behind its links, and of every library that it says it has loaded with those three, in the same way. An upgrade of the system puts others in the same places without a boot |
 | driver | its files, in the same way. The card is not asked |
 | card | by the boot, whose number is compared: a card is not changed without one |
 
 Anything else than equality refuses the claim, and a permit without the name makes the collect. A collect that was itself only named cannot be named again. A boot in the middle of a link is as before: a resume does not repeat the collect.
+What the job cannot look at is written down as `null`. That ends no job, because the collect itself does not need it, but it is never the same later, so such a collect cannot be named.
 **It takes effect from the second link of the new pin on:** older jobs did not write down what they saw of the machine.
 
 ### 4. One folder of compiled programs
 
 Every link compiles the same seven programs. Its first generation then has players that do not stay, so the first block ends after one generation. With `programs` in the permit `<run>/forward-cache` is a symbolic link to a folder that the links share.
-Triton's lists of files hold whole paths, which is why copying the folder failed. So torch, triton and the driver get the folder's own path. The rule for emptying it is the old one: another torch, CUDA, Python or network code, a fill that did not finish, a missing program, more than 2 GiB.
-A fault in the folder would now meet the next link too, and it ends as today: the job fails, the folder counts as not filled, and the next try makes it anew.
+Triton's lists of files hold whole paths, which is why copying the folder failed. So torch, triton and the driver get the folder's own path. It may lie in no run's folder, because it is emptied there. The rule for emptying it is the old one: another torch, CUDA, Python or network code, a fill that did not finish, a missing program, more than 2 GiB.
+
+**A fault in the folder would now meet every later link,** so two things are new, for a run's own folder too:
+
+- `filled.json` lists size and digest of every file of torch's and triton's parts. Before a job's players start they are compared. If one is torn or gone, all programs are made anew in the same try and no job fails. Without that a torn file ended every try and every later link at the same place: torch's sources by an
+  error, its libraries by a signal, after which nobody can say anything [measured on the processor, by the review]. In the line these are 1,300 files of 46 MB. The look takes 0.1 s, and 0.4 s when they have to be read from the disk [measured]. It is made once for each block, and once or twice for a single job.
+- A player that makes no programs itself and in which one does not run takes `filled.json` away, as it did for one that is missing. That job fails, and the next try makes all anew. It is so for a kernel, too, that the driver refuses though its file is whole.
+
+The driver's own part changes while the line plays and is not compared. **If the players end by a signal although the listed files are whole, the folder has to be deleted by hand.**
 
 ## Tests
 
@@ -77,23 +86,36 @@ On the processor, without a card:
 - 4,000 positions with three men, with a distance only where it is needed: the same answers.
 - Three generations by players that stay and keep leaves, with both forms of the net: rows, games, statistics and the cache's own counters are those of fresh processes. With a net that gives each row the same answer in any batch they are those without a cache. A player that forgets nothing plays
   other games, and the audit rejects it.
-- The tiny line with real processes: a block of three generations with `drop_unread` has the games, rows, nets, averages and optimizers of single jobs without it.
-- Three links, of which the later two name the first one's identity collect, through claim, walk and recount. Refused: another boot, driver or set of packages, another pin, a link that made none, a changed log.
-- A second run finds the programs in the shared folder when the first run is gone.
+- The tiny line with real processes: a block of three generations with `drop_unread` has the games, rows, nets, averages and optimizers of single jobs without it. With the cache as well the block is whole, every generation hits, and the audit and the recount pass.
+- Three links, of which the later two name the first one's identity collect, through claim, walk and recount. Refused: another boot, driver, interpreter, system library or set of packages, a part that one of the two did not see, another pin, a link that made none, a changed log.
+- A second run finds the programs in the shared folder when the first run is gone. Then all of its files are cut in the middle: the third run makes them anew and plays, and the fourth finds them.
+- With everything off, the tiny line and four whole collects give the games, rows, nets, averages and optimizers of `LV`'s pin, each with its own native module [measured by the review].
+
+## Not shown yet
+
+- **Nothing here has run on a card,** and no saving was measured. The seconds and percentages above are calculated from sealed generations of the line.
+- **That triton takes no file away after the filling** is not shown. In four links of the line none was written after it [measured by the review]. If one did go, the next block would make all programs anew and say so in `forward_fill`; the games would be right and the time would be lost.
+- **The tiny line with the cache passed at the second try.** At the first its trainer stood still for 99 s between its last update and its readings, where 0.4 to 1.1 s are usual [measured], so the block ended after one generation, as it should after 60 s. That is where the net is saved. A slow disk is the likely
+  cause [guessed]; it was not proven.
+- **An answer of an earlier net was met only after some generations** in the test with the player that forgets nothing: two generations in a row need not share an opening. So equal games over one or two generations do not show that a cache is emptied. The count of answers that are left does, in every generation.
 
 ## What the card has to show
 
 | Proof | Passed when | Card |
 |---|---|---|
-| **A replay of the last generation before the change,** at the new pin and with `drop_unread` on, from its own net, openings and seeds | `games.jsonl` is equal byte for byte and `content_digest` gives the same digest for the rows | about 5 minutes [calculated: 85 s of compiling, 150 to 200 s of play] |
-| The same with it off, only if the first is not equal | as above. It tells the pin from the setting | 5 minutes |
-| **The leaf cache on a copy of the line:** short blocks with and without, both with `drop_unread`, in the order off, on, on, off | every player hits, none has answers left, `leaf_cache_never_hit` is empty; and the time from seal to seal decides whether the table asks for it | four cells of about 16 minutes, 65 in all [guessed: five generations a cell]. One such round tells 4% apart, not less |
-| The first link at the new pin | makes the identity collect and fills the shared folder, as every link does today | none beyond today's |
-| The second link | names the collect and finds the programs: its first job is a generation, and its first block has twelve | none |
+| 1. **A replay of the last generation before the change,** at the new pin, from its own net, openings and seeds, with the settings that the next link will have: `drop_unread` on if its table asks for it, else off | `games.jsonl` is equal byte for byte and `content_digest` gives the same digest for the rows | about 5 minutes [calculated: 85 s of compiling, 150 to 200 s of play] |
+| The same with `drop_unread` off, only if it was on and the first is not equal | as above. It tells the pin from the setting | 5 minutes |
+| 2. **The same net, openings and seeds with the leaf cache as well** | read: the share of the leaves that hit, the number of network calls and the seconds of play, against those of 1. The table asks for the cache if the play is shorter. If it is shorter by less than 10%, both are played once more in the other order, and both pairs have to say so | about 5 minutes, or 15 with the second pair [calculated as above] |
+| 3. **One block of three generations with players that stay and the cache,** on a copy of the line | from the second generation on every player held answers and had none left at the new net, all of them hit, and `leaf_cache_never_hit` is empty. No replay shows this, because its players are new | about 15 minutes [calculated: 85 s of compiling, 148 s to start a block, 3 times 210 s], and 4 to 6 more if the copy has to make the identity collect |
+| The first link at the new pin | makes the identity collect and fills the shared folder, as every link does today. Its log names all four parts of the machine, none as `null` | none beyond today's |
+| The second link | names the collect and finds the programs: its first job is a generation without `forward_fill`, and its first block has twelve | none |
+
+Nothing else works on the machine during 1 to 3. **What the line gains by a shorter play follows from the sealed times of its learn step and its check, and not from a race of short blocks.** The first plan had one: four cells of five generations, off, on, on, off, 65 minutes. It could not have told what it was for. The same contrast over seven sealed links
+in which nothing was changed (628 windows, which overlap) has two standard deviations of 21% from seal to seal and of 20% for the play alone, and 1.4% for the number of network calls [measured by the review, beside other work on the machine]. The gain that is expected is 4 to 10%.
 
 **Without the card,** as the rule for later pins asks: two small generations at both pins on the processor, and the list below, read by somebody who did not write the changes.
 
-**In what order.** `identity_played`, `programs` and the repaired gate need a new pin and no table. `drop_unread` and the leaf cache need a table that continues the line. If the cells speak against the cache, that table can ask for `drop_unread` alone.
+**In what order.** `identity_played`, `programs` and the repaired gate need a new pin and no table. `drop_unread` and the leaf cache need a table that continues the line. If the replays speak against the cache, that table can ask for `drop_unread` alone.
 
 ## What differs from LV's pin
 
@@ -109,7 +131,7 @@ LV runs at `763e392d4`. In everything that a job, its supervisor, the audit and 
 | `inference.py` | 2: how often the graphs' place is looked at; every time without the setting |
 | `simple_rl/collect.py`, `common.py`, `union.py`, `scripts/simple_rl_loop.py`, `vp_checks.py` | 2: the setting, its record and its refusals. 1: the caches are dropped |
 | `mcts/leaf_cache.py`, `simple_rl/players_ahead.py` | 1: dropping, and the player's word |
-| `simple_rl/compiled_forward.py` | 1: a net that takes other weights says so. 2: it is looked at again at once. 4: the folder's own path |
+| `simple_rl/compiled_forward.py` | 1: a net that takes other weights says so. 2: it is looked at again at once. 4: the folder's own path, and the digests of its files |
 | `scripts/run_table.py`, `run_checks.py`, `runs/__init__.py` | 1 and 2: what a table may ask, and its proof |
 | `scripts/run_identity.py` (new), `rl_run_phase.py`, `vn_control.py`, `vo_control.py`, `vp_control.py` | 3: a plan without the collect; the identity job writes down what it sees of the machine |
 | `scripts/run_control.py`, `vp_operator.py` | 3 and 4: the two fields of a permit |

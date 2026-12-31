@@ -8,9 +8,11 @@ these is another one the answer is the one that is sealed. So a link may name th
 - by the records, at the claim and in every recount: that run is sealed, lies beside this one, made the collect itself and passed; its pin,
   its native modules, its interpreter and its reference are this permit's;
 - by the machine, at the claim: what that job saw of it when it began (``RUN_GROUND`` in its log) is there now. That is the boot, the driver's
-  files and the interpreter's packages. A card is not changed without a boot.
+  files, the interpreter's packages, and the interpreter itself with the libraries of the system that it runs on. An upgrade of the system puts
+  others in their places, under the same names and without a boot. A card is not changed without a boot.
 
-Otherwise the claim is refused, and a permit without the name makes the collect. A boot in the middle of a link is as before: a resume does
+Otherwise the claim is refused, and a permit without the name makes the collect. What the job could not look at stands as ``null`` in its log and is
+never the same later: the job goes on, because its own collect does not need it. A boot in the middle of a link is as before: a resume does
 not repeat the collect, and the next link cannot name it any more.
 """
 
@@ -18,6 +20,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import subprocess
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -26,14 +30,24 @@ from scripts.vm_control import boot_id
 
 FIELD, SAYS = "identity_played", "RUN_GROUND "
 SAME = ("bank", "revision", "native", "gpu_python", "vsc")  # of a permit: all that the collect goes by
+#: What the native modules and torch take from the system. The interpreter alone does not load the last one.
+LIBRARIES = ("libc.so.6", "libm.so.6", "libstdc++.so.6")
+#: Asked of the interpreter itself, because only its own loader knows which files it gets: every library that it has open with these.
+LOADED = '''import ctypes, sys
+for x in sys.argv[1:]: ctypes.CDLL(x)
+for x in sorted({x.split(None, 5)[5].strip() for x in open("/proc/self/maps") if ".so" in x}): print(x)'''
 
 
 def _digest(x: Any) -> str:
     return hashlib.sha256(json.dumps(x).encode()).hexdigest()
 
 
+def _stat(path: Path) -> tuple[int, int]:
+    return (at := path.stat()).st_size, at.st_mtime_ns
+
+
 def _files(folder: Path) -> list[tuple[str, int, int]]:
-    return sorted((p.name, (at := p.stat()).st_size, at.st_mtime_ns) for p in folder.iterdir())
+    return sorted((p.name, *_stat(p)) for p in folder.iterdir())
 
 
 def driver(root: Path = Path("/")) -> str:
@@ -52,12 +66,28 @@ def packages(python: Path) -> str:
     return _digest(found)
 
 
-def ground(python: str) -> dict[str, str]:
-    return {"boot": boot_id(), "driver": driver(), "packages": packages(Path(python))}
+def interpreter(python: Path) -> str:
+    """A digest of place, size and time of the interpreter's own file, behind every link to it, and of each library that it runs on. It starts for that, without its packages."""
+    asked = subprocess.run([str(python), "-I", "-S", "-c", LOADED, *LIBRARIES], capture_output=True, text=True, check=False, timeout=60)
+    loaded = asked.stdout.splitlines()
+    check(asked.returncode == 0 and all(any(Path(x).name.startswith(name) for x in loaded) for name in LIBRARIES), f"{python} does not say what it runs on (exit {asked.returncode}): {asked.stderr[-300:]}")
+    return _digest([(x, *_stat(Path(x))) for x in (str(python.resolve(strict=True)), *loaded)])
+
+
+def ground(python: str) -> dict[str, str | None]:
+    """What there is of the machine now. None: it could not be looked at, and the reason goes to the error output."""
+    at, seen = Path(python), dict[str, str | None]()
+    for name, look in {"boot": boot_id, "driver": driver, "packages": lambda: packages(at), "interpreter": lambda: interpreter(at)}.items():
+        try:
+            seen[name] = look()
+        except (OSError, ValueError, subprocess.SubprocessError) as exc:
+            print(f"{FIELD}: the {name} cannot be looked at: {exc}", file=sys.stderr, flush=True)
+            seen[name] = None
+    return seen
 
 
 def says(run: Path) -> None:
-    """For the identity job, once the gate has let it in."""
+    """For the identity job, once the gate has let it in. It ends no job."""
     print(SAYS + json.dumps(ground(read(run / "start.json")["gpu_python"]), sort_keys=True), flush=True)
 
 
@@ -80,7 +110,7 @@ def played(entry: Any, a: dict) -> dict:
 
 
 def still(entry: dict, python: str) -> None:
-    """For a claim: the machine is as that job saw it."""
+    """For a claim: the machine is as that job saw it. What one of the two did not see, or does not name, is another."""
     now = ground(python)
-    other = sorted(k for k in {*now, *entry["ground"]} if now.get(k) != entry["ground"].get(k))
+    other = sorted(k for k in {*now, *entry["ground"]} if now.get(k) is None or now[k] != entry["ground"].get(k))
     check(not other, f"{FIELD}: another {', '.join(other)} than when {Path(entry['run']).name} made the collect: it is due, by a permit without {FIELD}")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -17,7 +18,8 @@ from scripts import rl_run_phase, run_identity, run_table, vm_control, vp_operat
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
 
-SEEN = {"boot": "b", "driver": "d", "packages": "p"}
+SEEN = {"boot": "b", "driver": "d", "packages": "p", "interpreter": "i"}
+GROUND = run_identity.ground  # ``line`` has a stand-in in its place for as long as it is there
 
 
 class Walk(rt.Walk):
@@ -91,6 +93,19 @@ def test_the_claim_looks_whether_the_machine_is_the_same(line: SimpleNamespace, 
             now[k] = SEEN[k]
 
 
+@pytest.mark.parametrize(("then", "now", "other"), [
+    ({**SEEN, "driver": "2"}, SEEN, "driver"), ({**SEEN, "interpreter": "2", "boot": "2"}, SEEN, "boot, interpreter"), ({k: SEEN[k] for k in SEEN if k != "interpreter"}, SEEN, "interpreter"),
+    (SEEN, {k: SEEN[k] for k in SEEN if k != "driver"}, "driver"), (SEEN, {**SEEN, "packages": None}, "packages"), ({**SEEN, "driver": None}, SEEN, "driver"),
+    ({**SEEN, "driver": None}, {**SEEN, "driver": None}, "driver")])
+def test_what_one_of_them_does_not_name_or_did_not_see_is_another(monkeypatch: pytest.MonkeyPatch, then: dict[str, Any], now: dict[str, Any], other: str) -> None:
+    """As the log of a job from before a part was looked at. Two that both saw nothing are not the same."""
+    monkeypatch.setattr(run_identity, "ground", lambda _: now)
+    with pytest.raises(ValueError, match=f"identity_played: another {other} than when LL-01-20261231 made the collect"):
+        run_identity.still({"run": "/runs/LL-01-20261231", "ground": then}, "/py")
+    monkeypatch.setattr(run_identity, "ground", lambda _: dict(SEEN))
+    run_identity.still({"run": "/runs/LL-01-20261231", "ground": SEEN}, "/py")
+
+
 Sealed = Callable[..., tuple[dict[str, Any], dict[str, Any]]]
 
 
@@ -115,7 +130,7 @@ def sealed(tmp_path: Path) -> Sealed:
 def test_what_the_records_must_say(sealed: Sealed) -> None:
     entry, a = sealed()
     assert run_identity.played(entry, a) == {**entry, "ground": SEEN}
-    for k in run_identity.SAME:
+    for k in ("bank", "revision", "native", "gpu_python", "vsc"):  # by name: a field that is taken out of the list there is missed here
         with pytest.raises(ValueError, match=f"LL-01-20261231 had another {k}"):
             run_identity.played(entry, {**a, k: "another"})
     for bad in (None, {**entry, "x": 1}, {"run": entry["run"]}):
@@ -179,6 +194,64 @@ def test_what_is_seen_of_the_machine(tmp_path: Path) -> None:
     (site / "numpy-2.4.0.dist-info").mkdir()
     seen.append(run_identity.packages(python))
     assert len(set(seen)) == 3
+
+
+def test_another_file_in_the_place_of_the_interpreter_or_a_library_is_seen(tmp_path: Path) -> None:
+    """As after an upgrade of the system: the same names, the same links to them, no boot. The interpreter is a stand-in, which says what it has loaded."""
+    system, python = tmp_path.resolve() / "usr", tmp_path / "venv/bin/python"
+    for x in ("bin", "lib"):
+        (system / x).mkdir(parents=True)
+    python.parent.mkdir(parents=True)
+    python.symlink_to(system / "bin/python3")
+    (system / "bin/python3").symlink_to("python3.10")
+    libraries = [system / "lib" / x for x in ("libc.so.6", "libm.so.6", "libpython3.10.so.1.0", "libstdc++.so.6.0.30")]
+
+    def installs(version: str, says: list[Path] = libraries, code: int = 0) -> None:
+        (system / "bin/python3.10").write_text("\n".join(["#!/bin/sh", f"# {version}", *(f"echo '{x}'" for x in says), f"exit {code}"]) + "\n")
+        (system / "bin/python3.10").chmod(0o755)
+        os.utime(system / "bin/python3.10", (1, 1))  # of another size
+
+    for x in libraries:
+        x.write_text("1")
+        os.utime(x, (1, 1))
+    installs("3.10.12-1~22.04.15")
+    seen = [run_identity.interpreter(python)]
+    assert run_identity.interpreter(python) == seen[0]
+    installs("3.10.12-1~22.04.18.1")
+    seen.append(run_identity.interpreter(python))
+    for x in libraries:
+        x.write_text("2")
+        os.utime(x, (2, 2))  # of the same size
+        seen.append(run_identity.interpreter(python))
+    assert len(set(seen)) == 6
+    for say, code in ((libraries[1:], 0), (libraries[:-1], 0), ([], 0), (libraries, 1)):
+        installs("another", say, code)
+        with pytest.raises(ValueError, match="does not say what it runs on"):
+            run_identity.interpreter(python)
+
+
+def test_what_this_interpreter_runs_on() -> None:
+    """The real one: its own file, not the environment's link to it, and the libraries of the system."""
+    python = Path(sys.prefix) / "bin/python"
+    said = subprocess.run([str(python), "-I", "-S", "-c", run_identity.LOADED, *run_identity.LIBRARIES], capture_output=True, text=True, check=True).stdout.splitlines()
+    assert all(Path(x).is_file() and Path(x).resolve() == Path(x) for x in said), said
+    assert all(any(Path(x).name.startswith(name) for x in said) for name in ("libc.so.6", "libm.so.6", "libstdc++.so.6")), said
+    assert run_identity.interpreter(python) == run_identity.interpreter(python.resolve())
+
+
+def test_what_cannot_be_looked_at_ends_no_job(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """A machine without the driver's files where they are looked for, as every one without a card. The collect itself does not need to know."""
+    looks = run_identity.driver
+    monkeypatch.setattr(run_identity, "driver", lambda: looks(tmp_path))
+    monkeypatch.setattr(run_identity, "ground", GROUND)
+    seen = run_identity.ground(str(tmp_path / "none/bin/python"))
+    assert {k: v is None for k, v in seen.items()} == {"boot": False, "driver": True, "packages": True, "interpreter": True}
+    out, err = capsys.readouterr()
+    assert out == ""  # before-permit's answer is read from there
+    assert [x.split(":")[1] for x in err.splitlines()] == [f" the {k} cannot be looked at" for k in ("driver", "packages", "interpreter")]
+    write(tmp_path / "start.json", {"gpu_python": str(tmp_path / "none/bin/python")})
+    run_identity.says(tmp_path)
+    assert json.loads(capsys.readouterr().out.removeprefix(run_identity.SAYS)) == seen
 
 
 def test_this_interpreter_has_packages() -> None:

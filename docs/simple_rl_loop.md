@@ -1287,8 +1287,8 @@ CPU. It says nothing when they agree. How it runs beside a line, and where its l
 **The programs on disk** are in `<run-dir>/forward-cache`. A new generation's net finds them, because they depend on
 the code and not on the weights. One process fills the folder before any game is played (about a minute, once), and
 `filled.json` is written last. The driver empties the folder and has it filled again when that file is missing, when
-torch, CUDA, Python or the network's code is another one, or when the folder is over 2 GiB. The folder can be deleted
-at any time between two collects.
+torch, CUDA, Python or the network's code is another one, when a file of torch's or triton's is gone or is not the one
+that `filled.json` lists, or when the folder is over 2 GiB. The folder can be deleted at any time between two collects.
 
 The filling comes before the collect's clock. `stats.json` of that generation names it in `forward_fill` (reason,
 seconds, pause), and `wall_seconds` and `paused_seconds` do not contain it. A pause holds it as well; the

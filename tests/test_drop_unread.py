@@ -335,6 +335,14 @@ def test_how_often_the_graphs_are_checked(every: int, looks: int) -> None:
     assert checks[0] == looks + 2  # graphs_held asks, too
 
 
+def test_graphs_that_are_bound_to_nothing_yet_are_looked_at_whatever_was_counted() -> None:
+    _, graphs, checks = _bound(64)
+    graphs._unchecked = 0
+    graphs._check_binding()
+    assert checks[0] == 1
+    assert graphs._binding is not None
+
+
 @pytest.mark.parametrize("found", [False, True])
 @pytest.mark.parametrize("moves", [
     lambda net: setattr(net, "weight", torch.nn.Parameter(net.weight.detach().clone())), lambda net: net._parameters.update(bias=torch.nn.Parameter(net.bias.detach().clone())),
