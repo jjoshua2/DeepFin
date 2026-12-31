@@ -121,6 +121,25 @@ There is one look, after `time1`, and it can only end the match against PUCT. Th
 
 A small lead can be missed. That is accepted: a search that is only a little better would not be worth a new default with other constants.
 
+### Amendment of 2026-12-31, before any game: a stricter look
+
+Decided by the coordinator after the second review. No cell of this run had been played, not even the smoke. Everything else in this record stays.
+
+- **The match starts with the look:** the first start ends after `time1`. `time2` needs a start of its own.
+- **`time2` is not played if the estimate at the look is below 0,** also when its interval still reaches above 0. The estimate is the first of the three numbers of
+  `elo` for `time1` in the decision file. An even score is not below 0.
+- **The word for that case is NOT AHEAD AT THE LOOK.** The engine's default stays, as in the table's first row. That row still holds when the whole interval is below 0.
+- **No program enforces this.** Launcher and reader are unchanged, with the hashes [below](#commands-and-files). In that case the reader still says "THE LOOK LETS IT GO
+  ON: PLAY THE REST"; then this amendment counts, and whoever runs the match does not start `time2`.
+- It can only end the match against PUCT, never for it.
+
+| True difference at equal time | −150 | −100 | −50 | 0 | +50 | +100 |
+|---|---:|---:|---:|---:|---:|---:|
+| The match ends at the look, with this amendment [C] | > 99 % | 99 % | 90 % | 50 % | 10 % | 1 % |
+| AHEAD at the end, with this amendment [C] | < 1 % | < 1 % | < 1 % | 2 % | 61 % | 99 % |
+
+These two rows take the place of those in the table above, at the same spread of 0.31 a pair. So the price is about 2.5 points of the chance to see a true +50 [C].
+
 ## How equal time is found
 
 The time of a move in the counted cells is not the engine's: six games share the machine and the net is not compiled. So:
