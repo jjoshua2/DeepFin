@@ -60,7 +60,7 @@ It is of the kind of another number of players, and that is why it needs a table
 - **It cannot tell what the cache did to the strength.** It measures growth and change together, nothing is compared with a line without the cache, and it is good to about ±21 Elo. A cost of a few Elo is lost in it.
 - **A reading below +30 is therefore no finding against the cache,** and one far above it none for it. It is judged by the plan like any other.
 - **One thing to say with it:** the older four nets were made by LV and the newer four by LY.
-- **What would show a fault of the cache** is not the reading but the audit of every generation: a player that still holds an answer of an earlier net rejects the generation, and the line stops. A cache in which nothing ever hits stops nothing. It gives no wrong answer, it only saves nothing: the job's log warns and `leaf_cache_never_hit` names the player, so [a person looks there](#the-first-links).
+- **What would show a fault of the cache** is not the reading but the audit of every generation: a player that still holds an answer of an earlier net, or a player in which nothing ever hits, rejects the generation, and the line stops.
 
 ## Before the first claim
 
