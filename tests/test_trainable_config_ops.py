@@ -642,7 +642,7 @@ def test_restart_required_keys_match_the_reloader(
     # `_check_exploit_replay_share_fraction`). `+ 1` would push them out of range
     # and turn the reading into a void whole-document rejection; perturb them
     # inside the range so their reload class stays observable.
-    loader_unit_fraction_keys = frozenset({"exploit_replay_share_fraction"})
+    loader_unit_fraction_keys = frozenset({"exploit_replay_share_fraction", "sf_pid_wdl_regret_min"})
 
     def _mutate(key: str, value: object) -> object:
         if isinstance(value, bool):

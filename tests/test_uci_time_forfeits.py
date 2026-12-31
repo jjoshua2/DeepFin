@@ -16,10 +16,12 @@ The watchdog's last moment net of ``MoveOverheadMs`` (F1) is pinned in
 from __future__ import annotations
 
 import dataclasses
+import itertools
 import os
 import sys
 import threading
 import time
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import MagicMock
@@ -655,9 +657,31 @@ def test_a_clock_too_short_to_search_is_answered_at_once(out, go, source, setup)
         engine.close()
 
 
+def _own_clock() -> Callable[[], float]:
+    """An engine clock that moves 10 us at each reading, whatever the machine does. On the real one a
+    pause of the test process of some 40 ms leaves the eval no time, and the first legal move is played."""
+    start, readings = time.monotonic(), itertools.count()
+    return lambda: start + 1e-5 * next(readings)
+
+
+def _wait_for_the_eval(engine: Engine, monkeypatch) -> list[float]:
+    """The real fresh eval on its real thread, but the wait ends with its answer and not with its budget:
+    a busy machine starts the thread late. Returns the list of the budgets that the eval is given."""
+    budgets: list[float] = []
+    real = engine._bounded_fresh_eval
+
+    def spy(board, searchmoves, budget_s):
+        budgets.append(budget_s)
+        return real(board, searchmoves, None)
+
+    monkeypatch.setattr(engine_module, "_FRESH_EVAL_TIMEOUT_S", 60.0)
+    monkeypatch.setattr(engine, "_bounded_fresh_eval", spy)
+    return budgets
+
+
 def test_with_nothing_known_a_fresh_eval_answers_when_the_clock_allows(out, monkeypatch) -> None:
     worker = _mock_worker()
-    engine = Engine(worker, options=EngineOptions())
+    engine = Engine(worker, options=EngineOptions(), clock=_own_clock())
     budgets: list[float | None] = []
 
     def fresh(_board, _searchmoves, budget_s):  # the helper-thread round trip, stubbed
@@ -667,8 +691,8 @@ def test_with_nothing_known_a_fresh_eval_answers_when_the_clock_allows(out, monk
     monkeypatch.setattr(engine, "_bounded_fresh_eval", fresh)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
-        # Sudden death with 900 ms: answered at once, and 5 % of the 870 ms left
-        # (~43 ms) is far more than any loaded box needs to get here.
+        # Sudden death with 900 ms: answered at once, with 5 % of the 870 ms left
+        # (~43 ms) for the eval.
         engine.dispatch(parse_command("go wtime 900 btime 900"))
         assert out.wait_bestmoves(1) == ["g8f6"], out.text()
         assert "source=fresh_root_eval" in out.text()
@@ -685,15 +709,8 @@ def test_an_at_once_answer_spends_only_a_small_share_of_the_clock_on_an_eval(out
     # on. The eval may take at most 5 % of the 870 ms left after the overhead.
     worker = _mock_worker()
     worker.fresh_root_policy_bestmove.return_value = "g8f6"
-    engine = Engine(worker, options=EngineOptions())
-    budgets: list[float] = []
-    real = engine._bounded_fresh_eval
-
-    def spy(board, searchmoves, budget_s):
-        budgets.append(budget_s)
-        return real(board, searchmoves, budget_s)
-
-    monkeypatch.setattr(engine, "_bounded_fresh_eval", spy)
+    engine = Engine(worker, options=EngineOptions(), clock=_own_clock())
+    budgets = _wait_for_the_eval(engine, monkeypatch)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go wtime 900 btime 900"))
@@ -706,13 +723,14 @@ def test_an_at_once_answer_spends_only_a_small_share_of_the_clock_on_an_eval(out
         engine.close()
 
 
-def test_the_at_once_sources_are_tried_in_order(out) -> None:
+def test_the_at_once_sources_are_tried_in_order(out, monkeypatch) -> None:
     worker = _mock_worker()
     worker.tree_root_bestmove.return_value = "e7e5"
     worker.reply_book_bestmove.return_value = "c7c5"
     worker.root_policy_bestmove.return_value = "d7d5"
     worker.fresh_root_policy_bestmove.return_value = "g8f6"
-    engine = Engine(worker, options=EngineOptions())
+    engine = Engine(worker, options=EngineOptions(), clock=_own_clock())
+    _wait_for_the_eval(engine, monkeypatch)
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
         engine.dispatch(parse_command("go wtime 1 btime 1"))

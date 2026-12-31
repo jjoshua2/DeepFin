@@ -14,8 +14,10 @@ an operator pause window, both pass the flag with a reason. Agents' briefs forbi
 That is a rule, not a mechanism.
 
 The rule is the operator GPU check's rule (``operator_gpu_check.sh`` / ``gpu_guard.sh`` v3 /
-``gpu_scan.sh`` v4 in the experiment banks), with one change: no mandatory baseline file. All
-clauses run, and every probe fails closed:
+``gpu_scan.sh`` v4 in the experiment banks), with two changes. There is no mandatory baseline file. And
+the processes are looked at first: when they refuse, the card is not asked, because beside a card at work
+``nvidia-smi`` may take minutes to answer, and the job there may wait behind it. When they do not, all
+clauses run, the process scan once more after the card's answers. Every probe fails closed:
 
 * **Memory.** Every ``nvidia-smi --query-gpu=memory.used`` line is an integer <= the ceiling.
   The ceiling is ``idle_mib + 512`` from ``~/chess-artifacts/operations/GPU_IDLE_BASELINE``
@@ -105,8 +107,8 @@ and everything it starts) never calls this gate. The gate counts those processes
 the point.
 
 Test seam ``CAE_GPU_GATE_TEST=1``. It only makes the gate stricter or stops the program: it probes
-even under ``CUDA_VISIBLE_DEVICES=`` (empty) or a cpu device, reports whether torch is imported at the decision,
-and exits 97 right after a pass. The take-effect tests use it so that no gated tool runs past its
+even under ``CUDA_VISIBLE_DEVICES=`` (empty) or a cpu device, asks the card also when a process refuses,
+reports whether torch is imported at the decision, and exits 97 right after a pass. The take-effect tests use it so that no gated tool runs past its
 gate.
 """
 
@@ -909,6 +911,13 @@ def check(
         sharing, damage = sharing_policy(home, shared_need_mib, seams.today())
         if damage:
             notes.append(damage)
+    # The processes first (module text). Not with the override, whose line says all that the gate saw, nor without a device to look for.
+    if rdevs and reason is None and not test_mode and probe_processes(seams, self_pid, uid, sharing, home)[0]:
+        # A process on its way out was gone when the utilisation had been sampled, and refused nobody. It gets the same time here.
+        seams.sleep(UTIL_SAMPLES - 1.0)
+        why, _, scan_notes = probe_processes(seams, self_pid, uid, sharing, home)
+        if why:
+            return GateDecision(EXIT_REFUSED, "REFUSED", reasons=[why], notes=[*notes, *scan_notes])
     reasons, seen = [], []
     memory, utilisation = probe_memory(smi, home), probe_utilisation(smi, seams.sleep)
     for r, s in (memory, utilisation):
