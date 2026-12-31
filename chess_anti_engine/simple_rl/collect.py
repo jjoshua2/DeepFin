@@ -2641,8 +2641,15 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     compiled_record: dict[str, Any] | None = None
     torch.manual_seed(seed & 0xFFFFFFFF)  # seeded on both paths, as before (the shared path loads no model)
     if shared is None:
+        from chess_anti_engine.mcts import leaf_cache
+
         stays: dict[str, Any] = {"compared": ahead.compared} if ahead is not None and ahead.plays else {}
+        kept = ahead if stays and settings.gumbel_leaf_cache_entries else None
+        if kept is not None:  # the answers of the net before: a process that starts now would have none
+            kept.leaf_cache["held"] = leaf_cache.drop_all()
         model, evaluator, model_device, compiled_record = _own_network(spec, cfg["search"], None if ahead is None else ahead.evaluator, **stays)
+        if kept is not None:
+            kept.leaf_cache["left"] = leaf_cache.entries_held()
     else:
         model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
         evaluator = shared

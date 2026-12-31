@@ -464,6 +464,9 @@ class RunPhase(VpPhase):
         due = {"file"} if self.collect.get("forward_form", OFF["forward_form"]) == OFF["forward_form"] else {"file", "programs"}
         compared = [p["compared"] for p in own if p is not None]
         require(all(set(c) == due and min(c.values()) > 0 for c in compared), f"line {self.line}: the players of generation {self.g} compared {compared} tensors, and {sorted(due)} are due")
+        cache = [p.get("leaf_cache") for p in own if p is not None]
+        require(all(c is not None and c.get("left") == 0 for c in cache) if self.collect.get("gumbel_leaf_cache_entries") else not any(cache),
+                f"line {self.line}: what the players of generation {self.g} kept in their leaf caches of the net before: {cache}")
         return stays["plays"] > 1
 
     def collect_check(self) -> dict:

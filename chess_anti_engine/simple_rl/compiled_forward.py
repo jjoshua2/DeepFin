@@ -32,6 +32,8 @@ from typing import Any
 import chess
 import numpy as np
 
+from chess_anti_engine.weights_generation import weights_changed
+
 #: The settings ``CollectSettings.forward_form`` knows: the loaded net as it is, and this module's.
 MODULE, LEAN16_COMPILED = "module", "lean16_compiled"
 FORMS = (MODULE, LEAN16_COMPILED)
@@ -213,6 +215,7 @@ def takes(evaluator: Any, model: Any) -> int:
         other = [k for k, t in old.items() if not _same_bits(t, new[k])]
     if other:
         raise NotCompiled(f"the running net did not take the new weights: {', '.join(other)}")
+    weights_changed(evaluator.model)  # whoever keeps answers of this net has to forget them (mcts/leaf_cache.py)
     if (graphs := getattr(evaluator, "_eager_graphs", None)) is not None:
         graphs.replays = 0
         graphs.check_next()

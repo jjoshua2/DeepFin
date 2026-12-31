@@ -573,7 +573,7 @@ def test_a_closed_and_skipped_first_link_still_binds_the_pin(line, tmp_path):
 
 
 @pytest.mark.parametrize(("path", "value", "why"), [
-    (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing but the number of players and how the network runs"),
+    (("run_change",), {"resign_threshold": -0.8}, "a chain changes nothing but the number of players, their leaf cache and how the network runs"),
     (("run_change",), {"forward_form": "lean16"}, "run_change.forward_form"),
     (("run_change",), {"forward_form": "module", "forward_helpers": False}, "forward_form beside it must be a compiled one"),
     (("run_change",), {"forward_helpers": False}, "forward_form beside it must be a compiled one"),

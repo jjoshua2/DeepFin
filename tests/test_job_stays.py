@@ -84,6 +84,23 @@ def test_one_job_makes_the_bits_that_a_job_for_each_generation_makes(vp, control
         assert [x["plays"] for x in idle.values()] == [k + 1] * 2
 
 
+@pytest.mark.parametrize("more", [{"drop": True}, {"drop": True, "cache": 4096}], ids=["what nothing reads is left out", "and answers of the net are kept"])
+def test_a_shorter_play_makes_the_same_games_rows_and_nets(vp, control, tmp_path, more):
+    """By a table that asks for it, through the claim, the job, the audit and the recount. Only the reports differ, which name the settings and what was counted."""
+    w = _made(_stays(vp, tmp_path / "w", 3, **more), [0])
+    made = _bits(w)
+    assert made.keys() == control.keys()
+    other = {k.partition("/")[2] for k in made if made[k] != control[k]}
+    assert "collect/stats.json" in other
+    if "cache" not in more:  # a leaf that is answered from the cache makes its batch smaller, and with the size of a batch the last bits of its answers may change
+        assert all(k.endswith(".json") for k in other), other
+    assert _places(w) == [(1, 0, 1), (1, 1, 2), (1, 2, 3)]
+    for d in w.generations():
+        stats = read(d / "collect/stats.json")
+        assert stats["unread_dropped"]["plies"] > 0
+        assert (stats["leaf_cache"]["hits"] > 0) is ("cache" in more)
+
+
 def test_players_that_are_lost_beside_the_trainer_or_at_the_turn_are_replaced_by_new_ones(vp, control, tmp_path):
     """The generation that learns is made. The next one begins a block, and says why. The supervisor stops for neither."""
     w = _stays(vp, tmp_path / "w", 3, kills=(("early game", 2, "player"), ("asked", 3, "player")))

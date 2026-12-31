@@ -174,6 +174,140 @@ def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before
     assert not any(c.is_alive() for c in crew.children)
 
 
+# ---------------------------------------------------------------- the leaf cache (mcts/leaf_cache.py)
+
+ONCE = {"sims": 24, "tree_reuse": False, "repetition_draw": "in_tree_twofold", "drop_unread": True}  # as in the line, but for the number of searches: leaves that come again a ply or two later
+
+
+def _row_by_row() -> None:
+    """The net answers every row by itself. In a batch the answer goes by the batch's size, in the last bits, and a leaf that the cache answers makes the batch smaller."""
+    from chess_anti_engine.model.transformer import ChessNet
+
+    real = ChessNet.forward
+
+    def forward(self: Any, x: Any, **more: Any) -> Any:
+        assert not any(v is not None for v in more.values())
+        rows = [real(self, x[i:i + 1]) for i in range(len(x))]
+        return {k: torch.cat([r[k] for r in rows]) for k in rows[0]}
+
+    setattr(ChessNet, "forward", forward)
+
+
+def _alone(spec: Any) -> None:
+    _row_by_row()
+    REAL_PROC_MAIN(spec)
+
+
+def _alone_and_stays(spec: Any, *a: Any) -> None:
+    _row_by_row()
+    REAL_MAIN(spec, *a)
+
+
+REAL_PROC_MAIN = collect._proc_main
+
+
+def _forgets_nothing(spec: Any, *a: Any) -> None:
+    """A player whose cache is not told of the new net in any of the three ways: it is not dropped, the change is not declared, and the token does not see it."""
+    from chess_anti_engine.mcts import leaf_cache
+
+    setattr(leaf_cache, "drop_all", leaf_cache.entries_held)
+    setattr(cf, "weights_changed", lambda _: 0)
+    setattr(leaf_cache, "network_token", lambda *_, **__: 7)
+    REAL_MAIN(spec, *a)
+
+
+def _of(before: SimpleNamespace, entries: int) -> SimpleNamespace:
+    return SimpleNamespace(root=before.root, nets=before.nets, settings=replace(before.settings, **ONCE, gumbel_leaf_cache_entries=entries))
+
+
+def _games(gen: Path) -> dict[str, Any]:
+    return {**{k: x for k, x in content_digest(gen).items() if k != "collect_dir"}, "games": (gen / "games.jsonl").read_bytes()}
+
+
+@pytest.mark.parametrize("sealed", cf.FORMS, indirect=True)
+def test_players_that_stay_answer_from_their_cache_as_fresh_ones_do(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three nets in turn. Every generation is the one that fresh processes play with a cache of their own, whose counters are the same too. And of a net that gives each row the same
+    answer in any batch it is the one that is played without a cache."""
+    compiled, kept, none = before.settings.forward_form != cf.MODULE, _of(before, 4096), _of(before, 0)
+    if not compiled:
+        monkeypatch.setattr(collect, "_proc_main", _alone)
+        monkeypatch.setattr(players_ahead, "_main", _alone_and_stays)
+    at, fresh, off = (_copy(before, tmp_path / x) for x in ("at", "fresh", "off"))
+    digests, held = set(), []
+    with _crew(kept, at) as crew:
+        assert crew.lost() is None
+        for n, g in enumerate(range(FIRST, FIRST + 3), 1):
+            log = tmp_path / f"{g}.log"
+            log.touch()
+            crew.says(str(log))
+            stats = _collects(kept, at, g, crew, beside=True)
+            _collects(kept, fresh, g)
+            theirs, want = _sealed(_gen(at, g)), _sealed(_gen(fresh, g))
+            assert [k for k in want if theirs[k] != want[k]] == [], g
+            assert stats["leaf_cache"]["hits"] > 20
+            assert (stats["leaf_cache"]["clears"], stats["leaf_cache_never_hit"], stats["stays"]["plays"]) == (0, [], n)
+            assert all(p["leaf_cache"]["hits"] > 0 for p in stats["procs"])
+            held.append([p["stays"]["leaf_cache"] for p in stats["procs"]])
+            digests.add(want["content_sha256"])
+            if not compiled:
+                without = _collects(none, off, g)
+                assert _games(_gen(at, g)) == _games(_gen(off, g))
+                assert "leaf_cache" not in json.dumps(without["procs"][0].get("stays", {}))
+                assert set(without["leaf_cache"].values()) == {0}
+    assert len(digests) == 3
+    assert [x["left"] for of in held for x in of] == [0] * 6
+    # A loaded net goes with its generation, and its answers with it. A compiled one takes the next weights, so its answers have to be dropped.
+    assert [[x["held"] > 0 for x in of] for of in held] == [[False] * 2, *[[compiled] * 2] * 2]
+
+
+@pytest.mark.parametrize("sealed", [cf.LEAN16_COMPILED], indirect=True)
+def test_a_cache_that_is_not_told_of_the_new_net_would_be_seen(before: SimpleNamespace, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sensitivity of the comparison above, and of the audit. A player meets an answer of an earlier net where one of its openings comes again, which takes it a few generations."""
+    monkeypatch.setattr(players_ahead, "_main", _forgets_nothing)
+    kept = _of(before, 4096)
+    at, fresh = (_copy(before, tmp_path / x) for x in ("at", "fresh"))
+    same: list[bool] = []
+    stats: dict[str, Any] = {}
+    with _crew(kept, at) as crew:
+        assert crew.lost() is None
+        for g in range(FIRST, FIRST + 4):
+            log = tmp_path / f"{g}.log"
+            log.touch()
+            crew.says(str(log))
+            stats = _collects(kept, at, g, crew)
+            _collects(kept, fresh, g)
+            same.append(_games(_gen(at, g)) == _games(_gen(fresh, g)))
+    assert same[0]
+    assert not all(same[1:]), same
+    phase = _phase(tmp_path, forward_form=cf.LEAN16_COMPILED, gumbel_leaf_cache_entries=4096)
+    with pytest.raises(ValueError, match="kept in their leaf caches of the net before"):
+        phase.players_stayed(stats)
+
+
+def test_each_way_of_telling_the_cache_is_enough(seen: list[int]) -> None:
+    """A running net that takes other weights: the caches are dropped, the change is declared, and the token sees the weights by itself."""
+    from chess_anti_engine.mcts import leaf_cache
+    from chess_anti_engine.weights_generation import generation
+
+    def token() -> int:
+        return leaf_cache.network_token(leaf_cache.network_identity(ev)[1], policy_temp=1.0, transport="dense")
+
+    ev = DirectGPUEvaluator(_wrapped(FastForward(_net(5)), seen), device="cpu", max_batch=8, use_amp=False, legal_bf16=False, compiled_sizes=(4, 8))
+    first, table = token(), leaf_cache.cache_for(ev.model, 64)
+    assert token() == first
+    assert leaf_cache.cache_for(ev.model, 64) is table
+    was = generation(ev.model)
+    cf.takes(ev, _net(6))
+    assert generation(ev.model) == was + 1
+    assert token() != first
+    second = token()
+    with torch.no_grad():
+        next(iter(ev.model.parameters())).mul_(1.5)
+    assert token() != second
+    assert leaf_cache.drop_all() == leaf_cache.entries_held() == 0
+    assert leaf_cache.cache_for(ev.model, 64) is not table
+
+
 # ---------------------------------------------------------------- the weights and the counters
 
 def test_a_net_is_compared_with_its_file_bit_by_bit(tmp_path: Path) -> None:
@@ -559,8 +693,6 @@ def test_what_they_cannot_be_given(before: SimpleNamespace, tmp_path: Path, monk
     at, log, new = _copy(before, tmp_path / "at"), tmp_path / "log", tmp_path / "new"
     log.touch()
     new.touch()
-    with pytest.raises(ValueError, match="the leaf cache was never tried under that"):
-        Crew.of(_gen(at, 1), 1, before.nets[0], replace(before.settings, gumbel_leaf_cache_entries=1024), stays=True)
     with pytest.raises(ValueError, match="carried games have none: they have to be off"):
         Crew.of(_gen(at, 1), 1, before.nets[0], replace(before.settings, carry_games=True, tree_reuse=False), stays=True)
     with _crew(before, at) as crew:
@@ -779,3 +911,19 @@ def test_the_audit_knows_the_players_that_stay(tmp_path: Path) -> None:
     assert _phase(tmp_path).players_stayed(stats(2, 2, compared={"file": 40}))
     with pytest.raises(ValueError, match="are due"):
         _phase(tmp_path).players_stayed(stats(2, 2))
+    # What is left in their leaf caches of the net before: nothing, and it is said wherever they have one.
+    asks = _phase(tmp_path, forward_form=cf.LEAN16_COMPILED, gumbel_leaf_cache_entries=64)
+
+    def keep(*of: Any) -> dict[str, Any]:
+        out = stats(2, 2)
+        for p, x in zip(out["procs"], of, strict=True):
+            p["stays"].update({} if x is None else {"leaf_cache": x})
+        return out
+
+    good = {"held": 9, "left": 0}
+    assert asks.players_stayed(keep(good, good))
+    for bad in (keep(None, None), keep(good, None), keep(good, {"held": 9, "left": 1}), keep({"held": 9}, good)):
+        with pytest.raises(ValueError, match="kept in their leaf caches"):
+            asks.players_stayed(bad)
+    with pytest.raises(ValueError, match="kept in their leaf caches"):
+        phase.players_stayed(keep(good, None))

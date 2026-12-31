@@ -451,6 +451,21 @@ def counters() -> dict[str, int]:
     return {k: int(v) for k, v in _ext().leaf_cache_counters().items()}
 
 
+def entries_held() -> int:
+    """How many answers the caches of this process hold now."""
+    with _LOCK:
+        return sum(int(cache.stats()["entries"]) for ref, cache in _CACHE_OF.values() if ref() is not None)
+
+
+def drop_all() -> int:
+    """Forget every cache of this process, so that its next search makes a new one, bound to no network, as in a process that has just started.
+    For a process that goes on with another net. Returns how many answers they held."""
+    held = entries_held()
+    with _LOCK:
+        _CACHE_OF.clear()
+    return held
+
+
 def clear_all() -> int:
     """Empty every cache in this process (e.g. a health check that must reach the evaluator). Returns the count."""
     with _LOCK:
