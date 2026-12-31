@@ -85,7 +85,7 @@ class Net:
 SETTINGS = CollectSettings(
     games=GAMES, concurrency=128, sims=FULL, fast_sims=FAST, full_prob=0.25, topk=16, c_scale=1.0, c_visit=50.0,
     q_spread_floor=2.0, target_q_rescale=True, vloss_weight=1, gumbel_target_batch=64, repetition_draw="in_tree_twofold",
-    tree_reuse=False, draw_rule="threefold", temp_start=0.0, temp_floor=0.0, temp_decay_plies=10, max_plies=450,
+    tree_reuse=False, draw_rule="threefold", temp_start=0.0, temp_floor=0.0, temp_decay_plies=10, max_plies=int(os.environ.get("REPLAY_PLIES", "450")),
     root_noise_decay_moves=3, root_noise_decay_start_move=12, resign_threshold=-0.93, resign_consecutive=1,
     resign_playthrough=0.1, sf_labels=False,
 )
