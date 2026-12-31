@@ -36,8 +36,12 @@ class _RowwiseEvaluator:
 
     def __init__(self, max_batch: int = 64) -> None:
         rng = np.random.default_rng(1234)
-        flat = _PLANES * 64
-        self._w_pol = rng.standard_normal((flat, 4672)).astype(np.float32) * 0.05
+        flat, middle = _PLANES * 64, 32
+        # The policy goes through a narrow middle layer: one full flat x 4672 matrix, drawn anew for
+        # each search, took nearly all of this file's 120 s. Every output still depends on every
+        # input of its row, and the logits keep their spread.
+        self._w_mid = rng.standard_normal((flat, middle)).astype(np.float32) * 0.05
+        self._w_pol = rng.standard_normal((middle, 4672)).astype(np.float32) / middle ** 0.5
         self._w_wdl = rng.standard_normal((flat, 3)).astype(np.float32) * 0.05
         self._bufs = [np.zeros((max_batch, _PLANES, 8, 8), dtype=np.float32) for _ in range(2)]
         self.forwarded: list[np.ndarray] = []
@@ -48,7 +52,7 @@ class _RowwiseEvaluator:
     def evaluate_inplace_async(self, bsz: int, *, slot: int = 0) -> tuple[np.ndarray, np.ndarray, None]:
         x = self._bufs[slot][:bsz].reshape(bsz, -1).copy()
         self.forwarded.append(x)
-        pol = np.stack([row @ self._w_pol for row in x]) if bsz else np.zeros((0, 4672), np.float32)
+        pol = np.stack([row @ self._w_mid @ self._w_pol for row in x]) if bsz else np.zeros((0, 4672), np.float32)
         wdl = np.stack([row @ self._w_wdl for row in x]) if bsz else np.zeros((0, 3), np.float32)
         return pol.astype(np.float32), wdl.astype(np.float32), None
 
@@ -108,6 +112,8 @@ _POSITIONS = {
     "kr_vs_k_shuffle": ("4k3/8/8/8/8/8/8/R3K3 w - - 0 1", ["a1a2", "e8d8", "a2a1", "d8e8"]),
     "kq_vs_k_mating": ("7k/8/6K1/8/8/8/8/1Q6 w - - 0 1", []),
     "rook_endgame": ("8/5pk1/6p1/3R4/r4P2/6P1/5K2/8 w - - 0 40", ["d5d6", "a4a3", "d6d5", "a3a4"]),
+    # Few replies: a leaf is selected again before the batch has reached its last new one.
+    "king_and_pawn": ("8/8/4k3/8/4K3/8/4P3/8 w - - 0 1", []),
 }
 
 
@@ -128,13 +134,26 @@ def test_compacted_forward_builds_the_identical_tree(name: str, monkeypatch: pyt
 
 def test_the_fixtures_exercise_both_kinds_of_wasted_row(monkeypatch: pytest.MonkeyPatch) -> None:
     """Precondition for the identity test: terminal rows and duplicate
-    selections both occur (else the comparison would be vacuous)."""
+    selections both occur (else the comparison would be vacuous), and some
+    duplicate lies before an evaluated row, whose input then has to move up."""
     _, shuffle_stats, _ = _search(_board(*_POSITIONS["kr_vs_k_shuffle"]), sims=600, gather=32,
                                   compact=True, monkeypatch=monkeypatch)
     _, start_stats, _ = _search(_board(*_POSITIONS["start"]), sims=600, gather=32,
                                 compact=True, monkeypatch=monkeypatch)
     assert shuffle_stats.terminal_leaves > 0
     assert start_stats.duplicate_leaves > 0
+
+    real, moved = pool_module._distinct_leaf_rows, 0
+
+    def spy(leaf_ids: np.ndarray, is_term: np.ndarray, n: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        nonlocal moved
+        eval_rows, dup_rows, dup_first = real(leaf_ids, is_term, n)
+        moved += int(dup_rows.size > 0 and dup_rows[0] < eval_rows[-1])
+        return eval_rows, dup_rows, dup_first
+
+    monkeypatch.setattr(pool_module, "_distinct_leaf_rows", spy)
+    _search(_board(*_POSITIONS["king_and_pawn"]), sims=600, gather=32, compact=True, monkeypatch=monkeypatch)
+    assert moved > 0
 
 
 def test_fuzz_random_games_with_repetitions(monkeypatch: pytest.MonkeyPatch) -> None:
