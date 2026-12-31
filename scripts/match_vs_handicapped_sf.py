@@ -1258,9 +1258,9 @@ def build_parser(
                    help="cap on the hoisted evaluator's batch (default: 4096). "
                         "⚑ Our side searches ONE board per call, so the leaf "
                         "buffer a search asks for is leaf_buffer_rows(1, topk) "
-                        "= 512 at the play shape: below that this SHRINKS THE "
-                        "SEARCH (the C tree absorbs overflow leaves as "
-                        "pseudo-terminals carrying the root's Q), at or above it "
+                        "= 512 at the play shape: below that this CHANGES THE "
+                        "SEARCH (a full buffer is evaluated at once and the later "
+                        "leaves see a fresher tree), at or above it "
                         "the knob is INERT. The fingerprint carries the REALIZED "
                         "cap min(this, 512), so two runs at different inert "
                         "values still compare. 0 disables the hoisted evaluator "
@@ -1386,9 +1386,9 @@ def main() -> None:
     chunk_pairs = max(1, int(args.max_concurrent_games) // 2)
 
     # Refused BEFORE the checkpoint load, exactly as arena_standard does: the
-    # C search mins its leaf buffer against the evaluator's cap and ABSORBS the
-    # overflow leaves as pseudo-terminals carrying the root's Q, so a cap below
-    # the uncapped size changes the moves instead of just the memory.
+    # C search mins its leaf buffer against the evaluator's cap, evaluates a full
+    # buffer at once and goes on with a fresher tree, so a cap below the uncapped
+    # size changes the moves instead of just the memory.
     uncapped_leaf_rows, eval_leaf_cap_effective, cap_regime = resolve_eval_leaf_cap(
         eval_max_batch=int(args.eval_max_batch), side=side, device=str(args.device),
     )
@@ -1396,9 +1396,9 @@ def main() -> None:
         print(
             f"[idharness] WARNING: --eval-max-batch {args.eval_max_batch} < "
             f"{uncapped_leaf_rows}, the leaf buffer ONE board's search asks for "
-            f"at this shape: below that the C tree stops flushing and absorbs "
-            f"overflow leaves as pseudo-terminals carrying the root's Q, so this "
-            f"SHRINKS THE SEARCH rather than just capping memory. The realized "
+            f"at this shape: below that the C tree evaluates a full buffer at "
+            f"once and its later leaves see a fresher tree, so this CHANGES THE "
+            f"SEARCH rather than just capping memory. The realized "
             f"cap is in the fingerprint, so such a run is only comparable to "
             f"another run with the same one.",
             flush=True,
@@ -1475,6 +1475,9 @@ def main() -> None:
     if str(args.device).startswith("cuda") and args.eval_max_batch > 0:
         evaluator = build_arena_evaluator(
             model, device=str(args.device), max_batch=int(args.eval_max_batch),
+            # Same outputs bit for bit (#1414), so not in the fingerprint; they
+            # replay the EAGER forward, so not beside --compile.
+            cuda_graphs=not args.compile,
         )
 
     pgn_writer = None
@@ -1604,6 +1607,7 @@ def main() -> None:
         # The RAW request, next to the realized cap the fingerprint carries.
         "eval_max_batch_requested": int(args.eval_max_batch),
         "eval_leaf_cap_uncapped": int(uncapped_leaf_rows),
+        "eval_cuda_graphs": bool(getattr(evaluator, "cuda_graphs", False)),
         "config": str(config_path),
         "fingerprint": fingerprint,
         "fingerprint_payload": fingerprint_payload,

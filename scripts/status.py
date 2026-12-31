@@ -125,14 +125,20 @@ def _ray_result_matches(path: Path, run_dir: Path, process_cwd: Path | None) -> 
         return False
 
 
-def _find_trial_result_jsons(run_dir: Path, process_cwd: Path | None = None) -> list[Path]:
+def _find_trial_result_jsons(
+    run_dir: Path, process_cwd: Path | None = None, *, every_experiment: bool = False,
+) -> list[Path]:
     """Snapshot one matching Ray experiment, otherwise the selected durable root.
+
+    ``every_experiment`` (--all) takes all matching experiments and the durable
+    root together instead.
 
     Session PID names and recency only order candidates: each external trial
     must bind to the selected root via params.json. Relative metadata requires
     an unambiguous observed driver cwd. Archives under --run remain usable even
     without a process or Ray metadata (including moved durable run directories).
     """
+    found: list[Path] = []
     for session in sorted(Path("/tmp/ray").glob("session_*/"), key=_mtime, reverse=True):
         artifacts = session / "artifacts"
         try:
@@ -142,9 +148,10 @@ def _find_trial_result_jsons(run_dir: Path, process_cwd: Path | None = None) -> 
         for experiment in experiments:
             results = [p for p in experiment.rglob("result.json")
                        if _ray_result_matches(p, run_dir, process_cwd)]
-            if results:
+            if results and not every_experiment:
                 return sorted(results, key=_mtime)
-    return sorted(run_dir.rglob("result.json"), key=_mtime)
+            found += results
+    return sorted([*found, *run_dir.rglob("result.json")], key=_mtime)
 
 
 def _trial_id_from_result_path(path: Path) -> str:
@@ -181,7 +188,7 @@ def _latest_worker_log_line(trial_dir: Path) -> str:
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("--run", default=None, help="Run directory (default: auto-detect from active process)")
-    ap.add_argument("--all", action="store_true", help="Show all trials, not just most recent per experiment")
+    ap.add_argument("--all", action="store_true", help="Show the trials of every experiment of the run, not only of its newest one")
     args = ap.parse_args()
 
     pids = _running_pids()
@@ -210,7 +217,7 @@ def main() -> None:
     print(f"{'═'*72}\n")
 
     # Load all result.json files
-    result_files = _find_trial_result_jsons(run_dir, process_cwd=process_cwd)
+    result_files = _find_trial_result_jsons(run_dir, process_cwd=process_cwd, every_experiment=args.all)
     if not result_files:
         print("  No result.json files found.")
         return

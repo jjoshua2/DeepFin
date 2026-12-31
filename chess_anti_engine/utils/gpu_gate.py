@@ -87,6 +87,9 @@ A parent that starts its children one after the other, over half an hour, looks 
 further one (:func:`still_alone`); ``scripts/rl_run_block.py`` does. Only that look lets a query by the system's own
 ``nvidia-smi`` be (:func:`card_query`): beside a card at work one holds the device until the driver answers, which took up to
 three minutes, and it computes nothing. The full check refuses it like any other holder, and its caller asks again.
+Only that look, too, gives a process whose fds cannot be read ``LOOK_AGAIN_S`` seconds. If it has ended by then, it is gone. If its
+fds can be read by then, it is judged by them. If the kernel is still ending it (:func:`_in_its_end`), it is let be and named: it runs
+no code any more. One that lives and stays unreadable refuses.
 
 **No-GPU host.** With no ``/dev/dxg`` / ``/dev/nvidia*`` character device AND no ``nvidia-smi``
 on PATH, there is no GPU and so no job to protect: ``OK no-gpu`` (CI, CPU-only hosts). Either one
@@ -442,6 +445,11 @@ _DEAD_STATES = frozenset({"Z", "X", "x"})  # zombie / dead: every fd has been re
 # reads empty and /proc/<pid>/fd is root-owned (EACCES for its own user). Poll this long for it to finish.
 _EXIT_POLLS = 5
 _EXIT_POLL_S = 0.02
+# The look between two children of one launch (still_alone) ends a whole block when it refuses, so it waits longer. A process that is killed
+# while the driver owes it an answer may need longer than any such wait: beside a card at work an answer took up to 203 s. Hence _in_its_end.
+LOOK_AGAIN_S = 3.0
+_LOOK_AGAIN_POLL_S = 0.1
+_PF_EXITING = 0x4  # of a task's flags, the ninth field of /proc/<pid>/stat (include/linux/sched.h): set at the start of its end, and never taken back
 
 
 def _proc_state(pdir: Path) -> str | None:
@@ -489,6 +497,49 @@ def _exited_holding_nothing(pdir: Path, sleep: Callable[[float], None]) -> bool:
         if i + 1 < _EXIT_POLLS:
             sleep(_EXIT_POLL_S)
     return False
+
+
+def _in_its_end(pdir: Path) -> bool:
+    """Every task of the process is dead, or the kernel is ending it. Then none of them runs code of its program again: it can start no work
+    on the card. It may still hold the device, and memory there, until the kernel is done. Whatever cannot be read is no end.
+    Two looks in a row have to agree: between the list of the tasks and the read of one of them a task may go, or hand on to a new one."""
+    def ending(task: Path) -> bool:
+        fields = (task / "stat").read_text().rpartition(")")[2].split()
+        return fields[0] in _DEAD_STATES or bool(int(fields[6]) & _PF_EXITING)
+
+    def look() -> bool:
+        try:
+            tasks = list((pdir / "task").iterdir())
+            return bool(tasks) and all(ending(t) for t in tasks)
+        except (OSError, IndexError, ValueError):
+            return False
+
+    before = look()
+    for _ in range(5):
+        now = look()
+        if now == before:
+            return now
+        before = now
+    return False
+
+
+def _after_a_wait(pdir: Path, sleep: Callable[[float], None]) -> str | None:
+    """What has become of a process whose fds could not be read, within ``LOOK_AGAIN_S``: ``gone`` (also a zombie), ``readable``, or ``ending``
+    when it is there to the last and in its end. None: it lives, and its fds stay unreadable."""
+    for _ in range(round(LOOK_AGAIN_S / _LOOK_AGAIN_POLL_S)):
+        sleep(_LOOK_AGAIN_POLL_S)
+        if not pdir.exists() or _is_zombie(pdir):
+            return "gone"
+        try:
+            list((pdir / "fd").iterdir())
+        except (FileNotFoundError, ProcessLookupError):
+            return "gone"
+        except OSError:
+            continue
+        return "readable"
+    if _in_its_end(pdir):
+        return "ending"
+    return None if pdir.exists() else "gone"  # it may have gone since the last look
 
 
 def _read_status(pdir: Path) -> tuple[int, int] | None:
@@ -668,7 +719,8 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
                     home: Path | None = None, foreign: list[str] | None = None, queries: list[str] | None = None) -> tuple[str | None, str, list[str]]:
     """(reason or None, what it saw, notes). While ``sharing`` is on, every foreign process that holds the device is named in
     ``foreign``, the caller's list, and does not refuse; the scan goes on to the last process. So is, in ``queries``, one that only
-    asks the card something (:func:`card_query`), for a caller that gives this list."""
+    asks the card something (:func:`card_query`), for a caller that gives this list. For such a caller a process whose fds cannot be read
+    is looked at again (:func:`_after_a_wait`), and one that the kernel is still ending is named there too."""
     foreign = [] if foreign is None else foreign
     notes: list[str] = []
     rdevs = seams.gpu_rdevs() if seams.gpu_rdevs is not None else gpu_device_rdevs(seams.dev_root)
@@ -693,10 +745,22 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
             foreign.append(f"pid {pdir.name} {what}: {one_line(' '.join(argv))}")
         return why is None, "" if why is None else f" (not shared with: {one_line(why)})"
 
+    todo, waited = [p for p in sorted(mine) if p not in excluded], set[int]()
+
+    def let_be(pdir: Path, shown: str, exc: OSError) -> bool:
+        """Whether the scan goes on past a process whose fds cannot be read: after a wait, once a process, and only for a caller that gives ``queries``."""
+        if queries is None or not isinstance(exc, PermissionError) or int(pdir.name) in waited:
+            return False
+        waited.add(int(pdir.name))
+        now = _after_a_wait(pdir, seams.sleep)
+        if now == "readable":
+            todo.append(int(pdir.name))  # judged once more, from its command line on
+        elif now == "ending":
+            queries.append(f"pid {pdir.name}: the kernel is ending it, and its fds cannot be read: {one_line(shown)}")
+        return now is not None
+
     checked = 0
-    for p in sorted(mine):
-        if p in excluded:
-            continue
+    for p in todo:  # it may grow by those that became readable
         pdir = seams.proc_root / str(p)
         argv = _read_nul(pdir / "cmdline")
         if argv is None:
@@ -705,7 +769,7 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
         # holding the GPU must not pass by hiding its name. Only a zombie (State: Z, no fds) is skipped.
         if not argv and _is_zombie(pdir):
             continue
-        checked += 1
+        checked += p not in waited
         shown = " ".join(argv)[:200] if argv else "<empty cmdline>"
         exe = argv[0] if argv else ""
         hit = argv_entry_point(argv) if argv else None
@@ -726,6 +790,8 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
             if exe in FD_UNREADABLE_ALLOW:
                 notes.append(f"pid {p} ({exe}) is allowlisted; its fds were not read")
                 continue
+            if let_be(pdir, shown, exc):
+                continue
             return (f"cannot read the fds of pid {p} ({shown[:120]}): {exc}; its GPU use cannot be checked",
                     "process scan: unreadable fds", notes)
         for fd in fds:
@@ -739,6 +805,8 @@ def probe_processes(seams: Seams, self_pid: int, uid: int, sharing: Sharing | No
                     break
                 if exe in FD_UNREADABLE_ALLOW:
                     notes.append(f"pid {p} ({exe}) is allowlisted; its fds were not read")
+                    break
+                if let_be(pdir, shown, exc):
                     break
                 return (f"cannot read fd {fd.name} of pid {p} ({shown[:120]}): {exc}; its GPU use cannot be checked",
                         "process scan: unreadable fds", notes)
@@ -893,8 +961,8 @@ def still_alone(seams: Seams | None = None, own_mib: int = 0, asks: bool = True,
     ``own_mib``: the most that a child which already runs holds on the card (one that loads ahead of its turn).
     ``asks`` False: the process clause alone, which reads /proc, for a caller whose own children compute on the card. An
     answer about the memory may come only when they have ended (WSL, 2026-12-26: after up to 203 s).
-    For the same reason a query of somebody else's may hold the device all that time. It is no reason; ``queries``, the caller's
-    list, names it."""
+    For the same reason a query of somebody else's may hold the device all that time, and one that was killed may take as long to end. Neither is
+    a reason; ``queries``, the caller's list, names them. A process that lives and whose fds cannot be read for ``LOOK_AGAIN_S`` seconds is one."""
     seams = seams or Seams()
     home, left = seams.home if seams.home is not None else Path.home(), SETTLE_READINGS
     why, seen = probe_memory(seams.nvidia_smi or _run_smi, home, own_mib) if asks else (None, "")

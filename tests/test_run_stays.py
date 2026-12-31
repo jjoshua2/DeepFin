@@ -22,7 +22,7 @@ import pytest
 
 from chess_anti_engine.simple_rl import held_memory
 from chess_anti_engine.simple_rl.phase_stamps import QUOTED
-from chess_anti_engine.utils import gpu_gate
+from chess_anti_engine.utils import child_group, gpu_gate
 from scripts import rl_run_block, rl_run_phase, run_block, run_control, run_table, vn_control
 from scripts.tied_prepare import read, write
 from tests import block_tiny as bt
@@ -365,6 +365,41 @@ def test_a_conductor_that_fails_says_why_before_it_ends_its_job(stays, monkeypat
     why = capsys.readouterr().out.partition("after 1 of at most 3 generations: ")[2].splitlines()[0]
     assert re.fullmatch(r"its conductor failed: RuntimeError: made up, in two lines \(block_tiny\.py:\d+ looks < rl_run_block\.py:\d+ stays\)", why)
     assert (first.code, r.code, r.place["first"], r.place["index"], r.said["cut"]) == (0, 0, "A-2", 0, why)
+
+
+def _asks_on(b: Stays, log: str) -> Any:
+    """What the conductor answers to the request for the next generation, once it has ended by itself. It is not reaped here: with it its supervisor would lose the group that it
+    has to end."""
+    label = f"A-{b.n + 1}"
+    said = b.walk.block.begins(label, [sys.executable, "-c", KEEPS, str(b.n + 1)], str(b.run / "jobs" / log), next=b.walk.next_job(label), folder=str(b.run / f"gen-{b.n + 1}"))
+    deadline = time.monotonic() + 60
+    while child_group.child_running(b.walk.block.process):
+        assert time.monotonic() < deadline
+        time.sleep(0.02)
+    return said
+
+
+def test_a_conductor_that_fails_leaves_the_last_log_of_its_job_as_it_is(stays):
+    """That log is final: its digest stands in the job's record. The conductor has the time to write its error, which it has not once a supervisor stops it."""
+    b = stays(fails=1)
+    first = b.makes()
+    why = _asks_on(b, "A-2_a00_0.log")
+    assert (first.code, first.file.read_text()) == (0, first.text)
+    assert why.startswith("its conductor failed: RuntimeError: made up")
+    b.walk.end_block(why)
+    assert not bt.left(b.run)
+
+
+def test_a_conductor_that_fails_in_its_jobs_turn_is_no_good_end(stays):
+    """As when it cannot open the log of a generation that it has promised. What the supervisor takes for the job's exit code is the conductor's then."""
+    b = stays()
+    first = b.makes()
+    b.walk.playing = job = _asks_on(b, "none/A-2_a00_0.log")
+    assert job.returncode is None
+    assert b.walk.block.why.startswith("its conductor failed: FileNotFoundError: ")
+    b.walk.end_block(b.walk.block.why)
+    assert (first.code, job.returncode, first.file.read_text()) == (0, 1, first.text)
+    assert not bt.left(b.run)
 
 
 def test_three_blocks_in_a_row_that_end_at_a_memory_limit_are_said_loudly_and_stop_nothing(stays, capsys):

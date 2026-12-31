@@ -1,6 +1,6 @@
 # 2026-12-28 · LS · The long line goes on with one job for each block
 
-**Registration. Not launched, and it must not be before [card test 2](2026-12-28-job-stays.md) has said GO ON.** SHORT GO ON is [no longer enough](#second-amendment-of-2026-12-28-the-pin) since run-1. A coordinator who did not write it starts the run.
+**[Ran from 2026-12-28 to 2026-12-30](#the-start), A-1696 to A-2175,** after [card test 2](2026-12-28-job-stays.md#verdict) had said GO ON. **[The first blocks were read on 2026-12-29: LS stays](#the-first-blocks-ls-stays).** **[The closing reading](#the-closing-reading-at-a-2175) gave +51.1 Elo [30.6, 71.5] at 256 searches, so the line goes on unchanged.** What was to begin after it had been registered before: [`LV`](2026-12-29-rl-long-line-goes-on.md) from +30 on, [`LW`](2026-12-29-rl-long-line-bridge.md) below. So `LV` runs now.
 
 **LS changes no game, no row and no net.** It is [`LQ`](2026-12-27-rl-long-line-whole-set.md) with two more keys in its blocks: `trainer_holds` and `stays: "at_seal"`. One job then makes a block of twelve generations with the same trainer process and the same six players.
 
@@ -85,7 +85,7 @@ Made before the first claim and before card test 2 had its word, after a second 
 - **LS begins only after run-2 has made its whole block, so after GO ON.** SHORT GO ON, which this record accepts elsewhere, is not enough this time: that run-1 is UNREAD and not THE BLOCK BROKE was [decided after the run](2026-12-28-job-stays.md#run-1-unread).
 - **The pin is no longer 3380432df, but the commit of run-2:** the merge of the pull request with the repairs. "Before the first claim" holds for that one.
 - **What changed in the program** since 3380432df: the look between two generations, the end of a block, what a conductor says that fails, the parent in the test's own table, and the table `LU`.
-- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log.
+- **A query by `nvidia-smi` is meant to end no block any more.** Its line stands in the generation's log. ([On 2026-12-29 one most likely did](#a-block-that-ended-early-in-link-4).)
 - **Until the card is free after a block's end it may now take up to four minutes,** when a player stands in the driver. The supervisor then says how long it took.
 
 ## Registered values
@@ -151,8 +151,137 @@ They stand in `scripts/runs/ls.py`.
 
 ## The start
 
-Not yet.
+- **2026-12-28, 22:56:** card test 2 says [GO ON](2026-12-28-job-stays.md#verdict), a whole block. A second reader has read it by 22:58.
+- **22:59:43:** LS's driver begins. It claims link 1 from A-1695, at 4be799724, the commit of that test. The permit has 4 links and 9 days.
+- **23:12:37:** A-1696 begins.
+- **2026-12-29, about 21:26: a block of link 4 ended early,** after 4 of its 12 generations, A-2057 to A-2060. [What the log says, and why](#a-block-that-ended-early-in-link-4).
+- **2026-12-30, 03:46:** link 4 is sealed, and with it A-2175. All four links of the permit are made.
+
+### A block that ended early in link 4
+
+Added on 2026-12-30. The driver's log of 2026-12-29, about 21:26, word for word:
+
+```text
+the block is over after 4 of at most 12 generations: cannot read the fds of pid 762928 (<empty cmdline>): [Errno 13] Permission denied: '/proc/762928/fd'; its GPU use cannot be checked
+it took 31 s until all processes of the block had ended
+```
+
+- **No generation was lost.** All 120 of the link are sealed, each one by its first job. A new block began with A-2061.
+- **About three and a half minutes were lost** [calculated]. A-2061 was sealed 406 s after the generation before it. The nine around it that began no block took 194 s in the median. **The author of this record calculated these three numbers from the jobs' records, and nobody else has checked them.** 170 s of play for A-2061 that had begun early were thrown away.
+- **The cause is likely and not proven: a query by `nvidia-smi`.** The author of this record had started it by mistake, with a check on the CPU that asks the card for its memory. It had no answer after 20 s and was killed. The check ended at 21:27:02, in the same second as the last process of the block. The process that the log names was gone before anybody could look at it.
+- **The weak spot is a process that is just dying.** Its command line is empty by then, and its open files cannot be read. The look between two generations waits about a tenth of a second for its end. If it is still there, the block ends, because nobody can say that it does not hold the card. The killed query seems to have hung in the driver for longer than that. The exception for such queries is not even asked, because the look comes to it only after it has read the open files.
+- **This is to be repaired at a later pin.** [`LV`](2026-12-29-rl-long-line-goes-on.md) runs with the same look.
+
+## The first blocks: LS stays
+
+Read on 2026-12-29, after five whole blocks, A-1697 to A-1756, by the rule [fixed before the first claim](#the-first-block).
+
+| what | the rule | what was seen [measured] |
+| --- | --- | --- |
+| The median from seal to seal, third to eleventh cycle | at most 207.85 s. That is 0.91 of 228.40, the mean of LQ's last two quick whole blocks (225.72 and 231.08) | 208.29, 179.74, 179.47, 173.35 and 187.90 s: **four of five fit.** The first is above by 0.44 s |
+| `asked_in_step` | 0 | 0 in all 55 generations that have it. The six that begin a block count from the first update on, and that is 0 too |
+| Blocks that ended early | none in the first block; three of the first five mean back | **one:** the first, after one generation ([below](#the-first-block-ended-early)) |
+| The twelfth generation by new processes | only after SHORT GO ON | not needed |
+
+**So LS stays.** One block above the limit says nothing by the rule; only five of five would have.
+
+**Who checked these numbers,** and those [below](#how-much-faster-it-is):
+
+- **The five medians and LQ's two:** the author, with a separate program, from the logs of the jobs. The coordinator read the same with `pace.py`: 208, 180, 179, 173 and 188 s, and 226 and 231. That program is the kit's, and the author of this record wrote it.
+- **The seconds a generation:** the author, and the coordinator with a script of their own from the records of the jobs. For LS the coordinator has 213.0, 190.7, 194.2, 183.9 and 192.8, and for LQ's blocks 211 to 244.
+- **LQ's six single values, that the driver was quick in all six, and the start of A-1696:** calculated by the author, not checked by a second person.
+- **The reviewer** could not check any of these. He checked the rest of this section against the drivers' logs and the code. By the driver's log alone he got at most 197 s a generation for A-1697 to A-1768. That fits, but it is a mean and no proof.
+
+### The first block ended early
+
+A-1696 stood alone in its block. The reason in the log: "no players that stay: the compiled programs are due to be made anew: there was none". A new link has no compiled programs yet. Its first generation makes them, with players that do not stay, and the block with players that stay begins after it.
+
+**By the letter this is an early end:** fewer than twelve generations, and neither a game nor a hold nor a person's stop. So "none in the first block" was not met, and the rule asks for a look at the reason. This is the look:
+
+- It is no memory limit and no fault, but how a link begins. **It will come once in every link.** Card test 2 could not show it, because its copy had the programs already.
+- It is one early end among the first five blocks, and three would mean back. The other four, and the one after them, made all twelve.
+- It costs one more start of a block, a little over two minutes [calculated: the first generation of a block takes about 321 s, a cycle inside it 186].
+
+### How much faster it is
+
+**About 1.17 times as fast as LQ's last link, and not the 1.23 to 1.27 that had been calculated.** By the wall clock, from the end of the block before to a block's own end, divided by its twelve generations:
+
+| | seconds a generation [measured] | mean |
+| --- | --- | --- |
+| LS, the five whole blocks | 213, 191, 194, 184, 193 | 194.9 |
+| LQ's link 3, the six that followed another block without a stop | 211, 233, 244, 224, 223, 238 | 228.9 |
+
+- **The two were not measured at the same time.** LQ's blocks ran in the afternoon and evening, with the driver quick in all of them, LS's in the night after. What state the driver was in then, [LS's own cycles cannot show](#amendment-of-2026-12-28-the-first-block-and-the-way-back).
+- **At this pace** 480 generations take about 26 hours, and not the 22 of [the budget](#budget-and-recovery) [calculated].
+- **`validated A-… after … s` in the driver's log is not this time.** It is how long that generation's job had its turn. Most of the play lies before the turn, so the line says about 140 s where a generation takes 180.
 
 ## Verdict
 
-Open.
+**The first blocks: LS stays (2026-12-29).** **[The closing reading](#the-closing-reading-at-a-2175): the line goes on unchanged, as [`LV`](2026-12-29-rl-long-line-goes-on.md) (2026-12-30).**
+
+### The closing reading at A-2175
+
+**+51.1 Elo [30.6, 71.5] at 256 searches, where +30 was needed: the line goes on unchanged (2026-12-30).** The nets 2,172–2,175 minus 1,452–1,455, on 1,600 openings with both colours, both sides against the same Stockfish. It is read by [LL's rule](2026-12-23-rl-scratch-long-line.md#the-closing-reading). What follows from it was fixed in [the plan](2026-12-24-rl-long-line-after-2175.md#which-reading-leads-to-which-form).
+
+**It spans 720 generations, and the reading before it spanned 480.** So the two gains cannot be compared as they stand. By the logarithm the two stretches are equally long, 0.40 e-folds each. That is why the limit is +30 again.
+
+| Searches | Stockfish's nodes | Score of 2,172–2,175 | Score of 1,452–1,455 | Gain in Elo | Limit |
+|---|---:|---:|---:|---:|---|
+| **256, decides** | 2,048 | 0.668 | 0.600 | **+51.1 [30.6, 71.5]** | +30, passed |
+| 100 | 1,024 | 0.684 | 0.597 | +66.5 [45.3, 87.7] | none |
+
+**What had been expected** for this distance, before any reading:
+
+| If the line | Gain |
+|---|---:|
+| grows by the logarithm, 160 Elo an e-fold ([the plan](2026-12-24-rl-long-line-after-2175.md#which-reading-leads-to-which-form)) | +64 |
+| the same, by the fit of [LL's record](2026-12-23-rl-scratch-long-line.md#the-closing-reading) | +61 ± 14 |
+| grows half as fast (the plan) | +32 |
+| is dying at the rate that fitted best (LL's record) | about +1 |
+
+- **The result lies between the logarithm and half of it, and its interval holds both.** So the reading does not tell these two apart.
+- **It does not fit the best-fitting dying rate.** Slower dying rates it does not exclude.
+
+### Is the growth slower than before?
+
+**That is not established.** At 256 searches, where all readings had the same opponent:
+
+| Stretch | Generations | E-folds | Gain in Elo | Elo an e-fold |
+|---|---:|---:|---:|---:|
+| A-495 to A-975 | 480 | 0.68 | +128.3 [107.4, 149.2] | 189 ± 31 |
+| A-975 to A-1455 | 480 | 0.40 | +67.3 [46.9, 87.8] | 168 ± 51 |
+| **A-1455 to A-2175** | **720** | 0.40 | +51.1 [30.6, 71.5] | 127 ± 51 |
+| All three | 1,680 | 1.48 | +246.7 [225.5, 268.0] | 166 ± 14 |
+
+- **The points fall from one stretch to the next, but the differences may be chance.** The last one is −41 [−129, +47] Elo an e-fold against the one before, and −54 [−117, +9] against the first two together (181 ± 20). Both ranges contain 0. They allow for the nets 1,452–1,455, which stand on both sides of the comparison.
+- **Neighbouring stretches pull against each other.** If 1,452–1,455 are lucky nets, the stretch before is too high and this one too low by the same amount. The gain over all three is free of that.
+- **At 100 searches there is no such table,** because [the opponent changed](#how-long-it-took), and LL's record does not compare readings against different opponents.
+
+### How long it took
+
+**2 hours and 15 minutes, from 03:46 to 06:01 on 2026-12-30, because a second opponent was needed at 100 searches.** The plan had 1.3 to 3.8 hours for it.
+
+- **The first 32 cells took 80 minutes,** until 05:06. That is the short end of the plan, and all that is played when no second opponent is needed.
+- **Then the newer four had scored 0.759 at 100 searches against 768 nodes.** Above 0.75 both fours are played again at that depth against the next opponent, by [LL's rule](2026-12-23-rl-scratch-long-line.md#the-opponent). [The reading at A-1455](2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455) had said that this may come. These 32 cells against 1,024 nodes took 54 minutes.
+- **The driver's log shows no other delay:** no cell failed, and none had to wait for the card.
+- **So 64 cells with 12,800 games were played, and none is missing.** The 16 cells of 1,452–1,455 at 256 searches are those of the reading at A-1455.
+- **Against 768 nodes the gain is +53.4 [31.0, 75.8].** It does not count, because that score was above 0.75.
+
+### What else it says, and what it does not
+
+- **The line has gained 246.7 Elo [225.5, 268.0] since the fork, A-495,** at 256 searches, over 1,680 generations. This decides nothing.
+- **The four blocks** at 256 searches give +39.4, +56.0, +37.3 and +71.6, at 100 +56.5, +70.8, +71.9 and +66.8.
+- **A pass is no confirmation of the logarithm.** By the plan a line that grows half as fast passes this limit in 58% of the cases.
+- **It says nothing about `stays` or the older net.** `stays` changes no game, and the older net has played in all 720 generations. In the table of the stretches it plays only from A-1336 on, with a calculated price of 2% of the growth.
+- **It says nothing about time.** It counts generations and not hours.
+
+**What follows:** [`LV`](2026-12-29-rl-long-line-goes-on.md#the-start) began at 06:02. Its first reading is due at A-3255, with +30 again.
+
+**Who calculated these numbers**
+
+- **The line's own program,** in the decision file: the scores, the gains and the intervals of the first table, and that no cell is missing.
+- **The author:** everything else that is calculated here from the games, so the gain since the fork, the gain against 768 nodes, the blocks, the Elo an e-fold and their differences. The ranges of the two differences come from a formula. Drawing the openings anew gives [−131, +48] and [−119, +9].
+- **The author also counted the decision file's gains a second time** from the single games. They are the same.
+- **Nobody else had checked these numbers when this was written.**
+
+**Evidence.** [`reading-a-2175.json`](2026-12-28-rl-long-line-job-stays/reading-a-2175.json) holds the decision file, the result of every new cell and the hashes of its games, and apart from them the author's numbers. The older cells stand in [`reading-a-1455.json`](2026-12-27-rl-long-line-whole-set/reading-a-1455.json) and [`reading-a-975.json`](2026-12-24-rl-long-line-newer-pin/reading-a-975.json). The files themselves are in the bank `LONG-LINE-LS-20261228`, outside the repository. The sha256 of `reading-a-2175.json` is `f13b2053cb6314e6d3a92e07730d7d48f32b91ffaf3cb6a61c0c5969f5166637`.

@@ -20,6 +20,32 @@
 - **The way in for blocks and for an older net**, which [the faster loops](#how-a-faster-loop-comes-in) ask of a table and a record of their own, is LQ's record.
 - The readings, their limits, the rules and the stages do not change.
 
+**Note of 2026-12-29: [the reading at A-1455](2026-12-27-rl-long-line-whole-set.md#the-reading-at-a-1455) let the line go on.** So the bridge from A-1455 is not needed any more either. What is open is the closing reading.
+
+**Amendment of 2026-12-29, before the closing reading: both tables that can begin at A-2175 are registered.** The line runs as [`LS`](2026-12-28-rl-long-line-job-stays.md) since A-1696, and its link 4 ends at A-2175.
+
+- **Form A is [`LV`](2026-12-29-rl-long-line-goes-on.md), the bridge is [`LW`](2026-12-29-rl-long-line-bridge.md).** These are the next free letters after `LU`. Both begin at `LS-04`, in place of the `LQ-07` above. `LP` itself is never claimed: its parent, LM's link 13, does not exist.
+- **Links, days, readings, limits and first opponents are those below.** The closing reading spans A-1455 to A-2175 as planned, so its limit stays +30.
+- **All else is LS's, as it runs,** with `block`, `seal_beside_ends` and `forward_helpers`, as the note of 2026-12-27 asks. A test compares every value.
+- **The room:** [LV's record](2026-12-29-rl-long-line-goes-on.md#room) carries it on from LS's four claims. The first claim wants about 145 GiB, near the 146 [below](#disk). From the third one on about 10 GiB a link have to be made free, not 8 [calculated].
+
+**Note of 2026-12-30: the closing reading is made, and its word is form A.** +51.1 Elo [30.6, 71.5] at 256 searches, where +30 was needed, in 720 generations. The numbers stand in [LS's record](2026-12-28-rl-long-line-job-stays.md#the-closing-reading-at-a-2175).
+
+- **Form A runs as [`LV`](2026-12-29-rl-long-line-goes-on.md#the-start) since 06:02.** The bridge from A-2175, `LW`, is not used.
+- **Form B begins only if a reading of LV is below its limit.** The next one is at A-3255.
+- **The card stood idle for about two and a half minutes,** from the reading's last cell at 06:00:50 to LV's first job at 06:03:22.
+
+**Second note of 2026-12-30: stage 2 of [form B's queue](#the-queue), the longer window, is passed over for now.** By [a CPU reading](2026-12-30-late-second-showing.md) a window of 16 generations gives about +2 to +4 Elo after one stage by faster learning, or +3.4 to +7.7 one time by less noise, an upper bound. The faster learning grows: about +7 to +15 after 14 days, and +2.5 in a line that stands. No reading of a stage would show that, and the sampler is not built. A longer window is not refuted by it. Nothing that was registered changes.
+
+**Amendment of 2026-12-30, before the reading at A-3255: what follows if it is below +30.**
+
+- **The bridge from A-3255 is registered: [`LX`](2026-12-30-rl-long-line-bridge-at-3255.md),** four links from `LV-09` to A-3735. [The table of the bridges](#no-standstill) names none from there; links, days and readings are the same as in it.
+- **[Form B's queue](#the-queue) is empty in practice.** No stage can begin today, and [what each one waits for](#what-the-queue-waits-for) stands there. So form B is, for now, the unchanged line under one bridge after another.
+- **Until a stage is ready, a bridge's closing reading chooses only the next bridge:** below +19 another one; from +19 on one for the length of a stage, 840 generations from A-3735 [C]. If that one reads +19 or more too, the line goes on by form A's rule. Each bridge needs a table of its own before the one before it ends.
+- **The first two [questions](#questions-for-the-owner) go to the owner again,** as the queue's last point says. The time to ask is before the reading.
+- **If the reading is +30 or more, nothing new is needed.** Link 10 is in LV's table and in its permit, and its claim counts the reading again.
+- **No limit, length or order changes.**
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).
@@ -231,6 +257,12 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 | 3 | **PUCT in self-play** in place of Gumbel search, at the same number of network calls | never tried in this loop | only if [PF](2026-12-21-puct-vs-fb-equal-nodes.md), registered and not played yet, does not speak against it. Missing: the collector, and its cost |
 | 4 | **200 / 32 searches** | last, because it makes a generation 1.7 times as dear [C] and so every stage after it. Two forks read +15.9 [−5, +37] and −11.5 ±21 [M] | the search is there. Missing: a chain whose table may change it |
 
+> **Note of 2026-12-30: stage 2 is passed over for now,** and the row above stays as it was registered.
+>
+> - **[What a row teaches by heart fades slowly](2026-12-30-late-second-showing.md):** after 14 to 17 generations about 60% of it is left. By the estimate from that a second showing would teach about 0.34 of a new row where today's teaches 0.17. That is faster learning: its gain grows for as long as the change stays, and is small in the time of one stage.
+> - **By the rule written before that reading window 16 is not worth a stage. With one of its formulas corrected afterwards, +3.4 to +7.7, it straddles the limit,** and for window 32 the estimate of faster learning lies above it, as an extrapolation. So this is the coordinator's judgement. No strength was measured, and nobody has run the nets again.
+> - **The sampler, its ledger and the replay test are not made,** and no rows are held back for them. So the stage is not ready, and by the rule below the next one that is ready begins. [What would reopen it](2026-12-30-late-second-showing.md#what-would-reopen-it): form A, or the next change of the recipe.
+
 - **A stage that is not ready is passed over,** and the next one that is ready begins. It keeps its place for later.
 - **What the replay tests decide first.** A stage costs 20 to 40 hours, a replay on banked rows about one. A change that has a replay test begins only if that test does not speak against it.
 - **Not in the queue, because our own tests speak against them** [M]: another value target or weight (−6, +3 and −9), starts from hard positions (failed twice), more fast moves, softer or surprise-weighted policy targets.
@@ -245,6 +277,20 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 | from A-2175 | +12 | +23 | +33 | +50 |
 
 - **A day of waiting costs up to 4 Elo** in the same simulation, **the order at most 5,** and keeping a change only from +19 on costs 8 to 10. So the order matters little, and having a queue at all matters most.
+
+#### What the queue waits for
+
+Added on 2026-12-30, before the reading at A-3255. The rows above stay as they were registered.
+
+| Stage | Waits for |
+|---|---|
+| 1, the larger net | **the owner's word,** and a new test: [CU's](2026-12-24-catch-up-larger-net.md#verdict) was NOT DUE, and asking again needs a new record; and a chain that can begin with a net from another run |
+| 2, the longer window | passed over for now, by the note above |
+| 3, PUCT in self-play | [PF](2026-12-21-puct-vs-fb-equal-nodes.md), whose replay is registered and not launched; the collector, which is not made; its cost |
+| 4, 200 / 32 searches | nothing of its own |
+| **all four** | [the change of the tool](#the-change-of-the-tool): a chain whose table changes the recipe, a second chain where one was sent BACK, and two rules of the packer |
+
+**So the change of the tool comes first, whichever stage is wanted.** With it alone stage 4 would be ready, the dearest one: 1.7 times the time of a generation [C], kept only from +19 on.
 
 ## How a faster loop comes in
 

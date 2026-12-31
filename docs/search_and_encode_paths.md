@@ -41,15 +41,13 @@ columns below that describe #2 are kept as the record of what the map saw.
 `mcts/_mcts_tree.c` (6762 lines) is shared by every C path: node/child arena,
 `tree_expand` (:776), backprop (:1180), virtual loss (:1198/:1209), the
 transposition table, solved-status propagation (:1025), the value-provider hook,
-and terminal detection `cboard_search_terminal` (`mcts/_search_terminal.h:59`:
-true game over, plus a 2-fold repetition scored as a draw; the earlier
-occurrence may be anywhere in the game, pre-root history included). That is the
-default `repetition_draw = any_twofold` of `GumbelConfig`, self-play and the
-collects, and the only rule of the PUCT primitives. lc0's rule, where the earlier
-occurrence must be at or after the root and pre-root history needs a genuine
-threefold, is `in_tree_twofold` (#1581: `cboard_search_terminal_rule`,
-Gumbel state machine only): the UCI engine's default on one device, opt-in
-everywhere else.
+and terminal detection. Gumbel, walker and batch PUCT use
+`cboard_search_terminal_rule` in `mcts/_search_terminal.h`. All three count a
+genuine threefold. The UCI default `in_tree_twofold` also treats a cycle back
+to the root or any later position as a draw (#1581). Root-parallel Gumbel
+starts its PUCT descent one move below that boundary. With `any_twofold`,
+the default for `GumbelConfig`, self-play and collects, even a single
+occurrence before the root counts.
 
 | Primitive | C entry | Inner selection |
 |---|---|---|
@@ -415,10 +413,10 @@ Other probing:
 1. **Leaf tablebase wiring.** PR #1246 touched 13 files (C, walker pool,
    search, engine, tablebase, `match_vs_uci`); #1247 touched 9 (C, `puct_tb`,
    `puct_vl`, pool, RPG, search). Three copies, two eligibility rules.
-2. **Root pre-expansion.** Three near-identical methods —
-   `_ensure_pucv_pool_root_expanded` / `_ensure_pucv_root_expanded` /
-   `_ensure_walker_root_expanded` (`uci/search.py:2567/2604/2628`) — plus RPG's
-   `prepare_root` and `gumbel_c`'s own root preparation.
+2. **Root pre-expansion.** Both UCI PUCT paths use
+   `SearchWorker._ensure_pucv_root_expanded` to bind the starting board and
+   expand the root. RPG's `prepare_root` and classic Gumbel still prepare
+   their own roots.
 3. **The 2-slot pipeline.** Two copies: `mcts/puct_vl.py:205-435` and
    `uci/multi_gpu_pucv_pool.py:427-683`.
 4. **vloss / target_batch plumbing.** The C17 fix had to land separately in

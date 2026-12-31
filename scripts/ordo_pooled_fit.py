@@ -64,7 +64,9 @@ Two things it is deliberate about
 from __future__ import annotations
 
 import argparse
+import atexit
 import random
+import shutil
 import statistics
 import subprocess
 import sys
@@ -81,6 +83,12 @@ DEFAULT_ORDO = Path.home() / "local_engines" / "ordo" / "ordo"
 # number is therefore 0.88% LARGER than ours for the same score. Run it on OUR
 # ruler so the two are comparable without a silent rescale.
 ORDO_Z_MATCHING_400_SCALE = 200.2409
+
+# Least share of the bootstrap replications that must have rated every player.
+# A replication is lost when Ordo hangs or fails on it, or leaves a player
+# out: that depends on what was drawn, so the ones that are left are not a fair
+# sample. At 5% lost a 95% interval already covers only about 90% at worst.
+MIN_REPLICATIONS_USED = 0.95
 
 RESULT_SCORE = {"1-0": 1.0, "1/2-1/2": 0.5, "0-1": 0.0}
 
@@ -611,6 +619,21 @@ def block_bootstrap(
     return replications
 
 
+def report_replications(
+    replications: list[dict[str, float]], *, reps: int, players: list[str], unit: str,
+) -> None:
+    """Print how many replications rated every player; refuse intervals from too few."""
+    used = sum(1 for r in replications if all(name in r for name in players))
+    print(f"  {unit} bootstrap: used {used} of {reps} replications ({reps - len(replications)} "
+          f"gave no fit, {len(replications) - used} left a player out)")
+    if used < MIN_REPLICATIONS_USED * reps:
+        raise SystemExit(
+            f"refusing the {unit}-bootstrap intervals: only {used} of {reps} replications rated every "
+            f"player (at least {MIN_REPLICATIONS_USED:.0%} needed). Which ones are lost depends on the "
+            "data, so an interval from the rest would be biased. The ratings above stand."
+        )
+
+
 def player_samples(replications: list[dict[str, float]], name: str) -> list[float]:
     return [r[name] for r in replications if name in r]
 
@@ -699,6 +722,7 @@ def main() -> int:
 
     rng = random.Random(args.seed)
     tmp = Path(tempfile.mkdtemp(prefix="ordofit_"))
+    atexit.register(shutil.rmtree, tmp, ignore_errors=True)
 
     write_pgn(tmp / "all.pgn", games)
     point = run_ordo(args.ordo, tmp / "all.pgn", tmp / "all.txt",
@@ -727,11 +751,13 @@ def main() -> int:
           f"stratified by matchup, each to its own count) ===")
     boot = block_bootstrap(args.ordo, by_matchup, reps=args.bootstrap,
                            anchor=args.anchor, rng=rng, tmp=tmp, unit="pair")
+    report_replications(boot, reps=args.bootstrap, players=players, unit="pair")
     game_boot: list[dict[str, float]] = []
     if args.also_game_bootstrap:
         game_boot = block_bootstrap(args.ordo, by_matchup, reps=args.bootstrap,
                                     anchor=args.anchor, rng=rng, tmp=tmp,
                                     unit="game")
+        report_replications(game_boot, reps=args.bootstrap, players=players, unit="game")
 
     hdr = f"  {'player':40s} {'rating':>8s} {'pair-boot 95% CI':>24s} {'hw':>7s}"
     if game_boot:
@@ -766,10 +792,11 @@ def main() -> int:
     for i, a in enumerate(names):
         for b in names[i + 1:]:
             vals = contrast_samples(boot, a, b)
-            if not vals:
+            delta = point[a][0] - point[b][0]
+            if not vals:  # --bootstrap 0
+                print(f"  {a + ' - ' + b:44s} {delta:+8.1f} no interval: no replications")
                 continue
             lo, hi = pct(vals, 0.025), pct(vals, 0.975)
-            delta = point[a][0] - point[b][0]
             p_sup = sum(1 for v in vals if v > 0) / len(vals)
             sig = "" if lo <= 0.0 <= hi else "  <-- excludes 0"
             print(f"  {a + ' - ' + b:44s} {delta:+8.1f} "

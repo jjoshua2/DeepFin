@@ -482,9 +482,7 @@ _PUCT_PLANES = 146
 
 
 def _walker_descend(tree: MCTSTree, rid: int, board: chess.Board) -> tuple[Any, Any, float | None]:
-    """One walker descent (it terminal-tests under the legacy rule, so it can
-    mark a twofold DRAW); returns the leaf's path, legal moves and terminal Q
-    (None unless the leaf is terminal)."""
+    """Return the leaf's path, legal moves and terminal Q (None for a live leaf)."""
     enc = np.zeros((1, _PUCT_PLANES, 8, 8), dtype=np.float32)
     _leaf, path, legal, term_q = tree.walker_descend_puct(rid, _cb(board), *_PUCT_ARGS, enc)
     return path, legal, term_q
@@ -966,6 +964,61 @@ def test_an_exact_context_donor_inside_the_root_subtree_still_gives_its_value() 
 # --- the tree object and the config ---------------------------------------------
 
 
+@pytest.mark.parametrize("tb", [False, True])
+@pytest.mark.parametrize("rule", RULES)
+@pytest.mark.parametrize("threefold", [False, True])
+def test_puct_repetition_with_game_history(rule: str, tb: bool, threefold: bool) -> None:
+    """One legal branch in the tree forces a visit to the repeated position.
+    Both native entry points must preserve a genuine threefold, even when
+    both previous occurrences are outside the search."""
+    board, move = _repro_board(), "g8f6"
+    if threefold:
+        board = _repro_board(("g8f6", "h1g1", "f6h5", "g1h1", "h5f6", "h1g1", "f6h5", "g1h1"))
+        move = "h5f6"
+    after = board.copy()
+    after.push_uci(move)
+    assert after.is_repetition(2)
+    assert after.is_repetition(3) == threefold
+    assert not board.is_game_over()
+    draw = threefold or rule == REPETITION_DRAW_ANY_TWOFOLD
+    for batch in (False, True):
+        tree = MCTSTree()
+        tree.set_repetition_rule(repetition_rule_code(rule))
+        rid = tree.add_root(1, 0.0, _cb(board))
+        action = _idx(board, move)
+        tree.expand(rid, np.array([action], np.int32), np.ones(1))
+        if batch:
+            bufs = _batch_descend(tree, rid, board, 1, tb=tb)
+            assert bool(bufs["is_term"][0]) == draw
+            _batch_integrate(tree, bufs)
+        else:
+            enc = np.zeros((1, _PUCT_PLANES, 8, 8), np.float32)
+            if tb:
+                _, path, legal, q, _ = tree.walker_descend_puct_tb(rid, _cb(board), *_PUCT_ARGS, enc, _TB_MAX_PIECES)
+            else:
+                path, legal, q = _walker_descend(tree, rid, board)
+            assert q == (0.0 if draw else None)
+            if not draw:
+                _walker_integrate(tree, (path, legal))
+        assert tree.get_solved_status(tree.find_child(rid, action)) == (2 if draw else 0)
+
+
+@pytest.mark.parametrize("rule", RULES)
+def test_forced_reply_repeats_a_position_from_before_the_root(rule: str) -> None:
+    board = chess.Board(_SHUTTLE_FEN)
+    for uci in ("h1g1", "a8b8"):
+        board.push_uci(uci)
+    tree = MCTSTree()
+    tree.set_repetition_rule(repetition_rule_code(rule))
+    root = tree.add_root(1, 0.0, _cb(board))
+    tree.expand(root, np.array([_idx(board, "g1h1")], np.int32), np.ones(1))
+    path, legal, q = _walker_descend(tree, root, board)
+    assert len(path) == 3  # forced ...Ka8 returns to the initial position
+    assert q == (0.0 if rule == REPETITION_DRAW_ANY_TWOFOLD else None)
+    if q is None:
+        _walker_integrate(tree, (path, legal))
+
+
 def test_the_tree_rule_is_validated_and_survives_reset() -> None:
     tree = MCTSTree()
     assert tree.get_repetition_rule() == 0
@@ -974,6 +1027,8 @@ def test_the_tree_rule_is_validated_and_survives_reset() -> None:
     assert tree.get_repetition_rule() == 1
     with pytest.raises(ValueError, match="repetition rule"):
         tree.set_repetition_rule(2)
+    with pytest.raises(ValueError, match="root offset"):
+        tree.set_repetition_rule(0, 2)
     assert tree.get_repetition_rule() == 1
 
 
@@ -1141,82 +1196,131 @@ def test_only_the_engine_has_the_in_tree_rule_by_default() -> None:
     assert "repetition_draw" not in PLAY_SEARCH_DEFAULTS
 
 
-def test_a_startup_rule_on_a_non_gumbel_uci_path_is_announced(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
-) -> None:
-    """`--repetition-draw in_tree_twofold` on a PUCT path must be announced at
-    startup, as reaching only part of the search -- not NO EFFECT: the PUCT
-    path's `go ... searchmoves` chunks and its `go mate` hunt gate read it. On
-    rpg (no hunt) it is still NO EFFECT: the per-path notices do not count the
-    classic-Gumbel `go ... searchmoves` search (as for Topk on the PUCT paths).
-    The default, or a Gumbel path, says nothing."""
-    from tests.test_uci_search_options import _make_engine
-
-    engine = _make_engine()
-    try:
-        engine.announce_inert_startup_options(("repetition_draw",))
-        assert "RepetitionDraw" not in capsys.readouterr().out   # default value
-        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
-        engine.announce_inert_startup_options(("repetition_draw",))
-        assert "RepetitionDraw" not in capsys.readouterr().out   # gumbel path: live
-        for path in ("pucv", "pucv_pool"):
-            monkeypatch.setattr(engine._worker, "realized_search_path", lambda p=path: p)
-            engine.announce_inert_startup_options(("repetition_draw",))
-            out = capsys.readouterr().out
-            assert "RepetitionDraw is in_tree_twofold at startup" in out, path
-            assert "NO EFFECT" not in out, path
-            assert "reaches only part of the live search" in out, path
-            assert f"the {path} PUCT descent keeps any_twofold" in out, path
-            assert "go mate N" in out, path
-            assert "searchmoves" in out, path
-            assert "only on a tree so rebuilt" in out, path
-        monkeypatch.setattr(engine._worker, "realized_search_path", lambda: "rpg")
-        engine.announce_inert_startup_options(("repetition_draw",))
-        out = capsys.readouterr().out
-        assert "RepetitionDraw is in_tree_twofold at startup" in out
-        assert "NO EFFECT" in out
-        assert "rpg" in out
-    finally:
-        engine._worker.close()
-
-
-@pytest.mark.parametrize("rule", [REPETITION_DRAW_IN_TREE_TWOFOLD, None])
-@pytest.mark.parametrize("path", ["gumbel", "pucv_pool"])
-def test_build_engine_announces_the_startup_rule_only_off_classic_gumbel(
-    path: str, rule: str | None, capsys: pytest.CaptureFixture[str],
-) -> None:
-    """The wiring: the real `_build_engine` (what `--repetition-draw` reaches)
-    makes the announcement after the search path is installed. (The off-classic
-    case was the walker pool until it was deleted, #1786; it is now the
-    two-device PUCT pool.) Given no rule, the engine names the one that its own
-    search runs, and has nothing to announce."""
+def _puct_engine(path: str, rule: str | None = None) -> Any:
+    """Real UCI search paths, with CPU evaluation on both pool workers."""
     from chess_anti_engine.encoding.encode import input_plane_count
     from chess_anti_engine.uci.__main__ import _build_engine
     from chess_anti_engine.uci.engine import EngineOptions
-    from tests.test_uci_search_options import _DetAsyncEval
+    from tests.test_uci_search_options import _DetAsyncEval, _setoption
 
-    def det() -> Any:
-        return _DetAsyncEval(input_plane_count("v2_threats"))
+    class AsyncMaterialEval(_DetAsyncEval):
+        def __init__(self) -> None:
+            super().__init__(input_plane_count("v2_threats"))
 
-    multi: dict[str, Any] = {} if path == "gumbel" else {
+        def evaluate_encoded(self, x: Any, relations: Any = None) -> tuple[np.ndarray, np.ndarray]:
+            return MaterialEval().evaluate_encoded(x, relations)
+
+    multi: dict[str, Any] = {} if path == "pucv" else {
         "devices": ("cpu", "cpu"),
-        "rebuild_multi_gpu_pucv_factories": lambda *_a, **_kw: [det, det],
+        "rebuild_multi_gpu_pucv_factories": lambda *_a, **_kw: [AsyncMaterialEval, AsyncMaterialEval],
     }
     engine = _build_engine(
-        evaluator=det(), primary_device="cpu", chunk_sims=64, topk=16, vloss_weight=1,
-        repetition_draw=rule, pucv_vloss_mode=0, max_batch=64, vl_gather=64, eval_cache_entries=0, use_multi_gpu_pucv=path == "pucv_pool",
-        input_extra_features="v2_threats", options=EngineOptions(), **multi,
+        evaluator=AsyncMaterialEval(), primary_device="cpu", chunk_sims=256, topk=32, vloss_weight=3,
+        repetition_draw=rule, pucv_vloss_mode=0, max_batch=64, vl_gather=8, eval_cache_entries=0,
+        use_multi_gpu_pucv=path == "pucv_pool", use_root_parallel_gumbel=path == "rpg",
+        input_extra_features="v2_threats", options=EngineOptions(
+            use_multi_gpu_pucv=path == "pucv_pool", search_parallel="gumbel" if path == "rpg" else "pucv",
+        ), **multi,
     )
+    if path == "pucv":
+        _setoption(engine, "setoption name VLGather value 32")
+        _setoption(engine, "setoption name UseVL value true")
+    return engine
+
+
+def _puct_go(engine: Any, path: str, fen: str, moves: tuple[str, ...], nodes: int) -> tuple[MCTSTree, int]:
+    from chess_anti_engine.uci.protocol import parse_command
+
+    engine.dispatch(parse_command(f"position fen {fen}" + (" moves " + " ".join(moves) if moves else "")))
+    engine.dispatch(parse_command(f"go nodes {nodes}"))
+    thread = engine._search_thread
+    assert thread is not None
+    thread.join(30)
+    assert not thread.is_alive()
+    worker = engine._worker
+    assert worker.realized_search_path() == path
+    assert worker.last_stop_reason == "max_nodes"
+    assert worker._tree is not None
+    assert worker._root_id is not None
+    return worker._tree, worker._root_id
+
+
+@pytest.mark.parametrize("path", ["pucv", "pucv_pool", "rpg"])
+@pytest.mark.parametrize("startup", [None, REPETITION_DRAW_ANY_TWOFOLD])
+def test_puct_searches_the_pre_root_repeat_at_startup_and_after_setoption(
+    path: str, startup: str | None, capsys: pytest.CaptureFixture[str],
+) -> None:
+    from chess_anti_engine.uci.protocol import parse_command
+    from tests.test_uci_search_options import _setoption
+
+    engine = _puct_engine(path, startup)
     try:
-        assert engine._worker.realized_search_path() == path
-        out = capsys.readouterr().out
-        said = path != "gumbel" and rule is not None
-        assert ("RepetitionDraw is in_tree_twofold at startup" in out) == said
-        assert ("reaches only part of the live search" in out) == said
-        runs = REPETITION_DRAW_ANY_TWOFOLD if path != "gumbel" else REPETITION_DRAW_IN_TREE_TWOFOLD
-        assert engine._options.repetition_draw == engine._worker._cfg.repetition_draw == (rule or runs)
-        assert "NO EFFECT" not in out
+        first = startup or REPETITION_DRAW_IN_TREE_TWOFOLD
+        for rule in (first, RULES[1 - RULES.index(first)]):
+            if rule != first:
+                _setoption(engine, f"setoption name RepetitionDraw value {rule}")
+                assert engine._worker._tree is None
+            engine.dispatch(parse_command("searchconfig"))
+            tree, root = _puct_go(engine, path, _REPRO_FEN, _REPRO_MOVES, 256)
+            said = capsys.readouterr().out
+            assert f"searchconfig RepetitionDraw = {rule} [LIVE]" in said
+            assert "reaches only part" not in said
+            assert "RepetitionDraw is " not in said
+            assert tree.get_repetition_rule() == repetition_rule_code(rule)
+            child = tree.find_child(root, _idx(_repro_board(), "g8f6"))
+            assert child >= 0
+            if rule == REPETITION_DRAW_ANY_TWOFOLD:
+                assert tree.get_solved_status(child) == 2
+                assert not tree.is_expanded(child)
+                assert " score cp 0 " in said
+            else:
+                assert tree.is_expanded(child)
+                assert tree.get_solved_status(child) != 2
+                assert tree.node_q(root) < -0.8
+                assert " score cp -" in said
     finally:
+        engine.close()
+        engine._worker.close()
+
+
+@pytest.mark.parametrize("path", ["pucv", "pucv_pool", "rpg"])
+def test_puct_cycle_becomes_pre_root_after_two_moves(path: str) -> None:
+    """...Ke8 returns to the original search root. In RPG this is one ply
+    BEFORE the candidate's board. After the first two moves are played the
+    same leaf must become searchable, even in a retained subtree."""
+    engine = _puct_engine(path)
+    try:
+        first, root = _puct_go(engine, path, _BLOCKED_FEN, (), 4096)
+        moves = ("e1e2", "e8f8")
+        board = chess.Board(_BLOCKED_FEN)
+        for move in moves:
+            root = first.find_child(root, _idx(board, move))
+            board.push_uci(move)
+        assert root >= 0
+        # A cycle back to the candidate would also become stale. Check
+        # this exact return to the game root to catch an off-by-one in RPG.
+        back = ("e2e1", "f8e8")
+        original, line = root, board.copy()
+        for move in back:
+            original = first.find_child(original, _idx(line, move))
+            assert original >= 0
+            line.push_uci(move)
+        assert original in _stale_twofold_marks(first, root, board)
+        tree, now = _puct_go(engine, path, _BLOCKED_FEN, moves, 2048)
+        if path == "rpg":
+            assert tree is not first  # new candidate arenas every move
+        else:
+            assert tree is first
+            assert now == root
+            assert tree.repetition_walks() == 1
+        assert not _stale_twofold_marks(tree, now, board)
+        for move in back:
+            now = tree.find_child(now, _idx(board, move))
+            assert now >= 0
+            assert tree.is_expanded(now)
+            board.push_uci(move)
+    finally:
+        engine.close()
         engine._worker.close()
 
 
@@ -1228,60 +1332,8 @@ def test_the_first_handshake_names_the_rule_that_the_search_will_run() -> None:
         for mode, pool in (("pucv", False), ("pucv", True), ("gumbel", False), ("gumbel", True)):
             args = _build_parser().parse_args(["--checkpoint", "x", *(("--repetition-draw", given) if given else ())])
             options = _startup_engine_options(args, search_parallel=mode, restore_multi_gpu_pucv=pool)
-            runs = REPETITION_DRAW_IN_TREE_TWOFOLD if (mode, pool) == ("pucv", False) else REPETITION_DRAW_ANY_TWOFOLD
-            assert options.repetition_draw == _engine_search_kwargs(args)["repetition_draw"] == (given or runs), (given, mode, pool)
-
-
-def test_a_puct_path_switched_on_later_says_once_that_it_has_the_other_rule(capsys: pytest.CaptureFixture[str]) -> None:
-    from chess_anti_engine.uci.protocol import parse_command
-    from tests.test_uci_search_options import _make_pucv_engine, _setoption
-
-    engine = _make_pucv_engine()
-    try:
-        engine._options.set_search_value("repetition_draw", REPETITION_DRAW_IN_TREE_TWOFOLD)
-        _setoption(engine, "setoption name UseVL value false")
-        said = []
-        for change in (None, "true", None):
-            if change:
-                _setoption(engine, f"setoption name UseVL value {change}")
-            engine.dispatch(parse_command("go nodes 64"))
-            engine._wait_for_search()
-            said.append("RepetitionDraw is in_tree_twofold — reaches only part of the live search" in capsys.readouterr().out)
-        assert engine._worker.realized_search_path() == "pucv"
-        assert said == [False, True, False]
-    finally:
-        engine._worker.close()
-
-
-@pytest.mark.parametrize("path", ["pucv"])
-def test_setoption_and_searchconfig_say_which_part_of_a_puct_search_the_rule_reaches(
-    path: str, capsys: pytest.CaptureFixture[str],
-) -> None:
-    """On pucv (and the since-deleted walker pool) the rule was reported `NO EFFECT` / `[INERT]`, but the
-    classic-Gumbel chunks `go ... searchmoves` runs there read it, and under
-    in_tree_twofold the `go mate` hunt gate (`_mate_hunt_keeps_tree`) declines
-    the hunt on a tree the PUCT descent built. Both surfaces must say it
-    reaches part of the search, and which part, without claiming the PUCT
-    descent reads it."""
-    from chess_anti_engine.uci.protocol import parse_command
-    from tests.test_uci_search_options import _make_pucv_engine, _setoption
-
-    engine = _make_pucv_engine()
-    try:
-        assert engine._worker.realized_search_path() == path
-        capsys.readouterr()
-        _setoption(engine, f"setoption name RepetitionDraw value {REPETITION_DRAW_IN_TREE_TWOFOLD}")
-        out = capsys.readouterr().out
-        assert engine._worker.realized_search_values()["repetition_draw"] == REPETITION_DRAW_IN_TREE_TWOFOLD
-        assert "NO EFFECT" not in out
-        assert f"RepetitionDraw set to {REPETITION_DRAW_IN_TREE_TWOFOLD} — reaches only part" in out
-        assert f"the {path} PUCT descent keeps any_twofold" in out
-        engine.dispatch(parse_command("searchconfig"))
-        rows = [ln for ln in capsys.readouterr().out.splitlines() if "searchconfig RepetitionDraw" in ln]
-        assert len(rows) == 1, rows
-        assert f"RepetitionDraw = {REPETITION_DRAW_IN_TREE_TWOFOLD} [LIVE] — the {path} PUCT descent" in rows[0]
-    finally:
-        engine._worker.close()
+            assert options.repetition_draw == _engine_search_kwargs(args)["repetition_draw"] == (
+                given or REPETITION_DRAW_IN_TREE_TWOFOLD), (given, mode, pool)
 
 
 def test_sibling_exclusion_follows_the_collect_rule() -> None:
@@ -1304,13 +1356,8 @@ def test_sibling_exclusion_follows_the_collect_rule() -> None:
 def test_a_searchmoves_go_after_a_puct_go_counts_the_rebuilt_trees_visits(
     rule: str, capsys: pytest.CaptureFixture[str],
 ) -> None:
-    """A PUCT path (pucv; the walker pool until it was deleted, #1786) + in_tree_twofold: `go nodes` builds the tree under the default
-    rule; the next `go ... searchmoves` runs classic Gumbel, which rebuilds that
-    tree IN PLACE (same object, root id 0 again) under the in-tree rule. The
-    chunk's sims were read as new root visits minus the old root's, so ~256
-    after 2000 read as 0: the go stopped `no_progress` at `nodes 0`.
-    `_root_visits_added` must count a rule change from 0, like a new root.
-    any_twofold (no rebuild) is the control."""
+    """Switching to restricted Gumbel must keep counting visits even if
+    narrowing the root rebuilds it. A stale count once stopped at nodes 0."""
     from tests.test_uci_search_options import _make_pucv_engine, _setoption
     from chess_anti_engine.uci.protocol import parse_command
 
@@ -1330,7 +1377,7 @@ def test_a_searchmoves_go_after_a_puct_go_counts_the_rebuilt_trees_visits(
             out = capsys.readouterr().out
             assert worker.last_stop_reason == "max_nodes", (go, worker.last_stop_reason)
             assert " nodes 0 " not in out, go
-        # The rebuild this test is about happened (in_tree) or did not (control).
+        # Both searches use the requested rule.
         assert worker._tree is not None
         assert int(worker._tree.get_repetition_rule()) == repetition_rule_code(rule)
     finally:

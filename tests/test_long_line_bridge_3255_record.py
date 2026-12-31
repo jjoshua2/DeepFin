@@ -16,6 +16,7 @@ import pytest
 from scripts import run_chain, run_checks, run_table
 
 DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
+PLAN = DOCS / "2026-12-24-rl-long-line-after-2175.md"
 RECORD = DOCS / "2026-12-30-rl-long-line-bridge-at-3255.md"
 IN_THE_PERMIT = "1f5a83b2d3b3b9aa17e76c6f073b23391a3ee6c6a5d7eb068a49b82d84284c26"  # the digest of LV's table in the permit under which it runs
 STARTS, ENDS, LINK = 2175, 3255, 120
@@ -173,3 +174,14 @@ def test_the_chances_after_a_low_reading(study):
     for says, rate in (("by the old law", study.LAW), ("at half of it", study.LAW / 2), ("10 Elo an e-fold, so it stands", 10)):
         four, six = (100 * _after_a_low_reading(study, rate, k) for k in (4, 6))
         assert f"| {says} | {four:.0f}% | {six:.0f}% |" in text
+
+
+def test_the_plan_lvs_record_and_the_index_name_it(study):
+    plan, link = PLAN.read_text(), f"[`LX`]({RECORD.name})"
+    assert f"**The bridge from A-3255 is registered: {link},** four links from `LV-09` to A-3735." in plan
+    assert f"for the length of a stage, {study.stage(3735)} generations from A-3735 [C]" in plan
+    rows = [x.split("|")[1].strip(" *")[:1] for x in plan.partition("#### What the queue waits for\n")[2].partition("\n## ")[0].splitlines() if x.startswith("| ")]
+    assert rows == ["S", "1", "2", "3", "4", "a"]  # the four stages of the queue, and what all of them wait for
+    assert f"after a reading below +30 at A-3255 the line runs on as {link},**" in (DOCS / "2026-12-29-rl-long-line-goes-on.md").read_text()
+    row, = [x for x in (DOCS / "README.md").read_text().splitlines() if f"({RECORD.name}) — " in x]
+    assert "**REGISTERED before the reading at A-3255, not launched.**" in row

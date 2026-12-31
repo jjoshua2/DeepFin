@@ -4,7 +4,7 @@ the walk that the long line takes from LS to LU, by the record of LU. The next l
 That the registered tables allow the step is tests/test_long_line_job_stays_record.py's. The walks were first made by the reviewer of #2240.
 
 And the way on when the line's table has ended: a chain that begins anew with one job for each block, as the long line goes from LS to LV or LW
-(docs/experiments/2026-12-29-rl-long-line-goes-on.md). Its generations must be those that the next link would have made."""
+(the record of line LV, 2026-12-29). Its generations must be those that the next link would have made."""
 
 from __future__ import annotations
 

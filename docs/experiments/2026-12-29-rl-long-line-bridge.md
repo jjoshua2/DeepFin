@@ -1,6 +1,6 @@
 # 2026-12-29 · LW · The bridge after A-2175
 
-**Registration, written before LS's closing reading. Not launched, and only needed if that reading is below its limit.** A coordinator who did not write this record reviews it, merges it and starts what it prepares.
+**Not used (2026-12-30).** [LS's closing reading](2026-12-28-rl-long-line-job-stays.md#the-closing-reading-at-a-2175) gave +51.1 Elo [30.6, 71.5] at 256 searches, and LW begins only below +30. So the line runs as [`LV`](2026-12-29-rl-long-line-goes-on.md#the-start). All below was written before that reading.
 
 **LW is [the bridge](2026-12-24-rl-long-line-after-2175.md#no-standstill) of the plan for the time after A-2175,** under the next free letters and from the line that runs now, [`LS`](2026-12-28-rl-long-line-job-stays.md). After a reading below +30 the plan wants single changes on the line itself, one after the other. **None of these stages is ready.** So the line runs on unchanged for four links, and the card is not idle.
 It is no way round the reading: the line has ended as the line that was asked about.
@@ -122,4 +122,4 @@ They stand in `scripts/runs/lw.py`. A test compares the table with this block, a
 
 ## Verdict
 
-Open.
+**Not used (2026-12-30).** No link of LW was claimed, and none can be: the claim asks for a closing reading below +30. The letters stay taken.

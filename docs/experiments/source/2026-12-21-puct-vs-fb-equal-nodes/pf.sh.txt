@@ -123,7 +123,9 @@ noted() {  # is P_100_NOTE a commit after PIN that changes the record, and was t
   (( r == 1 ))
 }
 play() {  # play <dir> <limit s> <nodes> <book> <offset> <pairs>; writes match.rc (124: stopped at the limit)
-  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile" rc=0 most=$2 lines=$6 n
+  # Recreate the original handshake. PUCT keeps this rule, FB overrides it. python-chess
+  # skips options equal to the default, and the reader needs FB's RepetitionDraw reply.
+  local d=$1 eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device cuda --no-compile --repetition-draw any_twofold" rc=0 most=$2 lines=$6 n
   local -a a b s=()
   n=$(slots_of "$6")
   if (( n > 1 )); then s=(--slots "$n" --wall-limit-s "$2"); most=$(( $2 + FINISH_S )); fi

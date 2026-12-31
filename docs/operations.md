@@ -1781,6 +1781,8 @@ A run's configuration pins it, so a resume can turn it on only with `--allow-con
   (`gpu_gate.still_alone`). It does not sample the utilisation. If the card is not its own any more, the block is over, and the next
   generation asks the gate, which refuses or shares as ever. After a shared pass every generation asks the gate anew. A single query by the system's own
   `nvidia-smi` does not end a block. One that repeats itself (`-l`, `dmon`) does, and so does any other program that holds the device.
+  A process whose open files cannot be read gets three seconds. It does not end the block when it has ended by then or the kernel is still ending it; when it
+  lives and stays unreadable, it does.
 - **Between two generations of a block the card is not free**, as it is for some seconds without one: the gate of any other program refuses. To let one in,
   put the run's HOLD beside it. The generation that plays goes on to its end, the conductor ends with it, and nothing new starts.
 - A block that is over, for whatever reason, needs nothing: the supervisor begins the next one.
