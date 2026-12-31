@@ -13,8 +13,8 @@
 | The reading at A-4935, +30, and the 14 days from LV's first claim | after link 14 | after link 13 |
 | The rules | LY's record | **LV's record,** with every amendment there |
 
-- **After a later link of LY** `parent.kind` becomes `LY-02` and so on, and the permit has one link fewer each time, by a dated amendment of table and record before the claim.
-- **If LY's link stops for good before its end and is closed,** the way is open there too, from its last sealed generation. The start and the number of links are then others than here, and a dated amendment fixes them.
+- **The two columns are for a start after LY's whole first link.** After any other end of LY [the pin](#the-pin) and [the start and the number of links](#the-parent-and-the-number-of-links) are others.
+- **After a later link of LY** `parent.kind` becomes `LY-02` and so on, by a dated amendment of table and record before the claim.
 
 ## When
 
@@ -22,13 +22,38 @@
 - **Only at a change of link.** The audit rejects a generation that kept an answer of an earlier net, so no sealed one is wrong.
 - **Before LY has sealed a generation** this table is not needed: LV's own link 10 is claimed then.
 
+### The pin
+
+**LY's pin is LZ's only where the audit has rejected nothing.** The first rejection ends a link of LY for good, and no generation is played again by itself. The code closes such a link only for another pin, and it refuses every later claim at the pin at which a generation was rejected, LZ's too [M, by the review and by a test, with LY's own code on made-up links].
+
+| What ended LY | The parent is `LY-01` | The parent is a later link |
+|---|---|---|
+| a whole link, or a close for failures or for the end of the hours | **LY's pin** | the amendment's commit |
+| **a close for a rejection** | **the merge commit,** never LY's pin | the amendment's commit |
+
+- **The merge commit** is the one that brought this record and the table to main. It may be the pin as long as it has LY's program files: `git diff --name-only <LY's pin> <merge commit>` names nothing outside `docs/`, `tests/` and `.github/`. If it does name something, the amendment's commit takes its place.
+- **The amendment's commit** is made on top of LY's pin and not on main's newest state. It has the dated amendment here and, for a later parent, `parent.kind` in `scripts/runs/lz.py`, and no other program file. It goes to main by a merge commit.
+- **So LZ always plays with LY's code,** and what was shown for LY's pin without the cache holds for it. After a close, the close's permit names LZ's pin.
+- **What takes the cause of a rejection away is the table and not the commit:** LZ has neither the cache nor `drop_unread`. The code asks for the other commit. **So this way is only for a rejection whose reason in `invalid.json` is about the leaf caches or the work left out.** For any other reason LZ would play the same again. Then [the old rule](2026-12-23-rl-scratch-long-line.md#links) holds: a new commit has to explain the rejection, with a new list of what differs from LY's pin.
+- **Where the close is refused there is no way back either:** after a stop for wrong resignations, or when a sealed generation no longer passes its audit. That is so for every link of the line.
+
+### The parent and the number of links
+
+`k` is the number of LY's last link.
+
+| How link `k` ended | LZ's parent | Links in the permit | The reading |
+|---|---|---|---|
+| whole | link `k` | 14 − `k` | at A-4935 |
+| closed, with generations of its own | link `k` | 15 − `k` | later than A-4935, by as many generations as link `k` has sealed. The limit stays +30 |
+| closed without one, `k` from 2 on | link `k` − 1 | 15 − `k` | at A-4935 |
+
 **Hypothesis and yardstick:** none of its own. The line goes on at LV's pace, and the reading at A-4935 is LV's second one. If LZ made a part of the way to it, that reading says so.
 
 ## Before the first claim
 
-1. **The pin is LY's,** which has this table. The first card proof for LY plays LV's last generation at that pin without the cache, with `drop_unread` on, and gets LV's own games. With `drop_unread` off no card proof is made; the comparison of the two pins on the processor has that case, too.
-2. **A permit of its own** (LZ, that pin, 13 links, 14 days), and `LY-REVOKED` beside the links.
-3. **A kit** made from LY's: names, `AFTER`, the pins of the links before, the packer's names. LY's named identity collect stays good, because the pin and the machine are the same: the links' permits may name it.
+1. **The pin is the one that [the rule above](#the-pin) gives.** The first card proof for LY plays LV's last generation at LY's pin without the cache, with `drop_unread` on, and gets LV's own games. With `drop_unread` off no card proof is made; the comparison of the two pins on the processor has that case, too.
+2. **A permit of its own** (LZ, that pin, [that number of links](#the-parent-and-the-number-of-links), 14 days), and `LY-REVOKED` beside the links.
+3. **A kit** made from LY's: names, `AFTER`, the pins of the links before, the packer's names. **LZ's first link makes the identity collect itself** and fills a folder of programs of its own. At LY's pin a permit could name LY's collect; at another pin the claim refuses it.
 4. **The room** that a claim wants, about 162 GiB [calculated: 1.6 more than at A-3255].
 
 ## Cost, limits and recovery

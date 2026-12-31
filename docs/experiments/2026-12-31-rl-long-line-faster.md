@@ -60,7 +60,7 @@ It is of the kind of another number of players, and that is why it needs a table
 - **It cannot tell what the cache did to the strength.** It measures growth and change together, nothing is compared with a line without the cache, and it is good to about ±21 Elo. A cost of a few Elo is lost in it.
 - **A reading below +30 is therefore no finding against the cache,** and one far above it none for it. It is judged by the plan like any other.
 - **One thing to say with it:** the older four nets were made by LV and the newer four by LY.
-- **What would show a fault of the cache** is not the reading but the audit of every generation: a player that still holds an answer of an earlier net, or a player in which nothing ever hits, rejects the generation, and the line stops.
+- **What would show a fault of the cache** is not the reading but the audit of every generation: a player that still holds an answer of an earlier net rejects the generation, and the line stops. A cache in which nothing ever hits stops nothing. It gives no wrong answer, it only saves nothing: the job's log warns and `leaf_cache_never_hit` names the player, so [a person looks there](#the-first-links).
 
 ## Before the first claim
 
@@ -69,12 +69,12 @@ It is of the kind of another number of players, and that is why it needs a table
 | LV's link 9 is sealed and its reading decided | its point at 256 searches is +30 or more. The claim counts it again from its games |
 | LV's driver is held | it waits at a person's hold and has claimed no link 10 |
 | The proofs on the card | [below](#the-proofs-on-the-card): all three passed, at the commit that is LY's pin |
-| Two small generations at LV's pin and at LY's, on the processor | equal games, rows, nets, averages and optimizers, with LV's block, by the plain and by the compiled net; and the same with `drop_unread` on at LY's pin |
+| Two small generations at LV's pin and at LY's, on the processor | equal games, rows, nets, averages and optimizers, with LV's block, by the plain and by the compiled net; and the same with `drop_unread` on at LY's pin. **Passed on 2026-12-31** [M]: of 42 and 48 sealed files none is another one, and with `drop_unread` only the collect's manifest and statistics are. It was played at `91e254ca5`; the commits after it change tests, texts and the list of tests |
 | [What differs between the two pins](#what-differs-from-lvs-pin) | read by somebody who wrote none of it |
 | The line's permit | table, pin, folder, **14 links,** 14 days |
 | `LV-REVOKED` | lies beside the links once LY's first generation is sealed |
 | The packer | knows the names of all tables of the line, this one as the last |
-| The room | about 160 GiB [C], [as for LV's link 10](2026-12-29-rl-long-line-goes-on.md#room) |
+| The room | [about 170 GiB free before the proofs](#room), 162 after them [C] |
 
 ### The proofs on the card
 
@@ -122,16 +122,18 @@ LV runs at `763e392d4`. [The next pin's record](2026-12-30-shorter-generation-ne
 
 ## Room
 
-- **The claim asks for as much as LV's link 10 would,** about 160 GiB [C]. The proofs leave less than 5 GB behind [C], which can be deleted by hand before the claim if it is short.
+- **The claim asks for as much as LV's link 10 would,** about 160 GiB [C, from 145.4 to 152.0 for LV's links 1 to 5, M], and the driver of either line does not try with less than 162 [C].
+- **So about 170 GiB have to be free when link 9 is sealed,** because the proofs leave up to 8 GB behind [C]: five copies of the compiled programs with 0.4 GB each [M], two to four generations of games, and one block. With less than that, a person deletes these parts after the verdict and before the next claim, LY's or LV's. The answers and the logs stay.
 - **A shorter generation fills the disk faster,** by the same 1.05 to 1.15 a day. Per link nothing changes, but for fewer files: about 2,900 a generation in place of 13,000 to 14,000 [C, #2262].
 
 ## What ends LY, and the way back
 
 - **What ends it:** a reading below +30 at A-4935, link 14, the 14 days, `LY-REVOKED`, or a stop that `close` does not allow.
-- **Before LY has sealed a generation** nothing is lost: its link 1 is put aside, and LV's link 10 is claimed from A-3255 at LV's pin and under LV's permit.
-- **After that LV cannot go on.** The line goes back to LV's values by [`LZ`](2026-12-31-rl-long-line-faster-back.md), a table that continues from LY's last sealed link, at the same pin.
-- **Back to LV's pin as well,** if the pin itself is at fault, needs a commit that adds such a table to that pin, as LV's own pin did to LS's.
-- **When to go back:** when the audit rejects a generation for the cache or for the work left out, or when LY's generations are not shorter than LV's in quiet hours. A single rejected generation is played again once by itself; the second time the line stops.
+- **Before LY has sealed a generation** nothing is lost: its link 1 is put aside, and LV's link 10 is claimed from A-3255 at LV's pin and under LV's permit. If the audit has rejected that first generation, LY is not claimed again at its pin.
+- **After that LV cannot go on, and its pin is no way back either.** The code at `763e392d4` refuses a table that goes on from LY, because it knows neither of the two settings [M, by the second reading]. A fault of the pin itself is mended by a later commit.
+- **The line goes back to LV's values by [`LZ`](2026-12-31-rl-long-line-faster-back.md),** a table that continues from LY's last sealed generation.
+- **When to go back:** when the audit rejects a generation for the cache or for the work left out, when a job fails twice for one of them, or when LY's generations are not shorter than LV's in quiet hours.
+- **A rejected generation is not played again.** The first rejection ends the link for good; only a job that failed gets a second try. The link can then be closed, as [the line's first record](2026-12-23-rl-scratch-long-line.md#links) allows it, but **no later claim runs at the pin at which a generation was rejected, LZ's neither.** [Which pin LZ has in each case](2026-12-31-rl-long-line-faster-back.md#the-pin) is fixed in its record.
 - **The two savings between links need no table to go back:** a permit that does not name them has neither.
 
 ## Budget
