@@ -69,7 +69,7 @@ It is of the kind of another number of players, and that is why it needs a table
 | LV's link 9 is sealed and its reading decided | its point at 256 searches is +30 or more. The claim counts it again from its games |
 | LV's driver is held | it waits at a person's hold and has claimed no link 10 |
 | The proofs on the card | [below](#the-proofs-on-the-card): all three passed, at the commit that is LY's pin |
-| Two small generations at LV's pin and at LY's, on the processor | equal games, rows, nets, averages and optimizers, with LV's block, by the plain and by the compiled net; and the same with `drop_unread` on at LY's pin |
+| Two small generations at LV's pin and at LY's, on the processor | equal games, rows, nets, averages and optimizers, with LV's block, by the plain and by the compiled net; and the same with `drop_unread` on at LY's pin. **Passed on 2026-12-31** [M]: of 42 and 48 sealed files none is another one, and with `drop_unread` only the collect's manifest and statistics are. It was played at `91e254ca5`; the commits after it change tests, texts and the list of tests |
 | [What differs between the two pins](#what-differs-from-lvs-pin) | read by somebody who wrote none of it |
 | The line's permit | table, pin, folder, **14 links,** 14 days |
 | `LV-REVOKED` | lies beside the links once LY's first generation is sealed |
@@ -122,7 +122,7 @@ LV runs at `763e392d4`. [The next pin's record](2026-12-30-shorter-generation-ne
 
 ## Room
 
-- **The claim asks for as much as LV's link 10 would,** about 160 GiB [C]. The proofs leave less than 5 GB behind [C], which can be deleted by hand before the claim if it is short.
+- **The claim asks for as much as LV's link 10 would,** about 160 GiB [C]. The proofs leave less than 8 GB behind [C]: five copies of the compiled programs with 0.4 GB each [M], two to four generations of games, and one block. It can be deleted by hand before the claim if it is short.
 - **A shorter generation fills the disk faster,** by the same 1.05 to 1.15 a day. Per link nothing changes, but for fewer files: about 2,900 a generation in place of 13,000 to 14,000 [C, #2262].
 
 ## What ends LY, and the way back
