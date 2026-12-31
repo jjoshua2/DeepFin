@@ -36,8 +36,12 @@ class _RowwiseEvaluator:
 
     def __init__(self, max_batch: int = 64) -> None:
         rng = np.random.default_rng(1234)
-        flat = _PLANES * 64
-        self._w_pol = rng.standard_normal((flat, 4672)).astype(np.float32) * 0.05
+        flat, middle = _PLANES * 64, 32
+        # The policy goes through a narrow middle layer: one full flat x 4672 matrix, drawn anew for
+        # each search, took nearly all of this file's 120 s. Every output still depends on every
+        # input of its row, and the logits keep their spread.
+        self._w_mid = rng.standard_normal((flat, middle)).astype(np.float32) * 0.05
+        self._w_pol = rng.standard_normal((middle, 4672)).astype(np.float32) / middle ** 0.5
         self._w_wdl = rng.standard_normal((flat, 3)).astype(np.float32) * 0.05
         self._bufs = [np.zeros((max_batch, _PLANES, 8, 8), dtype=np.float32) for _ in range(2)]
         self.forwarded: list[np.ndarray] = []
@@ -48,7 +52,7 @@ class _RowwiseEvaluator:
     def evaluate_inplace_async(self, bsz: int, *, slot: int = 0) -> tuple[np.ndarray, np.ndarray, None]:
         x = self._bufs[slot][:bsz].reshape(bsz, -1).copy()
         self.forwarded.append(x)
-        pol = np.stack([row @ self._w_pol for row in x]) if bsz else np.zeros((0, 4672), np.float32)
+        pol = np.stack([row @ self._w_mid @ self._w_pol for row in x]) if bsz else np.zeros((0, 4672), np.float32)
         wdl = np.stack([row @ self._w_wdl for row in x]) if bsz else np.zeros((0, 3), np.float32)
         return pol.astype(np.float32), wdl.astype(np.float32), None
 
