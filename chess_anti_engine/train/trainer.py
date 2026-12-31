@@ -3449,8 +3449,18 @@ class Trainer:
                 use_soda_weight_decay = _mark_soda(param_groups)
             else:
                 _, _, decay_params, no_decay_params = _split_decay_groups(self.model)
+                # No matrix group here: `aux_weight_decay` is the decay of every decayed weight. Its default is the
+                # 1e-4 that was fixed here before, so a run that does not set it is unchanged.
+                if matrix_weight_decay != 1e-4 and (
+                    optimizer != "soap" or matrix_optimizer_scope in ("default", "", "legacy")
+                ):
+                    logging.getLogger(__name__).warning(
+                        "matrix_weight_decay=%r has no effect with optimizer %s, which has no matrix group; "
+                        "aux_weight_decay=%r is the decay of every decayed weight",
+                        matrix_weight_decay, optimizer, aux_weight_decay,
+                    )
                 param_groups = [
-                    {"params": decay_params, "weight_decay": 1e-4},
+                    {"params": decay_params, "weight_decay": aux_weight_decay},
                     {"params": no_decay_params, "weight_decay": 0.0},
                 ]
   # No hidden_filter above, so buckets 0/1 are provably empty and only
