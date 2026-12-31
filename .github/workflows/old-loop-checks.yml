@@ -1,0 +1,34 @@
+name: old-loop checks
+
+# Lives only on a side branch: runs a list of tests, and planted faults that they must find.
+on:
+  push:
+    branches: ["checks/old-loop-start"]
+
+concurrency:
+  group: old-loop-checks
+  cancel-in-progress: true
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        part: ["lint", "tests", "main", "faults"]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - run: uv sync --locked --extra dev --extra cpu
+      - run: python .github/old_loop_checks.py ${{ matrix.part }}
+        env:
+          CAE_TEST_THREADS: auto
+          CAE_EXPECT_SLIDER_BACKEND: magic
