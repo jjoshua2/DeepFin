@@ -1,0 +1,92 @@
+name: review of 2269
+
+# This branch only. Every step says what it expects; a step with another result fails the job.
+on:
+  push:
+    branches: [checks/2269-review]
+
+env:
+  CAE_TEST_THREADS: auto
+  MAIN: a23597acbc28ec9dc81192c210b3bc76252e6634
+  HEAD: 990e7c0ed8a3dde91a84f17916d7681d54293800
+  CERES: "tests/test_ceres_materialize.py::test_explicit_lane_reaches_child_while_shared_lock_is_held"
+  REHEARSAL: "tests/test_trainer_holds_rehearsal.py::test_a_rehearsal_with_real_learn_steps_and_real_players"
+  KNOWN: "tests/test_beside_play_tool.py::test_the_known_games_are_played_from_a_copy_of_new_programs"
+  CLOCK: docs/experiments/source/2026-12-24-compiled-forward-clock/clocktest.py.txt
+
+jobs:
+  rehearsal:
+    name: rehearsal, each end alone, before and after on one processor (${{ matrix.n }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - name: Install package + dev deps
+        run: uv sync --locked --extra dev --extra cpu
+      - name: Four states on this processor
+        run: |
+          grep -m1 "model name" /proc/cpuinfo; nproc
+          says() {  # name, commit of the ceres test, commit of the rehearsal
+            git checkout -q "$2" -- tests/test_ceres_materialize.py
+            git checkout -q "$3" -- tests/test_trainer_holds_rehearsal.py
+            python -m pytest -p no:cacheprovider --tb=short "$CERES" "$REHEARSAL" > "log-$1.txt" 2>&1 && code=0 || code=$?
+            echo "RESULT $1 exit=$code $(grep -oE 'OTHER NET ->|UNREAD ->|GO ON ->' "log-$1.txt" | sort | uniq -c | tr '\n' ' ') $(tail -1 "log-$1.txt")"
+          }
+          says both-old "$MAIN" "$MAIN"
+          says only-rehearsal-mended "$MAIN" "$HEAD"
+          says only-ceres-mended "$HEAD" "$MAIN"
+          says both-mended "$HEAD" "$HEAD"
+
+  known:
+    name: does the known-games test still see a clocktest without its one thread
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version-file: ".python-version"
+      - uses: astral-sh/setup-uv@20cfd1bf945f4377ade1205e4dbc17946fc9a30d # v10.0.1
+        with:
+          activate-environment: true
+      - name: Install package + dev deps
+        run: uv sync --locked --extra dev --extra cpu
+      - name: The test of main, of the request, and one that drops the variable
+        run: |
+          grep -m1 "model name" /proc/cpuinfo; nproc
+          T=tests/test_beside_play_tool.py
+          says() {  # name, further tests before it
+            python -m pytest -p no:cacheprovider --tb=short ${2:-} "$KNOWN" > "log-$1.txt" 2>&1 && code=0 || code=$?
+            echo "RESULT $1 exit=$code $(grep -m1 -E '^E +AssertionError' "log-$1.txt" | cut -c1-140) | $(tail -1 "log-$1.txt")"
+          }
+          main() { git checkout -q "$MAIN" -- "$T"; }
+          head() { git checkout -q "$HEAD" -- "$T"; }
+          drops() {
+            head
+            sed -i 's/env=gpu_free_env({\*\*os.environ, "MKL_NUM_THREADS": "1"})/env=gpu_free_env({k: v for k, v in os.environ.items() if k != "MKL_NUM_THREADS"})/' "$T"
+            git diff "$HEAD" --stat -- "$T" | tail -1
+            grep -c 'if k != "MKL_NUM_THREADS"' "$T"
+          }
+          git checkout -q "$MAIN" -- tests/test_ceres_materialize.py  # the old one, which leaves the counts behind
+          main; says main-sound
+          head; says request-sound-after-old-ceres "$CERES"
+          drops; says drops-sound-after-old-ceres "$CERES"
+          sed -i 's/ OMP_NUM_THREADS="1",//' "$CLOCK"
+          git diff --stat -- "$CLOCK"; if grep -q 'OMP_NUM_THREADS' "$CLOCK"; then echo "NOT PLANTED"; exit 1; fi
+          main; says main-planted
+          head; says request-planted
+          drops; says drops-planted
