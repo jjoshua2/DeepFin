@@ -120,6 +120,7 @@ in which nothing was changed (628 windows, which overlap) has two standard devia
 **Why the count decides before the clock in 2.** From one generation of the line to the next, with nothing changed, two standard deviations are 3.4% for the number of network calls and 37% for the seconds of play [measured, 754 pairs in the same seven links]. With a cache that saves nothing, two pairs would still both look shorter one time in four by luck
 [calculated by the review]. **Why the rows are counted beside the calls:** the cache takes rows out of a call, and a whole call only where it answers all of its rows. In a small run on the processor it left out 5.2% of the rows and 1.1% of the calls ([measured](2026-12-21-speed-lever-gpu-qualification.md#cpu-smoke-2026-12-21)).
 So the calls alone could hardly speak for it. They are `gumbel_leaf_batches` in `stats.json`, and the rows left out are `hits` of `leaves` in each player's `leaf_cache`.
+**For the rows the 3.4% is a share of the search's leaves, `hits / leaves`, which is larger than the share of the network's rows:** 11.1% against 5.2% in that small run [both measured].
 
 **Without the card,** as the rule for later pins asks: two small generations at both pins on the processor, and the list below, read by somebody who did not write the changes.
 
