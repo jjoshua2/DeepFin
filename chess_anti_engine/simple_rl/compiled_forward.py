@@ -215,6 +215,7 @@ def takes(evaluator: Any, model: Any) -> int:
         raise NotCompiled(f"the running net did not take the new weights: {', '.join(other)}")
     if (graphs := getattr(evaluator, "_eager_graphs", None)) is not None:
         graphs.replays = 0
+        graphs.check_next()
     return len(old)
 
 

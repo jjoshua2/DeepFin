@@ -323,6 +323,11 @@ class CollectSettings:
     # plays, so they have nothing to compile. False: only the process that fills it has them. The programs and the games are the same.
     # Realised: ``forward_helpers_realised`` in done.json and stats.json.
     forward_helpers: bool = True
+    # Leave out the work of play that no game and no row reads (GameConfig.drop_unread names it). EXECUTION-ONLY: the games and
+    # the rows are the same, byte for byte (tests/test_drop_unread.py). On a card a process also checks what its graphs are bound
+    # to at every GRAPH_CHECK_EVERY-th forward only, and once more after its last game. Not with carry_games, which saves the
+    # records whole. Realised: ``unread_dropped``, what each process left out, in done.json and stats.json.
+    drop_unread: bool = False
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -346,7 +351,7 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
-        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form", "forward_helpers"):
+        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form", "forward_helpers", "drop_unread"):
             if out[key] == COLLECT_OFF_SETTINGS[key]:
                 del out[key]
         return out
@@ -367,7 +372,8 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "collect_evaluator": "per-process", "collect_coalesce_rows": 0,
                                        "collect_coalesce_wait_ms": 1.0,
                                        "start_lines": "", "start_share": 0.0,
-                                       "forward_form": compiled_forward.MODULE, "forward_helpers": True}
+                                       "forward_form": compiled_forward.MODULE, "forward_helpers": True,
+                                       "drop_unread": False}
 COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
@@ -378,6 +384,8 @@ INTERIOR_PUCT_FIELDS = ("gumbel_full_tree", "gumbel_c_puct", "gumbel_fpu_reducti
 MAX_GUMBEL_TARGET_BATCH = 1024
 # The largest leaf cache a collect process may keep: 262,144 entries are ~150 MB per process.
 MAX_GUMBEL_LEAF_CACHE_ENTRIES = 262_144
+# With drop_unread: forwards for each check of what a process's graphs are bound to.
+GRAPH_CHECK_EVERY = 64
 
 
 def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
@@ -400,6 +408,8 @@ def recorded_dataclasses(cfg: dict[str, Any]) -> dict[str, dict[str, Any]]:
         out["search"].pop("gumbel_leaf_cache_entries", None)
     if "game" in out and out["game"].get("sf_labels", True):
         out["game"].pop("sf_labels", None)
+    if "game" in out and not out["game"].get("drop_unread"):
+        out["game"].pop("drop_unread", None)
     return out
 
 
@@ -460,6 +470,7 @@ def build_configs(settings: CollectSettings, arch: dict[str, Any], starts_path: 
         resign_playthrough=float(settings.resign_playthrough),
         short_value_horizons=settings.short_value_horizons,
         sf_labels=bool(settings.sf_labels),
+        drop_unread=bool(settings.drop_unread),
     )
     search = SearchConfig(
         simulations=int(settings.sims),
@@ -963,6 +974,15 @@ def _validate_shared_evaluator(settings: CollectSettings) -> None:
     realised_collect_coalesce_rows(settings)
 
 
+def _validate_drop_unread(settings: CollectSettings) -> None:
+    if type(settings.drop_unread) is not bool:
+        raise ValueError(f"drop_unread must be true or false, got {settings.drop_unread!r}")
+    if settings.drop_unread and settings.carry_games:
+        raise ValueError("--drop-unread with --carry-games is refused: a carried game is saved with every ply's record whole")
+    if settings.drop_unread and settings.collect_evaluator != "per-process":
+        raise ValueError("--drop-unread has only been tried with --collect-evaluator per-process")
+
+
 def _validate_forward_form(settings: CollectSettings) -> None:
     if settings.forward_form not in compiled_forward.FORMS:
         raise ValueError(f"forward_form must be one of {compiled_forward.FORMS}, got {settings.forward_form!r}")
@@ -1061,6 +1081,7 @@ def validate_settings(settings: CollectSettings) -> None:
         raise ValueError(f"gumbel_target_batch must be an integer in 0..{MAX_GUMBEL_TARGET_BATCH}, got "
                          f"{settings.gumbel_target_batch!r}")
     _validate_interior_rule(settings)
+    _validate_drop_unread(settings)
     if type(settings.gumbel_per_board_rounds) is not bool:
         raise ValueError(f"gumbel_per_board_rounds must be a bool, got {settings.gumbel_per_board_rounds!r}")
     if settings.gumbel_per_board_rounds and settings.gumbel_target_batch != 1:
@@ -1159,12 +1180,15 @@ def _evaluator(model: Any, settings: CollectSettings) -> Any:
         return None  # play_batch builds an eager LocalModelEvaluator on CPU
     from chess_anti_engine.inference import DirectGPUEvaluator
 
-    return DirectGPUEvaluator(model, device=settings.device, max_batch=realised_eval_max_batch(settings),
-                              use_amp=True, amp_dtype="bfloat16", n_slots=1, input_bf16=False,
-                              legal_bf16=False, pad_to_compiled_buckets=False,
-                              cuda_graphs=cuda, cuda_graph_max_rows=COLLECT_CUDA_GRAPH_MAX_ROWS, compiled_sizes=sizes,
-                              forward_chunk_rows=realised_eval_chunk_rows(settings) if sizes is None
-                              else min(realised_eval_chunk_rows(settings), sizes[-1]))
+    evaluator = DirectGPUEvaluator(model, device=settings.device, max_batch=realised_eval_max_batch(settings),
+                                   use_amp=True, amp_dtype="bfloat16", n_slots=1, input_bf16=False,
+                                   legal_bf16=False, pad_to_compiled_buckets=False,
+                                   cuda_graphs=cuda, cuda_graph_max_rows=COLLECT_CUDA_GRAPH_MAX_ROWS, compiled_sizes=sizes,
+                                   forward_chunk_rows=realised_eval_chunk_rows(settings) if sizes is None
+                                   else min(realised_eval_chunk_rows(settings), sizes[-1]))
+    if settings.drop_unread:
+        evaluator.check_graphs_every(GRAPH_CHECK_EVERY)
+    return evaluator
 
 
 def evaluator_graph_record(evaluator: Any) -> dict[str, Any]:
@@ -1813,6 +1837,8 @@ def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | 
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --forward-form"
     if done is not None and done.get("forward_helpers_realised", True) is not spec.settings.forward_helpers:
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --no-forward-helpers"
+    if done is not None and ("unread_dropped" in done) is not spec.settings.drop_unread:
+        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --drop-unread"
     if spec.settings.carry_games:
         if state[0] == "ordinary":  # it keeps no journal: which games finish depends on every ply before
             return "damaged", None, f"{spec.proc_dir}: killed while carrying games, so it is played again whole"
@@ -2569,6 +2595,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     loaded (players_ahead.Loaded)."""
     import torch
 
+    from chess_anti_engine.inference import DirectGPUEvaluator
     from chess_anti_engine.replay.shard import ShardMeta, samples_to_arrays, save_local_shard_arrays
     from chess_anti_engine.selfplay import play_batch
 
@@ -2631,7 +2658,9 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     games_done, rows_done = games_kept, rows_kept
     rows_by_net: dict[int, int] = {}  # carry_games: rows by the generation whose collect searched them
     from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes, leaf_batch_counts, repetition_reuse_counts
+    from chess_anti_engine.selfplay.network_turn import unread_counts
 
+    unread_before = unread_counts()
     flushes_before = buffer_full_flushes()
     searches_before, leaf_batches_before = leaf_batch_counts()
     rep_before, tt_before = repetition_reuse_counts(), _tt_counters()
@@ -2892,6 +2921,13 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             _demand_no_helpers()
     if heads_only is not settings.search_heads_only:
         raise ValueError("collect model disagrees with --search-heads-only")
+    unread = _counter_delta(unread_before, unread_counts())
+    if settings.drop_unread:
+        if isinstance(evaluator, DirectGPUEvaluator) and not evaluator.graphs_held():
+            raise RuntimeError(f"collect process {spec.proc}: the net's weights moved while it played, and with --drop-unread that is "
+                               "looked at only now and then: some forwards may have read the old place")
+        if played_games and not (unread or {}).get("turns"):
+            raise ValueError(f"collect process {spec.proc}: --drop-unread left nothing out")
     done = {"proc": spec.proc, "seed": spec.seed, "games": games_done, "rows": rows_done, "shards": shard_index,
             "play_batch_games": played_games + games_kept, "wall_seconds": wall,
             "started_at": started_at, "paused_seconds": gate.paused_seconds, "pause_intervals": gate.intervals,
@@ -2927,6 +2963,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             # Read off the evaluator's net and torch's counters; absent for the loaded net as it is.
             **({"forward_form_realised": form, "compiled_forward": compiled_record} if compiled_record is not None else {}),
             **({} if settings.forward_helpers else {"forward_helpers_realised": False}),  # looked up in torch above
+            # Counted where it was left out, over THIS process's play (selfplay/network_turn.unread_counts).
+            **({"unread_dropped": unread} if settings.drop_unread else {}),
             # Only of a process that loaded before its net existed: the net that it loaded with, and the seconds.
             **({"loaded_ahead": ahead.record} if ahead is not None else {}),
             # Only of a process that stays for several generations: which of them this is, what was compared, and what it holds.
@@ -3704,7 +3742,8 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "eval_chunk_rows_realised": common("eval_chunk_rows_realised"),
             **({"search_heads_only_realised": common("search_heads_only_realised")}
                if any("search_heads_only_realised" in r for r in records) else {}),
-            **{k: common(k) for k in ("forward_form_realised", "forward_helpers_realised") if any(k in r for r in records)}}
+            **{k: common(k) for k in ("forward_form_realised", "forward_helpers_realised") if any(k in r for r in records)},
+            **({"unread_dropped": _sum_counter_records(records, "unread_dropped")} if any("unread_dropped" in r for r in records) else {})}
 
 
 def _records_tally(records: list[dict[str, Any]], fresh: set[int]) -> dict[str, Any]:
@@ -4091,6 +4130,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError("collect process disagrees with --forward-form, redo the collect")
     if any(r.get("forward_helpers_realised", True) is not settings.forward_helpers for r in records):
         raise ValueError("collect process disagrees with --no-forward-helpers, redo the collect")
+    if any(("unread_dropped" in r) is not settings.drop_unread for r in records):
+        raise ValueError("collect process disagrees with --drop-unread, redo the collect")
     shard_count = _merge_procs(gen_dir, proc_dirs)
     tally = _records_tally(records, fresh)
     games_done = tally["games"]

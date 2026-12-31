@@ -558,8 +558,26 @@ class GameConfig:
   # Refused with every GameConfig option that reads a label.
     sf_labels: bool = True
 
+  # Leave out work of play that no game and no row reads. False (default) = all
+  # of it is done, as before the field. True:
+  #   * the record of a ply whose row is not built (a fast one without
+  #     record_fast_ply_value) holds no planes, prior top-1 or root statistics,
+  #     and its policy is worked out only where something reads it
+  #     (network_turn.what_is_read);
+  #   * no diagnostics of the search's policies (CompletedGameBatch.gumbel_policy_*);
+  #   * on the strict tablebase route finalize asks for the best move only of
+  #     positions in the tables whose row is built, and replays no board for the
+  #     other route; a leaf asks for its DTZ only where the fifty-move rule needs it.
+  # The games and the rows are the same, byte for byte. A record without planes
+  # cannot be written to a resume file (selfplay/resume.py refuses it). Direct
+  # finite-call control (the simple_rl collect's --drop-unread), not a
+  # Worker/YAML setting.
+    drop_unread: bool = False
+
     def __post_init__(self) -> None:
         validate_draw_rule(self.draw_rule)
+        if self.drop_unread and self.blindspot_harvest_out_path:
+            raise ValueError("drop_unread with blindspot_harvest_out_path: the harvest reads every ply's record")
         if not self.sf_labels:
             readers = {
                 "record_sf_p0_policy": bool(self.record_sf_p0_policy),

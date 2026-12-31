@@ -134,7 +134,9 @@ class FathomLabelTablebase:
     def _c_dtz(self, board: chess.Board) -> int | None:
         return self._c(_tb_ext.probe_dtz_fen, board)
 
-    def probe_wdl_dtz_cboard(self, board: CBoard) -> tuple[int, int] | None:
+    def probe_wdl_dtz_cboard(
+        self, board: CBoard, *, wdl_decides: Callable[[int], bool] | None = None,
+    ) -> tuple[int, int | None] | None:
         """WDL and DTZ of a castling-free CBoard with at most the loaded men,
         read in place (no FEN, no python-chess board), or None where the C
         prober gives no answer for it: no table (python-chess may still
@@ -148,17 +150,21 @@ class FathomLabelTablebase:
         capture onto, as the FEN printer does; docs/tablebase_prober.md, "API"),
         and C and python-chess agree wherever C answers (same document,
         "Evidence"). A castling right is the caller's to exclude: python-chess
-        refuses one, the CBoard path would probe the board without it."""
+        refuses one, the CBoard path would probe the board without it.
+
+        ``wdl_decides``: whether a WDL is all that the caller needs; the DTZ is
+        then not read, and None."""
         if _tb_ext.generation() != self._generation:
             raise _StaleCTables(self.path)
         try:
             wdl = _tb_ext.probe_wdl(board)
-            dtz = _tb_ext.probe_dtz(board) if wdl is not None else None
+            decided = wdl is not None and wdl_decides is not None and wdl_decides(wdl)
+            dtz = _tb_ext.probe_dtz(board) if wdl is not None and not decided else None
         except ValueError:
             return None
         if _tb_ext.generation() != self._generation:
             raise _StaleCTables(self.path)
-        if wdl is None or dtz is None:
+        if wdl is None or (dtz is None and not decided):
             return None
         return wdl, dtz
 
@@ -377,7 +383,9 @@ class LabelTablebase:
                 self._demote(str(exc))
         return int(self._python_handle().probe_dtz(board))
 
-    def probe_wdl_dtz_cboard(self, board: CBoard) -> tuple[int, int] | None:
+    def probe_wdl_dtz_cboard(
+        self, board: CBoard, *, wdl_decides: Callable[[int], bool] | None = None,
+    ) -> tuple[int, int | None] | None:
         """:meth:`FathomLabelTablebase.probe_wdl_dtz_cboard` while this handle
         is on the C prober; None otherwise (python-chess answers then). A C set
         re-initialised under the handle demotes it, as the other probes do."""
@@ -385,7 +393,7 @@ class LabelTablebase:
         if fathom is None:
             return None
         try:
-            return fathom.probe_wdl_dtz_cboard(board)
+            return fathom.probe_wdl_dtz_cboard(board, wdl_decides=wdl_decides)
         except _CNotExact as exc:
             self._demote(str(exc))
             return None

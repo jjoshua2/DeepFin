@@ -64,6 +64,7 @@ except ImportError as _exc:
     _GUMBEL_C_IMPORT_ERROR = f"{type(_exc).__name__}: {_exc}"
 
 from chess_anti_engine.moves import (
+    POLICY_SIZE,
     policy_batch_to_full_if_needed,
 )
 from chess_anti_engine.selfplay.state import (
@@ -208,9 +209,8 @@ def _resample_actions_with_temperature(
     if not need_resample.any():
         return
 
-    p_stack = np.stack(probs_list)  # (G, 4672)
     for gi in need_resample.nonzero()[0]:
-        p = p_stack[gi]
+        p = probs_list[gi]
         t = float(temps_arr[gi])
         legal = np.flatnonzero(p > 0)
         if len(legal) == 0:
@@ -677,6 +677,34 @@ def _prior_top1(logits_full: np.ndarray, mask: np.ndarray) -> tuple[int, float]:
     return int(legal[k]), float(e[k] / total)
 
 
+# What GameConfig.drop_unread has left out in this process: turns without diagnostics, plies whose record holds no
+# planes, and plies whose policy was not worked out.
+_UNREAD = {"turns": 0, "plies": 0, "policies": 0}
+
+
+def unread_counts() -> dict[str, int]:
+    """Process-cumulative counts of what ``GameConfig.drop_unread`` left out (all zero while it is off)."""
+    return dict(_UNREAD)
+
+
+def what_is_read(
+    state: SelfplayState, net_idxs: list[int], is_full: list[bool], temps: list[float],
+) -> tuple[list[bool], list[bool]]:
+    """For each game of a turn: whether finalize may build a row of this ply, and whether anybody reads its policy.
+
+    Rows are built of full plies, and with ``record_fast_ply_value`` of every ply (finalize._build_replay_samples). The
+    policy of any other ply has two readers: the draw of its move at a temperature above 0, and the row two plies before,
+    whose ``future_policy_target`` it is. That row's record is there already, one of the game's last two."""
+    if bool(state.game.record_fast_ply_value):
+        return [True] * len(net_idxs), [True] * len(net_idxs)
+    policies = []
+    for i, full, temp in zip(net_idxs, is_full, temps, strict=True):
+        two_before = int(state.cboards[i].ply) - 2
+        policies.append(bool(full) or temp > 0.0 or any(
+            rec.has_policy and int(rec.ply_index) == two_before for rec in state.samples_per_game[i][-2:]))
+    return [bool(full) for full in is_full], policies
+
+
 def _append_records_via_c(
     state: SelfplayState, net_idxs: list[int],
     *, cb_encode_list, pol_logits: np.ndarray, wdl_logits_raw: np.ndarray,
@@ -686,17 +714,26 @@ def _append_records_via_c(
     is_full_py: list[bool], sample_weights: list[float],
     diff_focus,
     exact_draws: list[bool] | None = None,
+    read: tuple[list[bool], list[bool]] | None = None,
 ) -> None:
     """C-fast-path per-ply append (GIL released inside ``c_process_ply``).
 
+    ``read``: ``what_is_read``'s two lists (None: everything is). What is not read is None in the record.
     ``exact_draws[j]``: row j's search value is a PROVEN draw (the search's
     ``value_exact_draw_out``), so its stored search WDL is (0, 1, 0) (#1777)."""
     n = len(net_idxs)
     actions_arr = np.array(actions, dtype=np.int32)
     values_arr = np.array(values_list, dtype=np.float64)
     exact_arr = np.zeros(n, dtype=np.uint8) if exact_draws is None else np.asarray(exact_draws, dtype=np.uint8)
-    # All slots filled by _run_mcts_group above; cast for np.stack's strict ArrayLike protocol.
-    probs_arr = np.stack(cast("list[np.ndarray]", probs_list)).astype(np.float32, copy=False)
+    rows_read, policies_read = read if read is not None else ([True] * n, [True] * n)
+    if all(policies_read):
+        # All slots filled by _run_mcts_group above; cast for np.stack's strict ArrayLike protocol.
+        probs_arr = np.stack(cast("list[np.ndarray]", probs_list)).astype(np.float32, copy=False)
+    else:
+        probs_arr = np.zeros((n, POLICY_SIZE), dtype=np.float32)
+        for j in range(n):
+            if policies_read[j]:
+                probs_arr[j] = cast(np.ndarray, probs_list[j])
     pol_logits_full = _expand_policy_logits_for_ply(pol_logits)
 
     assert state.c_process_ply is not None
@@ -783,19 +820,20 @@ def _append_records_via_c(
         # target (c_probs) and never sees this, so no .so change is involved.
         prior_idx, prior_p = (
             _prior_top1(pol_logits_full[j], c_mask[j])
-            if want_prior_top1 else (-1, 0.0)
+            if want_prior_top1 and rows_read[j] else (-1, 0.0)
         )
         rec = _NetRecord(
-            c_x[j], c_probs[j], c_wdl_net[j], c_wdl_search[j],
+            c_x[j] if rows_read[j] else None, c_probs[j] if policies_read[j] else None,
+            c_wdl_net[j], c_wdl_search[j],
             chess.WHITE if c_pov_list[j] else chess.BLACK,
             c_ply_list[j], has_policy,
-            c_priority_list[j], sample_weights[j], c_keep_list[j],
-            c_mask[j],
+            c_priority_list[j] if policies_read[j] else math.nan, sample_weights[j], c_keep_list[j],
+            c_mask[j] if policies_read[j] else None,
             # .copy(): a bare row view would pin the whole (N, C, 8, 8)
             # batch in memory until this record's game finalizes.
             x_lc0_root=(None if alt_lc0_root_xs is None else alt_lc0_root_xs[j].copy()),
             relations=(None if c_rel is None else c_rel[j]),
-            priority_policy_kl=c_priority_policy_kl_list[j],
+            priority_policy_kl=c_priority_policy_kl_list[j] if policies_read[j] else None,
             priority_q_delta=c_priority_q_delta_list[j],
             gumbel_policy_diag=gumbel_diags[j],
             # The move was appended just above, so the recorded position is
@@ -1029,7 +1067,9 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
                 root_node_ids=sub_root_ids,
                 tb_probe=state.tb_probe if state.game.syzygy_in_search else None,
                 allow_terminal_root_shortcuts=True,
-                return_diagnostics=True,
+                return_diagnostics=read is None,
+                per_game_target=None if read is None else [read[1][j] for j in group],
+                per_game_root_stats=None if read is None else [read[0][j] for j in group],
                 witness_stop_fn=witness_stop_fn,
                 root_stats_out=root_stats_sub,
                 value_exact_draw_out=exact_sub,
@@ -1124,6 +1164,11 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         for j in all_idxs
     ]
     noise_py = [scale > 0.0 for scale in scale_py]
+    read = what_is_read(state, net_idxs, is_full_py, temps) if bool(getattr(state.game, "drop_unread", False)) else None
+    if read is not None:
+        _UNREAD["turns"] += 1
+        _UNREAD["plies"] += read[0].count(False)
+        _UNREAD["policies"] += read[1].count(False)
     # One call: the Gumbel runner takes per-game budgets.
     _run_mcts_group(
         all_idxs,
@@ -1147,6 +1192,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         root_stats_list = [root_stats_list[j] for j in keep]
         exact_draw_list = [exact_draw_list[j] for j in keep]
         is_full_py = [is_full_py[j] for j in keep]
+        read = None if read is None else ([read[0][j] for j in keep], [read[1][j] for j in keep])
         sample_weights = [sample_weights[j] for j in keep]
 
     resign = getattr(state, "resign", None)  # absent from lightweight state doubles
@@ -1199,6 +1245,7 @@ def run_network_turn(state: SelfplayState, net_idxs: list[int], *,
         is_full_py=is_full_py, sample_weights=sample_weights,
         diff_focus=diff_focus,
         exact_draws=exact_draw_list,
+        read=read,
     )
     if records_before is not None:
         budgets = [full_sims if bool(f) else fast_sims for f in is_full_py]

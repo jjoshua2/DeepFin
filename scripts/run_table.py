@@ -78,11 +78,11 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
     "value_search_weight": lambda x: type(x) is float and math.isfinite(x) and x >= 0}
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
 # What a chain may change, in all its links: how its games are played on the machine, which is no part of the recipe. That is the number of
-# players, among whom the same openings are shared out otherwise (so the games are other draws), and how the network runs. No base settings
-# name the second, so that the tables before it keep their digests; the claim reads the base line's own from its manifest
-# (run_checks._base_as_claimed).
+# players, among whom the same openings are shared out otherwise (so the games are other draws), how the network runs, and whether the
+# players leave out what nothing reads. No base settings name the last two, so that the tables before them keep their digests; the claim
+# reads the base line's own from its manifest (run_checks._base_as_claimed).
 PLAYERS = ("collect_procs",)
-FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG}
+FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG, "drop_unread": FLAG}
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
 # A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
 # join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
