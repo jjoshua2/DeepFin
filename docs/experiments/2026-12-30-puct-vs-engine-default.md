@@ -34,7 +34,9 @@ I counted the banked games again with a script that shares no code with the read
   in June, because the weight explodes with the nodes. So a part of these gaps is a fault that we have already repaired.
 - **One thing speaks for PUCT:** the default's scale was tuned at 8,000 nodes. In June's puzzle test at 256 nodes a scale four times as large
   solved 69 % against 60 % [M]. So at 800 the default is probably not at its best.
-- **My odds** [G]: at least +50 at equal nodes 3 in 5, at least +100 1 in 2, at least +200 1 in 5; ahead at equal time 1 in 4.
+- **One thing speaks against a large gap:** at 12 positions both seats chose the same move 11 times [M, [below](#seen-on-the-processor)]. Twelve are few.
+- **My odds** [G]: at least +50 at equal nodes 1 in 2, at least +100 2 in 5, at least +200 1 in 8; ahead at equal time 1 in 5. The list of ideas that
+  asked for this cell had +100 at 1 in 2 and +200 at 1 in 5. Nothing of ours stands behind either above 400 nodes.
 
 **Hypothesis.** At 800 nodes PUCT is at least 50 Elo stronger than the default. The default spreads a round's visits over many moves that are
 already refuted; PUCT follows the best line and looks deeper.
@@ -119,18 +121,24 @@ The smoke plays one line in all six slots at once. All six must give the same tw
 
 ## Seen on the processor
 
-PROBE
+The real engine at the pin with this net, on a CPU build of torch, both seats started as above:
+
+- **The paths are the right ones:** `path=pucv` and `path=gumbel`. The engine's own list of the values that its search reads (`searchconfig`) gives for the
+  default `Topk` 32, `CScale` 0.025, `CVisit` 50, `CScaleRoot` 7, `CVisitRoot` 900, `QVisitExpRoot` −1, `QSpreadFloor` 1e-8, `MinibatchSize` 0, `VLossWeight` 3, and
+  for PUCT `CPuct` 1.75, `CPuctFactor` 3.89, `CPuctBase` 38739, `FpuReduction` 0.33, `VLossWeight` 1. Both have `RepetitionDraw` `in_tree_twofold`.
+- **12 positions** from plies 16 to 60 of banked games, 800 nodes, new trees: PUCT made 74 forwards a move (54 to 129), the default 12 (10 to 13) [M].
+- REHEARSED
 
 ## Time on the card
 
 | Part | Minutes | From |
 |---|---:|---|
-| smoke | 4 to 7 | [C] |
-| `nodes` | **SPAN** | [C] forwards a move × 21 to 41 ms a forward [M, in the earlier matches], six slots |
-| **Part 1** | **TOTAL1** | |
-| pace cells, with a first compilation | 15 to 25 | [G] |
-| `time` | about as long as `nodes` or somewhat longer | [C] |
-| **Part 2** | **1 to 2 hours** | [C, G] |
+| smoke | 4 to 6 | [C] |
+| `nodes` | **45 to 85** | [C] 86 forwards for a move of each seat, 21 to 41 ms a forward [M, in the earlier matches], 85 plies, six slots |
+| **Part 1** | **50 to 90, likely about 60** | the smoke tells which |
+| pace cells, with a first compilation | 15 to 20 | [G] |
+| `time` | 55 to 90 | [C] at 3,200 to 6,400 nodes for the default [G]; the wall limit is 90 |
+| **Part 2** | **70 to 110** | |
 
 Twelve engines take about 20 GB of the card and 17 GB of the machine's memory [C, from PF's one engine].
 
@@ -150,8 +158,8 @@ so there is nothing to undo.
 
 | File | sha256 |
 |---|---|
-| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `5fc223b4a66188a0094d94dc0bcf51bb4ffd608a10f70aaa03dc26261b04de1a` |
-| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `cb053bf339e5d3dab09bfae1976fd7322e633e72c94daf86bfe52660a975ba74` |
+| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `08d78eed8e8bdfba9f27ad81df46f618bb1ef4563fb02a22cf54272954f7db74` |
+| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `b7a80a001b3b66699f20880fd9ed9246a0786a9bdfe2935ac096165a3f42153f` |
 | `book_nodes.txt` | `25f24b2e6dd7d17b4a2cda5f2f619e89fadcef032a18086094e3d7f692ce88df` |
 | `book_time.txt` | `b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41` |
 | `book_smoke.txt` | `f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea` |

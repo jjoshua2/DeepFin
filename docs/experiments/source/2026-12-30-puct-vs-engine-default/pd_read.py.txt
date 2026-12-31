@@ -85,7 +85,7 @@ def reading(run, name):
 
 def following(run, part):
     names = ["smoke", "nodes"] if part == "1" else [f"pace{n}" for n in PACE] + ["time"]
-    if part == "2" and not verdict(run)[0].startswith("CLEARLY AHEAD AT EQUAL NODES"):
+    if part == "2" and not clearly_ahead(run):
         sys.exit(2)
     for name in names:
         if name == "time" and (load(f"{run}/clock.json") or {}).get("default_nodes") == NODES:
@@ -243,12 +243,18 @@ def clock(run):
                       "puct_still_slower": ours > theirs[-1]}, indent=1))
 
 
+def clearly_ahead(run):
+    """Part 1's half of the rule. It alone opens part 2, also when a cell of part 2 is UNREAD or everything is read."""
+    n = reading(run, "nodes")
+    return n.get("verdict") == "READ" and n["elo"][1] > 0 and n["elo"][0] >= AHEAD_ELO
+
+
 def verdict(run):
     """(the word, what follows)."""
     n, t, c = reading(run, "nodes"), reading(run, "time"), load(f"{run}/clock.json") or {}
     if n.get("verdict") != "READ":
         return "UNREAD", "No statement. Find the reason; the same start command plays the cell again."
-    if not (n["elo"][1] > 0 and n["elo"][0] >= AHEAD_ELO):
+    if not clearly_ahead(run):
         return "NOT CLEARLY AHEAD AT EQUAL NODES", "The engine's default stays. Part 2 is not played, nor a cell at more nodes."
     if c.get("default_nodes") == NODES:
         return "AHEAD AT EQUAL TIME", "At 800 nodes the default takes as long as PUCT, so part 1 answers both questions. " + DEEPER

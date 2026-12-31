@@ -199,9 +199,9 @@ B_THREADS = "info string Threads set to 3 -- NO EFFECT on the search: the search
     ("match.log", "gpu_gate: match_vs_uci: OK", "gpu_gate: match_vs_uci: OK shared", "GPU gate"),
     ("match.rc", "0", "124", "exit code 124"),
     ("games.jsonl", '"options_b": {', '"options_b": {"CScale": "1.0", ', "seat B was given"),
-    ("games.jsonl", '"nodes_b": 800', '"nodes_b": 1600', "nodes, draw rule"),
+    ("games.jsonl", '"nodes_b":800', '"nodes_b":1600', "nodes, draw rule"),
     ("games.jsonl", " --no-compile", "", "engine commands"),
-    ("games.jsonl", '"termination": "rules"', '"termination": "illegal_or_null"', "terminations"),
+    ("games.jsonl", '"termination":"rules"', '"termination":"illegal_or_null"', "terminations"),
 ])
 def test_the_reader_refuses(tmp_path: Path, played: Rig, name: str, old: str, new: str, why: str) -> None:
     run = _copy(played, tmp_path)
@@ -236,6 +236,31 @@ def test_the_rule(tmp_path: Path, reader: ModuleType, nodes: Any, clock: int | N
     if clock:
         (tmp_path / "clock.json").write_text(json.dumps({"default_nodes": clock}))
     assert reader.verdict(str(tmp_path))[0] == word
+
+
+def test_part_2_is_open_by_part_1_alone(tmp_path: Path, reader: ModuleType) -> None:
+    """An UNREAD cell of part 2 can be played again, and a finished part 2 says so."""
+    (tmp_path / "readings").mkdir()
+    (tmp_path / "run.json").write_text(json.dumps({"slots": 6}))
+    (tmp_path / "clock.json").write_text(json.dumps({"default_nodes": 5000}))
+
+    def bank(**cells: Any) -> None:
+        for name, reading in cells.items():
+            (tmp_path / f"readings/{name}.json").write_text(json.dumps(reading))
+
+    read, unread = {"verdict": "READ", "elo": [90, 40, 150]}, {"verdict": "UNREAD"}
+    bank(smoke=read, nodes=read, time=unread)
+    assert (reader.following(str(tmp_path), "1"), reader.following(str(tmp_path), "2")) == ("done", "pace800")
+    bank(pace800=read, pace3200=unread, pace12800=read)
+    assert reader.following(str(tmp_path), "2") == "pace3200"
+    bank(pace3200=read)
+    assert reader.following(str(tmp_path), "2") == "time"
+    bank(time=read)
+    assert reader.following(str(tmp_path), "2") == "done"
+    for shut in (unread, {"verdict": "READ", "elo": [90, -1, 190]}, {"verdict": "READ", "elo": [40, 10, 70]}):
+        bank(nodes=shut)
+        with pytest.raises(SystemExit, match="2"):
+            reader.following(str(tmp_path), "2")
 
 
 def test_the_estimate_and_the_equal_time_node_count(tmp_path: Path, reader: ModuleType, capsys: pytest.CaptureFixture[str]) -> None:
