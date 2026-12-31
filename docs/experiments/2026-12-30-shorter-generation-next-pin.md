@@ -1,0 +1,122 @@
+# The next pin: four savings that make a generation of the line shorter
+
+**BUILT, OFF (2026-12-30), nothing launched and nothing timed on the card.** Four changes for the pin after [`LV`](2026-12-29-rl-long-line-goes-on.md)'s. Each is off unless a table or a permit asks for it. Three of them change no game and no row. The leaf cache changes no search
+by its logic, but on a card it changes the last bits of some answers, so its games are other draws.
+
+Every number says whether it was measured, calculated or guessed.
+
+| | How it is asked for | Games and rows | What it saves |
+|---|---|---|---|
+| 1. Leaf cache for players that stay | a chain's table: `run_change.gumbel_leaf_cache_entries: 16384` | on a card **other draws of the same kind** | a generation takes 0.90 to 0.96 times as long [calculated, for a learn step and a check that keep up] |
+| 2. Work that nobody reads | a chain's table: `run_change.drop_unread: true` | the same, byte for byte | 7 to 9 s of a play of about 150 s [calculated] |
+| 3. No second identity collect | a link's permit: `identity_played` | the same | 258 s a link [measured, `LV`'s first two links: 258 and 268 s]; 263 to 726 s in `LS`'s |
+| 4. One folder of compiled programs | a link's permit: `programs` | the same | about 230 s a link [calculated: 77 to 89 s of compiling and one start of a block, which costs 148 s, both measured in `LV`] |
+
+A link of `LV` has 120 generations and takes about seven hours, so 3 and 4 are worth about 1% each [calculated]. **1 and 2 shorten the play. The line gains by them only as far as the learn step and the supervisor's check do not already end after the play.**
+Blocks stay at twelve.
+
+## What each one does
+
+### 1. The leaf cache
+
+A player that stays takes the next net's weights in place, and nobody had tried the cache under that, so a table could not ask for both. Now the cache is told of the new net in three ways, each of which is enough:
+
+- the player drops every cache at the start of each generation, as a process that has just started has none;
+- the running net says that its weights have changed (`weights_changed`);
+- the cache's own token sees it: it holds the version of every tensor and a sample of its numbers.
+
+The player's record says how many answers it held and how many were left with the new net, and the audit rejects a generation in which any were left or a player says nothing of it.
+
+**Why it needs a table.** A cached answer has the rounding of the batch that it came from, and a batch that has lost rows to the cache is run at another size. On the processor a net that gives each row the same answer in any batch plays the same games with and without the cache. On the card
+no net does that. So it is of the kind of another number of players: the same recipe, other draws. [The rule for later pins](2026-12-24-rl-long-line-newer-pin.md#later-pins) names it among what may not come in by a pin alone.
+
+### 2. Work that nobody reads
+
+With `drop_unread`
+
+- a ply without a row (three of four) keeps no planes, no prior and no root statistics;
+- its policy is worked out only where its move is drawn from it, or where the row two plies before trains on it;
+- the diagnostics of the search's policies are not worked out;
+- at the end of a game the tables are asked for a best move only for a position inside them of which a row is built, and no final board is replayed for a route that is not taken. In the line no row got its move from the tables: 0 of 15.1 million, in every twelfth generation up to
+  2,425 [measured]. A game goes on in the tables only while its result there is open, and then they name no best move;
+- a leaf in the tables is asked for its distance (DTZ) only where the fifty-move rule needs it. What is lost: at the other leaves the two tables are no longer compared with each other;
+- a player looks at the place of the net's weights at every 64th forward and once after its last game, and not at every forward. They never moved in the line: 0 new captures in all sealed generations up to 2,390 [measured]. A player whose weights did move ends with an error, and its
+  generation is not sealed.
+
+A record holds `None` where something was left out, so a reader that was forgotten fails at once and reads no zeros. Each player counts what it left out, and the audit compares that with the table.
+
+**Left alone:** encoding the planes in the search itself (about 0.8 s [calculated] for a change in the C code), the columns that no loss of the line reads, the sizes of the programs, the arithmetic at the root.
+
+### 3. The identity collect
+
+Each link first plays a few registered games again and compares them with a sealed run's. **The guarantee stays,** because the answer goes by the code, the native modules, the interpreter with its packages, the driver, the card and the reference, and by nothing of the line: no net, no
+opening and no setting of the table. Where none of these is another one, the same games come out again. So a permit may name the sealed link that has made the collect, and the claim compares:
+
+| What the collect goes by | How it is compared |
+|---|---|
+| code, native modules, interpreter, bank, reference | by the permits and start records of the two links, also in every recount |
+| packages | names, versions and times of installation, written into the job's log when it made the collect, and read again at the claim |
+| driver | its files, in the same way. The card is not asked |
+| card | by the boot, whose number is compared: a card is not changed without one |
+
+Anything else than equality refuses the claim, and a permit without the name makes the collect. A collect that was itself only named cannot be named again. A boot in the middle of a link is as before: a resume does not repeat the collect.
+**It takes effect from the second link of the new pin on:** older jobs did not write down what they saw of the machine.
+
+### 4. One folder of compiled programs
+
+Every link compiles the same seven programs. Its first generation then has players that do not stay, so the first block ends after one generation. With `programs` in the permit `<run>/forward-cache` is a symbolic link to a folder that the links share.
+Triton's lists of files hold whole paths, which is why copying the folder failed. So torch, triton and the driver get the folder's own path. The rule for emptying it is the old one: another torch, CUDA, Python or network code, a fill that did not finish, a missing program, more than 2 GiB.
+A fault in the folder would now meet the next link too, and it ends as today: the job fails, the folder counts as not filled, and the next try makes it anew.
+
+## Tests
+
+On the processor, without a card:
+
+- Whole collects with fixed seeds, with and without `drop_unread`: equal `games.jsonl`, equal digest of the rows, equal statistics. As in the line; with moves drawn from the policy; with a row of every ply; and on the strict route with the repository's three-man tables, where fewer distances and fewer best moves
+  are asked for.
+- 4,000 positions with three men, with a distance only where it is needed: the same answers.
+- Three generations by players that stay and keep leaves, with both forms of the net: rows, games, statistics and the cache's own counters are those of fresh processes. With a net that gives each row the same answer in any batch they are those without a cache. A player that forgets nothing plays
+  other games, and the audit rejects it.
+- The tiny line with real processes: a block of three generations with `drop_unread` has the games, rows, nets, averages and optimizers of single jobs without it. With the cache as well the block is whole, every generation hits, and the audit and the recount pass.
+- Three links, of which the later two name the first one's identity collect, through claim, walk and recount. Refused: another boot, driver or set of packages, another pin, a link that made none, a changed log.
+- A second run finds the programs in the shared folder when the first run is gone.
+
+## Not shown yet
+
+- **Nothing here has run on a card,** and no saving was measured. The seconds and percentages above are calculated from sealed generations of the line.
+- **The tiny line with the cache passed at the second try.** At the first its trainer stood still for 99 s between its last update and its readings, where 0.4 to 1.1 s are usual [measured], so the block ended after one generation, as it should after 60 s. That is where the net is saved. A slow disk is the likely
+  cause [guessed]; it was not proven.
+- **An answer of an earlier net was met only after some generations** in the test with the player that forgets nothing: two generations in a row need not share an opening. So equal games over one or two generations do not show that a cache is emptied. The count of answers that are left does, in every generation.
+
+## What the card has to show
+
+| Proof | Passed when | Card |
+|---|---|---|
+| **A replay of the last generation before the change,** at the new pin and with `drop_unread` on, from its own net, openings and seeds | `games.jsonl` is equal byte for byte and `content_digest` gives the same digest for the rows | about 5 minutes [calculated: 85 s of compiling, 150 to 200 s of play] |
+| The same with it off, only if the first is not equal | as above. It tells the pin from the setting | 5 minutes |
+| **The leaf cache on a copy of the line:** short blocks with and without, both with `drop_unread`, in the order off, on, on, off | every player hits, none has answers left, `leaf_cache_never_hit` is empty; and the time from seal to seal decides whether the table asks for it | four cells of about 16 minutes, 65 in all [guessed: five generations a cell]. One such round tells 4% apart, not less |
+| The first link at the new pin | makes the identity collect and fills the shared folder, as every link does today | none beyond today's |
+| The second link | names the collect and finds the programs: its first job is a generation, and its first block has twelve | none |
+
+**Without the card,** as the rule for later pins asks: two small generations at both pins on the processor, and the list below, read by somebody who did not write the changes.
+
+**In what order.** `identity_played`, `programs` and the repaired gate need a new pin and no table. `drop_unread` and the leaf cache need a table that continues the line. If the cells speak against the cache, that table can ask for `drop_unread` alone.
+
+## What differs from LV's pin
+
+LV runs at `763e392d4`. In everything that a job, its supervisor, the audit and the readings run:
+
+| File | Why |
+|---|---|
+| `utils/gpu_gate.py`, `scripts/rl_run_block.py` (a comment) | #2251: a process that is ending does not end a block by itself |
+| `mcts/_mcts_tree.c` and `.pyi`, `mcts/search_options.py`, `uci/__main__.py`, `engine.py`, `root_parallel_gumbel.py`, `search.py`, `selfcheck.py` | #2243: the repetition rule in the engine's PUCT search. **Self-play and the readings search with Gumbel;** of the C code only the two PUCT descents and the setter of the rule changed. The native module has to be built anew |
+| `scripts/validate.py` | lists of tests |
+| `selfplay/network_turn.py`, `state.py`, `finalize.py`, `resume.py`, `config.py`, `mcts/gumbel_c.py` | 2: what is left out, behind `drop_unread` |
+| `tablebase.py`, `tb/label_tables.py` | 2: a distance only where it is needed, behind the same setting |
+| `inference.py` | 2: how often the graphs' place is looked at; every time without the setting |
+| `simple_rl/collect.py`, `common.py`, `union.py`, `scripts/simple_rl_loop.py`, `vp_checks.py` | 2: the setting, its record and its refusals. 1: the caches are dropped |
+| `mcts/leaf_cache.py`, `simple_rl/players_ahead.py` | 1: dropping, and the player's word |
+| `simple_rl/compiled_forward.py` | 1: a net that takes other weights says so. 2: it is looked at again at once. 4: the folder's own path |
+| `scripts/run_table.py`, `run_checks.py`, `runs/__init__.py` | 1 and 2: what a table may ask, and its proof |
+| `scripts/run_identity.py` (new), `rl_run_phase.py`, `vn_control.py`, `vo_control.py`, `vp_control.py` | 3: a plan without the collect; the identity job writes down what it sees of the machine |
+| `scripts/run_control.py`, `vp_operator.py` | 3 and 4: the two fields of a permit |
