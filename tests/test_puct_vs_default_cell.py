@@ -149,6 +149,42 @@ def test_part_1_then_part_2_at_the_time_that_was_measured(played: Rig) -> None:
     assert len(Path(rig.env["STUB_CALLS"]).read_text().splitlines()) == calls
 
 
+def _copy(played: Rig, root: Path) -> Path:
+    """The played run in a folder of its own. Its cells read clean there."""
+    run = root / "run"
+    shutil.copytree(played.run, run)
+    for name in ("smoke", "nodes"):
+        header = run / "cells" / name / "games.jsonl"      # the engine command names the net by the run's folder
+        header.write_text(header.read_text().replace(str(played.run), str(run)))
+        clean = played.tool("cell", str(run), name)
+        assert (clean.returncode, json.loads(clean.stdout)["invalid"]) == (0, [])
+    return run
+
+
+def test_a_smoke_whose_slots_differ_is_unread(tmp_path: Path, played: Rig) -> None:
+    run = _copy(played, tmp_path)
+    file = run / "cells/smoke/info.jsonl"
+    text = file.read_text()
+    at = text.rindex("forwards=40")
+    file.write_text(text[:at] + "forwards=39" + text[at + 11:])
+    got = json.loads(played.tool("cell", str(run), "smoke").stdout)
+    assert (got["verdict"], got["invalid"]) == ("UNREAD", ["the slots did not play the same games"])
+
+
+@pytest.mark.parametrize(("code", "left", "verdict"), [("3", PAIRS - 1, "READ"), ("3", 2, "UNREAD"), ("0", PAIRS - 1, "UNREAD")])
+def test_a_cell_that_ended_at_its_wall_limit_is_read_from_its_floor_on(tmp_path: Path, played: Rig, code: str, left: int, verdict: str) -> None:
+    run = _copy(played, tmp_path)
+    d = run / "cells/nodes"
+    (d / "match.rc").write_text(f"{code}\n")
+    (d / "games.jsonl").write_text("".join((d / "games.jsonl").read_text().splitlines(keepends=True)[:1 + 2 * left]))
+    games = re.split(r"(?m)^(?=\[Event )", (d / "match.pgn").read_text())[1:]
+    assert len(games) == 2 * PAIRS
+    (d / "match.pgn").write_text("".join(games[:2 * left]))
+    got = json.loads(played.tool("cell", str(run), "nodes").stdout)
+    assert (got["verdict"], got["pairs"]) == (verdict, left)
+    assert got["invalid"] == ([] if verdict == "READ" else [f"{2 * left} of {2 * PAIRS} games"])
+
+
 COUNT = '"string": "pucv search nodes=800 batches=40'
 B_THREADS = "info string Threads set to 3 -- NO EFFECT on the search: the search path is path=gumbel "
 
@@ -168,12 +204,7 @@ B_THREADS = "info string Threads set to 3 -- NO EFFECT on the search: the search
     ("games.jsonl", '"termination": "rules"', '"termination": "illegal_or_null"', "terminations"),
 ])
 def test_the_reader_refuses(tmp_path: Path, played: Rig, name: str, old: str, new: str, why: str) -> None:
-    run = tmp_path / "run"
-    shutil.copytree(played.run, run)
-    header = run / "cells/nodes/games.jsonl"      # the engine command names the net by the run's folder
-    header.write_text(header.read_text().replace(str(played.run), str(run)))
-    clean = played.tool("cell", str(run), "nodes")
-    assert (clean.returncode, json.loads(clean.stdout)["invalid"]) == (0, [])
+    run = _copy(played, tmp_path)
     file = run / "cells/nodes" / name
     assert old in file.read_text(encoding="utf-8")
     file.write_text(file.read_text(encoding="utf-8").replace(old, new, 1), encoding="utf-8")
