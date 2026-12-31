@@ -2,36 +2,40 @@
 
 The first job of a run plays a few registered games and compares them with those of a sealed run (``vn_control.identity_compare``). It asks
 whether this machine still plays the same games with this code. Its answer goes by the code, the native modules, the interpreter with its
-packages, the driver, the card and the reference, and by nothing of the line: no net, no opening and no setting of the table. Where none of
-these is another one the answer is the one that is sealed. So a link may name the link that has asked last, and then:
+packages, the driver, the card, Stockfish, the tablebases and the reference, and by nothing of the line: no net, no opening and no setting of
+the table. Where none of these is another one the answer is the one that is sealed. So a link may name the link that has asked last, and then:
 
 - by the records, at the claim and in every recount: that run is sealed, lies beside this one, made the collect itself and passed; its pin,
   its native modules, its interpreter and its reference are this permit's;
 - by the machine, at the claim: what that job saw of it when it began (``RUN_GROUND`` in its log) is there now. That is the boot, the driver's
-  files, the interpreter's packages, and the interpreter itself with the libraries of the system that it runs on. An upgrade of the system puts
-  others in their places, under the same names and without a boot. A card is not changed without a boot.
+  files, the interpreter's packages, the interpreter itself with the libraries of the system that it runs on, and Stockfish and every table where
+  the registered recipe names them. An upgrade puts others in their places, under the same names and without a boot. A card is not changed
+  without a boot.
 
 Otherwise the claim is refused, and a permit without the name makes the collect. What the job could not look at stands as ``null`` in its log and is
 never the same later: the job goes on, because its own collect does not need it. A boot in the middle of a link is as before: a resume does
-not repeat the collect, and the next link cannot name it any more.
+not repeat the collect, and the next link cannot name it any more. **Not compared** are the variables of the environment, which a job has from the
+shell that starts its link, and the content of a file whose place, size and time are the same.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
+from scripts.head_timing_collect import COLLECT_SHA, SOURCE
 from scripts.tied_prepare import check, read, sha
 from scripts.vm_control import boot_id
 
 FIELD, SAYS = "identity_played", "RUN_GROUND "
 SAME = ("bank", "revision", "native", "gpu_python", "vsc")  # of a permit: all that the collect goes by
-#: What the native modules and torch take from the system. The interpreter alone does not load the last one.
-LIBRARIES = ("libc.so.6", "libm.so.6", "libstdc++.so.6")
+#: What the native modules and torch take from the system. The interpreter alone does not load the last two. (Torch brings a libgomp of its own, too: ``packages``.)
+LIBRARIES = ("libc.so.6", "libm.so.6", "libstdc++.so.6", "libgomp.so.1")
 #: Asked of the interpreter itself, because only its own loader knows which files it gets: every library that it has open with these.
 LOADED = '''import ctypes, sys
 for x in sys.argv[1:]: ctypes.CDLL(x)
@@ -44,6 +48,11 @@ def _digest(x: Any) -> str:
 
 def _stat(path: Path) -> tuple[int, int]:
     return (at := path.stat()).st_size, at.st_mtime_ns
+
+
+def _behind(path: Path) -> tuple[str, int, int]:
+    """Place, size and time of the file itself, behind every link to it."""
+    return (str(at := path.resolve(strict=True)), *_stat(at))
 
 
 def _files(folder: Path) -> list[tuple[str, int, int]]:
@@ -71,13 +80,31 @@ def interpreter(python: Path) -> str:
     asked = subprocess.run([str(python), "-I", "-S", "-c", LOADED, *LIBRARIES], capture_output=True, text=True, check=False, timeout=60)
     loaded = asked.stdout.splitlines()
     check(asked.returncode == 0 and all(any(Path(x).name.startswith(name) for x in loaded) for name in LIBRARIES), f"{python} does not say what it runs on (exit {asked.returncode}): {asked.stderr[-300:]}")
-    return _digest([(x, *_stat(Path(x))) for x in (str(python.resolve(strict=True)), *loaded)])
+    return _digest([_behind(Path(x)) for x in (python, *loaded)])
 
 
-def ground(python: str) -> dict[str, str | None]:
+def recipe(bank: str) -> dict[str, Any]:
+    """The sealed settings from which the collect takes the places of Stockfish and of the tables (``head_timing_collect.argv``)."""
+    manifest = Path(bank) / SOURCE / "collect/manifest.json"
+    check(sha(manifest) == COLLECT_SHA, f"{manifest} is not the registered recipe")
+    return read(manifest)["config"]["settings"]
+
+
+def stockfish(file: str) -> str:
+    """A digest of place, size and time of the program: every row of the collect has its label, and the labels are compared."""
+    return _digest(_behind(Path(file)))
+
+
+def tables(path: str) -> str:
+    """The same of every table in each folder of ``path``, as ``StrictSelfplayTablebase`` lists them. A table more or less is seen, too."""
+    return _digest([[_behind(p) for p in sorted(Path(folder).iterdir()) if p.suffix in (".rtbw", ".rtbz")] for folder in path.split(os.pathsep)])
+
+
+def ground(python: str, bank: str) -> dict[str, str | None]:
     """What there is of the machine now. None: it could not be looked at, and the reason goes to the error output."""
     at, seen = Path(python), dict[str, str | None]()
-    for name, look in {"boot": boot_id, "driver": driver, "packages": lambda: packages(at), "interpreter": lambda: interpreter(at)}.items():
+    for name, look in {"boot": boot_id, "driver": driver, "packages": lambda: packages(at), "interpreter": lambda: interpreter(at),
+                       "stockfish": lambda: stockfish(recipe(bank)["sf_path"]), "tables": lambda: tables(recipe(bank)["syzygy"])}.items():
         try:
             seen[name] = look()
         except (OSError, ValueError, subprocess.SubprocessError) as exc:
@@ -88,7 +115,8 @@ def ground(python: str) -> dict[str, str | None]:
 
 def says(run: Path) -> None:
     """For the identity job, once the gate has let it in. It ends no job."""
-    print(SAYS + json.dumps(ground(read(run / "start.json")["gpu_python"]), sort_keys=True), flush=True)
+    start = read(run / "start.json")
+    print(SAYS + json.dumps(ground(start["gpu_python"], start["bank"]), sort_keys=True), flush=True)
 
 
 def played(entry: Any, a: dict) -> dict:
@@ -110,7 +138,7 @@ def played(entry: Any, a: dict) -> dict:
 
 
 def still(entry: dict, python: str) -> None:
-    """For a claim: the machine is as that job saw it. What one of the two did not see, or does not name, is another."""
-    now = ground(python)
+    """For a claim, after ``played``: the machine is as that job saw it. What one of the two did not see, or does not name, is another."""
+    now = ground(python, read(Path(entry["run"]) / "start.json")["bank"])  # that run's bank is this permit's
     other = sorted(k for k in {*now, *entry["ground"]} if now.get(k) is None or now[k] != entry["ground"].get(k))
     check(not other, f"{FIELD}: another {', '.join(other)} than when {Path(entry['run']).name} made the collect: it is due, by a permit without {FIELD}")

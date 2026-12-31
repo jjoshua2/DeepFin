@@ -18,7 +18,7 @@ from scripts import rl_run_phase, run_identity, run_table, vm_control, vp_operat
 from scripts.tied_prepare import read, sha, write
 from tests import run_tiny as rt
 
-SEEN = {"boot": "b", "driver": "d", "packages": "p", "interpreter": "i"}
+SEEN = {"boot": "b", "driver": "d", "packages": "p", "interpreter": "i", "stockfish": "s", "tables": "t"}
 GROUND = run_identity.ground  # ``line`` has a stand-in in its place for as long as it is there
 
 
@@ -32,6 +32,9 @@ class Walk(rt.Walk):
         return run_identity.SAYS + json.dumps(SEEN) + "\n"
 
 
+Sealed = Callable[..., tuple[dict[str, Any], dict[str, Any]]]
+
+
 @pytest.fixture(autouse=True)
 def few(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(run_table, "N_MIN", 1)
@@ -42,7 +45,7 @@ def line(tmp_path_factory: pytest.TempPathFactory) -> Iterator[SimpleNamespace]:
     """Three links of one generation. The first makes the identity collect, and the other two name it."""
     tmp = tmp_path_factory.mktemp("line")
     with rt.sealed_vp(tmp_path_factory.mktemp("vp").resolve()) as vp, patch.object(run_table, "N_MIN", 1), rt.around(vp), \
-            patch.object(run_identity, "ground", lambda _: dict(SEEN)):
+            patch.object(run_identity, "ground", lambda *_: dict(SEEN)):
         out = SimpleNamespace(tmp=tmp, vp=vp, table=rt.changed(rt.a_chain(vp.probe, n=1), ("chain", "links"), 4), runs=[], launched=[], counts=[])
         parent = vp.run
         for link in (1, 2, 3):
@@ -70,7 +73,7 @@ def test_a_link_that_names_the_collect_of_an_earlier_one_makes_none(line: Simple
 def test_the_claim_looks_whether_the_machine_is_the_same(line: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> None:
     """A verify or a resume does not: the machine may have been started again since."""
     now = dict(SEEN)
-    monkeypatch.setattr(run_identity, "ground", lambda _: dict(now))
+    monkeypatch.setattr(run_identity, "ground", lambda *_: dict(now))
 
     def claims(names: Path | None) -> None:
         w = Walk(line.tmp, line.table, line.runs[2], link=4, names=names)
@@ -96,17 +99,15 @@ def test_the_claim_looks_whether_the_machine_is_the_same(line: SimpleNamespace, 
 @pytest.mark.parametrize(("then", "now", "other"), [
     ({**SEEN, "driver": "2"}, SEEN, "driver"), ({**SEEN, "interpreter": "2", "boot": "2"}, SEEN, "boot, interpreter"), ({k: SEEN[k] for k in SEEN if k != "interpreter"}, SEEN, "interpreter"),
     (SEEN, {k: SEEN[k] for k in SEEN if k != "driver"}, "driver"), (SEEN, {**SEEN, "packages": None}, "packages"), ({**SEEN, "driver": None}, SEEN, "driver"),
-    ({**SEEN, "driver": None}, {**SEEN, "driver": None}, "driver")])
-def test_what_one_of_them_does_not_name_or_did_not_see_is_another(monkeypatch: pytest.MonkeyPatch, then: dict[str, Any], now: dict[str, Any], other: str) -> None:
+    ({**SEEN, "driver": None}, {**SEEN, "driver": None}, "driver"), ({k: SEEN[k] for k in SEEN if k not in ("stockfish", "tables")}, SEEN, "stockfish, tables")])
+def test_what_one_of_them_does_not_name_or_did_not_see_is_another(sealed: Sealed, monkeypatch: pytest.MonkeyPatch, then: dict[str, Any], now: dict[str, Any], other: str) -> None:
     """As the log of a job from before a part was looked at. Two that both saw nothing are not the same."""
-    monkeypatch.setattr(run_identity, "ground", lambda _: now)
+    entry, _ = sealed()
+    monkeypatch.setattr(run_identity, "ground", lambda *_: now)
     with pytest.raises(ValueError, match=f"identity_played: another {other} than when LL-01-20261231 made the collect"):
-        run_identity.still({"run": "/runs/LL-01-20261231", "ground": then}, "/py")
-    monkeypatch.setattr(run_identity, "ground", lambda _: dict(SEEN))
-    run_identity.still({"run": "/runs/LL-01-20261231", "ground": SEEN}, "/py")
-
-
-Sealed = Callable[..., tuple[dict[str, Any], dict[str, Any]]]
+        run_identity.still({**entry, "ground": then}, "/py")
+    monkeypatch.setattr(run_identity, "ground", lambda *at: dict(SEEN) if at == ("/py", "/bank") else {})
+    run_identity.still({**entry, "ground": SEEN}, "/py")
 
 
 @pytest.fixture
@@ -204,7 +205,7 @@ def test_another_file_in_the_place_of_the_interpreter_or_a_library_is_seen(tmp_p
     python.parent.mkdir(parents=True)
     python.symlink_to(system / "bin/python3")
     (system / "bin/python3").symlink_to("python3.10")
-    libraries = [system / "lib" / x for x in ("libc.so.6", "libm.so.6", "libpython3.10.so.1.0", "libstdc++.so.6.0.30")]
+    libraries = [system / "lib" / x for x in ("libc.so.6", "libgomp.so.1.0.0", "libm.so.6", "libpython3.10.so.1.0", "libstdc++.so.6.0.30")]
 
     def installs(version: str, says: list[Path] = libraries, code: int = 0) -> None:
         (system / "bin/python3.10").write_text("\n".join(["#!/bin/sh", f"# {version}", *(f"echo '{x}'" for x in says), f"exit {code}"]) + "\n")
@@ -223,11 +224,69 @@ def test_another_file_in_the_place_of_the_interpreter_or_a_library_is_seen(tmp_p
         x.write_text("2")
         os.utime(x, (2, 2))  # of the same size
         seen.append(run_identity.interpreter(python))
-    assert len(set(seen)) == 6
-    for say, code in ((libraries[1:], 0), (libraries[:-1], 0), ([], 0), (libraries, 1)):
+    assert len(set(seen)) == 7
+    for say, code in (*(([x for x in libraries if x is not needed], 0) for needed in libraries if "python" not in needed.name), ([], 0), (libraries, 1)):
         installs("another", say, code)
         with pytest.raises(ValueError, match="does not say what it runs on"):
             run_identity.interpreter(python)
+
+
+def _puts(path: Path, text: str = "1", time: int = 1) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text)
+    os.utime(path, (time, time))
+
+
+def _leads(link: Path, to: Path) -> None:
+    link.parent.mkdir(parents=True, exist_ok=True)
+    link.unlink(missing_ok=True)
+    link.symlink_to(to)
+
+
+@pytest.fixture
+def places(sealed: Sealed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
+    """A bank whose recipe names a Stockfish by a link, and two folders of tables: one of them a link, and in the other one a table that is a link. What else a claim looks at stays as it is.
+    ``claims`` is a claim that names a collect made with the files as they were."""
+    at = tmp_path.resolve() / "machine"
+    for x in ("engines/of-may", "engines/of-june", "store/KQvK.rtbw", "copy/KQvK.rtbw", "three/KQvK.rtbz", "six-of-may/KRBvKNP.rtbw", "six-of-may/KRBvKNP.rtbz", "six-of-june/KRBvKNP.rtbw", "six-of-june/KRBvKNP.rtbz"):
+        _puts(at / x)
+    for link, to in (("bin/stockfish", "engines/of-may"), ("three/KQvK.rtbw", "store/KQvK.rtbw"), ("six", "six-of-may")):
+        _leads(at / link, at / to)
+    manifest = at / "bank" / run_identity.SOURCE / "collect/manifest.json"
+    _puts(manifest, json.dumps({"config": {"settings": {"sf_path": str(at / "bin/stockfish"), "syzygy": f"{at / 'three'}{os.pathsep}{at / 'six'}"}}}))
+    monkeypatch.setattr(run_identity, "COLLECT_SHA", sha(manifest))
+    for part in ("driver", "packages", "interpreter"):
+        monkeypatch.setattr(run_identity, part, lambda *_, part=part: part)
+    entry, _ = sealed(start={"bank": str(at / "bank")})
+    then = GROUND("/py", str(at / "bank"))
+    assert None not in then.values()
+    monkeypatch.setattr(run_identity, "ground", GROUND)
+    return SimpleNamespace(at=at, manifest=manifest, claims=lambda: run_identity.still({**entry, "ground": then}, "/py"))
+
+
+@pytest.mark.parametrize(("swap", "other"), [
+    (lambda at: _puts(at / "engines/of-may", "12"), "stockfish"), (lambda at: _puts(at / "engines/of-may", "2", 2), "stockfish"), (lambda at: _leads(at / "bin/stockfish", at / "engines/of-june"), "stockfish"),
+    (lambda at: (at / "engines/of-may").unlink(), "stockfish"),
+    *((lambda at, x=x: _puts(at / x, "12"), "tables") for x in ("store/KQvK.rtbw", "three/KQvK.rtbz", "six-of-may/KRBvKNP.rtbw", "six-of-may/KRBvKNP.rtbz")),
+    *((lambda at, x=x: _puts(at / x, "2", 2), "tables") for x in ("store/KQvK.rtbw", "three/KQvK.rtbz", "six-of-may/KRBvKNP.rtbw", "six-of-may/KRBvKNP.rtbz")),
+    (lambda at: _leads(at / "three/KQvK.rtbw", at / "copy/KQvK.rtbw"), "tables"), (lambda at: _leads(at / "six", at / "six-of-june"), "tables"),
+    (lambda at: _puts(at / "three/KRvK.rtbw"), "tables"), (lambda at: (at / "three/KQvK.rtbz").unlink(), "tables"), (lambda at: (at / "store/KQvK.rtbw").unlink(), "tables"),
+    (lambda at: (at / "six").unlink(), "tables"), (lambda at: _leads(at / "six", at / "engines"), "tables")])
+def test_another_stockfish_or_another_table_is_seen_by_the_claim(places: SimpleNamespace, swap: Callable[[Path], None], other: str) -> None:
+    """At the same place, which is all that the registered recipe names: another size, another time, a link that leads to another file with the same ones, one more, one that is gone.
+    The collect's answer goes by both: its rows have Stockfish's labels, and it plays with the tables."""
+    places.claims()
+    swap(places.at)
+    with pytest.raises(ValueError, match=f"identity_played: another {other} than when LL-01-20261231 made the collect"):
+        places.claims()
+
+
+def test_what_is_no_table_does_not_matter_and_another_recipe_does(places: SimpleNamespace) -> None:
+    _puts(places.at / "three/readme.txt")
+    places.claims()
+    _puts(places.manifest, places.manifest.read_text() + " ")
+    with pytest.raises(ValueError, match="another stockfish, tables than when"):
+        places.claims()
 
 
 def test_what_this_interpreter_runs_on() -> None:
@@ -235,7 +294,7 @@ def test_what_this_interpreter_runs_on() -> None:
     python = Path(sys.prefix) / "bin/python"
     said = subprocess.run([str(python), "-I", "-S", "-c", run_identity.LOADED, *run_identity.LIBRARIES], capture_output=True, text=True, check=True).stdout.splitlines()
     assert all(Path(x).is_file() and Path(x).resolve() == Path(x) for x in said), said
-    assert all(any(Path(x).name.startswith(name) for x in said) for name in ("libc.so.6", "libm.so.6", "libstdc++.so.6")), said
+    assert all(any(Path(x).name.startswith(name) for x in said) for name in ("libc.so.6", "libm.so.6", "libstdc++.so.6", "libgomp.so.1")), said
     assert run_identity.interpreter(python) == run_identity.interpreter(python.resolve())
 
 
@@ -244,12 +303,12 @@ def test_what_cannot_be_looked_at_ends_no_job(tmp_path: Path, monkeypatch: pytes
     looks = run_identity.driver
     monkeypatch.setattr(run_identity, "driver", lambda: looks(tmp_path))
     monkeypatch.setattr(run_identity, "ground", GROUND)
-    seen = run_identity.ground(str(tmp_path / "none/bin/python"))
-    assert {k: v is None for k, v in seen.items()} == {"boot": False, "driver": True, "packages": True, "interpreter": True}
+    seen = run_identity.ground(str(tmp_path / "none/bin/python"), str(tmp_path / "none"))
+    assert {k: v is None for k, v in seen.items()} == {"boot": False, "driver": True, "packages": True, "interpreter": True, "stockfish": True, "tables": True}
     out, err = capsys.readouterr()
     assert out == ""  # before-permit's answer is read from there
-    assert [x.split(":")[1] for x in err.splitlines()] == [f" the {k} cannot be looked at" for k in ("driver", "packages", "interpreter")]
-    write(tmp_path / "start.json", {"gpu_python": str(tmp_path / "none/bin/python")})
+    assert [x.split(":")[1] for x in err.splitlines()] == [f" the {k} cannot be looked at" for k in ("driver", "packages", "interpreter", "stockfish", "tables")]
+    write(tmp_path / "start.json", {"gpu_python": str(tmp_path / "none/bin/python"), "bank": str(tmp_path / "none")})
     run_identity.says(tmp_path)
     assert json.loads(capsys.readouterr().out.removeprefix(run_identity.SAYS)) == seen
 
@@ -259,7 +318,7 @@ def test_this_interpreter_has_packages() -> None:
 
 
 def test_only_the_identity_job_says_it_and_only_when_it_is_let_in(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    write(tmp_path / "start.json", {"gpu_python": "/py"})
+    write(tmp_path / "start.json", {"gpu_python": "/py", "bank": "/bank"})
     did: list[Any] = []
 
     def gate(*a: Any, **kw: Any) -> None:
@@ -267,10 +326,10 @@ def test_only_the_identity_job_says_it_and_only_when_it_is_let_in(tmp_path: Path
         print("RUN_ADMITTED", flush=True)
 
     monkeypatch.setattr(rl_run_phase, "gate", gate)
-    monkeypatch.setattr(run_identity, "ground", lambda python: {"boot": python})
+    monkeypatch.setattr(run_identity, "ground", lambda python, bank: {"boot": python, "tables": bank})
     rl_run_phase._admits_the_identity(tmp_path, False)
     assert did == [((tmp_path, False), {"identity": True})]
-    assert capsys.readouterr().out == f'RUN_ADMITTED\n{run_identity.SAYS}{{"boot": "/py"}}\n'
+    assert capsys.readouterr().out == f'RUN_ADMITTED\n{run_identity.SAYS}{{"boot": "/py", "tables": "/bank"}}\n'
 
     def refuses(*_a: Any, **_kw: Any) -> None:
         raise SystemExit(8)
