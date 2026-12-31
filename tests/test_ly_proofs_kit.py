@@ -86,7 +86,10 @@ def three(f):  # only a compiled net stays in its player, and its cache with it 
         assert as_it_is({**f, "rows": [r]})[1].endswith("held no answer of the net before: [0, 0]")
         for p in r["players"]:
             p["held"] = 1
-    return as_it_is(f)
+    absent = [k for k in PARTS if f["ground"][k] is None]  # the tiny line has no Stockfish and no tables, and a machine of GitHub no driver
+    assert not absent or as_it_is(f) == (FAIL, f"the identity job could not look at {', '.join(absent)}, so no later link could name it")
+    assert {"stockfish", "tables"} <= set(absent) <= {"driver", "stockfish", "tables"}, absent
+    return as_it_is({**f, "ground": {**f["ground"], **dict.fromkeys(absent, "x")}})
 '''
 
 
@@ -222,7 +225,8 @@ def test_other_games_end_it_at_the_first_proof(kit):
     assert asked in text
     (kit.kit / "cells.py").write_text(text.replace(asked, asked + "seed=recorded.seed + 1, "))
     code, last = kit.ends(kit.begins())
-    assert (code, last[20:55]) == (1, "FAIL: proof 1: other than the line's"), kit.words.read_text()[-3000:]
+    assert code == 1
+    assert last[20:].startswith("FAIL: proof 1: other than the line's own generation: "), kit.words.read_text()[-3000:]
     assert read(kit.kit / "verdict.json")["word"] == "FAIL"
     assert not any((kit.out / x).exists() for x in ("two", "links", "side.json"))
     code, last = kit.ends(kit.begins("why", "run-2"))
