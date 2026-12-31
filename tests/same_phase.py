@@ -51,6 +51,28 @@ def leaves(x: Any, at: str = "") -> dict[str, Any]:
     return {at: x}
 
 
+def contents(path: Path) -> str:
+    """The digest of everything in a checkpoint: Trainer.save's file itself differs from one run of main to the next."""
+    import hashlib
+
+    import torch
+
+    h = hashlib.sha256()
+
+    def add(x: Any, at: str) -> None:
+        if isinstance(x, dict):
+            for k in x:
+                add(x[k], f"{at}/{k}")
+        elif isinstance(x, (list, tuple)):
+            for i, y in enumerate(x):
+                add(y, f"{at}/{i}")
+        else:
+            h.update(f"{at}:{type(x).__name__}:".encode())
+            h.update(x.contiguous().numpy().tobytes() if torch.is_tensor(x) else repr(x).encode())
+    add(torch.load(path, map_location="cpu", weights_only=False), "")
+    return h.hexdigest()
+
+
 def reads(run: Path) -> dict[str, Any]:
     import hashlib
 
@@ -59,6 +81,7 @@ def reads(run: Path) -> dict[str, Any]:
         d = run / f"gen_{g:04d}" / "train"
         out |= leaves(json.loads((d / "manifest.json").read_text()), f"{g}/manifest")
         out |= leaves(json.loads((d / "metrics.json").read_text()), f"{g}/metrics")
+        out[f"{g}/whole net"] = contents(d / "model.pt")
         out[f"{g}/files"] = sorted(str(p.relative_to(d)) for p in d.rglob("*"))
     return out
 
@@ -82,11 +105,12 @@ def main() -> int:
         assert set(a) == set(b)
         clock = {k for k in a if a[k] != b[k]}
         moved = {k for k in set(a) | set(c) if a.get(k) != c.get(k)}
-        shas = sorted(k for k in a if "/manifest/outputs/" in k and k.endswith("/sha256"))
-        assert len(shas) == 12, shas
+        shas = sorted(k for k in a if "/manifest/outputs/" in k and k.endswith("/sha256") and "/outputs/model/" not in k)
+        assert len(shas) == 10, shas
+        shas += ["1/whole net", "2/whole net"]
         print(f"{how}: {len(a)} values; {len(clock)} differ between two runs of main (times): {sorted(clock)}")
         print(f"{how}: main against the change: {sorted(moved - clock - {'1/manifest/git/dirty', '2/manifest/git/dirty'})} differ besides; "
-              f"{len(shas)} sealed files and the probe equal: {all(a[k] == c[k] for k in [*shas, 'probe'])}", flush=True)
+              f"{len(shas)} sealed files (the nets of the trainer by their contents) and the probe equal: {all(a[k] == c[k] for k in [*shas, 'probe'])}", flush=True)
         bad += bool(moved - clock - {"1/manifest/git/dirty", "2/manifest/git/dirty"}) or any(a[k] != c[k] for k in [*shas, "probe"])
     return int(bool(bad))
 
