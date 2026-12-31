@@ -467,8 +467,8 @@ _MAX_DECODE_WINDOW_ROWS = 4096
 def _decode_window_rows(x: Any) -> int:
     """Rows per decode window: a whole multiple of the zarr row chunk, >= 256.
 
-    ``replay/shard.py:_local_chunks`` writes 512-row chunks; a 256-row window
-    decompressed every chunk twice. Arrays without ``.chunks`` (eager numpy,
+    ``replay/shard.py:_local_chunks`` writes ``x`` in 512-row chunks; a 256-row
+    window decompressed every chunk twice. Arrays without ``.chunks`` (eager numpy,
     test proxies) keep 256. Window size changes only how rows are grouped, not
     which rows are validated or selected.
     """
@@ -491,8 +491,10 @@ def _activation_directory_prefix(
     """Validate an ordinary directory completely, retaining only selected inputs.
 
     Decode one window of every field at once: ``_decode_window_rows`` rows,
-    aligned to the shard's zarr row chunk (512 for the production writer) so
-    each chunk is decompressed once, never less than 256. Keep selected bytes until
+    aligned to the row chunk of ``x`` (512 for the production writer), never
+    less than 256. So each chunk of a wide field is decompressed once. A field
+    under 512 bytes a row is one chunk of the whole shard, and every window
+    decompresses it again. Keep selected bytes until
     all rows pass validation/history selection, then let the caller score them.
     This bounds decoded target retention, not selected-prefix or codec memory.
     Like the eager loader, this is not a snapshot of concurrently edited files.

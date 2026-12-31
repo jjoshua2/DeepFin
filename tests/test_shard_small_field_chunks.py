@@ -6,7 +6,9 @@ the same rows in both layouts and compare what the readers get.
 from __future__ import annotations
 
 import hashlib
-from collections.abc import Mapping
+import json
+import re
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
@@ -28,6 +30,7 @@ from chess_anti_engine.replay.shard import (
 )
 from chess_anti_engine.simple_rl.collect import gather_rows
 from chess_anti_engine.simple_rl.common import sha256_tree
+from chess_anti_engine.simple_rl.learn import TrainSettings, verify_window_shards
 
 PLANES = 112
 ROWS = 1100  # three 512-row chunks
@@ -156,6 +159,55 @@ def test_a_lost_chunk_of_a_small_field_is_refused(
     with pytest.raises(ValueError, match="stored chunk 'wdl_target/0'"):
         load_shard_arrays(few)
     assert (new / "wdl_target" / "0").is_file()
+
+
+def _damage_a_chunk(path: Path) -> None:
+    raw = bytearray(path.read_bytes())
+    raw[len(raw) // 2] ^= 1
+    path.write_bytes(raw)
+
+
+def _damage_the_fill_value(path: Path) -> None:
+    raw = path.read_bytes()
+    assert raw.count(b'"fill_value": 0') == 1
+    path.write_bytes(raw.replace(b'"fill_value": 0', b'"fill_value": 1'))
+
+
+@pytest.mark.parametrize(("file", "damage", "shard_seal_says"), [
+    ("wdl_target/0", Path.unlink, "stored chunk 'wdl_target/0'"),
+    ("x/1.0.0.0", Path.unlink, "stored chunk 'x/1.0.0.0'"),
+    ("wdl_target/.zarray", _damage_the_fill_value, "declaration for 'wdl_target'"),
+    ("wdl_target/0", _damage_a_chunk, None),
+    ("x/1.0.0.0", _damage_a_chunk, None),
+])
+def test_the_seals_refuse_a_damaged_byte_and_a_missing_file(
+    layouts: tuple[dict[str, np.ndarray], Path, Path], tmp_path: Path,
+    file: str, damage: Callable[[Path], None], shard_seal_says: str | None,
+) -> None:
+    """A generation's seal is a digest of every byte of its shards; the learn step checks it before it reads a row.
+
+    A shard's own seal binds the declarations and the list of chunk files. By its contract it does not read what is
+    in a chunk, so there a damaged byte is left to the generation's seal (None).
+    """
+    arrs, _, _ = layouts
+    collect = tmp_path / "gen_0001" / "collect"
+    names = ("x", "policy_target", "wdl_target", "priority", "has_policy")
+    (collect / "shards").mkdir(parents=True)
+    shard = save_local_shard_arrays(collect / "shards" / "shard_00000.zarr", arrs={k: arrs[k][:600] for k in names})
+    sealed = {"stage": "collect", "outputs": {"shards": {"sha256": sha256_tree(collect / "shards")}}}
+    (collect / "manifest.json").write_text(json.dumps(sealed))
+    # The new layout: 600 rows are one chunk of the small field and two of the wide one.
+    assert {p.name for p in (shard / "wdl_target").iterdir()} == {".zarray", ".zattrs", "0"}
+    assert {p.name for p in (shard / "x").iterdir()} == {".zarray", ".zattrs", "0.0.0.0", "1.0.0.0"}
+    verify_window_shards(tmp_path, 1, TrainSettings())
+    load_shard_arrays(shard)
+    damage(shard / file)
+    with pytest.raises(ValueError, match="does not match the sealed collect"):
+        verify_window_shards(tmp_path, 1, TrainSettings())
+    if shard_seal_says is not None:
+        for lazy in (True, False):
+            with pytest.raises(ValueError, match=re.escape(shard_seal_says)):
+                load_shard_arrays(shard, lazy=lazy)
 
 
 def _sample(tag: bool | None) -> ReplaySample:

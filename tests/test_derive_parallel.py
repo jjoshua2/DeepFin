@@ -223,12 +223,14 @@ def shard_content(out_dir: Path) -> dict[str, str]:
     return content
 
 
-#: The buffers ``save_local_shard_arrays`` actually hands Blosc.  ``_local_chunks``
-#: caps the leading dimension at 512, so these are the LARGEST chunks this tool
-#: ever writes -- and the smallest matter too, because Blosc's threading only
-#: engages above a block-size threshold and a small enough buffer compresses
-#: repeatably even here.  Both the widest (``x``) and the narrowest (``search_wdl``)
-#: are probed, at the writer's own dtype and codec parameters.
+#: Buffers as ``save_local_shard_arrays`` hands them to Blosc.  ``_local_chunks``
+#: cuts a field of 512 bytes a row or more into 512-row chunks, so the first two
+#: shapes (``x`` and the policy) are full chunks of the widest fields.  A smaller
+#: field is ONE chunk with all rows of its shard, so the last shape is
+#: ``search_wdl`` in a shard of 512 rows; a larger shard has a larger one.  The
+#: small buffer matters too, because Blosc's threading only engages above a
+#: block-size threshold and a small enough buffer compresses repeatably even
+#: here.  All are probed at the writer's own dtype and codec parameters.
 _PROBE_SHAPES: tuple[tuple[int, ...], ...] = (
     (512, 175, 8, 8), (512, COMPACT_POLICY_SIZE), (512, 3),
 )

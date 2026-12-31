@@ -1,8 +1,9 @@
 """Dense directory producer seal: missing chunks and .zarray edits fail closed.
 
-Synthetic shards only. A 520-row shard is the smallest fixture that makes
-``save_local_shard_arrays`` emit a second chunk under the production 512-row
-chunker. The seal binds raw ``.zarray`` bytes and the stored chunk-key
+Synthetic shards only, written in the older layout: 512-row chunks for every
+field. The writer now stores a small field as one chunk, but older shards have
+more, and these tests need a second chunk of ``wdl_target``; 520 rows give one.
+The seal binds raw ``.zarray`` bytes and the stored chunk-key
 inventory. It does not hash chunk payloads. Unsealed stores keep legacy fill,
 including sparse omission, and are not claimed valid.
 """
@@ -44,6 +45,14 @@ from chess_anti_engine.replay.shard import (
 
 PLANES = 112  # replay shards carry at least the 112 LC0 base planes
 TAIL = 512
+
+
+@pytest.fixture(autouse=True)
+def _older_layout(monkeypatch: pytest.MonkeyPatch) -> None:
+    def chunks(arr: np.ndarray) -> tuple[int, ...]:
+        return (min(max(1, int(arr.shape[0])), TAIL), *arr.shape[1:])
+
+    monkeypatch.setattr("chess_anti_engine.replay.shard._local_chunks", chunks)
 
 
 @pytest.mark.parametrize("auxiliary_count", [4, 12])
