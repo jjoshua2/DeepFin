@@ -1,0 +1,85 @@
+# Run PD: our PUCT seat with 800 nodes a move against the engine's default search at equal time, one net. Registered in
+# docs/experiments/2026-12-30-puct-vs-engine-default.md. Run from a file: STAGE=setup, then STAGE=1 (the smoke, the pace cells and the pairs up to
+# the look), then STAGE=2 (the rest, if the look lets it go on; else it plays nothing). pd_read.py says which cell comes next and gives the verdict.
+# A stage may be started again: a cell that was read is not played again; one that was cut off, or is UNREAD, goes to aside/ and is
+# played again from its start. An UNREAD cell shows no score, so nobody can repeat a cell because of its result.
+# LINE_HOLD names the file that holds the training line while this run has the card. It is looked at before every cell.
+# Exit codes: 0 the stage is done; 1 a cell is UNREAD; 2 refused, nothing played; 8 the GPU gate refused, start the same stage again;
+# 9 the line is no longer held, so no further cell was started; 143 stopped by a signal, with nothing left running.
+set -euo pipefail
+die() { echo "pd: $*" >&2; exit "${RC:-2}"; }
+for v in CAE_ALLOW_BUSY_GPU CAE_GPU_GATE_PASSED CAE_GPU_GATE_TEST CHESS_ANTI_ENGINE_LIVE_CONFIG; do
+  [[ ! -v $v ]] || die "$v is set: this run takes no gate bypass and no live config"
+done
+for v in W PIN PY BOOKS TB NET NET_SHA O SLOTS DEVICE STAGE LINE_HOLD; do [[ -n "${!v:-}" ]] || die "$v is not set"; done
+HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)   # pd_read.py.txt sits beside this file
+export PYTHONUTF8=1 PYTHONDONTWRITEBYTECODE=1 PYTHONPATH="$W" OMP_NUM_THREADS=1 DEEPFIN_COMPILE_CACHE="$O/compile"
+cd "$W" || die "cannot enter the worktree $W"
+[[ "$(git rev-parse HEAD)" == "$PIN" && -z "$(git status --porcelain)" ]] || die "$W is not a clean checkout of PIN $PIN"
+exec 9> "$O.lock"; flock -n 9 || die "another launcher, or something that one left behind, still holds $O.lock"
+
+stop() {   # the match is a `timeout` that leads its own process group; it is signalled through bash's job table, never by number
+  trap '' TERM INT HUP
+  kill -TERM %1 2>/dev/null || true
+  wait || true
+  exit 143
+}
+trap stop TERM INT HUP
+
+tool() { "$PY" "$O/pd_read.py" "$@"; }
+aside() { [[ ! -e $1 ]] || { mkdir -p "$O/aside"; mv -T "$1" "$O/aside/$(basename "$1").$(date +%s)"; }; }
+play() {   # play <cell>; leaves match.rc and seconds.json beside the harness's files
+  local d=$O/cells/$1 a b pairs limit book before lines slots mode rc=0 t0 eng opt start=600
+  local -a A=() B=()
+  read -r a b pairs limit book before lines slots mode < <(tool spec "$O" "$1")
+  eng="$PY -m chess_anti_engine.uci --checkpoint $O/net.pt --device $DEVICE"
+  # The pace cells time the compiled engine. This mode does no autotuning, which costs about two minutes a batch size from an empty cache.
+  if [[ $mode == compile ]]; then eng+=" --compile-mode reduce-overhead"; start=1800; else eng+=" --no-compile"; fi
+  for opt in UseVL=true VLGather=32 VLStopAtPending=true PUCVPendingMode=virtual-mean VLossWeight=1 "SyzygyPath=$TB" Threads=2; do A+=(--option-a "$opt"); done
+  for opt in "SyzygyPath=$TB" Threads=3; do B+=(--option-b "$opt"); done   # the engine as it starts: no search option
+  mkdir -p "$d"; t0=$(date +%s)
+  timeout --signal=TERM --kill-after=30 $(( limit + 2 * start + 600 )) "$PY" -u scripts/match_vs_uci.py \
+    --engine-a "$eng" --engine-b "$eng" --label-a puct --label-b default --nodes-a "$a" --nodes-b "$b" --games $(( 2 * pairs )) \
+    --openings "$O/book_$book.txt" --openings-offset "$before" --openings-limit "$lines" --slots "$slots" --wall-limit-s "$limit" --engine-start-timeout-s "$start" --max-plies 600 --draw-rule threefold \
+    --syzygy-adjudicate-path "$TB" "${A[@]}" "${B[@]}" \
+    --games-out "$d/games.jsonl" --pgn-out "$d/match.pgn" --move-log-out "$d/moves.csv" --info-log-out "$d/info.jsonl" > "$d/match.log" 2>&1 &
+  wait "$!" || rc=$?
+  echo "$rc" > "$d/match.rc"; echo "{\"s\": $(( $(date +%s) - t0 ))}" > "$d/seconds.json"
+  [[ $rc != 8 || -e $d/games.jsonl ]] || { aside "$d"; RC=8 die "the GPU gate refused $1 and nothing was played"; }
+}
+
+if [[ $STAGE == setup ]]; then
+  [[ ! -e $O ]] || die "$O exists: setup needs a new directory"
+  mkdir "$O"
+  cp "$HERE/pd_read.py.txt" "$O/pd_read.py"
+  cp docs/experiments/source/2026-12-18-uci-gumbel-vs-puct-play/gpf_read.py.txt "$O/gpf_read.py"
+  cp "$NET" "$O/net.pt"; cp "$BOOKS"/book_{time,smoke,pace}.txt "$O/"
+  echo "{\"slots\": $SLOTS, \"device\": \"$DEVICE\", \"net_sha256\": \"$NET_SHA\", \"pin\": \"$PIN\"}" > "$O/run.json"
+  sha256sum --strict -c <<EOF || die "the net, the reader or a book is not the registered one"
+$NET_SHA  $O/net.pt
+d36e72ae7b7e647e98f263cfccf40f0090cf64c196406aba93c229ba9fb8c141  $O/pd_read.py
+b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41  $O/book_time.txt
+f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea  $O/book_smoke.txt
+eca3a9c583cefb532b58198fcaef243f78c92c7a1c19036fc6c48c11ea4da8b5  $O/book_pace.txt
+EOF
+  mkdir "$O/cells" "$O/readings"; echo "$PIN" > "$O/revision.txt"   # last, so a setup that failed cannot be run
+  exit 0
+fi
+[[ "$(cat "$O/revision.txt" 2>/dev/null)" == "$PIN" ]] || die "$O was not set up at this PIN: run STAGE=setup first"
+[[ $STAGE == 1 || $STAGE == 2 ]] || die "STAGE must be setup, 1 or 2"
+while name=$(tool next "$O" "$STAGE") || die "the rest is played only after the pairs before the look have a reading"; [[ $name != done ]]; do
+  if [[ $name == time1 && ! -e $O/clock.json ]]; then
+    tool clock "$O" > "$O/clock.part"; mv "$O/clock.part" "$O/clock.json"; cat "$O/clock.json"; continue
+  fi
+  [[ -e $LINE_HOLD ]] || RC=9 die "the line is no longer held, so $name is not started: $LINE_HOLD is missing"
+  echo "== $name $(date +%H:%M)"
+  aside "$O/cells/$name"
+  play "$name"
+  ok=0; tool cell "$O" "$name" > "$O/cells/$name/read.json" || ok=1
+  cp "$O/cells/$name/read.json" "$O/readings/$name.part"; mv -f "$O/readings/$name.part" "$O/readings/$name.json"
+  "$PY" -c 'import json, sys; r = json.load(open(sys.argv[1])); print(*(f"{k}={r.get(k)}" for k in sys.argv[2:]))' "$O/readings/$name.json" \
+    verdict elo pairs wall_s seconds_a_game puct_forwards_a_move seconds_a_move invalid
+  (( ok == 0 )) || { [[ $name != time[12] ]] || tool decide "$O" > "$O/decision.json" || true; exit 1; }
+done
+rc=0; tool decide "$O" > "$O/decision.json" || rc=1
+cat "$O/decision.json"; exit "$rc"

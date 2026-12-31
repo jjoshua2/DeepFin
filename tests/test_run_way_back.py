@@ -105,9 +105,10 @@ def test_a_chain_that_begins_anew_makes_what_the_next_link_would_have_made(vp, t
 
 def test_a_leaf_cache_and_the_work_left_out_come_in_after_a_reading_and_go_again(vp, tmp_path):
     """The step from LV to LY and from there to LZ (the records of 2026-12-31): a link that ends at a reading, one of a table that goes on from there with both settings, and one of a table with
-    neither. The players of the middle one hold answers of their net and lose them at the next one, by the audit's own count."""
+    neither. The players of the middle one find answers, and none of the net before is left. They hold none either: the tiny net is not compiled, and a loaded one goes with its
+    generation (tests/test_players_stay.py has a compiled one)."""
     chained = rt.a_chain
-    with patch.object(rt, "a_chain", lambda probe="", n=2, **more: chained(probe, n, ((n, 30.0), (n, 30.0)), **more)):
+    with patch.object(rt, "a_chain", lambda probe="", n=2, **more: chained(probe, n, ((n, 30.0), (2 * n, 30.0)), **more)):
         first = _made(_stays(vp, tmp_path / "w", 3), [0])
     old = read(first.file)["tables"]["TB"]
     a: dict = {**old["lines"]["A"], "limits": {**old["lines"]["A"]["limits"], "calls": {"least": 0.1, "most": 10.0}}}
@@ -128,10 +129,11 @@ def test_a_leaf_cache_and_the_work_left_out_come_in_after_a_reading_and_go_again
     said = [read(d / "collect/stats.json") for d in second.generations()]
     assert all(min(p["leaf_cache"]["hits"] for p in s["procs"]) > 0 and s["leaf_cache_never_hit"] == [] and s["unread_dropped"]["turns"] > 0 for s in said)
     kept = [[p["stays"]["leaf_cache"] for p in s["procs"]] for s in said]
-    assert all(k["left"] == 0 for ks in kept for k in ks)
-    assert all(k["held"] > 0 for ks in kept[1:] for k in ks)
-    with pytest.raises(ValueError, match="drop_unread: the base line recorded True, and the table changes it to None"):
-        _next(second, vp, {**back, "name": "TX", "run_change": {"gumbel_leaf_cache_entries": 0}}, 1, {"TB": old, "TY": faster})
+    assert [k for ks in kept for k in ks] == [{"held": 0, "left": 0}] * 6
+    silent = _next(second, vp, {**back, "name": "TX", "run_change": {"gumbel_leaf_cache_entries": 0}}, 1, {"TB": old, "TY": faster})
+    assert silent.does("run") not in (0, EXIT_PAUSED)
+    assert "drop_unread: the base line recorded True, and the table changes it to None" in silent.said
+    assert not (silent.run / "start.json").exists()
     third = _made(_next(second, vp, back, 1, {"TB": old, "TY": faster}), [0])
     settings = [read(w.generations()[-1] / "collect/manifest.json")["config"]["settings"] for w in (first, second, third)]
     assert [(s.get("gumbel_leaf_cache_entries", 0), s.get("drop_unread", False)) for s in settings] == [(0, False), (4096, True), (0, False)]
