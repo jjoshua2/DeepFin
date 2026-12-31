@@ -45,7 +45,9 @@ from chess_anti_engine.simple_rl.common import (
     blocking_markers,
     COLLECT_SETTINGS_ADDED_SINCE,
     NEW_RUN_Q_SPREAD_FLOOR,
+    generation_dirs,
     input_ref,
+    newest_sealed,
     read_manifest,
     sha256_tree,
     stage_done,
@@ -253,7 +255,7 @@ def collect_settings(a: argparse.Namespace) -> CollectSettings:
         collect_evaluator=a.collect_evaluator, collect_coalesce_rows=a.collect_coalesce_rows,
         collect_coalesce_wait_ms=a.collect_coalesce_wait_ms,
         start_lines=a.start_lines, start_share=a.start_share, forward_form=a.forward_form,
-        forward_helpers=a.forward_helpers,
+        forward_helpers=a.forward_helpers, drop_unread=a.drop_unread,
     )
 
 
@@ -372,7 +374,7 @@ def eval_q_spread_floor(a: argparse.Namespace) -> float:
         return float(a.eval_q_spread_floor)
     run, legacy = Path(a.run_dir), ADDED_SINCE_PINNING["eval_q_spread_floor"]
     played = _pinned_value(run / RUN_CONFIG, "eval_q_spread_floor", legacy)
-    sealed = max(run.glob("gen_*/eval/manifest.json"), default=None)
+    sealed = newest_sealed(run, "eval")
     if played is None and sealed is not None:
         played = json.loads(sealed.read_text()).get("config", {}).get("settings", {}).get("q_spread_floor", legacy)
     return resolve_recorded_search(a)["q_spread_floor"][0] if played is None else float(played)
@@ -644,7 +646,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        # Every run before --forward-form ran the loaded net as it is.
                        "forward_form": "module",
                        # Every run before --no-forward-helpers had torch's compile helpers beside a compiled net.
-                       "forward_helpers": True}
+                       "forward_helpers": True,
+                       # Every run before --drop-unread did the work of play that nothing reads.
+                       "drop_unread": False}
 # draw_rule and eval_draw_rule (#1604) are added since pinning too, but their legacy
 # values differ: a native-route collect already played the genuine threefold while
 # every arena played claimable. check_run_config fills them from
@@ -661,8 +665,9 @@ def _pinned_value(path: Path, key: str, legacy: Any) -> Any:
 def _collect_manifest_value(source_run_dir: Path, key: str, legacy: Any) -> Any:
     """``key`` from the earliest sealed collect manifest of a source run without a
     run_config.json (e.g. a ``retarget`` output), None when it has none."""
-    for manifest in sorted(source_run_dir.glob("gen_*/collect/manifest.json")):
-        return json.loads(manifest.read_text()).get("config", {}).get("settings", {}).get(key, legacy)
+    for gen in generation_dirs(source_run_dir):
+        if (manifest := read_manifest(gen / "collect")) is not None:
+            return manifest.get("config", {}).get("settings", {}).get(key, legacy)
     return None
 
 
@@ -723,13 +728,13 @@ def _collect_records(run: Path) -> list[tuple[str, dict[str, Any]]]:
     out: list[tuple[str, dict[str, Any]]] = []
     if (run / RUN_CONFIG).is_file():
         out.append((RUN_CONFIG, search(json.loads((run / RUN_CONFIG).read_text())["settings"])))
-    sealed = max(run.glob("gen_*/collect/manifest.json"), default=None)
+    sealed = newest_sealed(run, "collect")
     if sealed is not None:
         out.append((str(sealed.relative_to(run)),
                     search(json.loads(sealed.read_text()).get("config", {}).get("settings", {}))))
     unread = None
-    for gen in sorted(run.glob("gen_*"), reverse=True):
-        if sealed is not None and gen.name <= sealed.parent.parent.name:
+    for gen in reversed(generation_dirs(run)):
+        if sealed is not None and gen == sealed.parent.parent:
             break
         for path in (gen / "collect" / PLAN, gen / "collect" / UNSEALED_MANIFEST,
                      *sorted(gen.glob(f"collect.*/{UNSEALED_MANIFEST}"), reverse=True),
@@ -967,7 +972,7 @@ def check_run_config(a: argparse.Namespace, run_dir: Path) -> None:
     current["eval_q_spread_floor"] = eval_q_spread_floor(a)
     # Omit the default on disk, but always compare it to a previous explicit opt-in.
     recorded = dict(current)
-    for key, off in (("search_heads_only", False), ("forward_form", "module"), ("forward_helpers", True)):
+    for key, off in (("search_heads_only", False), ("forward_form", "module"), ("forward_helpers", True), ("drop_unread", False)):
         if recorded.get(key, off) == off:
             recorded.pop(key, None)
     path = run_dir / RUN_CONFIG
@@ -1355,6 +1360,10 @@ def _common(p: argparse.ArgumentParser) -> None:
     c.add_argument("--no-forward-helpers", dest="forward_helpers", action="store_false",
                    help="with a compiled --forward-form: keep torch's compile helpers (33 processes on a machine with 32 processors) away from each "
                         "collect process, which finds its programs in forward-cache. The process that fills it has them. The same programs run. Pinned")
+    c.add_argument("--drop-unread", action="store_true",
+                   help="leave out the work of play that no game and no row reads: planes, prior and search statistics of plies "
+                        "without a row, policies that no row trains on, diagnostics, tablebase questions whose answer changes "
+                        "nothing. The same games and rows, byte for byte. Off by default; not with --carry-games. Pinned")
     c.add_argument("--eval-chunk-rows", type=int, default=None, metavar="N",
                    help="TEMPORARY, for the N comparison: most rows one network forward of the CUDA evaluator "
                         "runs (1..2048); a larger leaf batch is forwarded in row-ordered chunks (same search, results "

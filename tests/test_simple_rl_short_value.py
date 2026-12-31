@@ -575,6 +575,7 @@ def test_collect_setting_reaches_the_game_config_and_the_default_records_nothing
         del full["search"][key]
     del full["search"]["gumbel_per_board_rounds"]                  # left out at False the same way
     del full["game"]["sf_labels"]                                  # left out at its legacy True (labels on)
+    del full["game"]["drop_unread"]                                # left out at False (tests/test_drop_unread.py)
     assert record == full
 
     on = CollectSettings(games=4, short_value_horizons="4,8")

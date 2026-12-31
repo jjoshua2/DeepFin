@@ -252,8 +252,10 @@ class _NetRecord:
         "x_lc0_root",
     )
 
-    x: np.ndarray
-    policy_probs: np.ndarray
+    # Under GameConfig.drop_unread these two are None in a ply where nobody reads them (network_turn.what_is_read): a
+    # reader that was forgotten there fails at once.
+    x: Any
+    policy_probs: Any
     net_wdl_est: np.ndarray
     search_wdl_est: np.ndarray
     x_lc0_root: np.ndarray | None
@@ -329,7 +331,7 @@ class _NetRecord:
     search_budget: int | None
 
     def __init__(
-        self, x: np.ndarray, policy_probs: np.ndarray,
+        self, x: np.ndarray | None, policy_probs: np.ndarray | None,
         net_wdl_est: np.ndarray, search_wdl_est: np.ndarray,
         pov_color, ply_index, has_policy, priority,
         sample_weight, keep_prob, legal_mask: np.ndarray | None = None,
@@ -1128,6 +1130,7 @@ class SelfplayState:
                     # same answers; python-chess's per-table set-up and per-
                     # leaf probes were a tenth of the collector's CPU).
                     c_prober=True,
+                    dtz_where_needed=game.drop_unread,
                 )
                 tb_result_arr = [None] * batch_size
                 tb_adj_roll_arr = np.ones(batch_size, dtype=np.int8)

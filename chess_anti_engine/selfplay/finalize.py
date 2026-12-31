@@ -168,7 +168,7 @@ def _compute_terminal_result(
 def _rescore_with_syzygy(
     state: SelfplayState,
     i: int,
-    b: chess.Board,
+    b: chess.Board | None,
     records: list[_NetRecord],
     result: str,
     *,
@@ -181,7 +181,8 @@ def _rescore_with_syzygy(
     overridden when the TB proves the outcome; ``tb_policy_overrides``
     is populated only when ``game.syzygy_rescore_policy`` is enabled.
     ``on_decision`` receives the :class:`RuleAwareRescore` when (and only
-    when) ``syzygy_rescore_mode: rule_aware`` ran.
+    when) ``syzygy_rescore_mode: rule_aware`` ran. ``b``: the game's final board
+    with its moves; the strict route does not read it (None there).
     """
     strict_tb = getattr(state, "strict_tb", None)
     if strict_tb is not None:
@@ -199,6 +200,8 @@ def _rescore_with_syzygy(
                 raise ValueError("duplicate strict policy record ply")
             records_at_ply[int(record.ply_index)] = t
         overrides: dict[int, np.ndarray] = {}
+        drop_unread = bool(getattr(state.game, "drop_unread", False))
+        keep_fast_plies = bool(getattr(state.game, "record_fast_ply_value", False))
         abstained = state.strict_tb_policy_abstained.setdefault(i, [])
         for move in final.move_stack[starting_len:]:
             t = records_at_ply.get(replay.ply())
@@ -206,13 +209,18 @@ def _rescore_with_syzygy(
                 rec = records[t]
                 if rec.move_offset != len(replay.move_stack) - starting_len or rec.pov_color != replay.turn:
                     raise ValueError("strict TB policy record/history/POV join mismatch")
-                best = strict_tb.policy_move(replay)
+                in_the_tables = chess.popcount(replay.occupied) <= 6 and not replay.castling_rights
+                if drop_unread and not (in_the_tables and (rec.has_policy or keep_fast_plies)):
+                    best = None  # policy_move has none outside the tables, and no row is built of the others
+                    in_the_tables = False
+                else:
+                    best = strict_tb.policy_move(replay)
                 if best is not None:
                     action = move_to_index_for_encoding(best, replay, policy_encoding=state.game.policy_encoding)
                     p = np.zeros(policy_size_for_encoding(state.game.policy_encoding), dtype=np.float32)
                     p[int(action)] = 1.0
                     overrides[t] = p
-                elif chess.popcount(replay.occupied) <= 6 and not replay.castling_rights:
+                elif in_the_tables:
                     abstained.append(replay.ply())
             replay.push(move)
         return result, overrides
@@ -221,6 +229,7 @@ def _rescore_with_syzygy(
     if (rescore_path is None and not state.game.syzygy_path) or state.starting_boards is None:
         return result, tb_policy_overrides
 
+    assert b is not None
     starting = state.starting_boards[i]
     move_stack = list(b.move_stack)
     # ``b`` was rebuilt via ``copy(stack=False)`` + replayed moves
@@ -1524,7 +1533,6 @@ def _log_terminal_anomalies(
 ) -> None:
     """Log unexpectedly short curriculum wins + dump max_plies-game FENs."""
     cb = state.cboards[i]
-    b = state.replay_board(i)
     max_plies = int(state.game.max_plies)
 
     if (
@@ -1532,7 +1540,7 @@ def _log_terminal_anomalies(
         and result in ("1-0", "0-1")
         and game_plies < max_plies - 10
     ):
-        outcome = b.outcome(claim_draw=True)
+        outcome = state.replay_board(i).outcome(claim_draw=True)
         term = outcome.termination.name if outcome else "adjudicated"
         _LOG.debug(
             "Short win: %s at %d plies (max=%d), term=%s, adj=%s, is_over=%s",
@@ -1803,7 +1811,8 @@ def finalize_game(
     if on_game_provenance is not None and game_start is None:
         raise ValueError("game provenance requires identity captured at slot start")
     _refuse_an_unreplayed_journal(state, i)
-    b = state.replay_board(i)
+    strict = getattr(state, "strict_tb", None) is not None
+    b = None if strict and bool(getattr(state.game, "drop_unread", False)) else state.replay_board(i)
     game_plies = int(cb.ply)
     state.stats.total_game_plies += game_plies
 
@@ -1897,7 +1906,7 @@ def finalize_game(
     ))
 
     harvest_path = getattr(state.game, "blindspot_harvest_out_path", "")
-    if harvest_path and state.starting_boards is not None:
+    if harvest_path and state.starting_boards is not None and b is not None:  # drop_unread refuses a harvest
         # Side output only (never mutates samples); run_blindspot_harvest is
         # fail-safe (logs + returns 0 on any error, never raises into finalize).
         starting = state.starting_boards[i]

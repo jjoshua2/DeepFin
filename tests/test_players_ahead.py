@@ -56,9 +56,10 @@ def test_a_running_net_takes_the_weights_of_the_next_one_and_compiles_nothing(se
     old, want = answers(running), answers(fresh)
     assert not any(np.array_equal(a, b) for a, b in zip(old, want, strict=True))
     made, places = cf.programs(), [t.data_ptr() for t in running.model.parameters()]
-    running._eager_graphs = counted = SimpleNamespace(replays=9)  # pyright: ignore[reportAttributeAccessIssue]
+    looks: list[int] = []
+    running._eager_graphs = counted = SimpleNamespace(replays=9, check_next=lambda: looks.append(counted.replays))  # pyright: ignore[reportAttributeAccessIssue]
     cf.takes(running, _net(6))
-    assert counted.replays == 0  # as those of a net that has only just been built
+    assert (counted.replays, looks) == (0, [0])  # as those of a net that has only just been built, whose first forward is looked at
     running._eager_graphs = None
     assert all(np.array_equal(a, b) for a, b in zip(answers(running), want, strict=True))
     assert cf.programs() == made
@@ -303,6 +304,8 @@ def test_a_crew_that_misses_a_program_is_lost_and_its_collect_makes_all_of_them_
     assert "forward_fill" not in stats
     folder = at / "run" / cf.CACHE
     shutil.rmtree(folder / "inductor")
+    assert "are gone or not as they were made" in str(cf.why_fill(folder))  # then no crew begins (rl_run_phase.py)
+    cf.mark_filled(folder, "a test", 1.0)  # as if the folder were whole and torch looked for other programs
     assert cf.why_fill(folder) is None
     capfd.readouterr()
     with Crew.of(at / "run/gen_0001/collect", 1, before.nets[0], alone) as crew:

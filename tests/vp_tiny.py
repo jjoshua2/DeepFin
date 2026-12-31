@@ -225,6 +225,7 @@ class Walk:
             done = vm_control.job_dest(self.run, {"label": "I", "kind": "identity"}) / vm_control.completion_file({"kind": "identity"})
             done.parent.mkdir(parents=True)
             done.write_text("{}")
+            said = self.sees()
         else:
             line, _, g = label.partition("-")
             if label in self.lost:
@@ -237,6 +238,10 @@ class Walk:
         (self.run / "active.json").unlink()
         return {"request": request, "wall": wall, "begin": begin, "end": time.monotonic_ns(), "done": time.time_ns(),
                 "code": code, "log": sha(log), "interrupted": None, "attempt": request["attempt"]}
+
+    def sees(self) -> str:
+        """What the identity job says beside its gate's lines."""
+        return ""
 
     def start(self) -> int:
         si = vn_control.start(self.a, os.getpid(), time.time_ns(), time.monotonic_ns(), vm_control.boot_id())

@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import platform
+import re
 import subprocess
 import sys
 import time
@@ -14,6 +15,7 @@ from pathlib import Path
 from typing import Any, NoReturn
 
 MANIFEST = "manifest.json"
+GENERATION_DIR = re.compile("gen_[0-9]{4,}")  # four digits at least: five from generation 10000 on
 # Run-level cache of file sha256s keyed by (size, mtime_ns, inode); read and
 # written by simple_rl.lineage, seeded here at every manifest write.
 SHA_CACHE = "lineage_sha_cache.json"
@@ -77,6 +79,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "forward_form": "module",
     # Before the key torch started its compile helpers beside every collect process of a compiled net.
     "forward_helpers": True,
+    # Before the key every collect did the work of play that nothing reads.
+    "drop_unread": False,
 }
 
 # What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_recorded_search): the completed Q
@@ -408,9 +412,19 @@ def write_manifest(stage_dir: Path, *, stage: str, config: dict[str, Any], input
 def run_dir_of(stage_dir: Path) -> Path | None:
     """The run dir that owns ``stage_dir`` (``<run>/gen_NNNN[/<stage>]``), or None."""
     for d in (Path(stage_dir), *Path(stage_dir).parents):
-        if len(d.name) == 8 and d.name.startswith("gen_") and d.name[4:].isdigit():
+        if GENERATION_DIR.fullmatch(d.name):
             return d.parent
     return None
+
+
+def generation_dirs(run_dir: Path) -> list[Path]:
+    """The run's ``gen_NNNN`` dirs in the order of their numbers. As text ``gen_10000`` comes before ``gen_9999``."""
+    return sorted((d for d in Path(run_dir).glob("gen_*") if GENERATION_DIR.fullmatch(d.name)), key=lambda d: int(d.name[4:]))
+
+
+def newest_sealed(run_dir: Path, stage: str) -> Path | None:
+    """The manifest of the newest generation whose ``stage`` is sealed, or None."""
+    return next((d / stage / MANIFEST for d in reversed(generation_dirs(run_dir)) if stage_done(d / stage)), None)
 
 
 def seed_sha_cache(stage_dir: Path, hashed: dict[str, tuple[list[int], str]]) -> None:

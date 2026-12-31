@@ -699,7 +699,10 @@ class _EagerForwardGraphs:
     registration hook -- a direct ``module._parameters[name] = ...`` write and
     ``del module.weight`` -- so such a change can serve at most
     ``RETRAVERSE_EVERY - 1`` stale forwards. In-place weight updates (``load_state_dict``,
-    ``copy_``) keep the storages and are picked up by replay as they are. Other
+    ``copy_``) keep the storages and are picked up by replay as they are. The
+    check is ~1 % of a self-play process's time, so a caller that changes no
+    binding while it plays can have it at every ``check_every``-th forward only
+    (``DirectGPUEvaluator.check_graphs_every``) and ask ``held`` at the end. Other
     Python-side state read inside ``forward`` (the SDPA backend choice, any
     module flag not in the key) is frozen at capture: change it only on a fresh
     evaluator.
@@ -715,6 +718,8 @@ class _EagerForwardGraphs:
     """
 
     RETRAVERSE_EVERY = 64
+    check_every = 1  # forwards for each check of the binding
+    _unchecked = 0  # forwards since the last one
 
     def __init__(
         self, owner: DirectGPUEvaluator, *, max_graphs: int = 96, max_rows: int = 512,
@@ -761,7 +766,7 @@ class _EagerForwardGraphs:
             self._tensors_generation = generation
             self._calls_since_walk = 0
             self.walks += 1
-        self._calls_since_walk += 1
+        self._calls_since_walk += self.check_every
         return self._tensors
 
     def _binding_key(self) -> tuple[Any, ...]:
@@ -775,7 +780,20 @@ class _EagerForwardGraphs:
             tuple(map(torch.Tensor.data_ptr, self._bound_tensors(model))),
         )
 
+    def check_next(self) -> None:
+        """The next forward checks the binding, whatever ``check_every`` is."""
+        self._unchecked = self.check_every
+
+    def held(self) -> bool:
+        """Whether the binding is still the one that the graphs were captured with, and no check has found another since
+        ``recaptures`` was 0. Then no forward since has read other weights than the net's."""
+        return not self.recaptures and self._binding in (None, self._binding_key())
+
     def _check_binding(self) -> None:
+        self._unchecked += 1
+        if self._unchecked < self.check_every and self._binding is not None:
+            return
+        self._unchecked = 0
         key = self._binding_key()
         if key == self._binding:
             return
@@ -1028,6 +1046,20 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     def cuda_graphs(self) -> bool:
         """Whether dense forwards replay captured CUDA graphs of the eager model."""
         return self._eager_graphs is not None
+
+    def check_graphs_every(self, forwards: int) -> None:
+        """Check what the graphs are bound to (``_EagerForwardGraphs``, "Binding") at the next forward and then at every
+        ``forwards``-th one, in place of every one. For a caller that swaps no net and moves no weights in between, and that
+        asks ``graphs_held`` when it is done. Without graphs there is nothing to check."""
+        if forwards < 1:
+            raise ValueError(f"check_graphs_every needs at least 1 forward, got {forwards}")
+        if self._eager_graphs is not None:
+            self._eager_graphs.check_every = int(forwards)
+            self._eager_graphs.check_next()
+
+    def graphs_held(self) -> bool:
+        """Whether every graph still reads the weights and flags it was captured with, and did since its counters began."""
+        return self._eager_graphs is None or self._eager_graphs.held()
 
     @property
     def cuda_graph_stats(self) -> dict[str, int] | None:

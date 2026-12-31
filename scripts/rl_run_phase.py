@@ -410,6 +410,13 @@ def stays(run: Path, checks: run_checks.Checks, fd: int) -> int:
             (run / line / f"loop/gen_{g:04d}" / run_block.EARLY).unlink()  # from here on it is the folder of a job at its turn
 
 
+def _admits_the_identity(run: Path, share: bool = True) -> None:
+    from scripts import run_identity
+
+    gate(run, share, identity=True)
+    run_identity.says(run)
+
+
 def main() -> int:
     require("--run" in sys.argv[:-1], "no --run")
     run = Path(sys.argv[sys.argv.index("--run") + 1])
@@ -419,7 +426,7 @@ def main() -> int:
     if fd is not None:
         with goes_ahead(run, checks, int(fd)) as crew:
             return rl_vn_phase.main(checks, checks.phase, lambda share=True: None, __doc__, exit_after_receipt=True, crew=crew)
-    admit = functools.partial(gate, run, **({"identity": True} if "identity" in sys.argv[1:] else {}))
+    admit = functools.partial(_admits_the_identity, run) if "identity" in sys.argv[1:] else functools.partial(gate, run)
     return rl_vn_phase.main(checks, checks.phase, admit, __doc__, exit_after_receipt=True)
 
 

@@ -315,6 +315,45 @@ def test_when_the_programs_are_made_anew(tmp_path: Path, monkeypatch: pytest.Mon
     assert not list(folder.iterdir())
 
 
+@pytest.mark.parametrize(("damage", "says"), [
+    (lambda at: at.write_bytes(b"x" * 500), "1 of its 3 files are gone or not as they were made, the first is triton/HASH/k.cubin"), (lambda at: at.write_bytes(bytes(1000)), "1 of its 3 files"),
+    (lambda at: at.write_bytes(b""), "1 of its 3 files"), (lambda at: at.unlink(), "1 of its 3 files"), (lambda at: shutil.rmtree(at.parent), "2 of its 3 files"),
+    (lambda at: (at.unlink(), at.mkdir()), "1 of its 3 files"), (lambda at: (at.with_name("added").write_bytes(b"x"), at.with_name("added.lock").write_bytes(b"")), None),
+    (lambda at: at.with_name("k.lock").unlink(), None), (lambda at: (at.parents[2] / "cuda/index").write_bytes(b"y"), None)],
+    ids=["half", "zeros of the same length", "empty", "gone", "the kernel's folder gone", "a folder in its place", "others added", "a lock gone", "the driver's own part"])
+def test_a_file_that_is_not_as_it_was_made_has_all_of_them_made_anew(tmp_path: Path, damage: Any, says: str | None) -> None:
+    """Whoever loads a torn one ends, by an error or by a signal, and says nothing of the folder. So it is found before anybody does."""
+    folder = tmp_path / cf.CACHE
+    for x, held in {"inductor/program": b"p", "triton/HASH/k.json": b"{}", "triton/HASH/k.cubin": b"x" * 1000, "triton/HASH/k.lock": b"", "cuda/index": b"x"}.items():
+        (folder / x).parent.mkdir(parents=True, exist_ok=True)
+        (folder / x).write_bytes(held)
+    cf.mark_filled(folder, "a test", 1.0)
+    assert cf.why_fill(folder) is None
+    damage(folder / "triton/HASH/k.cubin")
+    got = cf.why_fill(folder)
+    assert got is None if says is None else says in str(got)
+
+
+def test_a_folder_that_does_not_say_what_was_made_or_does_not_read_is_filled_anew(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first as those of the program before this rule."""
+    folder = _filled(tmp_path)
+    said = json.loads((folder / cf.FILLED).read_text())
+    assert list(said.pop("files")) == ["inductor/program"]
+    (folder / cf.FILLED).write_text(json.dumps(said))
+    assert cf.why_fill(folder) == f"{cf.FILLED} does not read (KeyError)"
+    folder = _filled(tmp_path)
+
+    def fails(_: Path) -> bytes:
+        raise OSError(5, "Input/output error")
+
+    with monkeypatch.context() as m:
+        m.setattr(Path, "read_bytes", fails)
+        with pytest.raises(OSError, match="Input/output error"):
+            cf.made_files(folder)
+    monkeypatch.setattr(cf, "made_files", fails)
+    assert "a file in it does not read ([Errno 5]" in str(cf.why_fill(folder))
+
+
 def test_only_a_cache_folder_is_ever_emptied(tmp_path: Path) -> None:
     kept = tmp_path / "gen_0001"
     kept.mkdir()
@@ -324,6 +363,25 @@ def test_only_a_cache_folder_is_ever_emptied(tmp_path: Path) -> None:
         with pytest.raises(ValueError, match="not a folder of compiled programs"):
             cf.empty_cache(path)
     assert kept.exists()
+
+
+def test_a_link_to_the_folder_that_runs_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Triton's lists of files hold whole paths. So no process may see the folder by the path of the run that it plays for."""
+    shared, own = tmp_path / "shared" / cf.CACHE, tmp_path / "run" / cf.CACHE
+    own.parent.mkdir()
+    own.symlink_to(shared)
+    assert cf.why_fill(own) == "there was none"
+    cf.empty_cache(own)
+    (shared / "old").write_text("x")
+    cf.mark_filled(own, "a test", 1.0)
+    assert cf.why_fill(own) is cf.why_fill(shared) is None
+    for k in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH", "CUDA_CACHE_MAXSIZE"):
+        monkeypatch.setenv(k, "before")
+    cf.use_cache(own)
+    assert [os.environ[k] for k in ("TORCHINDUCTOR_CACHE_DIR", "TRITON_CACHE_DIR", "CUDA_CACHE_PATH")] == [str(shared / x) for x in ("inductor", "triton", "cuda")]
+    cf.empty_cache(own)
+    assert own.is_symlink()
+    assert not list(shared.iterdir())
 
 
 def test_the_sizes_that_a_collect_needs() -> None:
@@ -439,6 +497,19 @@ def test_a_process_without_helpers_ends_when_a_program_is_not_on_disk(tmp_path: 
     assert cf.why_fill(folder) == ("the last fill did not finish, or a player missed a program" if ends else None)
 
 
+@pytest.mark.parametrize("alone", [True, False])
+def test_a_program_that_does_not_run_is_not_met_by_the_next_try(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, alone: bool) -> None:
+    """As a kernel that the driver refuses, though its file is whole. A process that may make programs itself says nothing of the folder."""
+    class Refused(FastForward):
+        def forward(self, x: Any) -> Any:
+            raise RuntimeError(f"the driver refuses the kernel for {len(x)} rows")
+
+    folder = _filled(tmp_path)
+    with pytest.raises(RuntimeError, match="the driver refuses the kernel for 4 rows"):
+        _start(Refused(_net()), monkeypatch, from_disk=2, only_from=folder if alone else None)
+    assert cf.why_fill(folder) == ("the last fill did not finish, or a player missed a program" if alone else None)
+
+
 def test_every_other_process_may_make_what_is_missing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     folder = _filled(tmp_path)
     assert _start(FastForward(_net()), monkeypatch, from_disk=0)["from_disk"] == 0
@@ -542,12 +613,13 @@ def test_players_without_helpers_play_the_same_games(tmp_path: Path, monkeypatch
 
 
 def test_a_collect_without_its_programs_stops_and_the_next_try_makes_them(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
-    """The real thing on the processor, with torch's own files taken away after the first generation."""
+    """The real thing on the processor, with torch's own files taken away after the first generation, and nobody the wiser: as when torch looks for other programs than those that are there."""
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
     folder, settings = tmp_path / "run" / cf.CACHE, _settings(eval_chunk_rows=96, collect_procs=1, games=2, forward_helpers=False)
     stats, _ = _collect(tmp_path, settings, 1)
     assert stats["forward_fill"]["why"] == "there was none"  # the process that fills it finds nothing there, and goes on
     shutil.rmtree(folder / "inductor")
+    cf.mark_filled(folder, "a test", 1.0)
     assert cf.why_fill(folder) is None  # nobody has seen it yet
     with pytest.raises(RuntimeError, match=r"collect process\(es\) failed"):
         _collect(tmp_path, settings, 2)
@@ -728,6 +800,31 @@ def test_a_collect_plays_with_the_compiled_net_and_a_new_net_finds_the_programs(
         filled.append((folder / cf.FILLED).read_text())
     assert filled[0] == filled[1]
     assert json.loads(filled[0])["why"] == "there was none"
+
+
+def test_a_later_run_finds_the_programs_in_the_folder_that_both_share(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real thing on the CPU, also when the first run is there no more. Its players make no program themselves. Before the third run all files are torn in
+    the middle: it makes them anew and plays, and the fourth finds them."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    shared, filled, why, torn = tmp_path / "shared" / cf.CACHE, [], [], list[Path]()
+    for n in (1, 2, 3, 4):
+        if n == 3:
+            torn = [p for p in (shared / "inductor").rglob("*") if p.is_file() and p.stat().st_size]
+            assert {".py", ".so"} <= {p.suffix for p in torn}  # what an error and what a signal ends
+            for p in torn:
+                p.write_bytes(p.read_bytes()[:p.stat().st_size // 2])
+        run = tmp_path / f"{n}/run"
+        run.mkdir(parents=True)
+        (run / cf.CACHE).symlink_to(shared)
+        _checkpoint(run.parent / "net1.pt", n)  # each run has a net of its own
+        stats, _ = _collect(run.parent, _settings(eval_chunk_rows=96, forward_helpers=False))
+        why.append((stats.get("forward_fill") or {}).get("why"))
+        assert [p["compiled_forward"]["from_disk"] for p in stats["procs"]] == [2, 2]
+        filled.append((shared / cf.FILLED).read_text())
+        shutil.rmtree(run.parent)
+    assert why[:2] + why[3:] == ["there was none", None, None]
+    assert why[2].startswith(f"{len(torn)} of its {len(torn)} files are gone or not as they were made")
+    assert (filled[0] == filled[1], filled[2] == filled[3], filled[1] == filled[2]) == (True, True, False)
 
 
 @pytest.mark.parametrize(("switch", "said"), [("TORCH_COMPILE_DISABLE", ("0 compiled programs", "skipfiles")), ("TORCHDYNAMO_DISABLE", ("this one runs eager",))])

@@ -1245,6 +1245,8 @@ def run_gumbel_root_many_c(
     value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
+    per_game_target: Sequence[bool] | None = None,
+    per_game_root_stats: Sequence[bool] | None = None,
     return_diagnostics: Literal[False] = False,
 ) -> GumbelManyCResult: ...
 
@@ -1283,6 +1285,8 @@ def run_gumbel_root_many_c(
     value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
+    per_game_target: Sequence[bool] | None = None,
+    per_game_root_stats: Sequence[bool] | None = None,
     return_diagnostics: Literal[True],
 ) -> GumbelManyCDiagnosticsResult: ...
 
@@ -1320,6 +1324,8 @@ def run_gumbel_root_many_c(
     value_exact_draw_out: list[bool] | None = None,
     per_game_rng: Sequence[np.random.Generator] | None = None,
     per_game_root_full_width: Sequence[bool] | None = None,
+    per_game_target: Sequence[bool] | None = None,
+    per_game_root_stats: Sequence[bool] | None = None,
     return_diagnostics: bool = False,
 ) -> GumbelManyCResult | GumbelManyCDiagnosticsResult:
     """Gumbel root search with MCTSTree C tree + CBoard.
@@ -1373,6 +1379,15 @@ def run_gumbel_root_many_c(
         (when the knob is on). Selfplay passes its playout-cap ``is_full`` mask:
         a fast ply is played but stores no policy target, so spending round 0
         on it would defeat the cap. Ignored while the knob is off.
+
+    ``per_game_target`` / ``per_game_root_stats``
+        Which boards' improved policy, and which boards' ``root_stats_out``
+        entry, the caller reads. None = every board's. Neither changes a
+        search, an action, a value or a generator's draws: they only leave
+        out what is worked out from the finished tree. A board whose target
+        is not wanted has None in the returned policies, so whoever reads it
+        all the same fails (an exact root's one-hot answer stays). Refused
+        with ``cfg.temperature`` > 0: the action is then drawn from it.
 
     ``allow_candidate_cap_truncation``
         False by default. The compiled sequential-halving scorer owns a fixed
@@ -1578,6 +1593,11 @@ def run_gumbel_root_many_c(
         raise ValueError(f"per_game_rng has {len(per_game_rng)} generators for {n_boards} boards")
     if per_game_root_full_width is not None and len(per_game_root_full_width) != n_boards:
         raise ValueError(f"per_game_root_full_width has {len(per_game_root_full_width)} entries for {n_boards} boards")
+    for _name, _mask in (("per_game_target", per_game_target), ("per_game_root_stats", per_game_root_stats)):
+        if _mask is not None and len(_mask) != n_boards:
+            raise ValueError(f"{_name} has {len(_mask)} entries for {n_boards} boards")
+    if per_game_target is not None and float(cfg.temperature) > 0.0:
+        raise ValueError("per_game_target: at a temperature above 0 the action is drawn from the improved policy")
     if root_stats_out is not None:
         # Opt-in observation only: filled per board below, never read back.
         # A board whose result did not come from the ordinary completed-Q
@@ -2735,32 +2755,11 @@ def run_gumbel_root_many_c(
   # Mirrored _build_improved_policy_for_board in the removed Python search
   # (restore commit 1eb529ca) exactly.
         log_prior = np.log(np.maximum(pri[legal], 1e-12))
-        q_play = _completed_q_transform(
-            actions=legal,
-            priors=pri[legal],
-            visits=visits,
-            qvalues=completed_q,
-            raw_value=root_q_i,
-            cfg=cfg,
-            root=True,
-        )
-        imp_all = _softmax(log_prior + q_play)
-  # The STORED row may use a smaller sigma than the PLAYED move did
-  # (`target_max_visit_cap`, the Q term) and/or an UNTEMPERED prior
-  # (`target_untempered_prior`, the log_prior term). Written out long-hand
-  # rather than via a helper closure: this is inside the per-board loop, so a
-  # closure captures loop variables (ruff B023) and widens their narrowed types
-  # back to `| None`.
-        target_cap = int(cfg.target_max_visit_cap)
-        store_rescale = bool(cfg.target_q_rescale)
-        log_prior_store = target_log_prior(log_prior, cfg=cfg)
-        if target_cap <= 0 and store_rescale and log_prior_store is log_prior:
-            imp_store = imp_all
-        else:
-  # The q_play reuse is only an identity while BOTH sigma knobs are off --
-  # reusing it with `target_q_rescale` False would silently ignore the flag
-  # (the accepted-then-ignored shape), so the reuse condition names both.
-            q_store = q_play if (target_cap <= 0 and store_rescale) else _completed_q_transform(
+        want_target = per_game_target is None or bool(per_game_target[i])
+        probs: np.ndarray | None = None
+        imp_all: np.ndarray | None = None
+        if want_target:
+            q_play = _completed_q_transform(
                 actions=legal,
                 priors=pri[legal],
                 visits=visits,
@@ -2768,12 +2767,37 @@ def run_gumbel_root_many_c(
                 raw_value=root_q_i,
                 cfg=cfg,
                 root=True,
-                max_visit_cap=target_cap,
-                rescale=store_rescale,
             )
-            imp_store = _softmax(log_prior_store + q_store)
-        probs = np.zeros((POLICY_SIZE,), dtype=np.float32)
-        probs[legal] = imp_store.astype(np.float32)
+            imp_all = _softmax(log_prior + q_play)
+            # The STORED row may use a smaller sigma than the PLAYED move did
+            # (`target_max_visit_cap`, the Q term) and/or an UNTEMPERED prior
+            # (`target_untempered_prior`, the log_prior term). Written out long-hand
+            # rather than via a helper closure: this is inside the per-board loop, so a
+            # closure captures loop variables (ruff B023) and widens their narrowed types
+            # back to `| None`.
+            target_cap = int(cfg.target_max_visit_cap)
+            store_rescale = bool(cfg.target_q_rescale)
+            log_prior_store = target_log_prior(log_prior, cfg=cfg)
+            if target_cap <= 0 and store_rescale and log_prior_store is log_prior:
+                imp_store = imp_all
+            else:
+                # The q_play reuse is only an identity while BOTH sigma knobs are off --
+                # reusing it with `target_q_rescale` False would silently ignore the flag
+                # (the accepted-then-ignored shape), so the reuse condition names both.
+                q_store = q_play if (target_cap <= 0 and store_rescale) else _completed_q_transform(
+                    actions=legal,
+                    priors=pri[legal],
+                    visits=visits,
+                    qvalues=completed_q,
+                    raw_value=root_q_i,
+                    cfg=cfg,
+                    root=True,
+                    max_visit_cap=target_cap,
+                    rescale=store_rescale,
+                )
+                imp_store = _softmax(log_prior_store + q_store)
+            probs = np.zeros((POLICY_SIZE,), dtype=np.float32)
+            probs[legal] = imp_store.astype(np.float32)
 
         best_a = int(remaining[0])
         if _abandoned:
@@ -2793,7 +2817,7 @@ def run_gumbel_root_many_c(
   # support, including legal entries whose priors underflowed to zero.
         j_best = int(np.searchsorted(legal, best_a)) if legal.size > 0 else 0
         best_in_legal = j_best < legal.size and int(legal[j_best]) == best_a
-        if best_in_legal:
+        if best_in_legal and imp_all is not None:  # at temperature 0 this is the survivor, too
             action = sample_action_with_temperature(
                 rng if per_game_rng is None else per_game_rng[i], legal, imp_all, float(cfg.temperature),
                 argmax_idx=j_best,
@@ -2808,7 +2832,7 @@ def run_gumbel_root_many_c(
 
         probs_out[i] = probs
         actions_out[i] = action
-        if root_stats_out is not None:
+        if root_stats_out is not None and (per_game_root_stats is None or bool(per_game_root_stats[i])):
             root_stats_out[i] = RootSearchStats(
                 legal=legal.astype(np.int32, copy=True),
                 log_prior=np.array(log_prior, dtype=np.float64),
