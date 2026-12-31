@@ -129,7 +129,7 @@ Decided by the coordinator after the second review. No cell of this run had been
 - **`time2` is not played if the estimate at the look is below 0,** also when its interval still reaches above 0. The estimate is the first of the three numbers of
   `elo` for `time1` in the decision file. An even score is not below 0.
 - **The word for that case is NOT AHEAD AT THE LOOK.** The engine's default stays, as in the table's first row. That row still holds when the whole interval is below 0.
-- **No program enforces this.** Launcher and reader are unchanged, with the hashes [below](#commands-and-files). In that case the reader still says "THE LOOK LETS IT GO
+- **No program enforces this.** This amendment changes neither launcher nor reader. In that case the reader still says "THE LOOK LETS IT GO
   ON: PLAY THE REST"; then this amendment counts, and whoever runs the match does not start `time2`.
 - It can only end the match against PUCT, never for it.
 
@@ -139,6 +139,26 @@ Decided by the coordinator after the second review. No cell of this run had been
 | AHEAD at the end, with this amendment [C] | < 1 % | < 1 % | < 1 % | 2 % | 61 % | 99 % |
 
 These two rows take the place of those in the table above, at the same spread of 0.31 a pair. So the price is about 2.5 points of the chance to see a true +50 [C].
+
+### Amendment of 2026-12-31, before any game: one reported fault makes a cell UNREAD
+
+Written after another review, before any cell of this run was played. It changes the reader, and in the launcher only the reader's hash. The [hashes](#commands-and-files) are the new ones.
+
+- **What was missing.** An engine that plays a move without a finished search says so in a UCI info string during that move. python-chess logs no such string; the harness
+  banks the last one of each move in `info.jsonl`. The reader looked for faults in the log only. Most of them also leave an error in the log or no node count, and were
+  seen that way. This one was not: `search incomplete reason=solved_root_without_move_witness`, which only the default's search can report. Its move keeps the node count of an earlier update, and the
+  reader lets up to 1 % of the default's moves have fewer nodes without a reason. I made the pinned engine report it, with a stand-in for the search: 640 of 800 nodes, the
+  message in the info string, nothing in the log [M].
+- **Now** the reader looks through the banked info strings of both seats before it takes PUCT's counts, with the same words as in the log, and also for a search that stopped because its
+  tree was full and for tablebases that were switched off. **One such message and the cell is UNREAD.**
+- **Why no small number is allowed.** This record already said that no engine may report a fault. Such a move is weaker, and the message above comes from the default alone, so
+  letting some pass would help PUCT. And it should cost little: the earlier matches of our two searches (GPF, SB, PF) have none on 98,955 moves, 49,317 of them by the search path that the default uses [M].
+  That still allows up to one in 16,000 moves, or 0.5 in the about 8,500 moves of the default here [C].
+- **If it happens,** the same cell played again will most likely show it again, because both searches are deterministic. What to do then needs an amendment of its own, and nobody will know
+  the score when it is written, because an UNREAD cell shows none.
+- **The 1 % stays** for moves of the default with fewer nodes about which the engine says nothing. PUCT is allowed none.
+- **What is still not seen:** the harness keeps only the last info string of a move. The engine leaves out PUCT's counts when a search did not end, so that the fault comes last. But a
+  warning during a PUCT search that did end, such as a batch size that had to be compiled first, is covered by the counts.
 
 ## How equal time is found
 
@@ -165,8 +185,8 @@ hardly depend on it [G].
   800 evaluations and terminal leaves together and none repeated, and **no other move has one**;
 - PUCT's engines confirmed the five options and the default's engines took none;
 - every move ran its full nodes or has one of GPF's reasons not to (a mate in one, a tablebase answer, a sole move, a proven root);
-- engine commands, net, nodes, colours, openings, draw rule and terminations are the registered ones, no engine reported a fault, and the GPU gate
-  passed on an idle card.
+- engine commands, net, nodes, colours, openings, draw rule and terminations are the registered ones, no engine reported a fault, in the log or in the last info string of a
+  move, and the GPU gate passed on an idle card.
 
 The smoke plays one line in all six slots at once. All six must give the same two games, move for move, with the same counts.
 
@@ -222,8 +242,8 @@ cell; if it has gone, nothing more is started and the exit code is 9.
 
 | File | sha256 |
 |---|---|
-| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `cd42df1003bf650896f5d1f621c8ee5b99bd5736f62e60455cb207c0ab77a503` |
-| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `80cc3e6e4cfb167dfbb138b953fd30cf98563a12673f83029d051934722cb7a0` |
+| [`pd.sh.txt`](source/2026-12-30-puct-vs-engine-default/pd.sh.txt), the launcher | `d94dfd9155b48f098a78107a66fd7397da1c451e1456ebc8b0af731cbfd30abe` |
+| [`pd_read.py.txt`](source/2026-12-30-puct-vs-engine-default/pd_read.py.txt), books, checks and rule | `d36e72ae7b7e647e98f263cfccf40f0090cf64c196406aba93c229ba9fb8c141` |
 | `book_spare.txt`, not played in this run | `25f24b2e6dd7d17b4a2cda5f2f619e89fadcef032a18086094e3d7f692ce88df` |
 | `book_time.txt` | `b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41` |
 | `book_smoke.txt` | `f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea` |

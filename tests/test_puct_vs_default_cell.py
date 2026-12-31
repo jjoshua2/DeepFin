@@ -6,6 +6,7 @@ replaced by its one line.
 """
 from __future__ import annotations
 
+import csv
 import hashlib
 import importlib.machinery
 import importlib.util
@@ -306,6 +307,51 @@ def test_a_count_on_a_move_of_the_default_is_seen(tmp_path: Path, played: Rig, n
     assert (got["verdict"], len(got["invalid"])) == ("UNREAD", 1)
     assert got["invalid"][0].startswith("1 moves whose PUCT count is missing, wrong or out of place, the first: ['game "
                                         f"{row['game']} ply {row['ply'] + 1} (seat B, ")
+
+
+@pytest.mark.parametrize(("seat", "text", "faulty"), [
+    ("default", "search incomplete reason=solved_root_without_move_witness root_status=1 child_checks=32 move=e2e4 outcome_preserved=UNVERIFIED "
+                "source=root_policy bestmove_fallback_used=1 witness_unavailable_roots=1", True),
+    ("default", "search not started; bestmove_fallback_used=1 source=root_policy move=e2e4", True),
+    ("default", "WARNING search failed on 1 consecutive move(s); this move is UNSEARCHED (fallback)", True),
+    ("default", "tree memory full: footprint 16380 MB of Hash 16384 MB (next chunk would exceed it); stopping search at 900 ms (no deadline); "
+                "raise Hash to search longer", True),
+    ("default", "every searched move is lost or below a draw; playing a move that draws", False),
+    ("default", "move unsearched (0 visits): score is the network's evaluation of this position, not a search result", False),
+    ("puct", "WARNING search failed on 1 consecutive move(s); this move is UNSEARCHED (fallback)", True),
+])
+def test_a_fault_that_only_a_moves_info_string_reports_is_seen(tmp_path: Path, played: Rig, seat: str, text: str, faulty: bool) -> None:
+    """The engine's own words, as the last info string of one move. The move keeps the node count of an update that came before the fault, and
+    the reader lets the default have a few such moves: so the string alone must make the cell UNREAD, and a harmless one must not."""
+    run = _copy(played, tmp_path)
+    strings, moves = run / "cells/time1/info.jsonl", run / "cells/time1/moves.csv"
+    lines = [json.loads(x) for x in strings.read_text(encoding="utf-8").splitlines()]
+    row = lines[0]
+    assert row["engine"] == "puct"
+    if seat == "puct":
+        row["string"] = text      # the engine withholds the counts of a search that did not end
+    else:
+        row = {"game": row["game"], "ply": row["ply"] + 1, "engine": seat, "string": text}
+        lines.append(row)
+    strings.write_text("".join(json.dumps(x) + "\n" for x in lines), encoding="utf-8")
+    with moves.open(newline="", encoding="utf-8") as f:
+        rows = list(csv.DictReader(f))
+    mine, = (r for r in rows if (int(r["game"]), int(r["ply"])) == (row["game"], row["ply"]))
+    assert mine["engine"] == seat
+    mine["nodes"] = "640"
+    with moves.open("w", newline="", encoding="utf-8") as f:
+        out = csv.DictWriter(f, list(rows[0]))
+        out.writeheader()
+        out.writerows(rows)
+    got = json.loads(played.tool("cell", str(run), "time1").stdout)
+    if not faulty:
+        assert (got["verdict"], got["invalid"]) == ("READ", [])
+        return
+    assert got["verdict"] == "UNREAD"
+    assert "elo" not in got
+    assert (f"1 moves on which an engine reported a fault or a search that did not end, the first: ['game {row['game']} ply {row['ply']} "
+            f"({seat}): {text}']") in got["invalid"]
+    assert len(got["invalid"]) == (1 if seat == "default" else 2)      # PUCT may have no move with fewer nodes and no reason
 
 
 def test_the_score_takes_both_games_of_a_pair(tmp_path: Path, played: Rig) -> None:

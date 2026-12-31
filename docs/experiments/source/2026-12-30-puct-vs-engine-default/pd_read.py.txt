@@ -23,6 +23,10 @@ PF_LINES = 302                          # the first lines of the same pool belon
 RULE = (f"Equal time. The look, after {LOOK} opening pairs: if the upper end of PUCT's 95 % interval is below 0, PUCT is NOT AHEAD and nothing more is "
         f"played. Else the rest up to {PAIRS} pairs is played and all pairs are read together: PUCT is AHEAD if the lower end is above 0 and the "
         "default had PUCT's time. No result changes the engine's default.")
+# The engine's words for a fault, for a search that did not end and for a move that no search chose. They are looked for in what an engine said
+# outside its moves, which python-chess logs, and in the last info string of every move: what it says during a move is in no log.
+FAULT = (r"NO EFFECT on the live|keeping |ignored|advertised m|fell back|unhealthy|failed|info string error|info string warning|WARNING|REFUSED|"
+         r"fallback_used|search (not started|incomplete|error|did not stop)|stopping search|go refused|tablebase .*disabled")
 
 
 def load(path):
@@ -99,12 +103,13 @@ def following(run, stage):
 
 
 def moves_of(d):
-    """The banked moves by (game, ply), and the PUCT counts line of each."""
+    """The banked moves by (game, ply), the PUCT counts line of each, and the moves of either seat whose last info string reports a fault."""
     with open(f"{d}/moves.csv", newline="", encoding="utf-8") as f:
         rows = {(int(r["game"]), int(r["ply"])): r for r in csv.DictReader(f)}
     with open(f"{d}/info.jsonl", encoding="utf-8") as f:
-        told = {(r["game"], r["ply"]): r["string"] for r in map(json.loads, f) if r["string"].startswith("pucv search ")}
-    return rows, told
+        last = [json.loads(x) for x in f]
+    faults = [f"game {r['game']} ply {r['ply']} ({r['engine']}): {r['string']}" for r in last if re.search(FAULT, f"info string {r['string']}")]
+    return rows, {(r["game"], r["ply"]): r["string"] for r in last if r["string"].startswith("pucv search ")}, faults
 
 
 def engines(log, slots, need):
@@ -124,8 +129,7 @@ def engines(log, slots, need):
         took = [x.removeprefix("info string ") for x in said[p] if re.match(r"info string \w+ (set to|on|off|already) ?", x)]
         need(len(took) == len(options) and all(any(x.startswith(o) for x in took) for o in options.values()), f"engine {p} ({seat}) took {took}")
         need(sum(x.startswith("info string SyzygyPath loaded from ") for x in said[p]) == 1, f"engine {p} ({seat}): tablebases")
-        fault = [x for x in said[p] if re.search(r"NO EFFECT on the live|keeping |ignored|advertised m|fell back|unhealthy|failed|info string error|"
-                                                 r"info string warning|WARNING|REFUSED|fallback_used|search not started|search incomplete", x)]
+        fault = [x for x in said[p] if re.search(FAULT, x)]
         fault += [x for x in errs[p] if re.search(r"\b(ERROR|CRITICAL)\b|^Traceback ", x)]
         need(not fault, f"engine {p} ({seat}): {fault[:1]}")
 
@@ -173,7 +177,8 @@ def cell(run, name):
 
     # Every move: the position from the PGN, node count and time from the move log. Each full PUCT move must have its own count of batches,
     # with this seat's settings; no other move may have one. A move with fewer nodes needs one of GPF's reasons.
-    rows, told = moves_of(d)
+    rows, told, faults = moves_of(d)
+    need(not faults, f"{len(faults)} moves on which an engine reported a fault or a search that did not end, the first: {faults[:1]}")
     kinds, seconds, forwards, lines, uncounted = {x: collections.Counter() for x in SEATS}, {x: [] for x in SEATS}, [], [], []
     with open(f"{d}/match.pgn", encoding="utf-8") as f:
         pgn = io.StringIO(f.read())

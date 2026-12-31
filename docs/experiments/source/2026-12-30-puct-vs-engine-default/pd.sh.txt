@@ -57,7 +57,7 @@ if [[ $STAGE == setup ]]; then
   echo "{\"slots\": $SLOTS, \"device\": \"$DEVICE\", \"net_sha256\": \"$NET_SHA\", \"pin\": \"$PIN\"}" > "$O/run.json"
   sha256sum --strict -c <<EOF || die "the net, the reader or a book is not the registered one"
 $NET_SHA  $O/net.pt
-80cc3e6e4cfb167dfbb138b953fd30cf98563a12673f83029d051934722cb7a0  $O/pd_read.py
+d36e72ae7b7e647e98f263cfccf40f0090cf64c196406aba93c229ba9fb8c141  $O/pd_read.py
 b2096cec59eb9c44105a20fe20e90e21ed420e5fec3d2314e89e86b894309c41  $O/book_time.txt
 f955bf992a4f386132d4abb1cfc3d85c7b039432af5093f75cd96b0cce60f1ea  $O/book_smoke.txt
 eca3a9c583cefb532b58198fcaef243f78c92c7a1c19036fc6c48c11ea4da8b5  $O/book_pace.txt
