@@ -86,6 +86,8 @@ def three(f):  # only a compiled net stays in its player, and its cache with it 
         assert as_it_is({**f, "rows": [r]})[1].endswith("held no answer of the net before: [0, 0]")
         for p in r["players"]:
             p["held"] = 1
+    if f["why"]:  # it was stopped, perhaps before the identity job has said what it saw
+        return as_it_is(f)
     absent = [k for k in PARTS if f["ground"][k] is None]  # the tiny line has no Stockfish and no tables, and a machine of GitHub no driver
     assert not absent or as_it_is(f) == (FAIL, f"the identity job could not look at {', '.join(absent)}, so no later link could name it")
     assert {"stockfish", "tables"} <= set(absent) <= {"driver", "stockfish", "tables"}, absent
