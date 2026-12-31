@@ -37,6 +37,15 @@
 
 **Second note of 2026-12-30: stage 2 of [form B's queue](#the-queue), the longer window, is passed over for now.** By [a CPU reading](2026-12-30-late-second-showing.md) a window of 16 generations gives about +2 to +4 Elo after one stage by faster learning, or +3.4 to +7.7 one time by less noise, an upper bound. The faster learning grows: about +7 to +15 after 14 days, and +2.5 in a line that stands. No reading of a stage would show that, and the sampler is not built. A longer window is not refuted by it. Nothing that was registered changes.
 
+**Amendment of 2026-12-30, before the reading at A-3255: what follows if it is below +30.**
+
+- **The bridge from A-3255 is registered: [`LX`](2026-12-30-rl-long-line-bridge-at-3255.md),** four links from `LV-09` to A-3735. [The table of the bridges](#no-standstill) names none from there; links, days and readings are the same as in it.
+- **[Form B's queue](#the-queue) is empty in practice.** No stage can begin today, and [what each one waits for](#what-the-queue-waits-for) stands there. So form B is, for now, the unchanged line under one bridge after another.
+- **Until a stage is ready, a bridge's closing reading chooses only the next bridge:** below +19 another one; from +19 on one for the length of a stage, 840 generations from A-3735 [C]. If that one reads +19 or more too, the line goes on by form A's rule. Each bridge needs a table of its own before the one before it ends.
+- **The first two [questions](#questions-for-the-owner) go to the owner again,** as the queue's last point says. The time to ask is before the reading.
+- **If the reading is +30 or more, nothing new is needed.** Link 10 is in LV's table and in its permit, and its claim counts the reading again.
+- **No limit, length or order changes.**
+
 **Notes of 2026-12-25, before any reading of the line.** No limit, length, order or registered value changes.
 
 - **The owner's direction: the line stays pure self-play.** A start from the supervised net is reopened only with a found cause or a new lead. That answers [question 3](#questions-for-the-owner).
@@ -268,6 +277,20 @@ They stand in `scripts/runs/lp.py`. A test compares the table with this block, a
 | from A-2175 | +12 | +23 | +33 | +50 |
 
 - **A day of waiting costs up to 4 Elo** in the same simulation, **the order at most 5,** and keeping a change only from +19 on costs 8 to 10. So the order matters little, and having a queue at all matters most.
+
+#### What the queue waits for
+
+Added on 2026-12-30, before the reading at A-3255. The rows above stay as they were registered.
+
+| Stage | Waits for |
+|---|---|
+| 1, the larger net | **the owner's word,** and a new test: [CU's](2026-12-24-catch-up-larger-net.md#verdict) was NOT DUE, and asking again needs a new record; and a chain that can begin with a net from another run |
+| 2, the longer window | passed over for now, by the note above |
+| 3, PUCT in self-play | [PF](2026-12-21-puct-vs-fb-equal-nodes.md), whose replay is registered and not launched; the collector, which is not made; its cost |
+| 4, 200 / 32 searches | nothing of its own |
+| **all four** | [the change of the tool](#the-change-of-the-tool): a chain whose table changes the recipe, a second chain where one was sent BACK, and two rules of the packer |
+
+**So the change of the tool comes first, whichever stage is wanted.** With it alone stage 4 would be ready, the dearest one: 1.7 times the time of a generation [C], kept only from +19 on.
 
 ## How a faster loop comes in
 
