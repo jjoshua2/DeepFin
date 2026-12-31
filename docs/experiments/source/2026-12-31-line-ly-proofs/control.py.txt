@@ -1,0 +1,33 @@
+"""The supervisor of proof 3: the pin's own (scripts/run_control.py) with two things changed, and nothing else.
+
+  1. Its command has this file's name. The conductor and the jobs that it starts compare their supervisor's command line with what it wrote down, so both say this one. They themselves
+     are the pin's files, unchanged.
+  2. It does not read every inherited byte again at each start, and does not refuse files that are linked to the parent. The large files of the proof's lineage *are* linked
+     (block.py), and the line's own claim has read them before. Every job checks the receipt of the preparation as ever.
+
+Nothing of what the supervisor judges is changed: the audit of each generation, its limits, the players' count of answers that are left, the identity check. The place of the pin comes
+from the environment (LY_PROOFS_PIN), because the command line has to be the registered one, word for word."""
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+sys.path.insert(0, os.environ["LY_PROOFS_PIN"])
+from scripts import run_checks, run_control, vn_checks
+
+
+def verify_prepared(self: run_checks.Checks, run: Path, *, quick: bool = False) -> dict:
+    del quick
+    return vn_checks.verify_prepared(run, quick=True, table=self.registered)
+
+
+def takes(command: Path) -> None:
+    """From here on this process is, or speaks for, the supervisor whose program is ``command``."""
+    run_control.CONTROL = run_control.Run.CONTROL = command
+    run_checks.Checks.verify_prepared = verify_prepared
+
+
+takes(Path(__file__).resolve())
+if __name__ == "__main__":
+    sys.exit(run_control.main())

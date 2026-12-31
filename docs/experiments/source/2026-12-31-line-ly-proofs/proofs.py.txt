@@ -1,0 +1,304 @@
+"""The three proofs of LY on the card, one after the other, until the first that does not pass. proofs.sh starts it; README.md has the rules and what each needs.
+
+    proofs.py run --out O --was MARK     plays. Its last line begins with PASS (exit 0), FAIL (exit 1) or NO ANSWER (exit 3), and verdict.json beside O holds PASS or FAIL
+    proofs.py why --out O --was MARK     only after proof 1 has failed: the same generation without drop_unread. It tells the pin from the setting, and changes no verdict
+    proofs.py mark                       the state of the marker that holds the line
+
+**It ends itself,** within a second or two, when somebody touches the marker or takes it away, at HOLD in this folder, at the end of its minutes, with little free memory, and by a signal. Then
+nothing of it is left on the card, and the marker stays as it is: whoever touched it has the card."""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import json
+import os
+import signal
+import subprocess
+import sys
+import threading
+import time
+from importlib.machinery import SourceFileLoader
+from pathlib import Path
+from types import SimpleNamespace
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE))
+import rules  # noqa: E402
+from cells import NOT_THESE, REFUSED, first_move, load, write  # noqa: E402
+
+E = os.environ
+SHARED = "docs/experiments/source/2026-12-26-beside-play-whole-set/besideplay.py.txt"  # in the pin: the driver of a supervisor that is paused after a certain generation
+CELL_S = 900.0  # of a cell at most; one takes about 4 minutes
+OPEN_S = 1500.0  # of the opening of proof 3's link: the claim's checks, the count of the reading, the links
+ENDS_GIB = 20  # of the machine's memory: with less free everything ends
+NEEDS_S = {"2": 300.0, "2b": 600.0, "3": 1800.0}  # with less time left the step is not begun: a proof that breaks off says nothing
+TRIES, AGAIN_S = 10, 20.0  # when the gate refuses: the card answers late now and then
+GENERATIONS = 3
+CELLS = {"one": (0, True), "two": (int(E.get("CACHE", "16384")), True), "two-b": (int(E.get("CACHE", "16384")), True), "one-b": (0, True), "why": (0, False)}
+
+
+class Stopped(Exception):
+    """No answer: it ends here."""
+
+
+class Failed(Exception):
+    """An answer, and it is no."""
+
+
+def say(text: str) -> None:
+    print(f"{time.strftime('%F %T')} {text}", flush=True)
+
+
+def mark(marker: Path) -> str:
+    """play.sh touches the marker also when it lies there already, and back.sh takes it away."""
+    try:
+        s = marker.stat()
+    except FileNotFoundError:
+        return "none"
+    return f"{s.st_ino}-{s.st_mtime_ns}"
+
+
+def free_mib() -> int:
+    return next(int(x.split()[1]) >> 10 for x in Path("/proc/meminfo").read_text().splitlines() if x.startswith("MemAvailable:"))
+
+
+class Proofs:
+    def __init__(self, out: Path, was: str) -> None:
+        self.out, self.was, self.marker, self.began = out, was, Path(E["LINE_HOLD"]), time.monotonic()
+        self.until = self.began + 60 * float(E.get("MINUTES", "120"))
+        self.signals: list[int] = []
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, lambda signum, _: self.signals.append(signum))
+        self.env = {k: v for k, v in E.items() if not k.startswith(("CAE_", "TORCH", "TRITON", "PYTORCH_", "SIMPLE_RL", "CUDA_CACHE", "PYTHON", "GIT_"))}
+        self.env.update(OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0", TMPDIR=str(out / "tmp"), LY_PROOFS_DRIVER=str(os.getpid()))
+
+    # What ends it
+    def watched(self) -> None:
+        if self.signals:
+            raise Stopped(f"signal {self.signals[0]}")
+        if mark(self.marker) != self.was:
+            raise Stopped(f"{self.marker.name} was touched or taken away: somebody wants the card")
+        if os.path.lexists(HERE / "HOLD"):
+            raise Stopped("HOLD was laid into this folder")
+        if time.monotonic() > self.until:
+            raise Stopped("the time is over")
+        if (free := free_mib()) < float(E.get("ENDS_GIB", ENDS_GIB)) * 1024:
+            raise Stopped(f"only {free} MiB of the machine's memory are free")
+
+    def left(self) -> float:
+        return self.until - time.monotonic()
+
+    def may_begin(self, step: str) -> None:
+        self.watched()
+        if self.left() < NEEDS_S[step]:
+            raise Stopped(f"{self.left() / 60:.0f} minutes are left, and proof {step[0]} is not begun with less than {NEEDS_S[step] / 60:.0f}")
+
+    # Its processes
+    def child(self, name: str, argv: list[str], limit: float) -> tuple[int, str]:
+        """Its exit code and its log. It leads a group of its own, and nothing of the group is left afterwards."""
+        log = self.out / f"logs/{name}.log"
+        begun = log.stat().st_size if log.exists() else 0
+        with log.open("ab") as to:
+            p = subprocess.Popen(argv, env=self.env, cwd=E["T"], stdin=subprocess.DEVNULL, stdout=to, stderr=subprocess.STDOUT, start_new_session=True)
+        until = time.monotonic() + limit
+        try:
+            while p.poll() is None:
+                self.watched()
+                if time.monotonic() > until:
+                    raise Stopped(f"{name} did not end within {limit / 60:.0f} minutes")
+                time.sleep(0.25)
+        finally:
+            self.ends(p)
+        with log.open("rb") as f:
+            f.seek(begun)
+            return p.returncode, f.read().decode(errors="replace")
+
+    @staticmethod
+    def ends(p: subprocess.Popen) -> None:
+        """``p`` is this program's own child and leads its group: the number of a group that has members is given to nobody else."""
+        def group(s: int) -> bool:
+            try:
+                os.killpg(p.pid, s)
+            except ProcessLookupError:
+                return False
+            return True
+
+        for s, wait in ((signal.SIGTERM, 20.0), (signal.SIGKILL, 90.0)):
+            if p.poll() is not None and not group(0):
+                return
+            group(s)
+            until = time.monotonic() + wait
+            while time.monotonic() < until and (p.poll() is None or group(0)):
+                time.sleep(0.1)
+        if p.poll() is None or group(0):
+            say(f"PROCESSES OF THE GROUP {p.pid} LIVE ON after a kill: the card may not be free yet (who-waits.sh)")
+
+    def done(self, name: str, argv: list[str], limit: float) -> str:
+        code, said = self.child(name, argv, limit)
+        last = (said.strip().splitlines() or ["nothing in its log"])[-1][:300]
+        if code != 0:
+            raise Stopped(f"{name} ended with {code}{' (these programs do not fit this pin)' if code == NOT_THESE else ''}: {last}")
+        say(f"{name}: {last}")
+        return said
+
+    def cell(self, name: str) -> dict:
+        begun = time.monotonic()
+        for k in range(1, TRIES + 1):
+            code, said = self.child(name, [E["PY"], "-IB", str(HERE / "cells.py"), "cell", "--out", str(self.out), "--name", name], CELL_S)
+            if code != REFUSED:
+                break
+            say(f"{name}: the GPU gate refused, {k} of {TRIES} times: {(said.strip().splitlines() or [''])[-1][:300]}")
+            until = time.monotonic() + AGAIN_S
+            while k < TRIES and time.monotonic() < until:
+                self.watched()
+                time.sleep(0.25)
+        if code != 0:
+            raise Stopped(f"{name} ended with {code}, see logs/{name}.log: {(said.strip().splitlines() or [''])[-1][:300]}")
+        c = {**load(self.out / f"{name}.json"), "first_move": first_move(said)}
+        write(self.out / f"{name}.json", c)
+        say(f"{name}: {c['rows']} rows, {c['calls']} calls, a play of {rules.play(c):.1f} s; {time.monotonic() - begun:.0f} s in all")
+        return c
+
+    # The proofs
+    def says(self, n: int, word: str, why: str) -> None:
+        say(f"PROOF {n}: {word if word != rules.NONE else 'NO ANSWER'}: {why} [{(time.monotonic() - self.began) / 60:.0f} minutes since the start]")
+        if word == rules.NONE:
+            raise Stopped(f"proof {n}: {why}")
+        write(self.out / f"proof-{n}.json", {"word": word, "why": why})
+        if word == rules.FAIL:
+            raise Failed(f"proof {n}: {why}")
+
+    def lays_out(self, *cells: str) -> None:
+        given = {"generation": int(E["G"]), "line": E["LINE_NAME"], "link": E["FORK"], "pin": E["T"], "revision": E["T_SHA"], "cells": {k: dict(zip(("cache", "drop_unread"), CELLS[k], strict=True)) for k in cells},
+                 "programs": [*cells, "shared"],
+                 "block": {"name": E["NAME"], "line": E["LINE_NAME"], "links": int(E["LINKS_N"]), "days": int(E["DAYS"]), "bank": E["BANK"], "vsc": E["VSC"], "gpu_python": E["PY"], "decision": E["DECISION"],
+                           "card_mib": int(E["CARD_MIB"]), "control": E.get("SUPERVISOR", str(HERE / "control.py")), "env": {"NUMPY_MADVISE_HUGEPAGE": "0", **json.loads(E.get("SIDE_ENV", "{}"))}}}
+        write(self.out / "plan.json", given)
+        for x in ("logs", "tmp"):
+            (self.out / x).mkdir()
+        self.done("layout", [E["CPU_PY"], "-IB", str(HERE / "cells.py"), "layout", "--out", str(self.out)], 600)
+        if E.get("PROGRAMS", "") != "none":
+            self.done("programs", [E["PY"], "-IB", str(HERE / "cells.py"), "programs", "--out", str(self.out)], 600)
+
+    def first(self) -> dict:
+        c = self.cell("one")
+        self.says(1, *rules.one(load(self.out / "known.json"), c))
+        return c
+
+    def second(self, off: dict) -> None:
+        self.may_begin("2")
+        pairs = [(off, self.cell("two"))]
+        word, why = rules.two(pairs, CELLS["two"][0])
+        if word is None:
+            say(f"proof 2, the first pair: {why}")
+            self.may_begin("2b")
+            on = self.cell("two-b")
+            word, why = rules.two([*pairs, (self.cell("one-b"), on)], CELLS["two"][0])
+            assert word is not None
+        self.says(2, word, why)
+
+    def third(self) -> None:
+        self.may_begin("3")
+        self.done("open", [E["CPU_PY"], "-IB", str(HERE / "block.py"), "open", "--out", str(self.out)], OPEN_S)
+        side = load(self.out / "side.json")
+        why = self.drives(side)
+        same = subprocess.run([sys.executable, "-IB", str(HERE / "block.py"), "same", "--out", str(self.out)], capture_output=True, text=True, check=False)
+        say(f"same: {same.stdout.strip()[-500:]}{same.stderr.strip()[-300:]}")
+        found = made(side, why, same.returncode == 0)
+        write(self.out / "block.json", found)
+        self.says(3, *rules.three(found))
+
+    def drives(self, side: dict) -> str | None:
+        """The identity check, then the block, by the program's own ``resume``. -> why it ended before its last generation."""
+        loader = SourceFileLoader("besideplay", str(Path(E["T"]) / SHARED))
+        spec = importlib.util.spec_from_loader("besideplay", loader)
+        assert spec is not None
+        bp = importlib.util.module_from_spec(spec)
+        loader.exec_module(bp)
+        proofs = self
+
+        class Drive(bp.Drive):
+            def __init__(self) -> None:
+                super().__init__(proofs.out, 0, proofs.left() / 60, lambda: (0, 0))
+                self.card = SimpleNamespace(thread=threading.Thread(target=lambda: None), done=threading.Event())  # nothing here asks the card, beside players at work
+                self.signals = proofs.signals
+
+            def watched(self) -> None:
+                try:
+                    proofs.watched()
+                except Stopped as exc:
+                    raise bp.Stopped(str(exc)) from None
+
+            def steps(self) -> None:
+                self.step("new", "I", 0)
+                self.step("new", "new", GENERATIONS)
+
+        whole = load(self.out / "plan.json")
+        write(self.out / "plan.json", {**whole, "sides": {"new": side}, "most": 1, "pair": {"new": GENERATIONS}})
+        return Drive().goes()
+
+
+def made(side: dict, why: str | None, same: bool) -> dict:
+    """What the program's own records say of the block."""
+    run, found = Path(side["run"]), []
+
+    def said(log: str, word: str) -> dict:
+        lines = [x.partition(" ")[2] for x in log.splitlines() if x.startswith(word + " ")]
+        return json.loads(lines[-1]) if lines else {}
+
+    for g in range(side["base"] + 1, side["base"] + 1 + GENERATIONS):
+        d = run / side["line"] / f"loop/gen_{g:04d}"
+        good = [p for p in sorted(run.glob(f"jobs/{side['line']}-{g}_a*_*.json")) if load(p)["code"] == 0]
+        if not good or not (d / "phase.json").exists():
+            break
+        s, place = load(d / "collect/stats.json"), said(good[-1].with_suffix(".log").read_text(errors="replace"), "RUN_BLOCK")
+        found.append({"generation": g, "place": [place.get("conductor"), place.get("index")], "plays": s.get("stays", {}).get("plays"), "never_hit": s["leaf_cache_never_hit"], "fill": s.get("forward_fill"),
+                      "dropped_turns": s.get("unread_dropped", {}).get("turns"), "calls": s["gumbel_leaf_batches"], "rows": s["rows"], "seconds": round(s["wall_seconds"], 1),
+                      "players": [{"held": 0, "left": 0, **(p.get("stays") or {}).get("leaf_cache", {}), "hits": p["leaf_cache"]["hits"], "leaves": p["leaf_cache"]["leaves"]} for p in s["procs"]]})
+    stopped = run / "stopped.json"
+    grounds = [x for p in sorted(run.glob("jobs/I_*.log")) if (x := said(p.read_text(errors="replace"), "RUN_GROUND"))]
+    return {"why": why, "rejected": load(stopped)["reason"] if stopped.exists() else None, "wanted": GENERATIONS, "rows": found, "ground": grounds[-1] if grounds else None, "others_same": same}
+
+
+def run(a: argparse.Namespace) -> int:
+    p, verdict = Proofs(a.out.absolute(), a.was), HERE / "verdict.json"
+    word, why, code = rules.FAIL, "", 1
+    try:
+        if a.do == "why":
+            p.lays_out("why")
+            c, known = p.cell("why"), load(p.out / "known.json")
+            equal = all(c[k] == known[k] for k in ("games_sha256", "digest"))
+            say(f"WHY: without drop_unread the games and rows are {'the line' + chr(39) + 's own: it is the setting' if equal else 'other ones, too: it is the pin'}")
+            return 0
+        p.lays_out("one", "two", "two-b", "one-b")
+        off = p.first()
+        p.second(off)
+        p.third()
+        word, why, code = rules.PASS, "all three proofs", 0
+    except Failed as exc:
+        why = str(exc)
+    except Stopped as exc:
+        word, why, code = rules.NONE, str(exc), 3
+    except Exception as exc:
+        word, why, code = rules.NONE, f"a fault of this program: {type(exc).__name__}: {exc}", 3
+    if a.do == "run" and word != rules.NONE:
+        write(verdict, {"word": word, "why": why, "pin": E["T_SHA"], "generation": int(E["G"]), "run": p.out.name, "at": time.strftime("%F %T"), "minutes": round((time.monotonic() - p.began) / 60, 1),
+                        "proofs": {f"{n}": load(q) for n in (1, 2, 3) if (q := p.out / f"proof-{n}.json").exists()}})
+    say(f"{word if word != rules.NONE else 'NO ANSWER'}: {why}")
+    return code
+
+
+def main() -> int:
+    q = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    q.add_argument("do", choices=("run", "why", "mark"))
+    q.add_argument("--out", type=Path)
+    q.add_argument("--was")
+    a = q.parse_args()
+    if a.do == "mark":
+        print(mark(Path(E["LINE_HOLD"])))
+        return 0
+    return run(a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

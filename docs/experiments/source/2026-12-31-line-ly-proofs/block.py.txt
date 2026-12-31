@@ -1,0 +1,135 @@
+"""Proof 3's link: table LY itself, claimed from the line's sealed link in a folder of its own. Nothing here opens the card.
+
+    block.py open --out O     claims it as LY's driver would, fills it, and stops where a supervisor pauses before its first job
+    block.py same --out O     whether every file of the line that the proof has a link to is as it was: exit 0, or 1 and the first names
+
+**What is not copied.** A link carries the small files of all generations before it, about 44 GiB at A-3255. Here every file of a generation before the last one is a hard link to the line's own
+file: no room, and the same bytes. Copied are the last generation, which the first job reads most of, and what lies beside the generations, which jobs write anew: together less than 1 GB.
+A link adds a name to a file. Its bytes, size and time stay; its count of names and the time of its last change of state do not. The program writes in no earlier generation, and
+``same`` looks at size and time of every linked file again when the block is over.
+
+**What the claim does otherwise than LY's own.** It does not ask who else goes on from this parent (``run_chain.may_claim``), because its folder is another one and the line's stays free. It does
+not ask the card how large it is. It asks for the room that it needs, and not for that of 120 generations with a copy of the lineage. All else is the claim's own: the pin, the native modules,
+the parent's audit, the reading, which is counted again from its games, the table, the line's permit, the draws."""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import os
+import re
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+HERE = Path(__file__).resolve().parent
+OLDER = re.compile(r"/gen_(\d{4,})/")
+ROOM_GIB = 10  # over the table's floor: three generations, one copied, and what the jobs write besides
+
+
+def load(path: Path) -> Any:
+    return json.loads(path.read_text())
+
+
+def write(path: Path, data: Any) -> None:
+    path.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+
+
+def state(path: Path) -> str:
+    at = path.stat()
+    return f"{at.st_size} {at.st_mtime_ns}"
+
+
+class Places:
+    """In the place of ``tied_prepare.copy_file``."""
+
+    def __init__(self, copies: Any, newest: int) -> None:
+        self.copies, self.newest, self.linked, self.copied = copies, newest, dict[str, str](), 0
+
+    def __call__(self, src: Path, dest: Path, expected: str) -> None:
+        g = OLDER.search(str(src))
+        if g is None or int(g[1]) >= self.newest:
+            self.copies(src, dest, expected)
+            self.copied += dest.stat().st_size
+            return
+        if src.is_symlink() or not src.is_file():
+            raise ValueError(f"missing or linked {src}")
+        dest.parent.mkdir(parents=True, exist_ok=True)  # the inventory has just read the file for ``expected``
+        self.linked[str(src)] = state(src)
+        os.link(src, dest)
+
+
+def opens(out: Path, plan: dict) -> int:
+    os.environ["LY_PROOFS_PIN"] = plan["pin"]
+    sys.path.insert(0, str(HERE))
+    import control  # its two changes hold here, too
+    from chess_anti_engine.simple_rl import collect
+    from scripts import run_checks, run_control, run_table, vn_checks, vn_control, vp_control
+    from scripts import tied_control as tc
+
+    given = plan["block"]
+    control.takes(Path(given["control"]))
+
+    class Opens(run_control.Command):
+        def only_a_claim(self, a: dict) -> None:
+            self.Run.CHECKS.fits_the_card(a["parent"], a["table"])
+            self.Run.CHECKS.say_hours(a["parent"])
+
+    def fills(si: dict, kind: Any) -> int:
+        """In place of the walk over the jobs, whose first one needs the card: its second step, which needs none."""
+        nonlocal places
+        places = Places(vn_checks.copy_file, si["bases"][given["line"]])
+        vn_checks.copy_file = places
+        kind(si, True).prepared()
+        return vn_control.EXIT_PAUSED
+
+    places: Places | None = None
+    run_checks.card_mib = lambda: given["card_mib"]
+    vp_control.claim_need = lambda si, jobs, limits: si["disk_floor"] + ROOM_GIB * 2**30
+    collect._make_durable = lambda *a: None  # after a crash of the machine the proof is made anew, so nothing has to be on the disk
+    vn_control.execute = fills
+    links, permits, name, table = out / "links", out / "permits", given["name"], run_table.Table(run_table.load(given["name"]))
+    links.mkdir()
+    permits.mkdir()
+    run = links / f"{name}-01-{time.strftime('%Y%m%d')}"
+    write(permits / f"{name}-line.json", {"line": name, "table": table.digest, "revision": plan["revision"], "folder": str(links), "links": given["links"], "days": given["days"],
+                                          "skipped": [], "repinned": [], "goes_on_unread": []})
+    write(permits / f"{name}-01.json", {
+        "bank": given["bank"], "gpu_python": given["gpu_python"], "vsc": given["vsc"], "native": tc.native_inventory(Path(plan["pin"])), "revision": plan["revision"], "run": str(run),
+        "programs": str(out / "shared/forward-cache"), "line_permit": {"file": str(permits / f"{name}-line.json"), "sha256": tc.sha(permits / f"{name}-line.json")},
+        "parent": {"run": plan["link"], "end_sha256": tc.sha(Path(plan["link"]) / "end.json"),
+                   "decision": {"file": given["decision"], "sha256": tc.sha(Path(given["decision"]))} if given["decision"] else None}})
+    this, permit = Opens(), permits / f"{name}-01.json"
+    asked = this.authorization(permit, tc.sha(permit))
+    code = this.claim(asked, this.canonical("run", str(permit), tc.sha(permit)))
+    if code != vn_control.EXIT_PAUSED or not (run / "prepared.json").exists() or places is None:
+        raise SystemExit(f"the link was not opened: {code}")
+    write(out / "linked.json", places.linked)
+    write(out / "side.json", {"run": str(run), "permit": str(permit), "command": [sys.executable, "-IB", str(run_control.CONTROL)], "hold": str(links / f"{name}-HOLD"),
+                              "env": {"LY_PROOFS_PIN": plan["pin"], **given["env"]}, "line": given["line"], "base": asked["bases"][given["line"]]})
+    print(f"{run.name} is open, from generation {asked['bases'][given['line']]}: {len(places.linked)} files are linked and {places.copied / 2**20:.0f} MiB copied; "
+          f"{shutil.disk_usage(out).free / 2**30:.0f} GiB are free", flush=True)
+    return 0
+
+
+def same(out: Path) -> int:
+    linked = load(out / "linked.json")
+    other = [x for x, was in linked.items() if not Path(x).is_file() or state(Path(x)) != was]
+    print(f"{len(linked)} linked files of the line, state {hashlib.sha256(json.dumps(linked, sort_keys=True).encode()).hexdigest()[:12]}: "
+          + (f"{len(other)} ARE NOT AS THEY WERE, the first ones {other[:3]}" if other else "all as they were"), flush=True)
+    return 1 if other else 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("do", choices=("open", "same"))
+    p.add_argument("--out", type=Path, required=True)
+    a = p.parse_args()
+    out = a.out.absolute()
+    return same(out) if a.do == "same" else opens(out, load(out / "plan.json"))
+
+
+if __name__ == "__main__":
+    sys.exit(main())

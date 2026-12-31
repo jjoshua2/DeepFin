@@ -1,0 +1,101 @@
+"""The rules of the three proofs, written on 2026-12-31, before any of them ran. Pure functions of the numbers that the cells and the block wrote down: README.md says the same in words.
+
+Each gives (word, why). PASS and FAIL are answers and stay. NONE is no answer: something broke off, or the cell did not play as asked, and it can be given again."""
+from __future__ import annotations
+
+PASS, FAIL, NONE = "PASS", "FAIL", "NONE"
+LEAST_COUNT = 0.034  # of the net's calls, or of the search's leaves: two standard deviations of the calls from one generation of the line to the next with nothing changed (0.034)
+SURE = 0.10  # of the seconds of play: a smaller gain is played again in the other order
+PARTS = ("boot", "driver", "interpreter", "packages", "stockfish", "tables")  # of the machine, in the identity job's log
+
+
+def as_asked(c: dict, cache: int) -> str | None:
+    """Why the cell is not the one that was asked for."""
+    form = c["form"]
+    for wrong, why in (
+        (c["fill"] is not None, f"its programs were made anew ({c['fill']})"),
+        (form[0] != form[1], f"the net ran as {form[1]} and not as {form[0]}"),
+        (len(c["from_disk"]) not in (0, c["players"]) or any(a != b for a, b in c["from_disk"]) or (form[0] != "module" and not c["from_disk"]), f"programs from the disk: {c['from_disk']}"),
+        (any(c["ended"].values()) or len(c["ended"]) != c["players"], f"its players ended with {c['ended']}"),
+        ((c["cache"], c["drop_unread"]) != (cache, True) or not c["dropped_turns"], f"cache {c['cache']}, drop_unread {c['drop_unread']}, turns with something left out {c['dropped_turns']}"),
+        (not c["undisturbed"], "it was paused or resumed"),
+        ((c["leaves"] > 0) is not (cache > 0), f"the cache was asked for {c['leaves']} leaves"),
+    ):
+        if wrong:
+            return f"{c['cell']} was not played as asked: {why}"
+    return None
+
+
+def one(known: dict, c: dict) -> tuple[str, str]:
+    """The line's own generation, by the pin of LY with ``drop_unread`` and without the cache."""
+    if why := as_asked(c, 0):
+        return NONE, why
+    other = [k for k in ("games_sha256", "digest", "rows") if c[k] != known[k]]
+    if other:
+        return FAIL, f"other than the line's own generation: {', '.join(other)}"
+    return PASS, f"{c['games']} games equal byte for byte, and {c['rows']} rows with the same digest"
+
+
+def play(c: dict) -> float:
+    """Seconds from the first move of any player to the last player's last record: no loading, no sealing."""
+    return c["last_record"] - c["first_move"]
+
+
+def count(off: dict, on: dict) -> tuple[float, float]:
+    """(the share of the net's calls that the cache saved, the share of the search's leaves that it answered)."""
+    return 1 - on["calls"] / off["calls"], on["hits"] / on["leaves"]
+
+
+def two(pairs: list[tuple[dict, dict]], cache: int) -> tuple[str | None, str]:
+    """``pairs`` of (without the cache, with it), the first one or both. None: the second pair is wanted. The count comes first: if it does not speak for the cache, the clock is not asked."""
+    for off, on in pairs:
+        if why := as_asked(off, 0) or as_asked(on, cache):
+            return NONE, why
+        if on["never_hit"]:
+            return FAIL, f"players {on['never_hit']} never found an answer"
+        if on["openings"] != off["openings"]:
+            return FAIL, "the openings were not played as often as without the cache"
+    fewer, hits = count(*pairs[0])
+    counted = f"{fewer:.1%} fewer calls, and the cache answered {hits:.1%} of the leaves"
+    if max(fewer, hits) <= LEAST_COUNT:
+        return FAIL, f"{counted}: neither is more than {LEAST_COUNT:.1%}"
+    shorter = [1 - play(on) / play(off) for off, on in pairs]
+    said = f"{counted}; the play took " + " and ".join(f"{play(on):.1f} s in place of {play(off):.1f} ({x:+.1%} shorter)" for (off, on), x in zip(pairs, shorter, strict=True))
+    if min(shorter) <= 0:
+        return FAIL, said + ": not shorter"
+    if len(pairs) == 1 and shorter[0] < SURE:
+        return None, said + f": less than {SURE:.0%}, so both once more in the other order"
+    return PASS, said
+
+
+def three(f: dict) -> tuple[str, str]:
+    """``f``: ``why`` the block ended before its last generation or None, ``rejected`` why the line's own audit has stopped the run or None, ``rows`` of its generations, ``wanted``,
+    ``ground`` that the identity job wrote, ``others_same`` whether the line's files are as they were."""
+    if not f["others_same"]:
+        return FAIL, "A FILE OF THE LINE IS NOT AS IT WAS (linked.json)"
+    if f["rejected"]:
+        return FAIL, f"the line's own supervisor stopped it for good: {f['rejected']}"
+    rows = f["rows"]
+    for r in rows:
+        held, left, hits = ([p[k] for p in r["players"]] for k in ("held", "left", "hits"))
+        if any(left):
+            return FAIL, f"{r['generation']}: players kept answers of the net before: {left}"
+        if r["never_hit"] or min(hits) <= 0:
+            return FAIL, f"{r['generation']}: a player never found an answer: hits {hits}, named {r['never_hit']}"
+        if r["plays"] not in (None, 1) and min(held) <= 0:
+            return FAIL, f"{r['generation']}: a player that stayed held no answer of the net before: {held}"
+        if not r["dropped_turns"]:
+            return FAIL, f"{r['generation']}: drop_unread left nothing out"
+    if f["why"]:
+        return NONE, f["why"]
+    if len(rows) != f["wanted"]:
+        return NONE, f"{len(rows)} of {f['wanted']} generations are sealed"
+    if [r["place"] for r in rows] != [[rows[0]["place"][0], i] for i in range(len(rows))] or [r["plays"] for r in rows] != [i + 1 for i in range(len(rows))]:
+        return NONE, f"not one block of players that stayed: places {[r['place'] for r in rows]}, plays {[r['plays'] for r in rows]}"
+    if fills := [r["generation"] for r in rows if r["fill"] is not None]:
+        return NONE, f"programs were made in {fills}, although the shared folder was filled"
+    ground = f["ground"] or {}
+    if missing := [k for k in PARTS if ground.get(k) is None]:
+        return FAIL, f"the identity job could not look at {', '.join(missing)}, so no later link could name it"
+    held = [min(p["held"] for p in r["players"]) for r in rows[1:]]
+    return PASS, f"{len(rows)} generations of one block; from the second one on every player held at least {min(held)} answers of the net before and had none left at the new one; all six parts are named"

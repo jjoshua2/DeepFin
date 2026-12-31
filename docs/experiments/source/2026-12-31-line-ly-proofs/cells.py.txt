@@ -1,0 +1,172 @@
+"""The pieces of proofs 1 and 2: one generation of the line, played once more at LY's pin. proofs.py starts each as a process of its own and waits for it.
+
+    cells.py layout   --out O            copies what a replay reads into O/inputs, about 100 MB: the generation's own net, openings and two manifests. No card
+    cells.py programs --out O            gives every place in O a copy of the compiled programs that the line's link made, and marks it as filled at this pin. No card
+    cells.py cell     --out O --name C   plays: O/C is its folder, O/C.json its answer. Passes the GPU gate first, before torch is loaded (exit 8: refused)
+
+O/plan.json says everything else, also where the line's link lies: no command line names a link. Nothing is written outside O.
+
+A cell has the generation's sealed settings and adds nothing but ``drop_unread`` and the size of the leaf cache. The net, the seeds, the openings and the count of players are the line's
+own. **The programs are the line's own as well,** so other games cannot come from another making of them, and the first answer counts."""
+from __future__ import annotations
+
+import argparse
+import collections
+import ctypes
+import hashlib
+import json
+import os
+import re
+import shutil
+import signal
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+REFUSED, NOT_THESE = 8, 5  # exit codes: the gate's, and: these programs do not fit this pin
+
+
+def load(path: Path) -> Any:
+    return json.loads(path.read_text())
+
+
+def write(path: Path, data: Any) -> None:
+    new = path.with_name(path.name + ".new")
+    new.write_text(json.dumps(data, indent=1, sort_keys=True) + "\n")
+    new.replace(path)
+
+
+def sha(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as f:
+        while more := f.read(1 << 20):
+            h.update(more)
+    return h.hexdigest()
+
+
+def openings(games: Path) -> str:
+    """A digest of how often each opening was played."""
+    played = collections.Counter(json.loads(x)["opening_id"] for x in games.read_text().splitlines())
+    return hashlib.sha256(json.dumps(sorted(played.items())).encode()).hexdigest()
+
+
+def layout(out: Path, plan: dict) -> int:
+    from scripts.simple_rl_collect_gates import content_digest
+
+    g, loop, to = plan["generation"], Path(plan["link"]) / plan["line"] / "loop", out / "inputs"
+    folder, before = loop / f"gen_{g:04d}/collect", loop / f"gen_{g - 1:04d}/collect/manifest.json"
+
+    def must_be(path: Path, digest: str) -> None:
+        if sha(path) != digest:
+            raise SystemExit(f"{path.name} of generation {g} is not what was sealed")
+
+    must_be(folder / "manifest.json", load(folder.parent / "phase.json")["collect_sha"])
+    m = load(folder / "manifest.json")
+    net, book = m["inputs"]["checkpoint"], m["inputs"]["train_openings"]
+    must_be(Path(net["path"]), net["sha256"])
+    must_be(Path(book["path"]), book["sha256"])
+    must_be(folder / "games.jsonl", m["outputs"]["games"]["sha256"])
+    to.mkdir()
+    for source, name in ((folder / "manifest.json", "manifest.json"), (before, "before.json"), (Path(net["path"]), "net.pt"), (Path(book["path"]), "train.jsonl")):
+        shutil.copyfile(source, to / name)
+    d, s = content_digest(folder), load(folder / "stats.json")
+    write(out / "known.json", {"digest": d["content_sha256"], "rows": d["rows"], "games_sha256": sha(folder / "games.jsonl"), "openings": openings(folder / "games.jsonl"),
+                               "calls": s["gumbel_leaf_batches"], "games": s["games"]})
+    print(f"laid out: generation {g}, {d['rows']} rows, played by the net of {Path(net['path']).parents[1].name}", flush=True)
+    return 0
+
+
+def bring(sealed: Path, to: Path) -> None:
+    """Triton's lists name the files of a kernel by their whole path. In the copy they get that of the copy, else the players would read the line's folder."""
+    shutil.copytree(sealed, to)
+    for listing in to.glob("triton/*/__grp__*"):
+        write(listing, {"child_paths": {name: str(listing.with_name(name)) for name in load(listing)["child_paths"]}})
+
+
+def programs(out: Path, plan: dict) -> int:
+    from chess_anti_engine.simple_rl import compiled_forward as cf
+
+    sealed = Path(plan["link"]) / plan["line"] / "loop" / cf.CACHE
+    if not (sealed / cf.FILLED).is_file():
+        print("the link has no compiled programs", flush=True)
+        return NOT_THESE
+    was, now = load(sealed / cf.FILLED)["key"], cf.cache_key()
+    if was != now:
+        print(f"the link's programs were made for {was}, and this pin wants {now}", flush=True)
+        return NOT_THESE
+    for place in plan["programs"]:
+        folder = out / place / cf.CACHE
+        folder.parent.mkdir(parents=True, exist_ok=True)
+        bring(sealed, folder)
+        cf.mark_filled(folder, "a copy of the line's own", 0.0)
+        if (why := cf.why_fill(folder)) is not None:
+            print(f"the copy in {place} would be made anew: {why}", flush=True)
+            return NOT_THESE
+    print(f"{len(plan['programs'])} copies of the line's own programs, made for {now}", flush=True)
+    return 0
+
+
+def ends_with_its_starter() -> None:
+    """proofs.py looks for a game that begins, and nobody does after its death. So Linux then sends this process a TERM, and a TERM ends its whole group, the players with it."""
+    if os.getpgrp() != os.getpid():
+        raise SystemExit("not started: this process does not lead a group of its own")
+    signal.signal(signal.SIGTERM, lambda *_: os.killpg(os.getpgrp(), signal.SIGKILL))
+    ctypes.CDLL(None).prctl(1, int(signal.SIGTERM), 0, 0, 0)  # PR_SET_PDEATHSIG
+    if os.getppid() != int(os.environ["LY_PROOFS_DRIVER"]):
+        raise SystemExit("not started: proofs.py ended before this process began")
+
+
+def cell(out: Path, plan: dict, name: str) -> int:
+    ends_with_its_starter()
+    from chess_anti_engine.utils import gpu_gate
+
+    gpu_gate.require_gpu_idle("ly_proofs")
+    from dataclasses import replace
+
+    from chess_anti_engine.simple_rl import collect
+    from scripts.bench_collect_owner import load_settings
+    from scripts.simple_rl_collect_gates import content_digest
+
+    asked, g, given, run = plan["cells"][name], plan["generation"], out / "inputs", out / name
+    recorded = load_settings(argparse.Namespace(settings_json=str(given / "manifest.json"), **dict.fromkeys(("device", "games", "concurrency", "sims", "collect_procs", "seed"))))
+    settings = replace(recorded, drop_unread=asked["drop_unread"], gumbel_leaf_cache_entries=asked["cache"])
+    before = run / f"gen_{g - 1:04d}/collect/manifest.json"
+    before.parent.mkdir(parents=True)
+    shutil.copyfile(given / "before.json", before)
+    before.with_name("games.jsonl").touch()  # the collect counts the openings that were played before: here none, which changes no game
+    folder, t0 = run / f"gen_{g:04d}/collect", time.monotonic()
+    with collect.Leaving() as leaving:
+        s = collect.collect_generation(gen_dir=folder, generation=g, checkpoint=given / "net.pt", train_jsonl=given / "train.jsonl", settings=settings, leaving=leaving)
+        leaving.gone()
+    seconds, d = time.monotonic() - t0, content_digest(folder)
+    ends = [p["started_at"] + p["wall_seconds"] for p in s["procs"]]
+    write(out / f"{name}.json", {
+        "cell": name, **asked, "digest": d["content_sha256"], "rows": d["rows"], "games": s["games"], "games_sha256": sha(folder / "games.jsonl"), "openings": openings(folder / "games.jsonl"),
+        "calls": s["gumbel_leaf_batches"], "leaves": s["leaf_cache"]["leaves"], "hits": s["leaf_cache"]["hits"], "never_hit": s["leaf_cache_never_hit"], "last_record": max(ends),
+        "collect_seconds": round(seconds, 1), "undisturbed": s["timing_independent"], "fill": s.get("forward_fill"), "dropped_turns": s.get("unread_dropped", {}).get("turns"),
+        "form": [recorded.forward_form, s["forward_form_realised"]], "from_disk": [[p["compiled_forward"]["from_disk"], p["compiled_forward"]["programs"]] for p in s["procs"] if p.get("compiled_forward")],
+        "players": len(s["procs"]), "ended": load(folder / collect.PLAYERS_ENDED)["exit_codes"], "look": {k: s[k] for k in ("draw_rate", "mean_game_plies", "target_entropy", "prior_entropy")}})
+    return 0
+
+
+def first_move(log: str) -> float | None:
+    """When the first of a cell's players had made its first moves, by the wall clock that the players' records have, too."""
+    at = [int(x) / 1e9 for x in re.findall(r"stamp collect_first_move .*?wall_ns=(\d+)", log)]
+    return min(at) if at else None
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    p.add_argument("do", choices=("layout", "programs", "cell"))
+    p.add_argument("--out", type=Path, required=True)
+    p.add_argument("--name")
+    a = p.parse_args()
+    out = a.out.absolute()
+    plan = load(out / "plan.json")
+    sys.path.insert(0, plan["pin"])
+    return cell(out, plan, a.name) if a.do == "cell" else {"layout": layout, "programs": programs}[a.do](out, plan)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
