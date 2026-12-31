@@ -46,8 +46,9 @@ recount_decision = vo_checks.recount_decision  # replaced in tests: the recount 
 
 def plan_of(si: dict, checks: Any = vo_checks) -> list[dict]:
     """Every job in order, for no stopped line: the identity collect, then ``checks.schedule``'s generations. The
-    order of a round is ``lines``': a start record read back from disk has its table in key order."""
-    jobs: list[dict] = [{"label": "I", "kind": "identity"}]
+    order of a round is ``lines``': a start record read back from disk has its table in key order. A link whose permit names the
+    identity collect of an earlier one (scripts/run_identity.py) makes none."""
+    jobs: list[dict] = [] if "identity_played" in si else [{"label": "I", "kind": "identity"}]
     jobs.extend({"label": job_label(line, g), "kind": "generation", "line": line, "generation": g}
                 for line, g in checks.schedule({k: si["table"][k] for k in si["lines"]}, si["bases"]))
     return jobs

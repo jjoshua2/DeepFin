@@ -79,6 +79,8 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     "forward_form": "module",
     # Before the key torch started its compile helpers beside every collect process of a compiled net.
     "forward_helpers": True,
+    # Before the key every collect did the work of play that nothing reads.
+    "drop_unread": False,
 }
 
 # What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_recorded_search): the completed Q

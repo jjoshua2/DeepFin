@@ -389,6 +389,8 @@ def _game_payload(state: SelfplayState, i: int) -> dict[str, Any]:
     pos_hashes = [int(getattr(rec, "pos_hash", 0)) for rec in records]
     if any(h == 0 for h in pos_hashes):
         raise ResumeStateError("no_pos_hash", "a record carries no position hash")
+    if any(rec.x is None or rec.policy_probs is None for rec in records):
+        raise ResumeStateError("unread_dropped", "a record was made under GameConfig.drop_unread, without its planes or policy")
 
     starting_boards = state.starting_boards
     if starting_boards is None:

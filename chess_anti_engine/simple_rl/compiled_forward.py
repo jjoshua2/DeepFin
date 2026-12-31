@@ -10,11 +10,16 @@ exact network's; ``finish`` counts the programs again after the last one.
 the versions, not on the weights, so a new net finds them. The folder is filled by one process before any game is played
 and used only if that process finished (``FILLED`` is written last). It is thrown away whole and filled again when
 
-- the fill did not finish, or a player without compile helpers did not find a program in it (``only_from``),
+- the fill did not finish, or a player without compile helpers did not find a program in it or could not run one (``only_from``),
+- a file of torch's or triton's part is gone, or is not the one that was there after the fill (``FILLED`` lists them with their digests),
 - torch, its CUDA version, Python or the network's code is another one than at the fill,
 - it has grown over ``LIMIT_BYTES``.
 
-torch itself looks a program up by its content, so a stale one is never run; the rule keeps the folder small."""
+torch itself looks a program up by its content, so a stale one is never run. But neither torch nor triton sees that a file is torn:
+the process that loads it ends, by an error or by a signal, and so would every later one that finds the same folder.
+
+The links of a line may share one folder (``programs`` in a link's permit, scripts/run_control.py): then ``<run>/forward-cache`` is a
+symbolic link to it, and the same rule holds for all of them."""
 from __future__ import annotations
 
 import hashlib
@@ -32,6 +37,8 @@ from typing import Any
 import chess
 import numpy as np
 
+from chess_anti_engine.weights_generation import weights_changed
+
 #: The settings ``CollectSettings.forward_form`` knows: the loaded net as it is, and this module's.
 MODULE, LEAN16_COMPILED = "module", "lean16_compiled"
 FORMS = (MODULE, LEAN16_COMPILED)
@@ -47,6 +54,8 @@ CHECK_POSITIONS = 512
 THREADS = "TORCHINDUCTOR_COMPILE_THREADS"
 
 CACHE, FILLED = "forward-cache", "filled.json"
+#: The parts of the folder that no player changes once it is filled. The driver writes in its own (``cuda``) whenever it likes.
+KEPT = ("inductor", "triton")
 #: Of the folder. The driver's own part keeps itself below ``DRIVER_BYTES``; the test's was 0.6 GB for all its arms.
 LIMIT_BYTES, DRIVER_BYTES = 2 << 30, 1 << 30
 
@@ -80,12 +89,31 @@ def cache_bytes(folder: Path) -> int:
     return total
 
 
+def made_files(folder: Path) -> dict[str, list[Any]]:
+    """Size and digest of every file in the ``KEPT`` parts. Torch's locks are left out: they hold nothing, and come and go. The line's 1,300 files (46 MB) take 0.1 s,
+    and 0.4 s when they have to be read from the disk."""
+    found: dict[str, list[Any]] = {}
+    for part in KEPT:
+        for root, _, names in os.walk(folder / part):
+            for name in names:
+                path = Path(root, name)
+                try:
+                    held = path.read_bytes()
+                except FileNotFoundError:   # as in cache_bytes
+                    continue
+                if held:
+                    found[str(path.relative_to(folder))] = [len(held), hashlib.sha256(held).hexdigest()]
+    return found
+
+
 def why_fill(folder: Path) -> str | None:
-    """Why the folder has to be filled (anew), or None: its programs can be used."""
+    """Why the folder has to be filled (anew), or None: its programs can be used. Files that were added since do no harm: a process with helpers may
+    have made what it missed."""
     if not folder.exists():
         return "there was none"
     try:
-        was = json.loads((folder / FILLED).read_text())["key"]
+        said = json.loads((folder / FILLED).read_text())
+        was, made = said["key"], dict(said["files"])
     except FileNotFoundError:
         return "the last fill did not finish, or a player missed a program"
     except (ValueError, KeyError, TypeError) as exc:
@@ -93,12 +121,19 @@ def why_fill(folder: Path) -> str | None:
     now = cache_key()
     if was != now:
         return "made with another " + ", ".join(k for k in now if not isinstance(was, dict) or was.get(k) != now[k])
-    size = cache_bytes(folder)
-    return f"{size >> 20} MiB, over the limit of {LIMIT_BYTES >> 20}" if size > LIMIT_BYTES else None
+    if (size := cache_bytes(folder)) > LIMIT_BYTES:
+        return f"{size >> 20} MiB, over the limit of {LIMIT_BYTES >> 20}"
+    try:
+        there = made_files(folder)
+    except OSError as exc:
+        return f"a file in it does not read ({exc})"
+    other = [k for k in made if there.get(k) != made[k]]
+    return f"{len(other)} of its {len(made)} files are gone or not as they were made, the first is {other[0]}" if other else None
 
 
 def empty_cache(folder: Path) -> None:
-    if folder.name != CACHE or folder.is_symlink():
+    folder = folder.resolve()  # a run that shares its programs with others holds a link to their folder
+    if folder.name != CACHE:
         raise ValueError(f"not a folder of compiled programs: {folder}")
     if folder.exists():
         shutil.rmtree(folder)
@@ -112,14 +147,16 @@ def mark_filled(folder: Path, why: str, seconds: float) -> None:
 
     sync_file_system(folder)
     write_json_atomic(folder / FILLED, {"key": cache_key(), "why": why, "seconds": round(seconds, 1),
-                                        "mib": cache_bytes(folder) >> 20, "at": time.time()})
+                                        "mib": cache_bytes(folder) >> 20, "at": time.time(), "files": made_files(folder)})
 
 
 def use_cache(folder: Path, helpers: bool = True) -> None:
     """Point torch, triton and the CUDA driver at the folder. For a process that has not opened the card yet: the driver
     reads its variable once. ``helpers``: False keeps torch's compile helpers away from this process. It then loads its programs
     itself, and is to end when one is missing (``start``'s ``only_from``). Which programs run does not depend on it: torch leaves the
-    number of helpers out of the keys by which it finds them."""
+    number of helpers out of the keys by which it finds them. Triton's lists of files hold whole paths: a folder that several runs share has
+    to be named by its own, and not by a run's link to it."""
+    folder = folder.resolve()
     os.environ.update(TORCHINDUCTOR_CACHE_DIR=str(folder / "inductor"), TRITON_CACHE_DIR=str(folder / "triton"),
                       CUDA_CACHE_PATH=str(folder / "cuda"), CUDA_CACHE_MAXSIZE=str(DRIVER_BYTES))
     if not helpers:
@@ -150,7 +187,7 @@ def compiled(model: Any, folder: Path) -> Any:
 
     from chess_anti_engine.model.fast_forward import FastForward
 
-    if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder / "inductor"):
+    if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder.resolve() / "inductor"):  # as use_cache names it
         raise NotCompiled(f"this process does not keep its programs in {folder} (use_cache)")
     if threading.current_thread() is not threading.main_thread():
         raise NotCompiled("compile in the main thread: before torch 2.12 a thread that imports cudagraph_trees damages the "
@@ -213,8 +250,10 @@ def takes(evaluator: Any, model: Any) -> int:
         other = [k for k, t in old.items() if not _same_bits(t, new[k])]
     if other:
         raise NotCompiled(f"the running net did not take the new weights: {', '.join(other)}")
+    weights_changed(evaluator.model)  # whoever keeps answers of this net has to forget them (mcts/leaf_cache.py)
     if (graphs := getattr(evaluator, "_eager_graphs", None)) is not None:
         graphs.replays = 0
+        graphs.check_next()
     return len(old)
 
 
@@ -319,7 +358,7 @@ def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], p
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
     Raises when a program is missing, a number is not finite or the answers are too far off. The net's own numbers are looked at, too: a bad one that these
     positions do not use (a promotion's) would change no answer here. ``only_from``: the folder of the programs, for a
-    process that is to make none itself. It ends at the first one that is not there, and the folder counts as not filled from then on."""
+    process that is to make none itself. It ends at the first one that is not there or does not run, and the folder counts as not filled from then on."""
     t0, had = time.monotonic(), set() if only_from is None else _kernels(only_from)
     net = evaluator.model
     if bad := [k.removeprefix("_orig_mod.") for k, t in (*net.named_parameters(), *net.named_buffers()) if not t.isfinite().all()]:
@@ -327,7 +366,12 @@ def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], p
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
     for n in sizes:
-        pol, wdl = evaluator.evaluate_encoded(planes[np.arange(n) % len(boards)])
+        try:
+            pol, wdl = evaluator.evaluate_encoded(planes[np.arange(n) % len(boards)])
+        except Exception:
+            if only_from is not None:  # whatever it was, the next try is not to meet the same folder
+                (only_from / FILLED).unlink(missing_ok=True)
+            raise
         if only_from is not None:
             _demand_from_disk(only_from, had, n)
         m = min(n, len(boards))

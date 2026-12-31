@@ -170,9 +170,9 @@ class Walk(vp_tiny.Walk):
 
     def __init__(self, tmp: Path, table_: dict, parent: Path, *,  # pyright: ignore[reportMissingSuperCall]
                  lost: tuple[str, ...] = (), child: Any = None, decision: dict | None = None, known: dict[str, dict] | None = None,
-                 link: int | None = None, line_permit: dict | None = None, reading: dict | None = None) -> None:
+                 link: int | None = None, line_permit: dict | None = None, reading: dict | None = None, permit: dict | None = None) -> None:
         """``link``: its number in a chain, whose links share ``tmp``; ``line_permit``: what the line's permit says other than the
-        table's own; ``reading``: the decision that the parent link's end called for, as its recount gives it."""
+        table's own; ``reading``: the decision that the parent link's end called for, as its recount gives it; ``permit``: further fields of the link's own."""
         tmp = tmp.resolve()
         self.table, self.run = table_, tmp / (f"{table_['name']}-20261231" if link is None else f"{table_['name']}-{link:02d}-20261231")
         self.launched, self.a, self.lost = [], {}, set(lost)
@@ -199,7 +199,7 @@ class Walk(vp_tiny.Walk):
             if run_chain.named(parent.name)[1] is not None and reading is None:
                 more["parent"] = {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": None}
         write(self.permit, {"run": str(self.run), "bank": str(bank), "revision": vp_tiny.REVISION["sha"], "native": {}, "gpu_python": "/py", "vsc": str(vsc),
-                            "parent": {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": {"file": str(d), "sha256": sha(d)}}, **more})
+                            "parent": {"run": str(parent), "end_sha256": sha(parent / "end.json"), "decision": {"file": str(d), "sha256": sha(d)}}, **more, **(permit or {})})
         room = SimpleNamespace(total=2**50, used=0, free=2**50)
         said = {"next_main_line": table_["parent"]["line"], "owner_decides": [], "unread_arms": [],
                 "openings": ["openings/theirs.jsonl", hashlib.sha256(THEIRS.encode()).hexdigest()], **(decision or {})}

@@ -2155,8 +2155,17 @@ _CALL_SITE_ARGS: dict[str, str] = {
         "no search arithmetic. Gated by GameConfig.record_root_stats (None when "
         "off), which decides only whether those statistics are kept on the row"
     ),
-    "return_diagnostics=True": (
-        "a literal: selfplay always wants the per-move diagnostics"
+    "return_diagnostics=read is None": (
+        "GameConfig.drop_unread, EXECUTION-ONLY: the per-move diagnostics are made from the finished "
+        "search, and only counters read them (tests/test_drop_unread.py)"
+    ),
+    "per_game_target=None if read is None else [read[1][j] for j in group]": (
+        "GameConfig.drop_unread, EXECUTION-ONLY: which plies' policies anybody reads "
+        "(network_turn.what_is_read). The runner works out the others' neither; searches, moves and "
+        "values are the same"
+    ),
+    "per_game_root_stats=None if read is None else [read[0][j] for j in group]": (
+        "the same for the entries of root_stats_out: only of plies whose row is built"
     ),
     "leaf_cache_entries=int(search.gumbel_leaf_cache_entries)": (
         "CONFIG, but EXECUTION-ONLY: the cross-ply leaf cache capacity. A hit "
