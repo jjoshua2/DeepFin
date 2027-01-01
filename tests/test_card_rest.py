@@ -90,6 +90,15 @@ def test_where_no_player_begins_the_longer_wait_counts_from_the_rest(monkeypatch
     assert rest.says()["players_told"] is None
 
 
+def test_players_who_began_after_one_rest_are_not_said_to_have_begun_after_the_next(monkeypatch):
+    """The last place of a block follows one where they did."""
+    clock, rest = Clock(monkeypatch), CardRest(27, 18)
+    for begins in (True, False):
+        rest.waits(clock.now, lambda begins=begins: begins)
+        rest.ends()
+        assert (rest.says()["players_told"] is not None) is begins
+
+
 def test_nobody_waits_for_a_rest_that_is_over(monkeypatch):
     clock, rest = Clock(monkeypatch), CardRest(27)
     rest.waits(900.0, _nobody)
