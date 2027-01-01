@@ -1788,7 +1788,7 @@ A run's configuration pins it, so a resume can turn it on only with `--allow-con
 - A block that is over, for whatever reason, needs nothing: the supervisor begins the next one.
 - **A table can let the card rest between two generations** (`block.rest_s`, 1 to 60 seconds, off; [its record](experiments/2027-01-01-rest-in-the-block.md)), and let the trainer wait longer than
   the players (`block.trainer_later_s`). The `lever` of each generation's `health` line then says how long after the last work the trainer and the players began. One that began earlier than
-  asked rejects the generation.
+  asked rejects the generation. A HOLD that comes before the next players have begun then frees the card up to 45 s later than without a rest.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
