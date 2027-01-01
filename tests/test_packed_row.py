@@ -1,0 +1,577 @@
+"""``--packed-rows``: 166 words a position in place of 175 planes of floats. The net gets the same input, bit for bit, and plays the same games."""
+from __future__ import annotations
+
+import contextlib
+import importlib
+import json
+from collections.abc import Iterator, Sequence
+from dataclasses import asdict, replace
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import chess
+import numpy as np
+import pytest
+import torch
+
+from chess_anti_engine import inference
+from chess_anti_engine.encoding import packed_row, rep_fix
+from chess_anti_engine.encoding._lc0_ext import CBoard
+from chess_anti_engine.inference import DirectGPUEvaluator
+from chess_anti_engine.mcts import _mcts_tree
+from chess_anti_engine.mcts.gumbel import GumbelConfig
+from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+from chess_anti_engine.model.fast_forward import FastForward
+from chess_anti_engine.model.packed_forward import PackedForward, Unpack
+from chess_anti_engine.moves.encode import legal_move_indices
+from chess_anti_engine.simple_rl import collect as collect_mod
+from chess_anti_engine.simple_rl import compiled_forward as cf
+from chess_anti_engine.simple_rl.common import COLLECT_SETTINGS_ADDED_SINCE
+from chess_anti_engine.simple_rl.reference import settings_diff
+from scripts import run_checks, run_table, simple_rl_loop
+from scripts.simple_rl_collect_gates import content_digest
+from tests.simple_rl_helpers import quiet_stockfish
+from tests.test_collect_compiled_forward import LINES, _args, _collect, _graphs, _net, _settings
+
+KINDS = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
+
+
+def same_bits(a: torch.Tensor, b: torch.Tensor) -> bool:
+    """Also the sign of a zero."""
+    return a.dtype == b.dtype and a.shape == b.shape and torch.equal(a.contiguous().view(KINDS[a.element_size()]), b.contiguous().view(KINDS[b.element_size()]))
+
+
+def planes_of(boards: Sequence[Any]) -> torch.Tensor:
+    """What the live encoder writes, [boards, 175, 64]. The buffer is full of NaN before, as a reused one is full of other rows."""
+    out = np.full((len(boards), packed_row.PLANES, 8, 8), np.nan, dtype=np.float32)
+    _mcts_tree.batch_encode_146_lc0_root_legacy_meta(list(boards), out)
+    return torch.from_numpy(out).flatten(2)
+
+
+def unpacked(words: np.ndarray, dtype: torch.dtype = torch.float32) -> torch.Tensor:
+    return Unpack(dtype)(torch.from_numpy(words))
+
+
+@pytest.fixture(params=[False, True], ids=["flags from the window", "flags from the push"])
+def _rep_fix(request: pytest.FixtureRequest) -> Iterator[None]:
+    with rep_fix.scoped(bool(request.param)):
+        yield
+
+
+@pytest.fixture(autouse=True)
+def _fresh_dynamo() -> Iterator[None]:
+    torch._dynamo.reset()
+    yield
+    torch._dynamo.reset()
+
+
+# ---------------------------------------------------------------- the boards
+
+def played(games: int, plies: int, seed: int, fens: Sequence[str] = (chess.STARTING_FEN,)) -> list[Any]:
+    """Every position of random games, pushed in C as the search pushes: with the history, the clock and the repetitions of real play."""
+    rng, out = np.random.default_rng(seed), []
+    for g in range(games):
+        board = CBoard.from_board(chess.Board(fens[g % len(fens)]))
+        for _ in range(plies):
+            out.append(board.copy())
+            legal = board.legal_move_indices()
+            if not len(legal):
+                break
+            board.push_index(int(rng.choice(legal)))
+    return out
+
+
+SHUFFLE = ("g1f3", "g8f6", "f3g1", "f6g8")
+CROWD = "k7/8/2QNQ1Q1/2n3n1/2Q3Q1/2n3n1/2Q1Q1Q1/K7 w - - 0 1"       # nine attack e4, and four of the others: the counts stop at seven
+
+
+def special() -> dict[str, chess.Board]:
+    found: dict[str, chess.Board] = {"start": chess.Board()}
+    for rights in ("K", "Q", "k", "q", "KQkq", "Kq"):
+        for side in "wb":
+            found[f"castling {rights} {side}"] = chess.Board(f"r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R {side} {rights} - 3 9")
+    for file in range(8):   # a pawn that can take on every file, and one where nobody can
+        beside = "a" if file == 1 else "abcdefgh"[file - 1] if file else "b"
+        for side, rank, back in (("b", 4, 2), ("w", 5, 7)):
+            b = chess.Board(None)
+            b.set_piece_at(chess.E1, chess.Piece.from_symbol("K"))
+            b.set_piece_at(chess.E8, chess.Piece.from_symbol("k"))
+            b.turn = side == "w"
+            mover, taker = ("P", "p") if side == "b" else ("p", "P")
+            square = chess.parse_square(f"{'abcdefgh'[file]}{rank}")
+            b.set_piece_at(square, chess.Piece.from_symbol(mover))
+            b.set_piece_at(chess.parse_square(f"{beside}{rank}"), chess.Piece.from_symbol(taker))
+            b.ep_square = (square + chess.parse_square(f"{'abcdefgh'[file]}{back}")) // 2
+            found[f"en passant {file} {side}"] = b
+    for clock in (0, 1, 49, 50, 98, 99, 100, 101, 150):
+        for side in "wb":
+            found[f"clock {clock} {side}"] = chess.Board(f"8/5k2/8/3R4/8/2K5/8/8 {side} - - {clock} 120")
+    for moves in range(1, 12):  # short histories, and repetitions of each slot
+        b = chess.Board()
+        for i in range(moves):
+            b.push_uci(SHUFFLE[i % 4])
+        found[f"shuffled {moves}"] = b
+    b = chess.Board()
+    for uci in (*SHUFFLE, *SHUFFLE, "e2e4", "g8f6", "g1f3", "f6g8", "f3g1"):   # repetitions from before a move that cannot be taken back
+        b.push_uci(uci)
+    found["repeated before a pawn move"] = b
+    found |= {"a crowd": chess.Board(CROWD), "a crowd, black": chess.Board(CROWD.replace(" w ", " b ")),
+              "pins": chess.Board("3rk3/8/b2q2b1/8/1b1PP3/2N1R3/3BK2r/3Rr3 w - - 0 1"), "discoveries": chess.Board("4k3/4N3/8/4R3/b7/1n6/2K5/8 w - - 0 1"),
+              "double check": chess.Board("4k3/8/3N4/8/4R3/8/8/4K3 b - - 0 1"), "in check": chess.Board("4k3/8/8/8/4r3/8/3P1P2/4K3 w - - 0 1"),
+              "pawns": chess.Board("4k3/pp3ppp/2p5/1P1pP3/P2P2pP/2P5/5PP1/4K3 w - - 0 1"), "pawns, black": chess.Board("4k3/pp3ppp/2p5/1P1pP3/P2P2pP/2P5/5PP1/4K3 b - - 0 1")}
+    return found
+
+
+def anything(count: int, seed: int) -> list[Any]:
+    """Boards that no game reaches: any men anywhere (pawns on the last ranks, no king, several), any clock, rights and en passant square."""
+    rng, out = np.random.default_rng(seed), []
+    for i in range(count):
+        b = chess.Board(None)
+        for square in rng.permutation(64)[:int(rng.integers(1, 48))]:
+            b.set_piece_at(int(square), chess.Piece(int(rng.integers(1, 7)), bool(rng.integers(2))))
+        if i % 3:   # mostly one king each
+            for color in chess.COLORS:
+                for square in list(b.pieces(chess.KING, color))[1:]:
+                    b.remove_piece_at(square)
+        b.turn, b.halfmove_clock = bool(rng.integers(2)), int(rng.integers(0, 140))
+        b.castling_rights = int(rng.choice([0, chess.BB_H1, chess.BB_A1 | chess.BB_H8, chess.BB_CORNERS]))
+        if rng.integers(2):
+            b.ep_square = int(rng.integers(16, 24) if b.turn == chess.BLACK else rng.integers(40, 48))
+        out.append(CBoard.from_board(b))
+    return out
+
+
+def held_against_the_live_encoder(boards: Sequence[Any]) -> tuple[np.ndarray, torch.Tensor]:
+    words, want = packed_row.encode_rows(boards), planes_of(boards)
+    got = unpacked(words)
+    wrong = [(i, sorted({int(p) for p in (got[i] != want[i]).any(1).nonzero()})) for i in range(len(boards)) if not same_bits(got[i], want[i])]
+    assert not wrong, f"{len(wrong)} of {len(boards)} rows differ, the first in the planes {wrong[0]}: {boards[wrong[0][0]].fen()}"
+    assert same_bits(unpacked(words, torch.float16), want.to(torch.float16))     # as the fast forward rounds its input
+    return words, want
+
+
+@pytest.mark.usefixtures("_rep_fix")
+class TestTheSamePlanes:
+    def test_in_random_games(self) -> None:
+        endings = ["8/5k2/8/3R4/8/2K5/8/8 w - - 80 90", "4k3/P6P/8/8/8/8/p6p/4K3 w - - 0 1", "r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R b KQkq - 0 1"]
+        boards = played(24, 160, seed=3) + played(30, 120, seed=4, fens=endings)
+        words, want = held_against_the_live_encoder(boards)
+        assert len(boards) > 4000
+        last = words[:, 165]
+        assert {int(x) for x in (last >> 20) & 15} == set(range(9))                 # every file of en passant, and none
+        assert {int(x) for x in (last >> 8) & 15} >= {0, 15}
+        assert {int(x) for x in (last >> 12) & 1} == {0, 1}
+        assert ((last >> 13) & 127).max() == 100
+        assert all(((last >> h) & 1).any() for h in range(8))                        # a repetition in each slot
+        assert all(want[:, p].any() for p in range(packed_row.PLANES))               # no plane is equal because it is empty
+
+    def test_on_special_boards(self) -> None:
+        held_against_the_live_encoder([CBoard.from_board(b) for b in special().values()])
+
+    def test_on_boards_that_no_game_reaches(self) -> None:
+        held_against_the_live_encoder(anything(3000, seed=5))
+
+    def test_with_the_missing_history_filled(self) -> None:
+        boards = played(6, 10, seed=6)
+        for b in boards:
+            b.set_history_fill(True)
+        words, _ = held_against_the_live_encoder(boards)
+        assert words[:, 84:96].any(1).all()
+
+
+def test_the_crowd_has_squares_with_more_attackers_than_are_counted() -> None:
+    board = special()["a crowd"]
+    assert max(len(board.attackers(c, s)) for c in chess.COLORS for s in chess.SQUARES) > 7
+
+
+def test_rows_are_equal_exactly_where_the_planes_are() -> None:
+    """What the leaf cache asks. Both ways, over every pair of some thousand positions, many of them met twice."""
+    boards = played(40, 60, seed=7) + played(40, 60, seed=7)[:500] + anything(300, seed=8) + [CBoard.from_board(b) for b in special().values()]
+    words, planes = packed_row.encode_rows(boards), planes_of(boards).numpy()
+    by_words, by_planes = ([x.tobytes() for x in rows] for rows in (words, planes))
+    pairs = set(zip(by_words, by_planes, strict=True))
+    assert len(pairs) == len(set(by_words)) == len(set(by_planes))
+    assert len(boards) - len(pairs) >= 500
+
+
+def _flips(words: np.ndarray, word: int, bit: int) -> bool:
+    """Whether one wrong bit changes a plane."""
+    bad = words.copy()
+    bad[0, word] ^= np.int64(1) << np.int64(bit) if bit < 63 else np.int64(-1 << 63)
+    return not same_bits(unpacked(bad), unpacked(words))
+
+
+def test_every_planted_wrong_bit_is_seen() -> None:
+    """Of the first 148 words each bit. The counts of attackers show no more than 4, the moves only where a man stands: there each word has bits that show."""
+    words = packed_row.encode_rows([CBoard.from_board(special()["pins"])])
+    rng = np.random.default_rng(9)
+    for word in range(148):
+        for bit in rng.integers(0, 64, 4):
+            assert _flips(words, word, int(bit)), (word, int(bit))
+    for word in range(148, 165):
+        assert any(_flips(words, word, bit) for bit in range(64)), word
+    for bit in range(24):
+        assert _flips(words, 165, bit), bit
+
+
+def test_the_c_side_says_what_it_takes() -> None:
+    assert _mcts_tree.PACKED_ROW_WORDS == packed_row.ROW_WORDS
+    boards = [CBoard.from_board(chess.Board())]
+    for bad in (np.empty((1, 165), np.int64), np.empty((0, 166), np.int64), np.empty((1, 166), np.float64), np.empty((1, 332), np.int64)[:, ::2]):
+        with pytest.raises((ValueError, TypeError)):
+            _mcts_tree.batch_encode_packed(boards, bad)
+    _mcts_tree.batch_encode_packed([], np.empty((0, 166), np.int64))
+
+
+# ---------------------------------------------------------------- the net and its evaluator
+
+def _wrapped(net: Any) -> Any:
+    """``torch.compile`` with a backend that runs the traced graph as it is."""
+    return torch.compile(net, backend=lambda graph, _: graph, dynamic=False, fullgraph=True)
+
+
+def _evaluator(net: Any, sizes: tuple[int, ...] = (2, 4, 8, 32, 64, 128)) -> DirectGPUEvaluator:
+    return DirectGPUEvaluator(_wrapped(net), device="cpu", max_batch=512, use_amp=False, legal_bf16=False, compiled_sizes=sizes)
+
+
+def _evaluators(dtype: torch.dtype = torch.float32) -> tuple[DirectGPUEvaluator, DirectGPUEvaluator]:
+    """Of one net: fed with planes, and with packed rows."""
+    net = _net(num_layers=1)
+    return _evaluator(FastForward(net, dtype=dtype)), _evaluator(PackedForward(net, dtype=dtype))
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_the_net_gives_the_same_bits(dtype: torch.dtype) -> None:
+    net, boards = _net(), [CBoard.from_board(b) for b in special().values()]
+    plain, packed = FastForward(net, dtype=dtype), PackedForward(net, dtype=dtype)
+    with torch.no_grad():
+        want, got = plain(planes_of(boards).view(-1, 175, 8, 8)), packed(torch.from_numpy(packed_row.encode_rows(boards)))
+    assert set(got) == set(want) == {"policy_own", "wdl"}
+    for k, x in want.items():
+        assert same_bits(got[k], x)
+
+
+@pytest.mark.parametrize("entry", ["evaluate_encoded", "evaluate_inplace", "evaluate_encoded_async", "evaluate_inplace_async"])
+def test_every_entry_of_the_evaluator_takes_the_rows(entry: str) -> None:
+    plain, packed = _evaluators()
+    boards = played(3, 20, seed=11)[:45]
+    words, planes, before = packed_row.encode_rows(boards), planes_of(boards).view(-1, 175, 8, 8).numpy(), 0
+    assert (plain.takes_packed_rows, packed.takes_packed_rows) == (False, True)
+    for n in (1, 3, 32, 45):
+        got = []
+        for ev, rows in ((plain, planes), (packed, words)):
+            if "inplace" in entry:
+                ev.get_input_buffer(n)[:] = rows[:n]
+                got.append([np.array(x) for x in getattr(ev, entry)(n)[:2]])
+            else:
+                got.append([np.array(x) for x in getattr(ev, entry)(rows[:n])[:2]])
+        for a, b in zip(*got, strict=True):
+            assert a.tobytes() == b.tobytes()
+        assert packed.packed_rows_run - before == n
+        before = packed.packed_rows_run
+    assert plain.packed_rows_run == 0
+
+
+def test_the_other_form_is_refused_and_never_converted() -> None:
+    plain, packed = _evaluators()
+    boards = [CBoard.from_board(chess.Board())] * 2
+    words, planes = packed_row.encode_rows(boards), planes_of(boards).view(-1, 175, 8, 8).numpy()
+    for entry in ("evaluate_encoded", "evaluate_encoded_async"):
+        with pytest.raises(ValueError, match="expected 4D input"):
+            getattr(plain, entry)(words)
+        for bad in (planes, words.astype(np.float64), words[:, :165], words.astype(np.uint64)):
+            with pytest.raises(ValueError, match="takes packed rows, int64"):
+                getattr(packed, entry)(bad)
+    with pytest.raises(ValueError, match="expected 4D input"):
+        packed.evaluate_legal_bf16(words, np.zeros(2, np.int32), np.ones(2, np.int32))
+    assert "packed rows" in str(inference.DirectGPUEvaluator.collect_direct_refusal(_as_if_on_a_card(packed)))
+
+
+def _as_if_on_a_card(ev: DirectGPUEvaluator) -> Any:
+    fake: Any = object.__new__(DirectGPUEvaluator)
+    fake.__dict__.update({**ev.__dict__, "_use_cuda": True, "_eager_graphs": SimpleNamespace(max_rows=512)})
+    return fake
+
+
+def test_only_the_compiled_forward_is_fed_with_them() -> None:
+    net = PackedForward(_net(num_layers=1))
+    with pytest.raises(ValueError, match="give compiled_sizes"):
+        DirectGPUEvaluator(net, device="cpu", legal_bf16=False)
+    with pytest.raises(ValueError, match="compact legal path"):
+        DirectGPUEvaluator(_wrapped(net), device="cpu", compiled_sizes=(2, 4))
+    with pytest.raises(ValueError, match="packed rows hold the input lc0_root_legacy_meta"):
+        PackedForward(_net(num_layers=1, input_extra_features="v1"))
+
+
+def test_the_graphs_on_a_card_take_words_as_they_take_planes() -> None:
+    """The static input has the form of the rows: words with room for the padding. Without a card: ``_graphs`` of the compiled forward's tests."""
+    seen, rows = set(), torch.from_numpy(packed_row.encode_rows(played(1, 7, seed=12)))
+
+    def run(x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        seen.add((x.dtype, tuple(x.shape)))
+        return x[:, :1].float(), x[:, 1:2].float()
+    pol, wdl = _graphs(_evaluator(PackedForward(_net(num_layers=1)), sizes=(2, 4, 8)), run).run(rows)
+    assert torch.equal(pol, rows[:, :1].float())
+    assert torch.equal(wdl, rows[:, 1:2].float())
+    assert seen == {(torch.int64, (8, packed_row.ROW_WORDS))}
+
+
+# ---------------------------------------------------------------- the search
+
+def _searched(ev: Any, boards: Sequence[Any], **changes: Any) -> dict[str, Any]:
+    """One search of every board, and what the leaf cache and the transposition table counted in it."""
+    from chess_anti_engine.mcts import leaf_cache
+
+    leaf_cache.drop_all()
+    cfg = GumbelConfig(simulations=24, topk=8, input_history_encoding=packed_row.HISTORY, input_extra_features=packed_row.FEATURES, repetition_draw="in_tree_twofold")
+    counted = _mcts_tree.leaf_cache_counters()
+    _mcts_tree.tt_stats(reset=True)
+    out = []
+    for turn in range(2):       # the second finds answers of the first
+        probs, actions, values, *_ = run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(turn), cfg=cfg, evaluator=ev, cboards=[b.copy() for b in boards],
+                                                             **{"leaf_cache_entries": 0, **changes})
+        out.append((np.stack(probs).tobytes(), list(actions), np.asarray(values, dtype=np.float64).tobytes()))
+    return {"searches": out, "cache": {k: x - counted[k] for k, x in _mcts_tree.leaf_cache_counters().items()}, "tt": _mcts_tree.tt_stats()}
+
+
+@pytest.mark.parametrize("entries", [0, 4096], ids=["no cache", "cache"])
+@pytest.mark.parametrize("boards", [6, 70], ids=["one loop", "two groups"])
+def test_the_search_is_the_same(entries: int, boards: int) -> None:
+    """Every probability, move and value, and with the cache on every count of it: the hits are today's."""
+    some = [b for b in played(8, 60, seed=13) if len(b.legal_move_indices()) > 1][::5][:boards]
+    assert len(some) == boards
+    plain, packed = _evaluators()
+    want, got = (_searched(ev, some, leaf_cache_entries=entries) for ev in (plain, packed))
+    assert got == want
+    if entries:
+        assert got["cache"]["hits"] > 50
+        assert got["cache"]["lookups"] > got["cache"]["hits"]
+    assert packed.packed_rows_run > 100
+    assert plain.packed_rows_run == 0
+
+
+def test_a_wrong_bit_in_the_words_changes_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
+    """So the test above would see one: here the net reads one man on another square."""
+    some = played(3, 40, seed=14)[::20]
+    _, packed = _evaluators()
+    want = _searched(packed, some)
+    real = Unpack.forward
+    monkeypatch.setattr(Unpack, "forward", lambda self, w: real(self, w ^ (torch.arange(packed_row.ROW_WORDS) == 4).long() * 2))
+    torch._dynamo.reset()
+    _, packed = _evaluators()
+    assert _searched(packed, some)["searches"] != want["searches"]
+
+
+def test_the_cache_keeps_the_two_forms_apart() -> None:
+    from chess_anti_engine.mcts.leaf_cache import network_identity, network_token
+
+    tokens = {network_token(network_identity(ev)[1], policy_temp=1.0, transport="dense") for ev in _evaluators()}
+    assert len(tokens) == 2
+
+
+def test_a_search_with_another_input_is_refused() -> None:
+    _, packed = _evaluators()
+    board = [CBoard.from_board(chess.Board())]
+    for change, said in (({"input_history_encoding": "lc0_root"}, "packed rows hold"), ({"input_extra_features": "v1"}, "packed rows hold"), ({"compute_relations": True}, "no relations")):
+        cfg = GumbelConfig(**{"simulations": 4, "input_history_encoding": packed_row.HISTORY, "input_extra_features": packed_row.FEATURES, **change})
+        with pytest.raises(ValueError, match=said):
+            run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(0), cfg=cfg, evaluator=packed, cboards=board)
+
+
+@pytest.mark.parametrize(("buffer", "mode", "said"), [
+    (np.empty((8, 166), np.int64), 1, "must be 2"), (np.empty((8, 166), np.int64), 0, "must be 2"), (np.empty((8, 165), np.int64), 2, "PACKED_ROW_WORDS"),
+    (np.empty((8, 166), np.float32), 2, "PACKED_ROW_WORDS"), (np.empty((8, 166, 1), np.int64), 2, "4-D array")])
+def test_the_c_search_refuses_a_buffer_that_it_would_read_otherwise(buffer: np.ndarray, mode: int, said: str) -> None:
+    board, tree = CBoard.from_board(chess.Board()), _mcts_tree.MCTSTree()
+    legal = [int(x) for x in legal_move_indices(chess.Board())]
+    priors = np.full(4672, 1 / len(legal))
+    root = tree.add_root(1, 0.0)
+    tree.expand(root, np.array(legal, np.int32), np.full(len(legal), 1 / len(legal)))
+    with pytest.raises(ValueError, match=said):
+        tree.start_gumbel_sims([board], np.array([root], np.int32), [legal[:4]], [np.zeros(4672)], [priors], np.array([8], np.int32), np.zeros(1), 1.0, 50.0, 2.5, 1.2, True,
+                               buffer, 0, 0, mode)
+
+
+# ---------------------------------------------------------------- the check before the first game
+
+def _starts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    from chess_anti_engine.encoding.model_inputs import encode_positions_batch_for_model
+
+    monkeypatch.setattr(cf, "programs", lambda: {"programs": 2, "breaks": 0, "from_disk": 0})
+    exact = _net()
+    ev = _evaluator(PackedForward(exact), sizes=(4, 8))
+    boards = collect_mod._start_positions([{"line": x} for x in LINES])
+    planes = encode_positions_batch_for_model(exact, boards)
+    return cf.start(ev, (4, 8), boards, planes, cf.exact_answers(exact, planes, "cpu", chunk=4))
+
+
+def test_a_player_holds_the_rows_against_the_live_encoder_before_it_plays(monkeypatch: pytest.MonkeyPatch) -> None:
+    got = _starts(monkeypatch)
+    assert got["sizes"] == [4, 8]
+    assert got["prior_mean"] < 0.002
+    real = packed_row.encode_rows
+
+    def planted(boards: Sequence[Any], out: np.ndarray | None = None) -> np.ndarray:
+        words = real(boards, out)
+        words[-1, 130] ^= 1 << 20     # one bit of one plane of the last position: far too little for the comparison of the answers
+        return words
+    monkeypatch.setattr(packed_row, "encode_rows", planted)
+    with pytest.raises(cf.NotCompiled, match="packed rows do not unpack to the float encoder's planes, in positions 0 to 5"):
+        _starts(monkeypatch)
+
+
+def test_a_player_that_stays_takes_the_next_net_in_the_same_form() -> None:
+    _, packed = _evaluators(torch.float16)
+    other, rows = _net(seed=8, num_layers=1), packed_row.encode_rows(played(1, 8, seed=15))
+    before = packed.evaluate_encoded(rows)[0]
+    assert cf.takes(packed, other) > 20
+    after = packed.evaluate_encoded(rows)[0]
+    assert not np.array_equal(before, after)
+    fresh = _evaluator(PackedForward(other), sizes=(8,))
+    assert after.tobytes() == fresh.evaluate_encoded(rows)[0].tobytes()
+    packed.__dict__["_eager_graphs"] = None
+    cf.counts_anew(packed)
+    assert packed.packed_rows_run == 0
+
+
+def test_the_programs_of_the_two_forms_are_not_taken_for_each_other(tmp_path: Path) -> None:
+    """And without the setting the folder's key is the one of every run before, so nobody's programs are made anew by it."""
+    assert cf.folder_key(False) == cf.cache_key()
+    assert cf.folder_key(True).keys() - cf.cache_key().keys() == {"packed"}
+    folder = tmp_path / cf.CACHE
+    for filled in (False, True):
+        cf.empty_cache(folder)
+        (folder / "inductor").mkdir()
+        (folder / "inductor/program").write_bytes(b"x")
+        cf.mark_filled(folder, "a test", 1.0, filled)
+        assert cf.why_fill(folder, filled) is None
+        assert cf.why_fill(folder, not filled) == "made with another packed"
+
+
+# ---------------------------------------------------------------- the collect
+
+#: What a clock gives, where a run lies, and what the setting itself changes in the record.
+APART = {"wall_seconds", "active_seconds", "started_at", "games_per_hour", "rows_per_second", "slowest_process_wall_seconds", "slowest_process_active_seconds",
+         "written_unix", "start_s", "seconds", "packed_rows_realised", "packed_rows_run", "collect_dir"}
+
+
+def _steady(x: Any) -> Any:
+    if isinstance(x, dict):
+        return {k: _steady(v) for k, v in x.items() if k not in APART}
+    return [_steady(v) for v in x] if isinstance(x, list) else x
+
+
+def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The real thing on the processor: torch's own compiler, a spawned player, the leaf cache of the line. The rows for training are byte for byte the same."""
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    made = []
+    for asked in (False, True):
+        at = tmp_path / str(asked)
+        at.mkdir()
+        settings = _settings(eval_chunk_rows=96, collect_procs=1, games=4, sims=16, fast_sims=4, full_prob=0.5, tree_reuse=False, repetition_draw="in_tree_twofold",
+                             gumbel_leaf_cache_entries=4096, drop_unread=True, packed_rows=asked)
+        stats, gen = _collect(at, settings)
+        made.append(SimpleNamespace(stats=stats, gen=gen, digest={k: x for k, x in content_digest(gen).items() if k != "collect_dir"}))
+    off, on = made
+    assert on.digest == off.digest
+    assert (on.gen / "games.jsonl").read_bytes() == (off.gen / "games.jsonl").read_bytes()
+    assert _steady(on.stats) == _steady(off.stats)
+    assert on.stats["rows"] > 20
+    assert on.stats["leaf_cache"] == off.stats["leaf_cache"]
+    assert on.stats["leaf_cache"]["hits"] > 0
+    assert "packed" not in json.dumps({k: x for k, x in off.stats.items() if k != "forward_fill"})
+    assert "packed" not in (off.gen / "manifest.json").read_text()
+    for x in (on.stats, *on.stats["procs"]):
+        assert x["packed_rows_realised"] is True
+        assert x["packed_rows_run"] > 100
+    assert on.stats["packed_rows_run"] == sum(p["packed_rows_run"] for p in on.stats["procs"])
+    assert json.loads((on.gen / "manifest.json").read_text())["config"]["settings"]["packed_rows"] is True
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_player_whose_net_is_fed_otherwise_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
+    """Asked for and not done, or done and not asked for: nothing is sealed."""
+    def network(spec: Any, *_: Any) -> Any:
+        net = _wrapped((FastForward if asked else PackedForward)(_net(num_layers=1)))
+        return net, collect_mod._evaluator(net, spec.settings), "cpu", {"sizes": [64, 96], "programs": 2, "from_disk": 2}
+
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    monkeypatch.setattr(collect_mod, "_own_network", network)
+    monkeypatch.setattr(collect_mod, "_fill_forward_cache", lambda _: None)
+    monkeypatch.setattr(collect_mod, "_run_procs", lambda specs: [collect_mod._play_proc(specs[0])])
+    monkeypatch.setattr(cf, "finish", lambda *_: None)
+    with pytest.raises(ValueError, match=f"--packed-rows is {asked}, but its net {'does not take' if asked else 'takes'} them"):
+        _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, packed_rows=asked))
+    assert not (tmp_path / "run/gen_0001/collect/manifest.json").exists()
+
+
+def test_a_record_that_does_not_show_the_setting_is_not_kept_or_sealed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
+    off, run, specs = _settings(collect_procs=1, games=2, forward_form="module"), collect_mod._run_procs, []
+
+    def damaged(given: list[Any]) -> list[dict[str, Any]]:
+        specs.extend(given)
+        records = run(given)
+        records[0]["packed_rows_realised"] = True
+        (given[0].proc_dir / collect_mod.PROC_DONE).write_text(json.dumps(records[0]))
+        return records
+    monkeypatch.setattr(collect_mod, "_run_procs", damaged)
+    with pytest.raises(ValueError, match="disagrees with --packed-rows"):
+        _collect(tmp_path, off)
+    state, done, why = collect_mod._spec_state(specs[0])
+    assert (state, done) == ("damaged", None)
+    assert str(why).endswith("disagrees with --packed-rows")
+    assert collect_mod._spec_state(replace(specs[0], settings=replace(off, packed_rows=True)))[0] == "finished"
+
+
+# ---------------------------------------------------------------- the setting
+
+def test_off_leaves_every_record_as_it_was(tmp_path: Path) -> None:
+    off, on, starts = _settings(), _settings(packed_rows=True), tmp_path / "x"
+    starts.write_text("")
+    assert collect_mod.CollectSettings(games=2).packed_rows is False
+    assert COLLECT_SETTINGS_ADDED_SINCE["packed_rows"] is simple_rl_loop.ADDED_SINCE_PINNING["packed_rows"] is collect_mod.COLLECT_OFF_SETTINGS["packed_rows"] is False
+    old, new = (collect_mod._plan(s, 1, starts, [], None) for s in (off, on))
+    assert "packed_rows" not in json.dumps(old)
+    assert new["settings"] == {**old["settings"], "packed_rows": True}
+    assert asdict(off) == {**off.recorded_settings(), **{k: v for k, v in collect_mod.COLLECT_OFF_SETTINGS.items() if k not in off.recorded_settings()}}
+    assert settings_diff({"config": old}, off) == settings_diff({"config": new}, on) == {}
+    assert settings_diff({"config": old}, on) == {"packed_rows": {"source": False, "arm": True}}
+
+
+@pytest.mark.parametrize(("change", "said"), [({"packed_rows": 1}, "must be true or false"), ({"forward_form": "module"}, "need a compiled --forward-form")])
+def test_what_it_does_not_go_with_is_refused(change: dict[str, Any], said: str) -> None:
+    collect_mod.validate_settings(_settings(packed_rows=True))
+    with pytest.raises(ValueError, match=said):
+        collect_mod.validate_settings(_settings(**{"packed_rows": True, **change}))
+
+
+def test_the_loop_has_an_option_for_it_and_pins_it(tmp_path: Path) -> None:
+    without, asked = _args(), _args("--packed-rows")
+    assert simple_rl_loop.collect_settings(without).packed_rows is False
+    assert simple_rl_loop.collect_settings(asked).packed_rows is True
+    path = tmp_path / simple_rl_loop.RUN_CONFIG
+    simple_rl_loop.check_run_config(without, tmp_path)
+    assert "packed_rows" not in json.loads(path.read_text())["settings"]
+    with pytest.raises(SystemExit, match="packed_rows"):
+        simple_rl_loop.check_run_config(asked, tmp_path)
+    path.unlink()
+    simple_rl_loop.check_run_config(asked, tmp_path)
+    assert json.loads(path.read_text())["settings"]["packed_rows"] is True
+
+
+def test_a_run_table_names_it_beside_a_compiled_forward() -> None:
+    table = json.loads(json.dumps(importlib.import_module("scripts.runs.ly").TABLE))
+    table["run_change"]["packed_rows"] = True
+    assert run_table.Table(table).run_change["packed_rows"] is True
+    for change in ({"packed_rows": 1}, {"forward_form": "module", "forward_helpers": True}):
+        bad = {**table, "run_change": {**table["run_change"], **change}, **({"seal_beside_ends": False} if "forward_form" in change else {})}
+        with pytest.raises(ValueError, match="packed_rows"):
+            run_table.Table(bad)
+
+
+@pytest.mark.parametrize(("sent", "total", "passes"), [((5, 7), 12, True), ((5, 0), 5, False), ((5, None), 5, False), ((5, 7), 11, False)])
+def test_the_check_of_a_run_refuses_players_that_do_not_show_it(sent: tuple[Any, ...], total: int, passes: bool) -> None:
+    with contextlib.nullcontext() if passes else pytest.raises(Exception, match="were to feed the net packed rows"):
+        run_checks.packed_rows_sent("A", {"packed_rows_run": total, "procs": [{} if n is None else {"packed_rows_run": n} for n in sent]})

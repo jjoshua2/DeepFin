@@ -79,11 +79,12 @@ SETTINGS: dict[str, Callable[[Any], bool]] = {
 RUN_LEVEL = ("gumbel_leaf_cache_entries", "resign_threshold")  # changed for every line alike, or not at all
 # What a chain may change, in all its links: how its games are played on the machine, which is no part of the recipe. That is the number of
 # players, among whom the same openings are shared out otherwise (so the games are other draws), the leaf cache, whose answers are those of
-# the net but for the rounding of the batch that they came from (so on a card the games are other draws too), how the network runs, and
+# the net but for the rounding of the batch that they came from (so on a card the games are other draws too), how the network runs and is fed, and
 # whether the players leave out what nothing reads. No base settings name the last two, so that the tables before them keep their digests;
 # the claim reads the base line's own from its manifest (run_checks._base_as_claimed).
 PLAYERS = ("collect_procs", "gumbel_leaf_cache_entries")
-FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG, "drop_unread": FLAG}
+FORWARD: dict[str, Callable[[Any], bool]] = {"forward_form": _one_of("module", "lean16_compiled"), "forward_helpers": FLAG, "drop_unread": FLAG,
+                                            "packed_rows": FLAG}
 # What one line may change. A line has one lever, and each lever has its proof in the sealed files (run_checks.RunPhase).
 # A second source of start positions (the collect's --start-lines) belongs here: its settings (a file, its sha256, a share, a cursor)
 # join SETTINGS and with them ``base_settings`` and ``measured_at``, and a lever of their names joins LEVERS. Its proof joins
@@ -183,6 +184,8 @@ class Table:
         self.run_change: dict[str, Any] = {k: r.take("run_change", k, of={**SETTINGS, **FORWARD}[k]) for k in self._known(r, allowed, "run_change")}
         check(self.run_change.get("forward_helpers", True) or self.run_change.get("forward_form", "module") != "module",
               "run_change.forward_helpers: false keeps the helpers that compile away, so forward_form beside it must be a compiled one")
+        check(not self.run_change.get("packed_rows", False) or self.run_change.get("forward_form", "module") != "module",
+              "run_change.packed_rows: the rows are unpacked inside the compiled forward, so forward_form beside it must be a compiled one")
         changed = {k: x for k, x in self.run_change.items() if k in SETTINGS}
         self._differs(changed, self.base, "run_change")
         self.control: str = r.take("control", of=_text("[A-Z]"))

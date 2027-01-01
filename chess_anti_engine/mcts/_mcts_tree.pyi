@@ -28,6 +28,9 @@ CBOARD_HISTORY_FILL: int
 # start_gumbel_sims takes the trailing leaf_cache / leaf_cache_token / leaf_cache_tb_pieces
 # (the cross-ply leaf cache); always passed, (None, 0, 0) without a cache; required by ext_check.
 GSS_LEAF_CACHE_ARG: int
+# int64 words of a packed input row (batch_encode_packed); start_gumbel_sims also takes an encode buffer
+# (N, PACKED_ROW_WORDS) of them; required by ext_check.
+PACKED_ROW_WORDS: int
 # Leaves with more legal moves than this are never cached; entries per set; largest capacity.
 LEAF_CACHE_MAX_LEGAL: int
 LEAF_CACHE_WAYS: int
@@ -112,7 +115,7 @@ class MCTSTree:
         c_puct: float,
         fpu_reduction: float,
         full_tree: bool | int,
-        enc_buf: NDArray[np.float32] | NDArray[np.uint16],
+        enc_buf: NDArray[np.float32] | NDArray[np.uint16] | NDArray[np.int64],
         vloss_weight: int = ...,
         target_batch: int = ...,
         input_history_lc0_root: int = ...,
@@ -322,6 +325,11 @@ def batch_encode_146_lc0_root(
 def batch_encode_146_lc0_root_legacy_meta(
     cboards: list[CBoard],
     out: NDArray[np.float32],
+) -> None: ...
+
+def batch_encode_packed(
+    cboards: list[CBoard],
+    out: NDArray[np.int64],
 ) -> None: ...
 
 def batch_encode_146_bf16(

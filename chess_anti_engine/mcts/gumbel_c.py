@@ -28,6 +28,7 @@ from numpy.typing import NDArray
 
 from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.encoding import check_encode_buffer_planes, input_plane_count
+from chess_anti_engine.encoding.packed_row import ROW_WORDS, check_packed_input, takes_packed_rows
 from chess_anti_engine.async_safety import drain_failed_receipts
 from chess_anti_engine.bounded_stderr import stderr_line
 from chess_anti_engine.ext_check import refuse_fallback
@@ -52,6 +53,7 @@ from chess_anti_engine.mcts._mcts_tree import (
     batch_encode_146,
     batch_encode_146_lc0_root,
     batch_encode_146_lc0_root_legacy_meta,
+    batch_encode_packed,
 )
 
 if TYPE_CHECKING:
@@ -487,7 +489,20 @@ def _batch_encoders(input_history_encoding: str | None):
 
 
 _log = _logging.getLogger(__name__)
-_EncodeBuffer = NDArray[np.float32] | NDArray[np.uint16]
+_EncodeBuffer = NDArray[np.float32] | NDArray[np.uint16] | NDArray[np.int64]
+
+
+def _row_buffer(rows: int, cfg: GumbelConfig, *, bf16: bool, packed: bool) -> np.ndarray:
+    """An encode buffer of ``rows`` rows in the form that the evaluator's net takes. The C encoders read the form off it."""
+    if packed:
+        return np.empty((rows, ROW_WORDS), dtype=np.int64)
+    return np.empty((rows, input_plane_count(cfg.input_extra_features), 8, 8), dtype=np.uint16 if bf16 else np.float32)
+
+
+def _check_row_buffer(buf: np.ndarray, cfg: GumbelConfig, *, packed: bool, where: str) -> None:
+    """An evaluator's own buffer against the config (``check_encode_buffer_planes``); the C checks the shape of packed rows."""
+    if not packed:
+        check_encode_buffer_planes(buf, cfg.input_extra_features, where=where)
 
 # One-shot flags for the two "this silently costs you something" warnings below
 # (audit F5 tree-carry vs pipeline, F7 policy_temp vs compact-legal bf16).
@@ -1635,6 +1650,13 @@ def run_gumbel_root_many_c(
   # -- 1. Batch root evaluation ------------------------------------------
     root_cboards = cboards if cboards is not None else [CBoard.from_board(b) for b in boards or ()]
 
+  # The net's input form: planes, or packed rows that it unpacks itself (encoding/packed_row.py).
+    _packed = takes_packed_rows(eval_impl)
+    if _packed:
+        check_packed_input(cfg.input_history_encoding, cfg.input_extra_features, where="run_gumbel_root_many_c")
+        if cfg.compute_relations:
+            raise ValueError("run_gumbel_root_many_c: a net that takes packed rows has no relations input")
+
     _has_async = hasattr(eval_impl, 'evaluate_encoded_async')
     _has_legal_bf16 = (
         hasattr(eval_impl, "evaluate_legal_bf16")
@@ -1782,11 +1804,8 @@ def run_gumbel_root_many_c(
             batch_enc_bf16(root_cboards, root_buf)
         else:
             root_buf = eval_impl.get_input_buffer(n_boards, slot=0)  # pyright: ignore[reportAttributeAccessIssue]
-            check_encode_buffer_planes(
-                root_buf, cfg.input_extra_features,
-                where="run_gumbel_many_c root inplace",
-            )
-            batch_enc(root_cboards, root_buf)
+            _check_row_buffer(root_buf, cfg, packed=_packed, where="run_gumbel_many_c root inplace")
+            (batch_encode_packed if _packed else batch_enc)(root_cboards, root_buf)
         if cfg.compute_relations:
             _root_rel = np.empty((n_boards, 5, 64, 64), dtype=np.uint8)
             batch_compute_relations(root_cboards, _root_rel)
@@ -1799,13 +1818,14 @@ def run_gumbel_root_many_c(
         wdl_logits_batch = wdl_t.numpy()
     else:
         batch_enc, batch_enc_bf16 = _batch_encoders(cfg.input_history_encoding)
-        _n_planes = input_plane_count(cfg.input_extra_features)
-        if _has_input_bf16 and hasattr(eval_impl, "evaluate_encoded"):
+        _bf16_roots = _has_input_bf16 and hasattr(eval_impl, "evaluate_encoded")
+        xs = _row_buffer(n_boards, cfg, bf16=_bf16_roots, packed=_packed)
+        if _packed:
+            batch_encode_packed(root_cboards, xs)
+        elif _bf16_roots:
             assert batch_enc_bf16 is not None
-            xs = np.empty((n_boards, _n_planes, 8, 8), dtype=np.uint16)
             batch_enc_bf16(root_cboards, xs)
         else:
-            xs = np.empty((n_boards, _n_planes, 8, 8), dtype=np.float32)
             batch_enc(root_cboards, xs)
         root_rel = None
         if cfg.compute_relations:
@@ -2175,19 +2195,9 @@ def run_gumbel_root_many_c(
                 for g in range(2)
             ]
             for _buf in _enc_bufs:
-                check_encode_buffer_planes(
-                    _buf, cfg.input_extra_features,
-                    where="run_gumbel_many_c split leaf inplace",
-                )
+                _check_row_buffer(_buf, cfg, packed=_packed, where="run_gumbel_many_c split leaf inplace")
         else:
-            _enc_dtype = np.uint16 if _has_input_bf16 else np.float32
-            _enc_bufs = [
-                np.empty(
-                    (_leaf_cap, input_plane_count(cfg.input_extra_features), 8, 8),
-                    dtype=_enc_dtype,
-                )
-                for _ in range(2)
-            ]
+            _enc_bufs = [_row_buffer(_leaf_cap, cfg, bf16=_has_input_bf16, packed=_packed) for _ in range(2)]
 
   # Create fresh root nodes in each sub-tree and build local root_ids
         _sub_root_ids: list[list[int]] = [[], []]
@@ -2504,17 +2514,9 @@ def run_gumbel_root_many_c(
                 _enc_buf = eval_impl.get_input_buffer(_cap, slot=0)  # pyright: ignore[reportAttributeAccessIssue]
             # Buffer-sourced plane count vs cfg's: the C encoder trusts the
             # buffer and never sees cfg.input_extra_features (audit E4).
-            check_encode_buffer_planes(
-                _enc_buf, cfg.input_extra_features,
-                where="run_gumbel_many_c leaf inplace",
-            )
+            _check_row_buffer(_enc_buf, cfg, packed=_packed, where="run_gumbel_many_c leaf inplace")
         else:
-            _enc_dtype = np.uint16 if _use_input_bf16 else np.float32
-            _enc_buf = np.empty(
-                (_noninplace_leaf_rows(eval_impl, _single_leaf_rows),
-                 input_plane_count(cfg.input_extra_features), 8, 8),
-                dtype=_enc_dtype,
-            )
+            _enc_buf = _row_buffer(_noninplace_leaf_rows(eval_impl, _single_leaf_rows), cfg, bf16=_use_input_bf16, packed=_packed)
   # EncodedEvalCache opts in: rows past n_leaves are bucket padding it would
   # hash, evaluate and store. Every other evaluator keeps receiving the
   # bucket-padded slice it always has (padding zeroed by `_zero_pad_rows`).

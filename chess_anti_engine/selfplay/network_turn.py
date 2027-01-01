@@ -28,6 +28,7 @@ import chess
 import numpy as np
 
 from chess_anti_engine.encoding import check_encode_buffer_planes, input_plane_count
+from chess_anti_engine.encoding.packed_row import check_packed_input, encode_rows, takes_packed_rows
 from chess_anti_engine.ext_check import CCoreIncompleteError, incomplete_message
 from chess_anti_engine.mcts._mcts_tree import (
     SWDL_DRAW_NET_RAW,
@@ -539,8 +540,12 @@ def _evaluate_root_batch(
         else:
             buf = eval_impl.get_input_buffer(padded_bsz)  # pyright: ignore[reportAttributeAccessIssue]
             assert batch_enc is not None
-            _check_root_buffer(buf, state, "fp32")
-            batch_enc(cb_encode_list, buf)
+            if takes_packed_rows(eval_impl):    # the net's input only: a training row is encoded anew from its board
+                check_packed_input(hist_enc, state.game.input_extra_features, where="selfplay roots")
+                encode_rows(cb_encode_list, buf)
+            else:
+                _check_root_buffer(buf, state, "fp32")
+                batch_enc(cb_encode_list, buf)
         if state.game.record_relations:
             _rel = np.zeros((padded_bsz, 5, 64, 64), dtype=np.uint8)
             batch_compute_relations(cb_encode_list, _rel)

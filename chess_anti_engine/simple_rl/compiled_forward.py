@@ -12,7 +12,7 @@ and used only if that process finished (``FILLED`` is written last). It is throw
 
 - the fill did not finish, or a player without compile helpers did not find a program in it or could not run one (``only_from``),
 - a file of torch's or triton's part is gone, or is not the one that was there after the fill (``FILLED`` lists them with their digests),
-- torch, its CUDA version, Python or the network's code is another one than at the fill,
+- torch, its CUDA version, Python or the network's code is another one than at the fill, or the net is fed in the other form (``--packed-rows``),
 - it has grown over ``LIMIT_BYTES``.
 
 torch itself looks a program up by its content, so a stale one is never run. But neither torch nor triton sees that a file is torn:
@@ -78,6 +78,15 @@ def cache_key() -> dict[str, str]:
             "code": code.hexdigest()}
 
 
+def folder_key(packed: bool) -> dict[str, str]:
+    """``cache_key``, and for a net that takes packed rows the code that unpacks them. Without them the key is as it was before there were any."""
+    if not packed:
+        return cache_key()
+    from chess_anti_engine.model import packed_forward
+
+    return {**cache_key(), "packed": hashlib.sha256(Path(str(packed_forward.__file__)).read_bytes()).hexdigest()}
+
+
 def cache_bytes(folder: Path) -> int:
     total = 0
     for root, _, names in os.walk(folder):
@@ -106,7 +115,7 @@ def made_files(folder: Path) -> dict[str, list[Any]]:
     return found
 
 
-def why_fill(folder: Path) -> str | None:
+def why_fill(folder: Path, packed: bool = False) -> str | None:
     """Why the folder has to be filled (anew), or None: its programs can be used. Files that were added since do no harm: a process with helpers may
     have made what it missed."""
     if not folder.exists():
@@ -118,9 +127,10 @@ def why_fill(folder: Path) -> str | None:
         return "the last fill did not finish, or a player missed a program"
     except (ValueError, KeyError, TypeError) as exc:
         return f"{FILLED} does not read ({type(exc).__name__})"
-    now = cache_key()
+    now = folder_key(packed)
     if was != now:
-        return "made with another " + ", ".join(k for k in now if not isinstance(was, dict) or was.get(k) != now[k])
+        had = was if isinstance(was, dict) else {}
+        return "made with another " + ", ".join(k for k in {**now, **had} if had.get(k) != now.get(k))
     if (size := cache_bytes(folder)) > LIMIT_BYTES:
         return f"{size >> 20} MiB, over the limit of {LIMIT_BYTES >> 20}"
     try:
@@ -140,13 +150,13 @@ def empty_cache(folder: Path) -> None:
     folder.mkdir(parents=True)
 
 
-def mark_filled(folder: Path, why: str, seconds: float) -> None:
+def mark_filled(folder: Path, why: str, seconds: float, packed: bool = False) -> None:
     """Every file and folder is on the disk before ``FILLED`` says so. Torch and triton sync nothing: after a crash of the machine an empty kernel could lie in a folder that counts as
     filled, and every try to play would end at it."""
     from chess_anti_engine.simple_rl.common import sync_file_system, write_json_atomic
 
     sync_file_system(folder)
-    write_json_atomic(folder / FILLED, {"key": cache_key(), "why": why, "seconds": round(seconds, 1),
+    write_json_atomic(folder / FILLED, {"key": folder_key(packed), "why": why, "seconds": round(seconds, 1),
                                         "mib": cache_bytes(folder) >> 20, "at": time.time(), "files": made_files(folder)})
 
 
@@ -179,13 +189,15 @@ def sizes_for(max_rows: int) -> tuple[int, ...]:
     return SIZES[:next(i for i, s in enumerate(SIZES) if s >= max_rows) + 1]
 
 
-def compiled(model: Any, folder: Path) -> Any:
-    """``model`` (a loaded net, search heads only) rewritten and compiled; the programs are made at the first forwards."""
+def compiled(model: Any, folder: Path, packed: bool = False) -> Any:
+    """``model`` (a loaded net, search heads only) rewritten and compiled; the programs are made at the first forwards. ``packed``: it is fed packed
+    rows and unpacks them itself (model/packed_forward.py)."""
     import torch
     import torch._dynamo.config as config
     import torch._inductor.config as inductor
 
     from chess_anti_engine.model.fast_forward import FastForward
+    from chess_anti_engine.model.packed_forward import PackedForward
 
     if os.environ.get("TORCHINDUCTOR_CACHE_DIR") != str(folder.resolve() / "inductor"):  # as use_cache names it
         raise NotCompiled(f"this process does not keep its programs in {folder} (use_cache)")
@@ -197,7 +209,7 @@ def compiled(model: Any, folder: Path) -> Any:
     config.recompile_limit, config.fail_on_recompile_limit_hit = 64, True
     if os.environ.get(THREADS) == "1":  # torch reads the variable when it is imported, which may have been before use_cache
         inductor.compile_threads = 1
-    return torch.compile(FastForward(model), dynamic=False, fullgraph=True)
+    return torch.compile((PackedForward if packed else FastForward)(model), dynamic=False, fullgraph=True)
 
 
 def _same_bits(a: Any, b: Any) -> bool:
@@ -241,7 +253,7 @@ def takes(evaluator: Any, model: Any) -> int:
     held = getattr(evaluator.model, "_orig_mod", None)
     if not isinstance(held, FastForward):
         raise NotCompiled("this evaluator does not run the compiled forward")
-    (design, old, kinds), (wanted, new, new_kinds) = parts(held), parts(FastForward(model))
+    (design, old, kinds), (wanted, new, new_kinds) = parts(held), parts(type(held)(model))  # fed in the same form
     if design != wanted or kinds != new_kinds:
         raise NotCompiled("the programs were made for a net of another design")
     with torch.no_grad():
@@ -260,7 +272,7 @@ def takes(evaluator: Any, model: Any) -> int:
 def counts_anew(evaluator: Any) -> None:
     """The evaluator of a process that plays another generation counts from where one stands that has been built for it: only its graphs are there already. Its
     counters run on for as long as it lives (``cuda_graph_stats``), and each generation's record is to hold its own."""
-    evaluator._eager_relations_forwards = evaluator._chunked_forwards = evaluator._forward_chunks = 0
+    evaluator._eager_relations_forwards = evaluator._chunked_forwards = evaluator._forward_chunks = evaluator._packed_rows_run = 0
     if (graphs := evaluator._eager_graphs) is not None:
         graphs.replays, graphs.captures, graphs.recaptures = 0, len(graphs._graphs), 0
         graphs.eager_over_max_rows = graphs.eager_over_max_graphs = 0
@@ -353,6 +365,29 @@ def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -
                       f"process without compile helpers makes none itself. {FILLED} is removed: the next collect makes them all anew before it plays")
 
 
+def _fed(evaluator: Any, boards: Sequence[chess.Board], planes: np.ndarray) -> np.ndarray:
+    """What the evaluator is given for these positions: ``planes``, or packed rows when its net takes them. Those are first held against the live float
+    encoder: the net's own unpacking, on the device that it plays on, has to make of them the planes that it writes for the same boards, bit for bit."""
+    import torch
+
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.encoding.packed_row import encode_rows, takes_packed_rows
+    from chess_anti_engine.mcts._mcts_tree import batch_encode_146_lc0_root_legacy_meta
+
+    if not takes_packed_rows(evaluator):
+        return planes
+    cboards = [CBoard.from_board(b) for b in boards]
+    words, unpack = encode_rows(cboards), evaluator.model.unpack
+    with torch.no_grad():
+        for i in range(0, len(words), 64):      # in parts: on a card each row takes 120 KB while it is unpacked outside a program
+            live = np.empty_like(planes[i:i + 64])
+            batch_encode_146_lc0_root_legacy_meta(cboards[i:i + 64], live)
+            got = unpack(torch.from_numpy(words[i:i + 64]).to(evaluator.device))
+            if not _same_bits(got.cpu(), torch.from_numpy(live).to(got.dtype).flatten(2)):
+                raise NotCompiled(f"packed rows do not unpack to the float encoder's planes, in positions {i} to {min(i + 64, len(words)) - 1} of the check")
+    return words
+
+
 def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
           exact: tuple[np.ndarray, np.ndarray], only_from: Path | None = None) -> dict[str, Any]:
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
@@ -365,9 +400,10 @@ def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], p
         raise NotCompiled(f"the net holds numbers that are not finite, in {', '.join(bad)}: its file is bad, or it does not fit fp16")
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
+    fed = _fed(evaluator, boards, planes)
     for n in sizes:
         try:
-            pol, wdl = evaluator.evaluate_encoded(planes[np.arange(n) % len(boards)])
+            pol, wdl = evaluator.evaluate_encoded(fed[np.arange(n) % len(boards)])
         except Exception:
             if only_from is not None:  # whatever it was, the next try is not to meet the same folder
                 (only_from / FILLED).unlink(missing_ok=True)

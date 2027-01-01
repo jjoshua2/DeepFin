@@ -98,6 +98,14 @@ def of_run(run: Path) -> Checks:
     return Checks(run_table.load(name), link)
 
 
+def packed_rows_sent(line: str, stats: dict) -> int:
+    """The rows that the nets of a collect were given packed, each player's counted where they went to its net, from its first game on."""
+    sent = [p.get("packed_rows_run") for p in stats["procs"]]
+    require(all(type(n) is int and n > 0 for n in sent) and stats.get("packed_rows_run") == sum(sent),
+            f"line {line}: the players were to feed the net packed rows, and what they fed it is {sent}, together {stats.get('packed_rows_run')}")
+    return sum(sent)
+
+
 class Checks:
     GATE_PASSES = vp_checks.GATE_PASSES
     CARRY_GAMES = vp_checks.CARRY_GAMES
@@ -499,6 +507,8 @@ class RunPhase(VpPhase):
             left = [p["unread_dropped"] for p in stats["procs"]]
             require(all(x["turns"] > 0 for x in left), f"line {self.line}: the players were to leave out what nothing reads, and what they left out is {left}")
             self.collected["unread_dropped"] = stats["unread_dropped"]
+        if want["packed_rows"]:
+            self.collected["packed_rows_run"] = packed_rows_sent(self.line, stats)
         if want["forward_form"] != OFF["forward_form"]:
             made = [p["compiled_forward"] for p in stats["procs"]]
             require(all(m["breaks"] == 0 and m["programs"] == len(m["sizes"]) for m in made), f"line {self.line}: compiled programs {made}")

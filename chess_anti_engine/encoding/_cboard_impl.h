@@ -1665,33 +1665,13 @@ static void cboard_fill_lc0_112(const CBoard *b, float * restrict out) {
     plane_fill(out + 111*64, 1.0f);
 }
 
-static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
-    /* Planes 0-103: 8 history slots of 12 piece planes + 1 repetition plane. */
-    cboard_encode_piece_planes(b, out);
-
-    int hist_n = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
-    if (hist_n < 0) hist_n = 0;
-    for (int hi = 0; hi < hist_n; hi++) {
-        int idx = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
-        float *dest = out + ((hi + 1) * 13) * 64;
-        cboard_encode_hist_planes_root(b->hist_bb[idx], b->hist_occ[idx],
-                                       b->turn, dest);
-    }
-    /* Absent history slots: 12 zero piece planes each, or with hist_fill the
-     * oldest known position's (slot hist_n; the live one, slot 0, when nothing
-     * is known), as lc0 fills them. Their repetition planes are written below
-     * with the rest: 0, since the oldest known position repeats nothing known. */
-    for (int hi = hist_n; hi < CBOARD_HISTORY_MAX; hi++) {
-        float *dest = out + ((hi + 1) * 13) * 64;
-        if (b->hist_fill)
-            memcpy(dest, out + (hist_n * 13) * 64, 12 * 64 * sizeof(float));
-        else
-            memset(dest, 0, 12 * 64 * sizeof(float));
-    }
-
+/* The repetition flags of the root layout: returns the live position's (plane 12) and fills
+ * hist_rep for the history steps. The one definition for the float planes below and for the
+ * packed row (_packed_row_impl.h). hist_n: valid history entries, 0..CBOARD_HISTORY_MAX. */
+static inline int cboard_root_rep_flags(const CBoard *b, int hist_n, int8_t hist_rep[CBOARD_HISTORY_MAX]) {
     /* Per-slot repetition flags for history step hi; plane (hi+1)*13 + 12.
      * Slots at or past hist_n stay 0. */
-    int8_t hist_rep[CBOARD_HISTORY_MAX] = {0};
+    memset(hist_rep, 0, CBOARD_HISTORY_MAX);
     if (g_history_rep_fix) {
         /* Candidate path: per-slot repetition flags were recorded at push time
          * with the full look-back available, so they match Python
@@ -1741,6 +1721,35 @@ static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
     for (int k = 0; !cur_rep && k < b->hist_len; k++) {
         if (b->hist_hash[k] == cur_rep_key) cur_rep = 1;
     }
+    return cur_rep;
+}
+
+static void cboard_fill_lc0_112_root(const CBoard *b, float * restrict out) {
+    /* Planes 0-103: 8 history slots of 12 piece planes + 1 repetition plane. */
+    cboard_encode_piece_planes(b, out);
+
+    int hist_n = b->hist_len < CBOARD_HISTORY_MAX ? b->hist_len : CBOARD_HISTORY_MAX;
+    if (hist_n < 0) hist_n = 0;
+    for (int hi = 0; hi < hist_n; hi++) {
+        int idx = (b->hist_head - 1 - hi + CBOARD_HISTORY_MAX) % CBOARD_HISTORY_MAX;
+        float *dest = out + ((hi + 1) * 13) * 64;
+        cboard_encode_hist_planes_root(b->hist_bb[idx], b->hist_occ[idx],
+                                       b->turn, dest);
+    }
+    /* Absent history slots: 12 zero piece planes each, or with hist_fill the
+     * oldest known position's (slot hist_n; the live one, slot 0, when nothing
+     * is known), as lc0 fills them. Their repetition planes are written below
+     * with the rest: 0, since the oldest known position repeats nothing known. */
+    for (int hi = hist_n; hi < CBOARD_HISTORY_MAX; hi++) {
+        float *dest = out + ((hi + 1) * 13) * 64;
+        if (b->hist_fill)
+            memcpy(dest, out + (hist_n * 13) * 64, 12 * 64 * sizeof(float));
+        else
+            memset(dest, 0, 12 * 64 * sizeof(float));
+    }
+
+    int8_t hist_rep[CBOARD_HISTORY_MAX];
+    int cur_rep = cboard_root_rep_flags(b, hist_n, hist_rep);
     plane_fill(out + 12*64, cur_rep ? 1.0f : 0.0f);
     for (int hi = 0; hi < CBOARD_HISTORY_MAX; hi++)
         plane_fill(out + ((hi + 1) * 13 + 12) * 64, hist_rep[hi] ? 1.0f : 0.0f);
