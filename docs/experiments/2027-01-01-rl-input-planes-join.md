@@ -1,6 +1,6 @@
 # 2027-01-01 · IP · Does the long line's net learn more when 144 ready-made planes join its input?
 
-**REGISTERED, not launched.** One net goes on from the line's raw net of generation 2895 and learns the line's next 32 generations again, with 144 more input planes that begin at zero weight. The control is what the line itself made of the same rows. One number decides, a policy loss. About 35 minutes of the card, in a pause in which the line stands still anyway.
+**REGISTERED, not launched.** One net goes on from the line's raw net of generation 2895 and learns the line's next 32 generations again, with 144 more input planes that begin at zero weight. The control is what the line itself made of the same rows. One number decides, a policy loss. About 35 to 42 minutes of the card, in a pause in which the line stands still anyway.
 
 **Hypothesis:** the planes lower the net's policy loss on games that it has not learned by at least 0.015 nats, about 8 Elo. **Expected is the opposite, nine times in ten [G]:** a gain under 0.005.
 
@@ -26,7 +26,7 @@ The planes contain nothing that the net could not work out: each follows from th
 | The new columns | begin at zero, with no optimizer state, and get a warm-up of their own over 500 updates, the line's own length for a new net |
 | Read on | 10,000 games of generations 2928 to 2937, 1,000 each, chosen by a hash of their numbers. Neither net has learned them. Both nets are running averages |
 
-- **Before its first step W is the line's net.** The new columns are a tensor of their own beside the old weight, and the layer adds the two products. So with zeros there every answer is the same to the last bit; a single wider matrix would not promise that. For the real net this was checked on the processor, over 2,048 rows, in full and in half-size numbers [M]; on the card it is checked again before the first step.
+- **Before its first step W is the line's net.** The new columns are a tensor of their own beside the old weight, and the layer adds the two products. So with zeros there every answer is the same to the last bit; a single wider matrix would not promise that. For the real net this was checked on the processor, over 2,048 rows, in full and in half-size numbers, and the first layer's answers were of the size that was asked for [M]; on the card it is checked again before the first step.
 - **The start is another one than the plan of 2026-12-31 named.** That was a generation between 2415 and 2535. The line has thinned those, and 2895 is the first one of which everything is still there. Nothing else in the plan moved.
 
 ## The deciding number
@@ -74,18 +74,19 @@ It is not proposed here. It makes sense as one more arm when a net from new weig
 ## Checks, each of which makes the run INVALID
 
 1. **The proof, before W:** one window by the same code without the planes gives the line's own generation 2896 bit for bit: weights, optimizer, averages and the order of the rows.
-2. **Before its first step the widened net gives the answers of the line's net bit for bit,** in full numbers and in those of the trainer. And it is connected: with other weights in the new columns the answers move.
+2. **Before its first step the widened net gives the answers of the line's net bit for bit,** in full numbers and in the half-size ones of the trainer; the check also looks in which numbers its first layer really ran. And it is connected: with other weights in the new columns the answers move.
 3. **The first update of W has exactly the losses of the proof's first update,** in the trainer itself, with the same mirror coins.
 4. **In every window** the rows and their order, the number of updates and the mirror's counts are those of the line's own window; no held-out row is shown; the optimizer was carried on; every row had planes; the new columns took part in every update with the warm-up that was due; and they are not zero at the end.
 5. **The planes beside a row are its own.** They were worked out from the row's stored input after that input's hash was compared; the loader compares the hashes again; and in every batch their count of men is compared with the row's own.
 6. The losses are those of the two final nets, and exactly 10,000 games were read.
+7. **The planes were not ignored in the judging:** W's policy loss with its own planes and with another game's may not be equal in every row. Without this check such a fault would read as CLOSED, the word that is expected anyway.
 
 **The planes themselves** are compared in the tests with a second calculation from python-chess's own attack tables, on positions of random games and on their mirror images. The same calculation over 1,600 real rows of four generations found none that differs by more than the rounding of half-size numbers (0.0002) [M].
 
 ## The run
 
 - **Before the card, done on 2027-01-01 on one processor thread:** the start and the rows of 43 finished generations were copied out of the line's folders (6.0 GB, one archive a generation, each checked against the digests that the line sealed) in under 5 minutes, and the planes of 2,683,719 rows were worked out from them in 14 (0.5 GB) [M]. All 42 later generations were made with one set of settings and one revision of the code. The sealed plan has sha256 `9f7841260a1d00c389afc11209bb0dcdc3430b64fd27807359db42ec06796ccb`.
-- **On the card [C]:** the proof 1 to 2 minutes, W 25 to 29, the reading 2. About 35 minutes together; after 90 it ends by itself. Run FV needed 60 s for such a window alone on the card [M].
+- **On the card [C]:** the proof 1 to 2 minutes, W 31 to 37, the reading 2, so 35 to 42 together; after 90 it ends by itself. Run FV needed 48 to 60 s for such a window [M]. Batches of 319 planes take about 10 s a window more: a batch takes about 20 ms on the processor, and every window builds all of them twice [C].
 - **Memory [C]:** about 5 GiB of the card and 10 of the machine. Run FV's control took 4.6 GiB [M].
 - **It starts only while the line is held,** through the repository's normal gate, and not beside another job of ours.
 - **Recovery:** nothing to put back. It reads copies, writes only into its own bank, `INPUT-PLANES-20270101`, and changes no setting, link or hold of the line. A stop costs the window in progress, about a minute; the same start goes on after the last finished window.
@@ -94,7 +95,7 @@ It is not proposed here. It makes sense as one more arm when a net from new weig
 ## Confounds and limits
 
 - **The rows are games of the line's own net,** so they favour C a little: W's own mistakes never come back to it. The 0.0006 above is the size of that.
-- **The gradient clip sees the new columns.** It goes by the size of the whole gradient. In the real first update, worked out on the processor, the new columns made the gradient 1.5% longer, and the clip, which was at work there, made that of the old weights 2.7% smaller. The factor was the same for the old input layer as for all old weights together, to nine digits, so nothing else had moved [M]. The optimizer divides by the size of past gradients, so most of such a factor falls out again [C]. It belongs to what joining means, but it is not information.
+- **The gradient clip sees the new columns.** It goes by the size of the whole gradient. In the real first update, worked out on the processor in full numbers, the new columns made the gradient 1.5% longer, and the clip, which was at work there, made that of the old weights 2.7% smaller. The factor was the same for the old input layer as for all old weights together, to nine digits, so nothing else had moved [M]. The optimizer divides by the size of past gradients, so most of such a factor falls out again [C]. It belongs to what joining means, but it is not information.
 - **One start, one seed, one net.** The order of the rows is the line's.
 - **The price is not charged to the number:** planes cost the players time, −2 to −8 Elo [C]. That is why a gain between 0.005 and 0.015 ends too.
 - **A jump shows here, a slow gain does not.** 32 generations are about two hours of the line.

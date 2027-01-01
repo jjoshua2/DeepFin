@@ -279,7 +279,7 @@ def read_planes(inputs: Path, g: int) -> tuple[np.ndarray, np.ndarray, Any]:
 
 def cmd_planes(a: argparse.Namespace) -> int:
     sys.path.insert(0, a.pin)
-    plan, inputs, scratch, turn = asked(a), Path(a.inputs).resolve(), Path(a.scratch), Turn(a)
+    plan, inputs, scratch, turn = asked(a), Path(a.inputs).resolve(), Path(a.scratch).resolve(), Turn(a)
     known = json.loads((inputs / "planes.json").read_text()) if (inputs / "planes.json").exists() else {}
     for k, g in enumerate(copied(plan)):
         if str(g) in known:
@@ -306,7 +306,8 @@ def cmd_planes(a: argparse.Namespace) -> int:
 
 def widened(net: Any) -> Any:
     """The net with 144 more columns in its input layer, at zero. They are a tensor of their own beside the old weight and not a wider matrix: a product with another inner size may
-    add its terms in another order, and then the last bits of an answer could change. So: old product + new product, and the new one is 0."""
+    add its terms in another order, and then the last bits of an answer could change. So: old product + new product, and the new one is 0. The old product gets its 175 numbers of a
+    square side by side, as in the line's net: a mere view would leave it a step of 319 in memory, for which nobody promises the same last bits."""
     import torch
     from torch.nn import functional
 
@@ -319,7 +320,7 @@ def widened(net: Any) -> Any:
         def forward(self, tokens: Any) -> Any:
             if tokens.shape[-1] != self.in_features + facts.JOINED:
                 raise ValueError(f"{tokens.shape[-1]} planes for a net of {self.in_features} + {facts.JOINED}")
-            return super().forward(tokens[..., :self.in_features]) + functional.linear(tokens[..., self.in_features:], self.joined)
+            return super().forward(tokens[..., :self.in_features].contiguous()) + functional.linear(tokens[..., self.in_features:], self.joined)
 
     if type(net.embed) is not torch.nn.Linear or net.embed.in_features != facts.STORED:
         raise ValueError(f"this net's input layer is {net.embed}")
@@ -581,30 +582,35 @@ def learn(folder: Path, inputs: Path, scratch: Path, run: Path, plan: dict[str, 
 
 def same_answers(inputs: Path, device: str) -> dict[str, Any]:
     """Before the first step the widened net gives the line's own answers, bit for bit: on the probe rows, in full numbers and in the trainer's half ones. And the new
-    columns are connected: with other weights there the answers move."""
+    columns are connected: with other weights there the answers move. ``first_layer`` says in which numbers each pass really ran: the repository's own ``inference_autocast`` does
+    nothing on a processor, and a half pass that was none must not count as one."""
     import torch
 
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
-    from chess_anti_engine.utils.amp import inference_autocast
 
     old = load_model_from_checkpoint(inputs / "start/model.pt", device=device)
     with wide_nets([]):
         new = load_model_from_checkpoint(inputs / "wide/model.pt", device=device)
     with np.load(inputs / "wide/probe.npz") as z:
         x = z["x"]
-    out: dict[str, Any] = {"rows": len(x)}
+    out: dict[str, Any] = {"rows": len(x), "first_layer": {}}
+    ran: set[str] = set()
+    for net in (old, new):
+        net.embed.register_forward_hook(lambda _net, _given, made: ran.add(str(made.dtype)))
 
     def answers(net: Any, planes: int, half: bool) -> dict[str, Any]:
         got: dict[str, list[Any]] = {}
-        with torch.no_grad(), inference_autocast(device=device, enabled=half, dtype="bf16"):
+        with torch.no_grad(), torch.autocast(torch.device(device).type, dtype=torch.bfloat16, enabled=half):
             for i in range(0, len(x), 256):
                 for k, v in net(torch.from_numpy(np.ascontiguousarray(x[i:i + 256, :planes])).float().to(device)).items():
                     if k in ("policy_own", "wdl"):
                         got.setdefault(k, []).append(v.float().cpu())
         return {k: torch.cat(v) for k, v in got.items()}
-    for half in (False, True):
-        a, b = answers(old, facts.STORED, half), answers(new, WIDE, half)
-        out["half" if half else "full"] = sorted(a) == ["policy_own", "wdl"] and all(torch.equal(a[k], b[k]) for k in a)
+    for name, numbers in (("full", torch.float32), ("half", torch.bfloat16)):
+        ran.clear()
+        a, b = (answers(net, planes, name == "half") for net, planes in ((old, facts.STORED), (new, WIDE)))
+        out["first_layer"][name] = sorted(ran)
+        out[name] = ran == {str(numbers)} and sorted(a) == ["policy_own", "wdl"] and all(torch.equal(a[k], b[k]) for k in a)
     with torch.no_grad():
         new.embed.joined[:, 0] = 1.0
     b = answers(new, WIDE, False)
@@ -624,7 +630,7 @@ def ready(a: argparse.Namespace) -> tuple[Path, Path, Path, dict[str, Any]]:
     from chess_anti_engine.utils.gpu_gate import require_gpu_idle
 
     require_gpu_idle("input-planes", device=a.device)                           # exits 8 when anything else is on the card
-    return inputs, run, Path(a.scratch), plan
+    return inputs, run, Path(a.scratch).resolve(), plan                         # resolved, because links below other folders point to it
 
 
 def cmd_prove(a: argparse.Namespace) -> int:
@@ -801,6 +807,8 @@ def state(inputs: Path, run: Path) -> dict[str, Any]:
     game, gain = game.reshape(-1), x["C_policy"] - x["W_policy"]
     if np.unique(game).size != len(plan["unseen"]["generations"]) * plan["unseen"]["games"]:
         return invalid([f"{np.unique(game).size} games were read"])
+    if np.array_equal(x["W_policy"], x["W_other_policy"]):
+        return invalid(["W has the same policy loss in every row with its own planes and with another game's: the planes were ignored when it was judged"])
     out["gain"] = {**mean_and_error(gain, game), "C": float(x["C_policy"].mean()), "W": float(x["W_policy"].mean())}
     sources, line = json.loads((inputs / "sources.json").read_text()), {}
     for g in learned(plan):

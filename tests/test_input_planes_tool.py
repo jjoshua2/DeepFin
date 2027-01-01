@@ -2,6 +2,7 @@
 a made-up line of random games, trained by the loop's own phase, goes the tool's whole way from the copy to the word; and then one fault is planted for each check."""
 from __future__ import annotations
 
+import contextlib
 import json
 import random
 import shutil
@@ -311,7 +312,34 @@ def test_before_the_first_step_both_nets_are_one(bank: Bank) -> None:
     prove, first = json.loads((bank.run / "prove.json").read_text()), json.loads(bank.record(1, "window").read_text())
     assert first["first_update"] == prove["first_update"]
     assert first["losses"] != prove["losses"]
-    assert json.loads((bank.run / "same.json").read_text()) == {"connected": True, "full": True, "half": True, "rows": 16}
+    assert json.loads((bank.run / "same.json").read_text()) == {"connected": True, "full": True, "half": True, "rows": 16,
+                                                                "first_layer": {"full": ["torch.float32"], "half": ["torch.bfloat16"]}}
+
+
+def test_a_half_pass_in_full_numbers_does_not_count(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
+    """As it was at first: a context that does nothing on a processor, and two equal answers in full numbers that were taken for half ones."""
+    import torch
+
+    monkeypatch.setattr(torch, "autocast", lambda *_, **__: contextlib.nullcontext())
+    got = bank.ip.same_answers(bank.inputs, "cpu")
+    assert (got["full"], got["half"]) == (True, False)
+    assert got["first_layer"]["half"] == ["torch.float32"]
+
+
+def test_the_old_product_gets_its_numbers_laid_out_as_in_the_lines_net(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    from tests.simple_rl_helpers import tiny_model
+
+    given: list[tuple[Any, ...]] = []
+    linear = torch.nn.functional.linear
+    monkeypatch.setattr(torch.nn.functional, "linear", lambda x, w, *b: (given.append((w.shape[1], x.shape, x.stride())), linear(x, w, *b))[1])
+    for net, planes in ((tiny_model(), 175), (bank.ip.widened(tiny_model()), 319)):
+        with torch.no_grad():
+            net(torch.rand(2, planes, 8, 8))
+    line, wide = (x for x in given if x[0] == 175)
+    assert line == wide
+    assert wide[2][-2:] == (175, 1)
 
 
 def test_the_new_columns_warm_up_by_themselves_through_both_windows(bank: Bank) -> None:
@@ -451,6 +479,48 @@ def test_the_word_follows_the_gain_of_the_unseen_games(bank: Bank, gain: float, 
     got = bank.read()
     assert got["word"] == word
     assert got["gain"]["mean"] == pytest.approx(gain)
+
+
+@pytest.mark.parametrize("where", ["net", "loader"])
+def test_planes_that_are_ignored_only_in_judging_make_it_invalid(bank: Bank, monkeypatch: pytest.MonkeyPatch, where: str) -> None:
+    """W has learned with its planes, but the net that is judged leaves them out, or is given empty ones. Without the check the word would be CLOSED, which is also the expected one."""
+    import torch
+
+    for name in ("scores.json", "losses.npz"):
+        (bank.run / name).unlink()
+    if where == "net":
+        widened = bank.ip.widened
+
+        def deaf(net: Any) -> Any:
+            net = widened(net)
+            net.embed.forward = lambda tokens: torch.nn.functional.linear(tokens[..., :175], net.embed.weight, net.embed.bias)
+            return net
+        monkeypatch.setattr(bank.ip, "widened", deaf)
+    else:
+        rows = bank.ip.joined_rows
+
+        def empty(*a: Any, **k: Any) -> np.ndarray:
+            out = rows(*a, **k)[:]
+            out[:, 175:] = 0
+            return out
+        monkeypatch.setattr(bank.ip, "joined_rows", empty)
+    assert bank.give("score") == 0
+    got = bank.read()
+    assert got["word"] == "INVALID"
+    assert "gain" not in got
+    assert "were ignored when it was judged" in got["problems"][0]
+
+
+def test_a_relative_scratch_folder_works(bank: Bank, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    before = json.loads((bank.run / "prove.json").read_text())
+    (bank.run / "prove.json").unlink()
+    (tmp_path / "elsewhere").mkdir()
+    monkeypatch.chdir(tmp_path / "elsewhere")
+    bank.scratch = Path("scratch")
+    assert bank.give("prove") == 0
+    assert (tmp_path / "elsewhere/scratch").is_dir()
+    after = json.loads((bank.run / "prove.json").read_text())
+    assert after["different"] == before["different"] == []
 
 
 Fault = Callable[[dict[str, Any]], object]
