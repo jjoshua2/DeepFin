@@ -82,7 +82,7 @@ COLLECT_SETTINGS_ADDED_SINCE: dict[str, Any] = {
     # Before the key every collect did the work of play that nothing reads.
     "drop_unread": False,
     # Before the key every collect sent its nets planes of floats (encoding/packed_row.py).
-    "packed_rows": False,
+    "packed_input": False,
 }
 
 # What a NEW run collects with when it names no --q-spread-floor (the driver's resolve_recorded_search): the completed Q

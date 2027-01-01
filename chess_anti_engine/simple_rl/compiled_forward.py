@@ -12,7 +12,7 @@ and used only if that process finished (``FILLED`` is written last). It is throw
 
 - the fill did not finish, or a player without compile helpers did not find a program in it or could not run one (``only_from``),
 - a file of torch's or triton's part is gone, or is not the one that was there after the fill (``FILLED`` lists them with their digests),
-- torch, its CUDA version, Python or the network's code is another one than at the fill, or the net is fed in the other form (``--packed-rows``),
+- torch, its CUDA version, Python or the network's code is another one than at the fill, or the net is fed in the other form (``--packed-input``),
 - it has grown over ``LIMIT_BYTES``.
 
 torch itself looks a program up by its content, so a stale one is never run. But neither torch nor triton sees that a file is torn:

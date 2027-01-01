@@ -1,4 +1,4 @@
-"""``--packed-rows``: 166 words a position in place of 175 planes of floats. The net gets the same input, bit for bit, and plays the same games."""
+"""``--packed-input``: 166 words a position in place of 175 planes of floats. The net gets the same input, bit for bit, and plays the same games."""
 from __future__ import annotations
 
 import contextlib
@@ -32,7 +32,7 @@ from chess_anti_engine.simple_rl.reference import settings_diff
 from scripts import run_checks, run_table, simple_rl_loop
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
-from tests.test_collect_compiled_forward import LINES, _args, _collect, _graphs, _net, _settings
+from tests.test_collect_compiled_forward import DESIGN, LINES, _args, _collect, _graphs, _net, _settings
 
 KINDS = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
 
@@ -64,6 +64,12 @@ def _fresh_dynamo() -> Iterator[None]:
     torch._dynamo.reset()
     yield
     torch._dynamo.reset()
+
+
+@pytest.fixture(autouse=True)
+def _the_lines_input(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The borrowed nets and checkpoints read the input that the packed rows hold."""
+    monkeypatch.setitem(DESIGN, "input_history_encoding", packed_row.HISTORY)
 
 
 # ---------------------------------------------------------------- the boards
@@ -211,14 +217,18 @@ def test_every_planted_wrong_bit_is_seen() -> None:
             assert _flips(words, word, int(bit)), (word, int(bit))
     for word in range(148, 165):
         assert any(_flips(words, word, bit) for bit in range(64)), word
-    for bit in range(24):
+    for bit in range(20):
         assert _flips(words, 165, bit), bit
+    taken = packed_row.encode_rows([CBoard.from_board(special()["en passant 4 w"])])
+    for bit in range(20, 24):       # the file of en passant; above 7 there is none, whatever the number, and the encoder writes 8
+        assert _flips(taken, 165, bit), bit
 
 
 def test_the_c_side_says_what_it_takes() -> None:
     assert _mcts_tree.PACKED_ROW_WORDS == packed_row.ROW_WORDS
     boards = [CBoard.from_board(chess.Board())]
-    for bad in (np.empty((1, 165), np.int64), np.empty((0, 166), np.int64), np.empty((1, 166), np.float64), np.empty((1, 332), np.int64)[:, ::2]):
+    wrong: list[Any] = [np.empty((1, 165), np.int64), np.empty((0, 166), np.int64), np.empty((1, 166), np.float64), np.empty((1, 332), np.int64)[:, ::2]]
+    for bad in wrong:
         with pytest.raises((ValueError, TypeError)):
             _mcts_tree.batch_encode_packed(boards, bad)
     _mcts_tree.batch_encode_packed([], np.empty((0, 166), np.int64))
@@ -300,8 +310,10 @@ def test_only_the_compiled_forward_is_fed_with_them() -> None:
         DirectGPUEvaluator(net, device="cpu", legal_bf16=False)
     with pytest.raises(ValueError, match="compact legal path"):
         DirectGPUEvaluator(_wrapped(net), device="cpu", compiled_sizes=(2, 4))
-    with pytest.raises(ValueError, match="packed rows hold the input lc0_root_legacy_meta"):
-        PackedForward(_net(num_layers=1, input_extra_features="v1"))
+    others: list[dict[str, Any]] = [{"input_extra_features": "v1"}, {"input_history_encoding": "legacy"}, {"input_history_encoding": "lc0_root"}]
+    for other in others:
+        with pytest.raises(ValueError, match="packed rows hold the input lc0_root_legacy_meta"):
+            PackedForward(_net(num_layers=1, **other))
 
 
 def test_the_graphs_on_a_card_take_words_as_they_take_planes() -> None:
@@ -319,7 +331,7 @@ def test_the_graphs_on_a_card_take_words_as_they_take_planes() -> None:
 
 # ---------------------------------------------------------------- the search
 
-def _searched(ev: Any, boards: Sequence[Any], **changes: Any) -> dict[str, Any]:
+def _searched(ev: Any, boards: Sequence[Any], entries: int = 0) -> dict[str, Any]:
     """One search of every board, and what the leaf cache and the transposition table counted in it."""
     from chess_anti_engine.mcts import leaf_cache
 
@@ -330,7 +342,7 @@ def _searched(ev: Any, boards: Sequence[Any], **changes: Any) -> dict[str, Any]:
     out = []
     for turn in range(2):       # the second finds answers of the first
         probs, actions, values, *_ = run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(turn), cfg=cfg, evaluator=ev, cboards=[b.copy() for b in boards],
-                                                             **{"leaf_cache_entries": 0, **changes})
+                                                             leaf_cache_entries=entries)
         out.append((np.stack(probs).tobytes(), list(actions), np.asarray(values, dtype=np.float64).tobytes()))
     return {"searches": out, "cache": {k: x - counted[k] for k, x in _mcts_tree.leaf_cache_counters().items()}, "tt": _mcts_tree.tt_stats()}
 
@@ -342,7 +354,7 @@ def test_the_search_is_the_same(entries: int, boards: int) -> None:
     some = [b for b in played(8, 60, seed=13) if len(b.legal_move_indices()) > 1][::5][:boards]
     assert len(some) == boards
     plain, packed = _evaluators()
-    want, got = (_searched(ev, some, leaf_cache_entries=entries) for ev in (plain, packed))
+    want, got = (_searched(ev, some, entries) for ev in (plain, packed))
     assert got == want
     if entries:
         assert got["cache"]["hits"] > 50
@@ -374,7 +386,8 @@ def test_a_search_with_another_input_is_refused() -> None:
     _, packed = _evaluators()
     board = [CBoard.from_board(chess.Board())]
     for change, said in (({"input_history_encoding": "lc0_root"}, "packed rows hold"), ({"input_extra_features": "v1"}, "packed rows hold"), ({"compute_relations": True}, "no relations")):
-        cfg = GumbelConfig(**{"simulations": 4, "input_history_encoding": packed_row.HISTORY, "input_extra_features": packed_row.FEATURES, **change})
+        given: dict[str, Any] = {"simulations": 4, "input_history_encoding": packed_row.HISTORY, "input_extra_features": packed_row.FEATURES, **change}
+        cfg = GumbelConfig(**given)
         with pytest.raises(ValueError, match=said):
             run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(0), cfg=cfg, evaluator=packed, cboards=board)
 
@@ -453,7 +466,7 @@ def test_the_programs_of_the_two_forms_are_not_taken_for_each_other(tmp_path: Pa
 
 #: What a clock gives, where a run lies, and what the setting itself changes in the record.
 APART = {"wall_seconds", "active_seconds", "started_at", "games_per_hour", "rows_per_second", "slowest_process_wall_seconds", "slowest_process_active_seconds",
-         "written_unix", "start_s", "seconds", "packed_rows_realised", "packed_rows_run", "collect_dir"}
+         "written_unix", "start_s", "seconds", "packed_input_realised", "packed_rows_run", "collect_dir"}
 
 
 def _steady(x: Any) -> Any:
@@ -470,7 +483,7 @@ def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path,
         at = tmp_path / str(asked)
         at.mkdir()
         settings = _settings(eval_chunk_rows=96, collect_procs=1, games=4, sims=16, fast_sims=4, full_prob=0.5, tree_reuse=False, repetition_draw="in_tree_twofold",
-                             gumbel_leaf_cache_entries=4096, drop_unread=True, packed_rows=asked)
+                             gumbel_leaf_cache_entries=4096, drop_unread=True, packed_input=asked)
         stats, gen = _collect(at, settings)
         made.append(SimpleNamespace(stats=stats, gen=gen, digest={k: x for k, x in content_digest(gen).items() if k != "collect_dir"}))
     off, on = made
@@ -483,10 +496,10 @@ def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path,
     assert "packed" not in json.dumps({k: x for k, x in off.stats.items() if k != "forward_fill"})
     assert "packed" not in (off.gen / "manifest.json").read_text()
     for x in (on.stats, *on.stats["procs"]):
-        assert x["packed_rows_realised"] is True
+        assert x["packed_input_realised"] is True
         assert x["packed_rows_run"] > 100
     assert on.stats["packed_rows_run"] == sum(p["packed_rows_run"] for p in on.stats["procs"])
-    assert json.loads((on.gen / "manifest.json").read_text())["config"]["settings"]["packed_rows"] is True
+    assert json.loads((on.gen / "manifest.json").read_text())["config"]["settings"]["packed_input"] is True
 
 
 @pytest.mark.parametrize("asked", [False, True])
@@ -501,8 +514,8 @@ def test_a_player_whose_net_is_fed_otherwise_ends(tmp_path: Path, monkeypatch: p
     monkeypatch.setattr(collect_mod, "_fill_forward_cache", lambda _: None)
     monkeypatch.setattr(collect_mod, "_run_procs", lambda specs: [collect_mod._play_proc(specs[0])])
     monkeypatch.setattr(cf, "finish", lambda *_: None)
-    with pytest.raises(ValueError, match=f"--packed-rows is {asked}, but its net {'does not take' if asked else 'takes'} them"):
-        _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, packed_rows=asked))
+    with pytest.raises(ValueError, match=f"--packed-input is {asked}, but its net {'does not take' if asked else 'takes'} them"):
+        _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, packed_input=asked))
     assert not (tmp_path / "run/gen_0001/collect/manifest.json").exists()
 
 
@@ -513,61 +526,61 @@ def test_a_record_that_does_not_show_the_setting_is_not_kept_or_sealed(tmp_path:
     def damaged(given: list[Any]) -> list[dict[str, Any]]:
         specs.extend(given)
         records = run(given)
-        records[0]["packed_rows_realised"] = True
+        records[0]["packed_input_realised"] = True
         (given[0].proc_dir / collect_mod.PROC_DONE).write_text(json.dumps(records[0]))
         return records
     monkeypatch.setattr(collect_mod, "_run_procs", damaged)
-    with pytest.raises(ValueError, match="disagrees with --packed-rows"):
+    with pytest.raises(ValueError, match="disagrees with --packed-input"):
         _collect(tmp_path, off)
     state, done, why = collect_mod._spec_state(specs[0])
     assert (state, done) == ("damaged", None)
-    assert str(why).endswith("disagrees with --packed-rows")
-    assert collect_mod._spec_state(replace(specs[0], settings=replace(off, packed_rows=True)))[0] == "finished"
+    assert str(why).endswith("disagrees with --packed-input")
+    assert collect_mod._spec_state(replace(specs[0], settings=replace(off, packed_input=True)))[0] == "finished"
 
 
 # ---------------------------------------------------------------- the setting
 
 def test_off_leaves_every_record_as_it_was(tmp_path: Path) -> None:
-    off, on, starts = _settings(), _settings(packed_rows=True), tmp_path / "x"
+    off, on, starts = _settings(), _settings(packed_input=True), tmp_path / "x"
     starts.write_text("")
-    assert collect_mod.CollectSettings(games=2).packed_rows is False
-    assert COLLECT_SETTINGS_ADDED_SINCE["packed_rows"] is simple_rl_loop.ADDED_SINCE_PINNING["packed_rows"] is collect_mod.COLLECT_OFF_SETTINGS["packed_rows"] is False
+    assert collect_mod.CollectSettings(games=2).packed_input is False
+    assert COLLECT_SETTINGS_ADDED_SINCE["packed_input"] is simple_rl_loop.ADDED_SINCE_PINNING["packed_input"] is collect_mod.COLLECT_OFF_SETTINGS["packed_input"] is False
     old, new = (collect_mod._plan(s, 1, starts, [], None) for s in (off, on))
-    assert "packed_rows" not in json.dumps(old)
-    assert new["settings"] == {**old["settings"], "packed_rows": True}
+    assert "packed_input" not in json.dumps(old)
+    assert new["settings"] == {**old["settings"], "packed_input": True}
     assert asdict(off) == {**off.recorded_settings(), **{k: v for k, v in collect_mod.COLLECT_OFF_SETTINGS.items() if k not in off.recorded_settings()}}
     assert settings_diff({"config": old}, off) == settings_diff({"config": new}, on) == {}
-    assert settings_diff({"config": old}, on) == {"packed_rows": {"source": False, "arm": True}}
+    assert settings_diff({"config": old}, on) == {"packed_input": {"source": False, "arm": True}}
 
 
-@pytest.mark.parametrize(("change", "said"), [({"packed_rows": 1}, "must be true or false"), ({"forward_form": "module"}, "need a compiled --forward-form")])
+@pytest.mark.parametrize(("change", "said"), [({"packed_input": 1}, "must be true or false"), ({"forward_form": "module"}, "needs a compiled --forward-form")])
 def test_what_it_does_not_go_with_is_refused(change: dict[str, Any], said: str) -> None:
-    collect_mod.validate_settings(_settings(packed_rows=True))
+    collect_mod.validate_settings(_settings(packed_input=True))
     with pytest.raises(ValueError, match=said):
-        collect_mod.validate_settings(_settings(**{"packed_rows": True, **change}))
+        collect_mod.validate_settings(_settings(**{"packed_input": True, **change}))
 
 
 def test_the_loop_has_an_option_for_it_and_pins_it(tmp_path: Path) -> None:
-    without, asked = _args(), _args("--packed-rows")
-    assert simple_rl_loop.collect_settings(without).packed_rows is False
-    assert simple_rl_loop.collect_settings(asked).packed_rows is True
+    without, asked = _args(), _args("--packed-input")
+    assert simple_rl_loop.collect_settings(without).packed_input is False
+    assert simple_rl_loop.collect_settings(asked).packed_input is True
     path = tmp_path / simple_rl_loop.RUN_CONFIG
     simple_rl_loop.check_run_config(without, tmp_path)
-    assert "packed_rows" not in json.loads(path.read_text())["settings"]
-    with pytest.raises(SystemExit, match="packed_rows"):
+    assert "packed_input" not in json.loads(path.read_text())["settings"]
+    with pytest.raises(SystemExit, match="packed_input"):
         simple_rl_loop.check_run_config(asked, tmp_path)
     path.unlink()
     simple_rl_loop.check_run_config(asked, tmp_path)
-    assert json.loads(path.read_text())["settings"]["packed_rows"] is True
+    assert json.loads(path.read_text())["settings"]["packed_input"] is True
 
 
 def test_a_run_table_names_it_beside_a_compiled_forward() -> None:
     table = json.loads(json.dumps(importlib.import_module("scripts.runs.ly").TABLE))
-    table["run_change"]["packed_rows"] = True
-    assert run_table.Table(table).run_change["packed_rows"] is True
-    for change in ({"packed_rows": 1}, {"forward_form": "module", "forward_helpers": True}):
+    table["run_change"]["packed_input"] = True
+    assert run_table.Table(table).run_change["packed_input"] is True
+    for change in ({"packed_input": 1}, {"forward_form": "module", "forward_helpers": True}):
         bad = {**table, "run_change": {**table["run_change"], **change}, **({"seal_beside_ends": False} if "forward_form" in change else {})}
-        with pytest.raises(ValueError, match="packed_rows"):
+        with pytest.raises(ValueError, match="packed_input"):
             run_table.Table(bad)
 
 

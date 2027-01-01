@@ -332,9 +332,9 @@ class CollectSettings:
     # Send the net its positions as packed rows, 166 64-bit words in place of 175 planes of floats, and unpack them inside the compiled
     # forward (model/packed_forward.py). The same input, bit for bit, so the same searches as far as the compiled programs of the two
     # forms round alike: pinned. The training rows are encoded as before. Needs a compiled forward_form and a net that reads
-    # lc0_root_legacy_meta + v2_threats. Realised: ``packed_rows_realised`` and ``packed_rows_run``, the rows that went to the net
+    # lc0_root_legacy_meta + v2_threats. Realised: ``packed_input_realised`` and ``packed_rows_run``, the rows that went to the net
     # packed while the process played, in done.json and stats.json.
-    packed_rows: bool = False
+    packed_input: bool = False
 
     def recorded_settings(self) -> dict[str, Any]:
         """Keep default collect plans and manifest settings compatible with older readers."""
@@ -358,7 +358,7 @@ class CollectSettings:
             del out["carry_games"]
         if self.sf_labels:
             del out["sf_labels"]
-        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form", "forward_helpers", "drop_unread", "packed_rows"):
+        for key in (*SHARED_EVALUATOR_SETTINGS, *START_SETTINGS, "forward_form", "forward_helpers", "drop_unread", "packed_input"):
             if out[key] == COLLECT_OFF_SETTINGS[key]:
                 del out[key]
         return out
@@ -380,7 +380,7 @@ COLLECT_OFF_SETTINGS: dict[str, Any] = {"short_value_horizons": "", "gumbel_targ
                                        "collect_coalesce_wait_ms": 1.0,
                                        "start_lines": "", "start_share": 0.0,
                                        "forward_form": compiled_forward.MODULE, "forward_helpers": True,
-                                       "drop_unread": False, "packed_rows": False}
+                                       "drop_unread": False, "packed_input": False}
 COLLECT_EVALUATORS = ("per-process", "shared")
 # The settings of a PUCT descent below the root: recorded only when full_tree is False.
 INTERIOR_PUCT_SETTINGS = ("full_tree", "c_puct", "fpu_reduction")
@@ -995,11 +995,11 @@ def _validate_forward_form(settings: CollectSettings) -> None:
         raise ValueError(f"forward_form must be one of {compiled_forward.FORMS}, got {settings.forward_form!r}")
     if type(settings.forward_helpers) is not bool:
         raise ValueError(f"forward_helpers must be true or false, got {settings.forward_helpers!r}")
-    if type(settings.packed_rows) is not bool:
-        raise ValueError(f"packed_rows must be true or false, got {settings.packed_rows!r}")
+    if type(settings.packed_input) is not bool:
+        raise ValueError(f"packed_input must be true or false, got {settings.packed_input!r}")
     if settings.forward_form == compiled_forward.MODULE:
-        if settings.packed_rows:
-            raise ValueError("--packed-rows are unpacked inside the compiled forward: they need a compiled --forward-form")
+        if settings.packed_input:
+            raise ValueError("--packed-input is unpacked inside the compiled forward: it needs a compiled --forward-form")
         if not settings.forward_helpers:
             raise ValueError("--no-forward-helpers is about the helpers that compile: it needs a compiled --forward-form")
         return
@@ -1848,8 +1848,8 @@ def _spec_state(spec: ProcSpec, cached: tuple[str, dict[str, Any] | None, str | 
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --forward-form"
     if done is not None and done.get("forward_helpers_realised", True) is not spec.settings.forward_helpers:
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --no-forward-helpers"
-    if done is not None and done.get("packed_rows_realised", False) is not spec.settings.packed_rows:
-        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --packed-rows"
+    if done is not None and done.get("packed_input_realised", False) is not spec.settings.packed_input:
+        return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --packed-input"
     if done is not None and ("unread_dropped" in done) is not spec.settings.drop_unread:
         return "damaged", None, f"{spec.proc_dir / PROC_DONE}: disagrees with --drop-unread"
     if spec.settings.carry_games:
@@ -2581,7 +2581,7 @@ def _own_network(spec: ProcSpec, search: Any, running: Any = None, fills: bool =
     exact = compiled_forward.exact_answers(model, planes, settings.device)
     folder, alone = Path(spec.run_dir) / compiled_forward.CACHE, not (fills or settings.forward_helpers)
     if running is None:
-        evaluator = _evaluator(compiled_forward.compiled(model, folder, settings.packed_rows), settings)
+        evaluator = _evaluator(compiled_forward.compiled(model, folder, settings.packed_input), settings)
     else:
         took = compiled_forward.takes(running, model)
         if compared is not None:
@@ -2945,8 +2945,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     # Read off the evaluator that the searches used: whether its net takes packed rows, and how many it was given during play.
     packed = takes_packed_rows(evaluator)
     packed_run = getattr(evaluator, "packed_rows_run", 0) - packed_before
-    if packed is not settings.packed_rows or (played_games and (packed_run > 0) is not packed):
-        raise ValueError(f"collect process {spec.proc}: --packed-rows is {settings.packed_rows}, but its net {'takes' if packed else 'does not take'} "
+    if packed is not settings.packed_input or (played_games and (packed_run > 0) is not packed):
+        raise ValueError(f"collect process {spec.proc}: --packed-input is {settings.packed_input}, but its net {'takes' if packed else 'does not take'} "
                          f"them and was given {packed_run}")
     unread = _counter_delta(unread_before, unread_counts())
     if settings.drop_unread:
@@ -2990,7 +2990,7 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
             # Read off the evaluator's net and torch's counters; absent for the loaded net as it is.
             **({"forward_form_realised": form, "compiled_forward": compiled_record} if compiled_record is not None else {}),
             **({} if settings.forward_helpers else {"forward_helpers_realised": False}),  # looked up in torch above
-            **({"packed_rows_realised": True, "packed_rows_run": packed_run} if packed else {}),
+            **({"packed_input_realised": True, "packed_rows_run": packed_run} if packed else {}),
             # Counted where it was left out, over THIS process's play (selfplay/network_turn.unread_counts).
             **({"unread_dropped": unread} if settings.drop_unread else {}),
             # Only of a process that loaded before its net existed: the net that it loaded with, and the seconds.
@@ -3155,7 +3155,7 @@ def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
     import multiprocessing as mp
 
     folder = Path(spec.run_dir) / compiled_forward.CACHE
-    why = compiled_forward.why_fill(folder, spec.settings.packed_rows)
+    why = compiled_forward.why_fill(folder, spec.settings.packed_input)
     if why is None:
         return None
     print(f"[simple_rl] generation {spec.generation}: compiling the forward into {folder} ({why})", flush=True)
@@ -3174,7 +3174,7 @@ def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
                            f"code {child.exitcode}, its error is above). Nothing was played, and nothing falls back to the "
                            "uncompiled forward")
     seconds = time.monotonic() - t0
-    compiled_forward.mark_filled(folder, why, seconds, spec.settings.packed_rows)
+    compiled_forward.mark_filled(folder, why, seconds, spec.settings.packed_input)
     return {"why": why, "seconds": round(seconds, 1), "paused_seconds": round(gate.paused_seconds, 1)}
 
 
@@ -3770,7 +3770,7 @@ def _combined_evaluator_record(records: list[dict[str, Any]]) -> dict[str, Any]:
             "eval_chunk_rows_realised": common("eval_chunk_rows_realised"),
             **({"search_heads_only_realised": common("search_heads_only_realised")}
                if any("search_heads_only_realised" in r for r in records) else {}),
-            **{k: common(k) for k in ("forward_form_realised", "forward_helpers_realised", "packed_rows_realised") if any(k in r for r in records)},
+            **{k: common(k) for k in ("forward_form_realised", "forward_helpers_realised", "packed_input_realised") if any(k in r for r in records)},
             **({"packed_rows_run": _sum_int_records(records, "packed_rows_run")} if any("packed_rows_run" in r for r in records) else {}),
             **({"unread_dropped": _sum_counter_records(records, "unread_dropped")} if any("unread_dropped" in r for r in records) else {})}
 
@@ -4159,8 +4159,8 @@ def collect_generation(*, gen_dir: Path, generation: int, checkpoint: Path, trai
         raise ValueError("collect process disagrees with --forward-form, redo the collect")
     if any(r.get("forward_helpers_realised", True) is not settings.forward_helpers for r in records):
         raise ValueError("collect process disagrees with --no-forward-helpers, redo the collect")
-    if any(r.get("packed_rows_realised", False) is not settings.packed_rows for r in records):
-        raise ValueError("collect process disagrees with --packed-rows, redo the collect")
+    if any(r.get("packed_input_realised", False) is not settings.packed_input for r in records):
+        raise ValueError("collect process disagrees with --packed-input, redo the collect")
     if any(("unread_dropped" in r) is not settings.drop_unread for r in records):
         raise ValueError("collect process disagrees with --drop-unread, redo the collect")
     shard_count = _merge_procs(gen_dir, proc_dirs)

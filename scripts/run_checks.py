@@ -507,7 +507,7 @@ class RunPhase(VpPhase):
             left = [p["unread_dropped"] for p in stats["procs"]]
             require(all(x["turns"] > 0 for x in left), f"line {self.line}: the players were to leave out what nothing reads, and what they left out is {left}")
             self.collected["unread_dropped"] = stats["unread_dropped"]
-        if want["packed_rows"]:
+        if want["packed_input"]:
             self.collected["packed_rows_run"] = packed_rows_sent(self.line, stats)
         if want["forward_form"] != OFF["forward_form"]:
             made = [p["compiled_forward"] for p in stats["procs"]]
