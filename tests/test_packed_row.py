@@ -493,8 +493,8 @@ def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path,
     assert on.stats["rows"] > 20
     assert on.stats["leaf_cache"] == off.stats["leaf_cache"]
     assert on.stats["leaf_cache"]["hits"] > 0
-    assert "packed" not in json.dumps({k: x for k, x in off.stats.items() if k != "forward_fill"})
-    assert "packed" not in (off.gen / "manifest.json").read_text()
+    for record in (json.dumps(off.stats), (off.gen / "manifest.json").read_text()):
+        assert '"packed_' not in record     # no such key; the bare word may stand in the command that the manifest names
     for x in (on.stats, *on.stats["procs"]):
         assert x["packed_input_realised"] is True
         assert x["packed_rows_run"] > 100
