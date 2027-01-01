@@ -2,8 +2,12 @@
 
 The words are the C encoder's (``encoding/_packed_row_impl.h`` names each of them); the planes are made from them inside the
 forward, on the net's own device, and go into the unchanged forward of ``fast_forward.py``. Each number is the rounding to the
-net's dtype of the number that the float encoder writes, so the net gets the same input, bit for bit (tests/test_packed_row.py;
-``compiled_forward.start`` looks at it again on the collect's own device before the first game).
+net's dtype of the number that the float encoder writes, so the net gets the same input, bit for bit (tests/test_packed_row.py).
+
+The forward gives out the planes that it has made beside its answers (``UNPACKED``), and a player holds them against the live encoder
+before its first game: those of the very programs that it plays with (simple_rl/packed_check.py). Nobody reads them during play. They should
+cost no work: by its source (2.10) torch's compiler writes a concatenation of so many parts into a buffer, from which the net then reads, and that is what is
+given out. That has not been looked at on a card.
 
 The net says by ``takes_packed_rows`` what it wants to be fed: ``DirectGPUEvaluator`` reads it there, and the search reads it off
 the evaluator. Nobody converts the one form into the other on the way: the wrong one is refused."""
@@ -17,6 +21,8 @@ from torch import nn
 from chess_anti_engine.encoding.packed_row import check_packed_input
 from chess_anti_engine.model.fast_forward import FastForward
 
+#: The name under which the forward gives out the planes, [rows, PLANES, 64] in the net's dtype.
+UNPACKED = "unpacked"
 #: What the six planes of moves are divided by, and the kind of man each is for (0 = pawn .. 5 = king): features.py's order.
 MOST_MOVES, MOVERS = (8.0, 13.0, 14.0, 27.0, 8.0, 4.0), (1, 2, 3, 4, 5, 0)
 
@@ -84,4 +90,6 @@ class PackedForward(FastForward):
         self.unpack = Unpack(dtype).to(model.embed.weight.device)
 
     def forward(self, x: torch.Tensor) -> dict[str, torch.Tensor]:
-        return super().forward(self.unpack(x))
+        with torch.autocast(x.device.type, enabled=False):  # as FastForward: the evaluator's autocast has no part in the input either
+            planes = self.unpack(x)
+            return {**super().forward(planes), UNPACKED: planes}

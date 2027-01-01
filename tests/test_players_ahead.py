@@ -123,7 +123,7 @@ def test_a_player_that_has_loaded_is_seeded_when_its_part_comes(tmp_path: Path, 
 def before(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[SimpleNamespace]:
     """A sealed first generation of two processes, whose networks ran in the form that is asked for. The next one is played with another net."""
     root = tmp_path_factory.mktemp("before")
-    settings = _settings(forward_form=request.param, eval_chunk_rows=96)
+    settings = _settings(**(request.param if isinstance(request.param, dict) else {"forward_form": request.param}), eval_chunk_rows=96)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(collect, "_open_stockfish", quiet_stockfish)
         _collect(root, settings, 1)

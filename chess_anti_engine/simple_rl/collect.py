@@ -3159,7 +3159,7 @@ def _fill_forward_cache(spec: ProcSpec) -> dict[str, Any] | None:
     if why is None:
         return None
     print(f"[simple_rl] generation {spec.generation}: compiling the forward into {folder} ({why})", flush=True)
-    compiled_forward.empty_cache(folder)
+    compiled_forward.empty_cache(folder, spec.settings.packed_input)
     gate = PauseGate(Path(spec.run_dir), spec.pause_markers, folder / PAUSED_ACK)
     gate.wait()
     t0 = time.monotonic()

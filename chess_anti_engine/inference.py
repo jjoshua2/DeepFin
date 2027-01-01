@@ -841,6 +841,15 @@ class _EagerForwardGraphs:
         most, sizes = min(self._max_rows, self._owner._max_batch), self._owner.compiled_sizes
         return most if sizes is None else min(most, sizes[-1])
 
+    @contextlib.contextmanager
+    def beside(self) -> Generator[None]:
+        """For a forward of the owner's net outside the graphs, by kernels that they have recorded: on the stream of the warm-ups, in the memory that those left."""
+        caller = torch.cuda.current_stream(self._owner.device)
+        self._side.wait_stream(caller)
+        with torch.cuda.stream(self._side):
+            yield
+        caller.wait_stream(self._side)
+
     def _capture(self, xt: torch.Tensor) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]:
         caller = torch.cuda.current_stream(xt.device)
         side = self._side
@@ -1102,6 +1111,23 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     def packed_rows_run(self) -> int:
         """How many rows the net has been given packed (0 for a net that takes planes)."""
         return self._packed_rows_run
+
+    def unpacked(self, words: np.ndarray) -> torch.Tensor:
+        """The planes that the compiled net makes of packed rows and reads, [rows, 175, 64] in its own dtype, on the host. They come out of the program that
+        answers for a batch of this size (``rows_run``), called as it is for an answer: the same autocast, the same device. On a card that is the program
+        that the captured graph holds, run on the stream of its warm-up, whose memory is there already."""
+        from chess_anti_engine.model.packed_forward import UNPACKED
+
+        ensure_usable(self)
+        if not self._packed_rows:
+            raise ValueError("this net takes planes: it unpacks nothing")
+        self._check_rows(words)
+        if self.rows_run(len(words)) != len(words):
+            raise ValueError(f"{len(words)} rows: give as many as a compiled size holds, or they would have a program of their own")
+        xt, graphs = torch.from_numpy(words).to(self.device), self._eager_graphs
+        with contextlib.nullcontext() if graphs is None else graphs.beside():
+            out = _forward_no_grad(self.model, xt, device=self.device, use_amp=self._use_amp, amp_dtype=self._amp_dtype)
+            return out[UNPACKED].cpu()
 
     def _check_rows(self, x: np.ndarray) -> None:
         """Refuse a batch in the other form than the net's. Nothing converts one into the other."""

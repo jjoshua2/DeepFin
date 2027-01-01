@@ -5,7 +5,7 @@ import contextlib
 import hashlib
 import importlib
 import json
-from collections.abc import Iterator, Sequence
+from collections.abc import Generator, Iterator, Sequence
 from dataclasses import asdict, replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,18 +22,21 @@ from chess_anti_engine.encoding._lc0_ext import CBoard
 from chess_anti_engine.inference import DirectGPUEvaluator
 from chess_anti_engine.mcts import _mcts_tree
 from chess_anti_engine.mcts.gumbel import GumbelConfig
-from chess_anti_engine.mcts.gumbel_c import run_gumbel_root_many_c
+from chess_anti_engine.mcts.gumbel_c import buffer_full_flushes, run_gumbel_root_many_c
 from chess_anti_engine.model.fast_forward import FastForward
-from chess_anti_engine.model.packed_forward import PackedForward, Unpack
+from chess_anti_engine.model.packed_forward import UNPACKED, PackedForward, Unpack
 from chess_anti_engine.moves.encode import legal_move_indices
 from chess_anti_engine.simple_rl import collect as collect_mod
 from chess_anti_engine.simple_rl import compiled_forward as cf
+from chess_anti_engine.simple_rl import packed_check
 from chess_anti_engine.simple_rl.common import COLLECT_SETTINGS_ADDED_SINCE
+from chess_anti_engine.simple_rl.packed_check import played, special
 from chess_anti_engine.simple_rl.reference import settings_diff
 from scripts import run_checks, run_table, simple_rl_loop
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
 from tests.test_collect_compiled_forward import DESIGN, LINES, _args, _collect, _graphs, _net, _settings
+from tests.test_simple_rl_collect_game_resume import KILLS, Killed
 
 KINDS = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
 
@@ -74,61 +77,6 @@ def _the_lines_input(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 # ---------------------------------------------------------------- the boards
-
-def played(games: int, plies: int, seed: int, fens: Sequence[str] = (chess.STARTING_FEN,)) -> list[Any]:
-    """Every position of random games, pushed in C as the search pushes: with the history, the clock and the repetitions of real play."""
-    rng, out = np.random.default_rng(seed), []
-    for g in range(games):
-        board = CBoard.from_board(chess.Board(fens[g % len(fens)]))
-        for _ in range(plies):
-            out.append(board.copy())
-            legal = board.legal_move_indices()
-            if not len(legal):
-                break
-            board.push_index(int(rng.choice(legal)))
-    return out
-
-
-SHUFFLE = ("g1f3", "g8f6", "f3g1", "f6g8")
-CROWD = "k7/8/2QNQ1Q1/2n3n1/2Q3Q1/2n3n1/2Q1Q1Q1/K7 w - - 0 1"       # nine attack e4, and four of the others: the counts stop at seven
-
-
-def special() -> dict[str, chess.Board]:
-    found: dict[str, chess.Board] = {"start": chess.Board()}
-    for rights in ("K", "Q", "k", "q", "KQkq", "Kq"):
-        for side in "wb":
-            found[f"castling {rights} {side}"] = chess.Board(f"r3k2r/pppppppp/8/8/8/8/PPPPPPPP/R3K2R {side} {rights} - 3 9")
-    for file in range(8):   # a pawn that can take on every file, and one where nobody can
-        beside = "a" if file == 1 else "abcdefgh"[file - 1] if file else "b"
-        for side, rank, back in (("b", 4, 2), ("w", 5, 7)):
-            b = chess.Board(None)
-            b.set_piece_at(chess.E1, chess.Piece.from_symbol("K"))
-            b.set_piece_at(chess.E8, chess.Piece.from_symbol("k"))
-            b.turn = side == "w"
-            mover, taker = ("P", "p") if side == "b" else ("p", "P")
-            square = chess.parse_square(f"{'abcdefgh'[file]}{rank}")
-            b.set_piece_at(square, chess.Piece.from_symbol(mover))
-            b.set_piece_at(chess.parse_square(f"{beside}{rank}"), chess.Piece.from_symbol(taker))
-            b.ep_square = (square + chess.parse_square(f"{'abcdefgh'[file]}{back}")) // 2
-            found[f"en passant {file} {side}"] = b
-    for clock in (0, 1, 49, 50, 98, 99, 100, 101, 150):
-        for side in "wb":
-            found[f"clock {clock} {side}"] = chess.Board(f"8/5k2/8/3R4/8/2K5/8/8 {side} - - {clock} 120")
-    for moves in range(1, 12):  # short histories, and repetitions of each slot
-        b = chess.Board()
-        for i in range(moves):
-            b.push_uci(SHUFFLE[i % 4])
-        found[f"shuffled {moves}"] = b
-    b = chess.Board()
-    for uci in (*SHUFFLE, *SHUFFLE, "e2e4", "g8f6", "g1f3", "f6g8", "f3g1"):   # repetitions from before a move that cannot be taken back
-        b.push_uci(uci)
-    found["repeated before a pawn move"] = b
-    found |= {"a crowd": chess.Board(CROWD), "a crowd, black": chess.Board(CROWD.replace(" w ", " b ")),
-              "pins": chess.Board("3rk3/8/b2q2b1/8/1b1PP3/2N1R3/3BK2r/3Rr3 w - - 0 1"), "discoveries": chess.Board("4k3/4N3/8/4R3/b7/1n6/2K5/8 w - - 0 1"),
-              "double check": chess.Board("4k3/8/3N4/8/4R3/8/8/4K3 b - - 0 1"), "in check": chess.Board("4k3/8/8/8/4r3/8/3P1P2/4K3 w - - 0 1"),
-              "pawns": chess.Board("4k3/pp3ppp/2p5/1P1pP3/P2P2pP/2P5/5PP1/4K3 w - - 0 1"), "pawns, black": chess.Board("4k3/pp3ppp/2p5/1P1pP3/P2P2pP/2P5/5PP1/4K3 b - - 0 1")}
-    return found
-
 
 def anything(count: int, seed: int) -> list[Any]:
     """Boards that no game reaches: any men anywhere (pawns on the last ranks, no king, several), any clock, rights and en passant square."""
@@ -225,6 +173,23 @@ def test_every_planted_wrong_bit_is_seen() -> None:
         assert _flips(taken, 165, bit), bit
 
 
+def test_the_boards_of_the_check_have_what_openings_do_not() -> None:
+    """Every plane is set somewhere and empty somewhere, and each field of the last word takes its values: what a program does wrong has a place to show."""
+    boards = packed_check.boards()
+    words, planes = packed_row.encode_rows(boards), planes_of(boards)
+    last = words[:, 165]
+    assert {int(x) for x in (last >> 20) & 15} == set(range(9))                             # each file of en passant, and none
+    assert {int(x) for x in (last >> 13) & 127} >= {0, 1, 49, 50, 98, 99, 100}
+    assert {int(x) for x in (last >> 8) & 15} >= {0, 1, 2, 4, 8, 15}
+    for bit in (*range(8), 12):
+        assert {int(x) for x in (last >> bit) & 1} == {0, 1}, bit
+    seen = {p for p in range(packed_row.PLANES) if (planes[:, p] != 0).any() and (planes[:, p] == 0).any()}
+    assert set(range(packed_row.PLANES)) - seen == {111}                                    # the plane of ones
+    assert {len({tuple(w[12 * h:12 * h + 12]) for w in words}) > 1 for h in range(8)} == {True}
+    assert any(not w[12:96].any() for w in words)                                           # no history at all
+    assert packed_row.encode_rows(packed_check.boards()).tobytes() == words.tobytes()       # the same ones every time
+
+
 def test_the_c_side_says_what_it_takes() -> None:
     assert _mcts_tree.PACKED_ROW_WORDS == packed_row.ROW_WORDS
     boards = [CBoard.from_board(chess.Board())]
@@ -242,14 +207,14 @@ def _wrapped(net: Any) -> Any:
     return torch.compile(net, backend=lambda graph, _: graph, dynamic=False, fullgraph=True)
 
 
-def _evaluator(net: Any, sizes: tuple[int, ...] = (2, 4, 8, 32, 64, 128)) -> DirectGPUEvaluator:
-    return DirectGPUEvaluator(_wrapped(net), device="cpu", max_batch=512, use_amp=False, legal_bf16=False, compiled_sizes=sizes)
+def _evaluator(net: Any, sizes: tuple[int, ...] = (2, 4, 8, 32, 64, 128), max_batch: int = 512, n_slots: int = 1) -> DirectGPUEvaluator:
+    return DirectGPUEvaluator(_wrapped(net), device="cpu", max_batch=max_batch, n_slots=n_slots, use_amp=False, legal_bf16=False, compiled_sizes=sizes)
 
 
-def _evaluators(dtype: torch.dtype = torch.float32) -> tuple[DirectGPUEvaluator, DirectGPUEvaluator]:
+def _evaluators(dtype: torch.dtype = torch.float32, **changes: Any) -> tuple[DirectGPUEvaluator, DirectGPUEvaluator]:
     """Of one net: fed with planes, and with packed rows."""
     net = _net(num_layers=1)
-    return _evaluator(FastForward(net, dtype=dtype)), _evaluator(PackedForward(net, dtype=dtype))
+    return _evaluator(FastForward(net, dtype=dtype), **changes), _evaluator(PackedForward(net, dtype=dtype), **changes)
 
 
 @pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
@@ -258,9 +223,66 @@ def test_the_net_gives_the_same_bits(dtype: torch.dtype) -> None:
     plain, packed = FastForward(net, dtype=dtype), PackedForward(net, dtype=dtype)
     with torch.no_grad():
         want, got = plain(planes_of(boards).view(-1, 175, 8, 8)), packed(torch.from_numpy(packed_row.encode_rows(boards)))
+    assert same_bits(got.pop(UNPACKED), planes_of(boards).to(dtype))     # what it read
     assert set(got) == set(want) == {"policy_own", "wdl"}
     for k, x in want.items():
         assert same_bits(got[k], x)
+
+
+@pytest.mark.parametrize("dtype", [torch.float32, torch.float16])
+def test_autocast_has_no_part_in_the_unpacking(dtype: torch.dtype) -> None:
+    """A card's evaluator calls the net under bf16 autocast, the processor's does not. Here it is the processor's own autocast, which has rules for what the
+    unpacking is made of: outside the region that switches it off, the planes would not be what they are without it."""
+    words, net = torch.from_numpy(packed_row.encode_rows(packed_check.boards()[:80])), PackedForward(_net(num_layers=1), dtype=dtype)
+    with torch.no_grad():
+        want = net(words)
+        with torch.autocast("cpu", dtype=torch.bfloat16):
+            assert torch.is_autocast_enabled("cpu")
+            got = net(words)
+    for k, x in want.items():
+        assert same_bits(got[k], x), k
+
+
+def test_the_evaluator_gives_out_what_its_programs_unpack() -> None:
+    plain, packed = _evaluators(torch.float16)
+    boards = packed_check.boards()[:32]
+    words = packed_row.encode_rows(boards)
+    before = packed.packed_rows_run
+    assert same_bits(packed.unpacked(words), planes_of(boards).to(torch.float16))
+    assert packed.packed_rows_run == before     # no answer, so no row of play
+    with pytest.raises(ValueError, match="a program of their own"):
+        packed.unpacked(words[:31])
+    with pytest.raises(ValueError, match="takes packed rows, int64"):
+        packed.unpacked(words.astype(np.float64))
+    with pytest.raises(ValueError, match="takes planes"):
+        plain.unpacked(words)
+
+
+def test_beside_the_graphs_it_runs_on_the_stream_of_their_warm_ups(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Without a card: that the forward is made there, between the two waits, and read before the stream is left."""
+    done: list[str] = []
+
+    class Stream:
+        def __init__(self, name: str) -> None:
+            self.name = name
+
+        def wait_stream(self, other: Any) -> None:
+            done.append(f"{self.name} waits for {other.name}")
+
+    @contextlib.contextmanager
+    def on(stream: Any) -> Generator[None]:
+        done.append(f"on {stream.name}")
+        yield
+        done.append(f"off {stream.name}")
+    _, ev = _evaluators()
+    graphs, real, words = _graphs(ev, None), inference._forward_no_grad, packed_row.encode_rows(packed_check.boards()[:2])
+    graphs._side = Stream("side")
+    ev.__dict__["_eager_graphs"] = graphs
+    monkeypatch.setattr(torch.cuda, "current_stream", lambda _: Stream("caller"))
+    monkeypatch.setattr(torch.cuda, "stream", on)
+    monkeypatch.setattr(inference, "_forward_no_grad", lambda *a, **k: done.append("forward") or real(*a, **k))
+    ev.unpacked(words)
+    assert done == ["side waits for caller", "on side", "forward", "off side", "caller waits for side"]
 
 
 @pytest.mark.parametrize("entry", ["evaluate_encoded", "evaluate_inplace", "evaluate_encoded_async", "evaluate_inplace_async"])
@@ -332,21 +354,25 @@ def test_the_graphs_on_a_card_take_words_as_they_take_planes() -> None:
 
 # ---------------------------------------------------------------- the search
 
-def _searched(ev: Any, boards: Sequence[Any], entries: int = 0) -> dict[str, Any]:
-    """One search of every board, and what the leaf cache and the transposition table counted in it."""
+def _searched(ev: Any, boards: Sequence[Any], entries: int = 0, abandon: int | None = None) -> dict[str, Any]:
+    """Two searches of every board, and what the leaf cache, the transposition table and the full buffers counted in them. ``abandon``: the first one is given up
+    when it has asked so many times whether it should be."""
     from chess_anti_engine.mcts import leaf_cache
 
+    asked = iter(range(10**9))
     leaf_cache.drop_all()
     cfg = GumbelConfig(simulations=24, topk=8, input_history_encoding=packed_row.HISTORY, input_extra_features=packed_row.FEATURES, repetition_draw="in_tree_twofold")
     counted = _mcts_tree.leaf_cache_counters()
     _mcts_tree.tt_stats(reset=True)
+    flushed = buffer_full_flushes()
     out = []
     for turn in range(2):       # the second finds answers of the first
         probs, actions, values, *_ = run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(turn), cfg=cfg, evaluator=ev, cboards=[b.copy() for b in boards],
-                                                             leaf_cache_entries=entries)
+                                                             leaf_cache_entries=entries, abandon_fn=(lambda: next(asked) >= abandon) if abandon is not None and turn == 0 else None)
         said = np.stack(probs).tobytes() + np.asarray(values, dtype=np.float64).tobytes()
         out.append((hashlib.sha256(said).hexdigest(), list(actions)))      # digests: pytest would take minutes to show how such bytes differ
-    return {"searches": out, "cache": {k: x - counted[k] for k, x in _mcts_tree.leaf_cache_counters().items()}, "tt": _mcts_tree.tt_stats()}
+    return {"searches": out, "cache": {k: x - counted[k] for k, x in _mcts_tree.leaf_cache_counters().items()}, "tt": _mcts_tree.tt_stats(),
+            "asked": next(asked), "flushes": buffer_full_flushes() - flushed}
 
 
 @pytest.mark.parametrize("entries", [0, 4096], ids=["no cache", "cache"])
@@ -363,6 +389,28 @@ def test_the_search_is_the_same(entries: int, boards: int) -> None:
         assert got["cache"]["lookups"] > got["cache"]["hits"]
     assert packed.packed_rows_run > 100
     assert plain.packed_rows_run == 0
+
+
+@pytest.mark.parametrize("boards", [6, 70], ids=["one loop", "two groups"])
+@pytest.mark.parametrize("trouble", ["a cache that evicts", "a buffer that is full", "a search that is abandoned"])
+def test_the_search_is_the_same_in_trouble(trouble: str, boards: int) -> None:
+    some = [b for b in played(8, 60, seed=16) if len(b.legal_move_indices()) > 1][::5][:boards]
+    small = trouble == "a buffer that is full"
+    given: dict[str, Any] = {"entries": 64} if trouble == "a cache that evicts" else {"entries": 4096}
+    if trouble == "a search that is abandoned":
+        if boards >= 64:
+            pytest.skip("two groups have no place to be abandoned at: refused before any forward")
+        given["abandon"] = 1
+    room: dict[str, Any] = {} if not small else {"max_batch": 24} if boards < 64 else {"max_batch": 72, "n_slots": 2}     # two groups write in place, and so into what is there, with two slots
+    want, got = (_searched(ev, some, **given) for ev in _evaluators(**room))
+    assert got == want
+    if trouble == "a cache that evicts":
+        assert got["cache"]["evictions"] > 50
+    elif small:
+        assert got["flushes"] > 0
+    else:
+        assert got["asked"] == 2    # once in vain
+        assert got["searches"][0] != _searched(_evaluators()[1], some)["searches"][0]     # the one that was given up is not the whole one
 
 
 def test_a_wrong_bit_in_the_words_changes_the_search(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -481,6 +529,7 @@ def test_a_player_holds_the_rows_against_the_live_encoder_before_it_plays(monkey
     got = _starts(monkeypatch)
     assert got["sizes"] == [4, 8]
     assert got["prior_mean"] < 0.002
+    assert got["unpacked_positions"] == len(LINES) + len(packed_check.boards()) > 400
     real = packed_row.encode_rows
 
     def planted(boards: Sequence[Any], out: np.ndarray | None = None) -> np.ndarray:
@@ -488,7 +537,33 @@ def test_a_player_holds_the_rows_against_the_live_encoder_before_it_plays(monkey
         words[-1, 130] ^= 1 << 20     # one bit of one plane of the last position: far too little for the comparison of the answers
         return words
     monkeypatch.setattr(packed_row, "encode_rows", planted)
-    with pytest.raises(cf.NotCompiled, match="packed rows do not unpack to the float encoder's planes, in positions 0 to 5"):
+    with pytest.raises(cf.NotCompiled, match=r"the program for 4 rows does not make the live encoder's planes of packed rows: 1 of \d+ positions differ"):
+        _starts(monkeypatch)
+
+
+#: What a program could do wrong so that no opening shows it: words in, words out. En passant on the first file, a clock of 100, a repetition seven plies ago, a single right.
+DAMAGE: dict[str, Any] = {
+    "en passant": lambda w: torch.where((w >> 20) & 15 == 0, w ^ (1 << 20), w),
+    "the clock": lambda w: torch.where((w >> 13) & 127 == 100, w - (1 << 13), w),
+    "a repetition": lambda w: w & ~(1 << 7),
+    "castling": lambda w: torch.where((w >> 8) & 15 == 4, w ^ (1 << 10), w),
+}
+
+
+@pytest.mark.parametrize("what", DAMAGE)
+def test_the_check_looks_at_the_program_that_plays(monkeypatch: pytest.MonkeyPatch, what: str) -> None:
+    """The compiler gets one thing wrong, in one of the programs. The unpacking as it is written is right, and so is the C encoder."""
+    def wrapped(net: Any) -> Any:
+        def backend(graph: Any, _: Any) -> Any:
+            def run(*args: Any) -> Any:
+                return graph(*(torch.cat((a[:, :165], DAMAGE[what](a[:, 165:])), 1) if a.dtype == torch.int64 and a.shape == (8, packed_row.ROW_WORDS) else a for a in args))
+            return run
+        return torch.compile(net, backend=backend, dynamic=False, fullgraph=True)
+
+    monkeypatch.setitem(globals(), "_wrapped", wrapped)
+    boards = packed_check.boards()
+    assert same_bits(unpacked(packed_row.encode_rows(boards)), planes_of(boards))
+    with pytest.raises(cf.NotCompiled, match="the program for 8 rows does not make the live encoder's planes"):
         _starts(monkeypatch)
 
 
@@ -510,14 +585,54 @@ def test_the_programs_of_the_two_forms_are_not_taken_for_each_other(tmp_path: Pa
     """And without the setting the folder's key is the one of every run before, so nobody's programs are made anew by it."""
     assert cf.folder_key(False) == cf.cache_key()
     assert cf.folder_key(True).keys() - cf.cache_key().keys() == {"packed"}
-    folder = tmp_path / cf.CACHE
     for filled in (False, True):
-        cf.empty_cache(folder)
-        (folder / "inductor").mkdir()
-        (folder / "inductor/program").write_bytes(b"x")
-        cf.mark_filled(folder, "a test", 1.0, filled)
+        folder = _filled(tmp_path / str(filled) / cf.CACHE, filled)
         assert cf.why_fill(folder, filled) is None
-        assert cf.why_fill(folder, not filled) == "made with another packed"
+        assert str(cf.why_fill(folder, not filled)).startswith("it holds the programs of nets that are fed")
+
+
+def _filled(folder: Path, packed: bool, finished: bool = True) -> Path:
+    cf.empty_cache(folder, packed)
+    (folder / "inductor").mkdir()
+    (folder / "inductor/program").write_bytes(b"x")
+    if finished:
+        cf.mark_filled(folder, "a test", 1.0, packed)
+    return folder
+
+
+def _all_of(folder: Path) -> dict[str, bytes]:
+    return {str(p.relative_to(folder)): p.read_bytes() for p in folder.rglob("*") if p.is_file()}
+
+
+@pytest.mark.parametrize("finished", [True, False], ids=["filled", "not finished, or a player missed a program"])
+@pytest.mark.parametrize("shared", [False, True], ids=["its own", "shared with others"])
+@pytest.mark.parametrize("asked", [True, False], ids=["a packed player", "a player with planes"])
+def test_a_folder_of_the_other_form_is_refused_and_left_as_it_is(tmp_path: Path, asked: bool, shared: bool, finished: bool) -> None:
+    """By the collect itself, before its first process: what other runs play with is not thrown away."""
+    theirs = _filled(tmp_path / "others" / cf.CACHE, not asked, finished)
+    run = tmp_path / "run"
+    run.mkdir()
+    if shared:
+        (run / cf.CACHE).symlink_to(theirs)
+    else:
+        theirs = theirs.rename(run / cf.CACHE)
+    was = _all_of(theirs)
+    with pytest.raises(cf.NotCompiled, match="Nothing in it was touched: give this run a folder of its own"):
+        _collect(tmp_path, _settings(packed_input=asked, eval_chunk_rows=96))
+    assert _all_of(theirs) == was
+    assert not (run / "gen_0001/collect/manifest.json").exists()
+
+
+def test_a_folder_of_its_own_form_is_filled_anew_as_ever(tmp_path: Path) -> None:
+    """Also one of which a player removed the mark of a whole fill, and an empty one, which is nobody's."""
+    for packed in (False, True):
+        folder = _filled(tmp_path / str(packed) / cf.CACHE, packed)
+        (folder / cf.FILLED).unlink()
+        assert cf.why_fill(folder, packed) == "the last fill did not finish, or a player missed a program"
+        cf.empty_cache(folder, packed)
+        assert set(_all_of(folder)) == ({cf.PACKED_MARK} if packed else set())
+        (tmp_path / f"empty{packed}" / cf.CACHE).mkdir(parents=True)
+        cf.empty_cache(tmp_path / f"empty{packed}" / cf.CACHE, packed)
 
 
 # ---------------------------------------------------------------- the collect
@@ -560,18 +675,50 @@ def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path,
     assert json.loads((on.gen / "manifest.json").read_text())["config"]["settings"]["packed_input"] is True
 
 
-@pytest.mark.parametrize("asked", [False, True])
-def test_a_player_whose_net_is_fed_otherwise_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
-    """Asked for and not done, or done and not asked for: nothing is sealed."""
+def _plays_here(monkeypatch: pytest.MonkeyPatch, packed: bool) -> None:
+    """A collect of one player in this process, with a net of its own that is traced and not compiled."""
     def network(spec: Any, *_: Any) -> Any:
-        net = _wrapped((FastForward if asked else PackedForward)(_net(num_layers=1)))
-        return net, collect_mod._evaluator(net, spec.settings), "cpu", {"sizes": [64, 96], "programs": 2, "from_disk": 2}
+        net = _wrapped((PackedForward if packed else FastForward)(_net(num_layers=1)))
+        return net, collect_mod._evaluator(net, spec.settings), "cpu", {"sizes": [64, 96], "programs": 2, "from_disk": 2, "breaks": 0, "prior_mean": 0.0, "value_mean": 0.0}
 
     monkeypatch.setattr(collect_mod, "_open_stockfish", quiet_stockfish)
     monkeypatch.setattr(collect_mod, "_own_network", network)
     monkeypatch.setattr(collect_mod, "_fill_forward_cache", lambda _: None)
     monkeypatch.setattr(collect_mod, "_run_procs", lambda specs: [collect_mod._play_proc(specs[0])])
     monkeypatch.setattr(cf, "finish", lambda *_: None)
+
+
+@pytest.mark.parametrize("kill", ["flush_before_commit", "before_done"])
+def test_a_killed_player_goes_on_as_one_with_planes_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, kill: str) -> None:
+    """``before_done``: all its games were played. Its net answers nothing when it starts again, and the run check knows that from the record."""
+    made = []
+    for asked in (False, True):
+        at = tmp_path / str(asked)
+        at.mkdir()
+        _plays_here(monkeypatch, asked)
+        settings = _settings(eval_chunk_rows=96, collect_procs=1, games=4, sims=4, max_plies=14, rows_per_shard=4, tree_reuse=False, repetition_draw="in_tree_twofold", gumbel_leaf_cache_entries=4096,
+                             drop_unread=True, packed_input=asked)
+        with monkeypatch.context() as mp:
+            KILLS[kill](mp)
+            with pytest.raises(Killed):
+                _collect(at, settings)
+        stats, gen = _collect(at, settings)
+        made.append(SimpleNamespace(stats=stats, digest={k: x for k, x in content_digest(gen).items() if k != "collect_dir"}))
+    off, on = made
+    assert on.digest == off.digest
+    assert _steady(on.stats) == _steady(off.stats)
+    player = on.stats["procs"][0]
+    assert [x["kept_games"] > 0 for x in player["resumes"]] == [True]
+    assert player["packed_input_realised"] is True
+    assert (player["games_this_attempt"] == 0) is (kill == "before_done") is run_checks.nothing_left(player)
+    assert (player["packed_rows_run"] == 0) is (kill == "before_done") is (player["unread_dropped"]["turns"] == 0)
+    assert run_checks.packed_rows_sent("A", on.stats) == player["packed_rows_run"]
+
+
+@pytest.mark.parametrize("asked", [False, True])
+def test_a_player_whose_net_is_fed_otherwise_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
+    """Asked for and not done, or done and not asked for: nothing is sealed."""
+    _plays_here(monkeypatch, not asked)
     with pytest.raises(ValueError, match=f"--packed-input is {asked}, but its net {'does not take' if asked else 'takes'} them"):
         _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, packed_input=asked))
     assert not (tmp_path / "run/gen_0001/collect/manifest.json").exists()
@@ -642,7 +789,16 @@ def test_a_run_table_names_it_beside_a_compiled_forward() -> None:
             run_table.Table(bad)
 
 
-@pytest.mark.parametrize(("sent", "total", "passes"), [((5, 7), 12, True), ((5, 0), 5, False), ((5, None), 5, False), ((5, 7), 11, False)])
-def test_the_check_of_a_run_refuses_players_that_do_not_show_it(sent: tuple[Any, ...], total: int, passes: bool) -> None:
+KILLED = {"resumes": [{"kept_games": 2}]}
+
+
+@pytest.mark.parametrize(("sent", "total", "passes", "second"), [
+    ((5, 7), 12, True, {}), ((5, 0), 5, False, {}), ((5, None), 5, False, {}), ((5, 7), 11, False, {}),
+    ((5, 0), 5, True, {**KILLED, "games_this_attempt": 0}),         # started again when all its games were played
+    ((5, 0), 5, False, {**KILLED, "games_this_attempt": 1}), ((5, 0), 5, False, {"resumes": [], "games_this_attempt": 0}),
+    ((5, None), 5, False, {**KILLED, "games_this_attempt": 0})])
+def test_the_check_of_a_run_refuses_players_that_do_not_show_it(sent: tuple[Any, ...], total: int, passes: bool, second: dict[str, Any]) -> None:
+    procs = [{} if n is None else {"packed_rows_run": n} for n in sent]
+    procs[1] |= second
     with contextlib.nullcontext() if passes else pytest.raises(Exception, match="were to feed the net packed rows"):
-        run_checks.packed_rows_sent("A", {"packed_rows_run": total, "procs": [{} if n is None else {"packed_rows_run": n} for n in sent]})
+        run_checks.packed_rows_sent("A", {"packed_rows_run": total, "procs": procs})

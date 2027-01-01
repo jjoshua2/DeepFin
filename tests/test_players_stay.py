@@ -124,7 +124,7 @@ def fresh(before: SimpleNamespace, tmp_path_factory: pytest.TempPathFactory) -> 
     return made
 
 
-@pytest.mark.parametrize("sealed", cf.FORMS, indirect=True)
+@pytest.mark.parametrize("sealed", [*cf.FORMS, {"forward_form": cf.LEAN16_COMPILED, "packed_input": True}], indirect=True, ids=[*cf.FORMS, "packed rows"])
 def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before: SimpleNamespace, fresh: dict[int, dict[str, Any]], tmp_path: Path) -> None:
     """Begun before its collect is asked for or in its turn, sealed beside the players or after them: rows, games, openings, statistics and manifest, byte for byte but for the clocks."""
     at, nets, files, compiled = _copy(before, tmp_path / "at"), _nets(before, tmp_path), [], before.settings.forward_form != cf.MODULE
@@ -150,6 +150,8 @@ def test_every_generation_of_a_crew_that_stays_is_that_of_fresh_processes(before
             # What the sealed record says of it.
             assert stats["stays"] == {"players": 2, "plays": n}
             assert ("played_ahead" in stats) is early
+            if before.settings.packed_input:    # counted for this generation alone: ``_sealed`` has the fresh processes' numbers
+                assert run_checks.packed_rows_sent("A", stats) > 100
             own = [p["stays"] for p in stats["procs"]]
             assert [p["plays"] for p in own] == [n, n]
             assert [set(p["compared"]) for p in own] == [{"file", "programs"} if compiled else {"file"}] * 2
