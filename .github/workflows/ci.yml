@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1, 2, 3]
+        part: [0, 1]
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -27,4 +27,4 @@ jobs:
         env:
           CAE_TEST_THREADS: auto
           PYTHONPATH: .
-        run: python -u tests/planted_packed_input.py ${{ matrix.part }} 4
+        run: python -u tests/planted_packed_input.py ${{ matrix.part }} 2

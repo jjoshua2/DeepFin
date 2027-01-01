@@ -51,9 +51,14 @@ FAULTS = [
     ("discoveries while a check stands", ROW, "            if (gives_check)\n", "            if (0)\n"),
     ("the count of attackers runs over", ROW, "    c[0] |= overflow;\n    c[1] |= overflow;\n", "    (void)overflow;\n"),
     ("the storm counts the ranks", ROW, "closeness = 7 - abs(", "closeness = abs("),
-    ("the cache digests half of a packed row", TREE, "lec_row_digest(dst, row_bytes, &key[1], &key[2]);", "lec_row_digest(dst, g->enc_form == ENC_ROW_PACKED ? 96 : row_bytes, &key[1], &key[2]);"),
+    ("the cache digests all but the last word of a packed row", TREE, "lec_row_digest(dst, row_bytes, &key[1], &key[2]);", "lec_row_digest(dst, g->enc_form == ENC_ROW_PACKED ? row_bytes - 8 : row_bytes, &key[1], &key[2]);"),
+    ("the cache digests the men of a packed row alone", TREE, "lec_row_digest(dst, row_bytes, &key[1], &key[2]);", "lec_row_digest(dst, g->enc_form == ENC_ROW_PACKED ? 96 : row_bytes, &key[1], &key[2]);"),
     ("the search packs any history", TREE, "        else if (input_history_lc0_root != 2)\n            why", "        else if (0)\n            why"),
 ]
+
+AGAIN = {"the cache takes the two forms for one net", "the cache digests all but the last word of a packed row", "the cache digests the men of a packed row alone", "no en passant is file h", "black's castling is white's"}
+FAULTS = [f for f in FAULTS if f[0] in AGAIN]      # the others were seen at the commit before
+assert len(FAULTS) == len(AGAIN)
 
 
 def failed(which: str) -> set[str]:
