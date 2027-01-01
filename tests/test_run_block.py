@@ -149,7 +149,7 @@ def test_supervisors_pin_blas_threads_despite_inherited_mkl(tmp_path, monkeypatc
 
     seen: dict[str, str] = {}
 
-    def capture(*args: Any, **kwargs: Any) -> Any:
+    def capture(*_args: Any, **kwargs: Any) -> Any:
         seen.update(kwargs["env"])
         raise Captured
 
