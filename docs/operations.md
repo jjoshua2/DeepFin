@@ -1786,8 +1786,9 @@ A run's configuration pins it, so a resume can turn it on only with `--allow-con
 - **Between two generations of a block the card is not free**, as it is for some seconds without one: the gate of any other program refuses. To let one in,
   put the run's HOLD beside it. The generation that plays goes on to its end, the conductor ends with it, and nothing new starts.
 - A block that is over, for whatever reason, needs nothing: the supervisor begins the next one.
-- **A table can let the card rest between two generations** (`block.rest_s`, 1 to 60 seconds, off; [its record](experiments/2027-01-01-rest-in-the-block.md)). The `lever` of each
-  generation's `health` line then says how long it rested before the trainer and before the players. A rest that was shorter than asked rejects the generation.
+- **A table can let the card rest between two generations** (`block.rest_s`, 1 to 60 seconds, off; [its record](experiments/2027-01-01-rest-in-the-block.md)), and let the trainer wait longer than
+  the players (`block.trainer_later_s`). The `lever` of each generation's `health` line then says how long after the last work the trainer and the players began. One that began earlier than
+  asked rejects the generation.
 
 **Sharing the card with foreign jobs** is off. It takes the launcher's own request and the owner's leave:
 
