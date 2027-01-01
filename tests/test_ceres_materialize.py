@@ -338,23 +338,55 @@ def test_preparation_lock_contention_does_not_start_attempt(prepared):
     assert not Path(p["corpus"]).exists()
 
 
-def test_explicit_lane_reaches_child_while_shared_lock_is_held(prepared):
+def test_explicit_lane_reaches_child_while_shared_lock_is_held(prepared, monkeypatch):
     import fcntl
 
     p, _, _, _ = prepared
     original = os.sched_getaffinity(0)
+    original_env = dict(os.environ)
+    original_nice = os.getpriority(os.PRIO_PROCESS, 0)
     p['cpu_affinity'] = [min(original)]
     p['preparation_lock'] = str(tool.BASE / "CeresB50.preparation.lock")
     plan = Path(p['state']).parent / 'plan.json'
     plan.write_text(json.dumps(p))
+
+    # main() runs in pytest here, not its usual disposable CLI process. Lowering
+    # its scheduling priorities for real could affect every later serial test.
+    nice_calls: list[int] = []
+    ionice_calls: list[list[str]] = []
+    expected_ionice = ["/usr/bin/ionice", "-c", "3", "-p", str(os.getpid())]
+    real_run = tool.subprocess.run
+
+    def record_nice(delta: int) -> int:
+        nice_calls.append(delta)
+        return original_nice + delta
+
+    def run_without_priority_change(argv, **kwargs):
+        # Keep the actual producer's output-size check and child Popen intact.
+        if argv[:4] == ["/usr/bin/du", "-s", "-B1", "--"]:
+            return real_run(argv, **kwargs)
+        assert argv == expected_ionice, "unexpected subprocess in in-process main"
+        assert kwargs == {"check": True, "timeout": 5}
+        ionice_calls.append(argv)
+        return tool.subprocess.CompletedProcess(argv, 0)
+
     try:
-        # main() sets the thread counts of its whole process, which here is the test process
-        with patch.dict(os.environ), tool.LOCK.open('a') as lock:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            assert tool.main(['--plan', str(plan), '--expected-plan-sha256', tool.sha(plan),
-                              '--deadline', str(time.time() + 120), '--execute']) == 0
+        with monkeypatch.context() as m:
+            m.setattr(tool.os, "nice", record_nice)
+            m.setattr(tool.subprocess, "run", run_without_priority_change)
+            # main() also changes this process's thread-count environment.
+            with patch.dict(os.environ), tool.LOCK.open('a') as lock:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                assert tool.main(['--plan', str(plan), '--expected-plan-sha256', tool.sha(plan),
+                                  '--deadline', str(time.time() + 120), '--execute']) == 0
     finally:
         os.sched_setaffinity(0, original)
+
+    assert nice_calls == [max(0, 19 - original_nice)]
+    assert ionice_calls == [expected_ionice]
+    assert os.getpriority(os.PRIO_PROCESS, 0) == original_nice
+    assert os.sched_getaffinity(0) == original
+    assert dict(os.environ) == original_env
     env = json.loads((Path(p['state']).parent / 'environment.json').read_text())
     receipt = json.loads((Path(p['state']) / 'status.json').read_text())
     assert env['cpu_affinity'] == receipt['cpu_affinity'] == p['cpu_affinity']
