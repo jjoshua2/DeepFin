@@ -610,9 +610,8 @@ def test_a_parked_worker_answers_from_the_previous_trees_choice(out) -> None:
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
-        engine.dispatch(parse_command("go movetime 100"))
-        assert entered.wait(5)
-        assert len(out.wait_bestmoves(1)) == 1  # the watchdog answered move 1
+        _start_stuck_search(engine, entered, out)
+        assert worker.run.call_count == 1
         # The stuck search still owns the worker when the next go arrives.
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
         engine.dispatch(parse_command("go movetime 100"))
@@ -662,6 +661,27 @@ def _own_clock() -> Callable[[], float]:
     pause of the test process of some 40 ms leaves the eval no time, and the first legal move is played."""
     start, readings = time.monotonic(), itertools.count()
     return lambda: start + 1e-5 * next(readings)
+
+
+def _start_stuck_search(
+    engine: Engine, entered: threading.Event, out: _Out, *, timeout: float = 10.0,
+) -> None:
+    """Establish the busy-worker fixture, not the admission timing policy.
+
+    A host pause in a 100 ms go can legitimately cause an at-once answer
+    before the worker starts. Control only the command clock until entry;
+    the deadline, watchdog thread and worker remain real. The next go then
+    uses the original clock, including the time it waits behind this worker.
+    """
+    clock = engine._clock
+    engine._clock = _own_clock()
+    try:
+        engine.dispatch(parse_command("go movetime 100"))
+        assert entered.wait(5), out.text()
+    finally:
+        engine._clock = clock
+    assert len(out.wait_bestmoves(1, timeout=timeout)) == 1, out.text()
+    assert "deadline watchdog answers" in out.text(), out.text()
 
 
 def _wait_for_the_eval(engine: Engine, monkeypatch) -> list[float]:
