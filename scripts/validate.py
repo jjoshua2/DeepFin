@@ -104,6 +104,7 @@ RECORD_TESTS = (
     "tests/test_long_line_after_ls_record.py",
     "tests/test_long_line_bridge_3255_record.py",
     "tests/test_long_line_checks_record.py",
+    "tests/test_long_line_faster_record.py",
     "tests/test_long_line_job_stays_record.py",
     "tests/test_long_line_whole_set_record.py",
     "tests/test_nets_side_by_side_record.py",

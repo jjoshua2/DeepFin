@@ -124,6 +124,8 @@ So the calls alone could hardly speak for it. They are `gumbel_leaf_batches` in 
 
 **Without the card,** as the rule for later pins asks: two small generations at both pins on the processor, and the list below, read by somebody who did not write the changes.
 
+**Added on 2026-12-31: the table that asks for 1 and 2 is [`LY`](2026-12-31-rl-long-line-faster.md),** from A-3255 on, if the reading there lets the line go on. Its record has the rules of the three proofs as they will be judged, and what else has come to main since this list.
+
 **In what order.** `identity_played`, `programs` and the repaired gate need a new pin and no table. `drop_unread` and the leaf cache need a table that continues the line. If the replays speak against the cache, that table can ask for `drop_unread` alone.
 
 ## What differs from LV's pin
