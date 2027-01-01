@@ -24,12 +24,12 @@ jobs:
           CAE_TEST_THREADS: auto
           PYTHONPATH: .
           PART: ${{ matrix.part }}
-        run: if [ -z "$PART" ]; then python -u -m pytest -v -s --durations=10 -m slow tests/test_card_rest.py; else python -u tests/planted_block_rest.py "$PART" 2; fi
+        run: if [ -z "$PART" ]; then python -u -m pytest -v -s --durations=10 -m slow tests/test_card_rest.py; else python -u tests/planted_block_rest.py "$PART" 9; fi
   faults:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        part: [0, 1]
+        part: [0, 1, 2, 3, 4, 5, 6, 7, 8]
     steps: *setup
