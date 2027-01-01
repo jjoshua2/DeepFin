@@ -1,0 +1,860 @@
+"""ip_tool.py: run IP, 144 more input planes that join the long line's own net at zero weight (docs/experiments/2027-01-01-rl-input-planes-join.md).
+
+One net, W, goes on from the line's raw net of generation 2895 and learns generations 2896 to 2927 as the line did: its rows, order, mirror coins, settings and learning phase.
+The only difference is that its input layer has 144 columns more, which begin at zero with an optimizer state and a warm-up of their own. The control, C, is the line's own averaged
+net of generation 2927. Both are read on games of generations 2928 to 2937, which neither has learned.
+
+    <python> -IBu ip_tool.py copy   --pin P --inputs I --links L --names LV       # CPU: the start, the rows of 43 generations (one tar each), C. Exit 9: time is up, more to do
+    <python> -IBu ip_tool.py planes --pin P --inputs I --scratch S                # CPU: the planes of every row that is read. Exit 9 as above
+    <python> -IBu ip_tool.py seal   --pin P --inputs I                            # CPU, once: the widened start, the line's own windows, plan.json
+    <python> -IBu ip_tool.py prove  --pin P --inputs I --run R --scratch S --device cuda      # one window without the planes: the line's next net, bit for bit
+    <python> -IBu ip_tool.py train  --pin P --inputs I --run R --scratch S --device cuda      # W; goes on after its last finished window
+    <python> -IBu ip_tool.py score  --pin P --inputs I --run R --scratch S --device cuda      # C and W on the unseen games
+    <python> -IBu ip_tool.py read   --inputs I --run R --out R/decision.json                  # numpy only: THE deciding command; it also says what is due next
+
+fact_planes.py, fv_tool.py, bn_tool.py and gr_tool.py lie beside it with the bytes on main. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD, STOP or the end of the time given,
+1 anything else. Nothing of the repository is changed: the wider layer and the planes exist only inside ``joined`` below."""
+from __future__ import annotations
+
+import argparse
+import contextlib
+import gc
+import hashlib
+import importlib.util
+import io
+import json
+import os
+import shutil
+import sys
+import tarfile
+import time
+from collections import OrderedDict
+from collections.abc import Callable, Iterator, Sequence
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+KIT = {"fact_planes": "0f3708430a93de55", "fv_tool": "706a31b3d106ae42"}        # the first 16 digits of their sha256; fv_tool.py checks bn_tool.py itself
+#: The registered plan: everything that decides what is learned, read and said. ``read`` decides only for this one.
+REGISTERED: dict[str, Any] = {
+    "start": 2895, "windows": 32,                                               # W learns generations 2896 to 2927
+    "settings_sha256": "b77d6f57f2f48edafa8c9de545dedb584b81d3a0265f021d3989be2b79310d07",      # the line's own training settings, its seed among them
+    "unseen": {"generations": list(range(2928, 2938)), "games": 1000},
+    "limits": {"closed_below": 0.005, "step_2_from": 0.015},                    # nats of policy loss, fixed in the verdict of 2026-12-31
+}
+COLUMN = "embed.joined"
+START = {"model.pt": "model", "model_avg.pt": "model_avg", "weight_average_state.pt": "weight_average_state", "presented.npz": "presented", "manifest.json": "", "metrics.json": ""}
+NETS = ("model.pt", "weight_average_state.pt", "model_avg.pt")
+KEEP = (8, 16, 24, 32)                                                          # windows whose averaged net stays
+WORDS = ("CLOSED", "ENDS", "STEP 2")
+
+
+def _kit(name: str) -> Any:
+    if name not in sys.modules:
+        path = Path(__file__).resolve().with_name(f"{name}.py")
+        if not hashlib.sha256(path.read_bytes()).hexdigest().startswith(KIT[name]):
+            raise SystemExit(f"{path.name} beside this file is not the one on main")
+        spec = importlib.util.spec_from_file_location(name, path)
+        assert spec is not None
+        assert spec.loader is not None
+        sys.modules[name] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules[name])
+    return sys.modules[name]
+
+
+facts, fv = _kit("fact_planes"), _kit("fv_tool")
+gr, sha, write_json, say, stopped, digest, ids_digest = fv.gr, fv.sha, fv.write_json, fv.say, fv.stopped, fv.digest, fv.ids_digest
+WIDE = facts.STORED + facts.JOINED
+
+
+def load(inputs: Path, *, whole: bool = True) -> dict[str, Any]:
+    plan = json.loads((inputs / "plan.json").read_text())
+    if bad := [f for f, h in plan["files"].items() if (whole or f.endswith(".json")) and sha(inputs / f) != h]:
+        raise SystemExit(f"{inputs}: not the files of plan.json: {bad}")
+    return plan
+
+
+def core(plan: dict[str, Any]) -> dict[str, Any]:
+    return {k: plan[k] for k in REGISTERED}
+
+
+def learned(plan: dict[str, Any]) -> list[int]:
+    return list(range(plan["start"] + 1, plan["start"] + plan["windows"] + 1))
+
+
+def copied(plan: dict[str, Any]) -> list[int]:
+    return [plan["start"], *learned(plan), *plan["unseen"]["generations"]]
+
+
+def asked(a: argparse.Namespace) -> dict[str, Any]:
+    """The plan before plan.json exists: the registered one, or a proof's own."""
+    return json.loads(Path(a.plan_core).read_text()) if a.plan_core else dict(REGISTERED)
+
+
+class Turn:
+    """A turn of a long job on the processor: ends before the minutes are over, or when the machine has to be quiet."""
+
+    def __init__(self, a: argparse.Namespace) -> None:
+        self.begun, self.minutes, self.quiet, self.pause, self.longest = time.monotonic(), a.minutes, [Path(x) for x in a.quiet.split(",") if x], a.pause, 0.0
+
+    def over(self) -> str:
+        if seen := [str(p) for p in self.quiet if p.exists()]:
+            return f"{seen[0]} lies there"
+        return f"after {self.minutes} minutes" if self.minutes and time.monotonic() - self.begun + self.longest > 60 * self.minutes else ""
+
+    def did(self, seconds: float) -> None:
+        self.longest = max(self.longest, seconds + self.pause)
+        time.sleep(self.pause)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# copy: the line thins its finished links, so all that the test reads is copied
+# ---------------------------------------------------------------------------------------------------------------------
+
+def sealed(folder: Path, stage: str) -> dict[str, Any]:
+    return json.loads((folder / stage / "manifest.json").read_text())
+
+
+def whole_folder(links: Path, names: Sequence[str], g: int) -> Path:
+    """The folder of a finished generation that still holds all of its rows, in whatever link: a later link has a whole copy of the one that it began from."""
+    for link in sorted((p for p in links.iterdir() if p.name.split("-")[0] in names), reverse=True):
+        gen = link / "A/loop" / f"gen_{g:04d}"
+        if (gen / "collect/manifest.json").exists() and (gen / "train/manifest.json").exists() \
+                and len(list((gen / "collect/shards").glob("*.zarr"))) == sealed(gen, "collect")["counts"]["shards"]:
+            return gen
+    raise SystemExit(f"no folder of {','.join(names)} holds all rows of generation {g}")
+
+
+def pack_collect(collect: Path, tar: Path) -> dict[str, str]:
+    """A collect as one file instead of 14,000. Every file is read once; what was written is checked against the digest that the loop sealed."""
+    from chess_anti_engine.simple_rl.common import _tree_digest
+
+    tar.parent.mkdir(parents=True, exist_ok=True)
+    new, rows, known = tar.with_name(tar.name + ".new"), [], {}
+    with tarfile.open(new, "w") as out:
+        for path in sorted(Path(d) / f for d, _, files in os.walk(collect) for f in files):
+            data, name = path.read_bytes(), path.relative_to(collect)
+            entry = tarfile.TarInfo(str(name))
+            entry.size = len(data)
+            out.addfile(entry, io.BytesIO(data))
+            known[str(name)] = hashlib.sha256(data).hexdigest()
+            if name.parts[0] == "shards":
+                rows.append((name.relative_to("shards"), known[str(name)]))
+    outputs = sealed(collect.parent, "collect")["outputs"]
+    if _tree_digest(rows) != outputs["shards"]["sha256"] or known["games.jsonl"] != outputs["games"]["sha256"]:
+        raise SystemExit(f"{collect}: the rows or the games are not those that the manifest sealed")
+    with new.open("rb") as f:
+        os.fsync(f.fileno())
+    new.replace(tar)
+    return {"tar_sha256": sha(tar), "manifest_sha256": known["manifest.json"], "shards_sha256": outputs["shards"]["sha256"]}
+
+
+def unpacked(inputs: Path, scratch: Path, g: int) -> Path:
+    """The collect of a generation as the loop reads it, below ``scratch``. Its phase checks every byte of the rows against the sealed digest itself."""
+    to = scratch / f"gen_{g:04d}"
+    if not to.exists():
+        source, tar = json.loads((inputs / "sources.json").read_text())[str(g)], inputs / f"rows/gen_{g:04d}.tar"
+        if sha(tar) != source["tar_sha256"]:
+            raise SystemExit(f"{tar} is not the sealed one")
+        new = to.with_name(to.name + ".new")
+        shutil.rmtree(new, ignore_errors=True)
+        new.mkdir(parents=True)
+        with tarfile.open(tar) as t:
+            t.extractall(new, filter="data")
+        new.rename(to)
+    return to
+
+
+def take(folder: Path, m: dict[str, Any], name: str, to: Path) -> None:
+    """One file of a generation's training. ``m`` is its manifest, which has sealed it."""
+    to.parent.mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(folder / "train" / name, to)
+    if START[name] and sha(to) != m["outputs"][START[name]]["sha256"]:
+        raise SystemExit(f"{folder}: {name} is not the file that its manifest sealed")
+
+
+def cmd_copy(a: argparse.Namespace) -> int:
+    """One generation after the other; what is there is not copied again. Reads finished generations of the line and writes only below ``inputs``."""
+    sys.path.insert(0, a.pin)
+    plan, inputs, links, names, turn = asked(a), Path(a.inputs).resolve(), Path(a.links), a.names.split(","), Turn(a)
+    inputs.mkdir(parents=True, exist_ok=True)
+    known = json.loads((inputs / "sources.json").read_text()) if (inputs / "sources.json").exists() else {}
+    for k, g in enumerate(copied(plan)):
+        if str(g) in known:
+            continue
+        if why := turn.over():
+            say(stage="copy", left=len(copied(plan)) - k, stopped=why)
+            return 9
+        t0, folder = time.monotonic(), whole_folder(links, names, g)
+        source: dict[str, Any] = {**pack_collect(folder / "collect", inputs / f"rows/gen_{g:04d}.tar"), "found_in": folder.parents[2].name}
+        m = sealed(folder, "train")
+        if g == plan["start"]:
+            for name in START:
+                take(folder, m, name, inputs / "start" / name)
+            shutil.copyfile(folder.parent / "probe.npz", inputs / "probe.npz")
+            if sha(inputs / "probe.npz") != sealed(folder.parent / f"gen_{g + 1:04d}", "train")["inputs"]["probe"]["sha256"]:
+                raise SystemExit("probe.npz is not the one that the line's next window read")
+        elif g in learned(plan):                                                # what the line itself did in this window
+            summary = m["summary"]
+            take(folder, m, "presented.npz", inputs / "windows" / f"gen_{g:04d}.presented.npz")
+            source["window"] = {"settings_sha256": digest(m["config"]["settings"]), "code": m["git"], "updates": m["counts"]["updates"], "mirror": summary["mirror"], "losses": summary["losses"],
+                                "heldout_average": summary["weight_average"]["heldout_average"], "presented_sha256": m["outputs"]["presented"]["sha256"]}
+            if g == plan["start"] + 1:
+                write_json(inputs / "line_settings.json", m["config"]["settings"])
+                write_json(inputs / "line_next.json", {"generation": g, "values": fv.values(folder / "train"), "outputs": {x: m["outputs"][x]["sha256"] for x in ("model", "model_avg")}})
+            if g == learned(plan)[-1]:
+                take(folder, m, "model_avg.pt", inputs / "control/model_avg.pt")
+        known[str(g)] = source
+        write_json(inputs / "sources.json", known)
+        seconds = time.monotonic() - t0
+        say(stage="copy", generation=g, found_in=source["found_in"], seconds=round(seconds, 1))
+        turn.did(seconds)
+    say(stage="copy", complete=True, generations=len(known))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# planes (CPU)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def chosen_games(collect: Path, games: int) -> list[int]:
+    """The games of a generation that are read: a hash of their ids and places, as in run FV. Games without a result are left out."""
+    from chess_anti_engine.simple_rl import game_weighting as gw
+
+    lines = [json.loads(x) for x in (collect / "games.jsonl").read_text().splitlines() if x.strip()]
+    keys = list(gw.read_games_jsonl(collect / "games.jsonl") or {})
+    order = [(hashlib.sha256(f"unseen:{x['game_id']}:{i}".encode()).digest(), k) for i, (k, x) in enumerate(zip(keys, lines, strict=True)) if x["result"] != "*"]
+    return [k for _, k in sorted(order)[:games]]
+
+
+def row_hashes(collect: Path) -> np.ndarray:
+    from chess_anti_engine.simple_rl.collect import generation_shards, shard_row_meta
+
+    return np.concatenate([np.asarray(shard_row_meta(s)["x_hash"]) for s in generation_shards(collect)])
+
+
+def make_planes(collect: Path, games: int | None, out: Path) -> dict[str, Any]:
+    """The planes of a generation's rows in load order, or of its chosen games. Each row's stored input is hashed again, so that the planes are this row's."""
+    from numcodecs import Blosc
+
+    from chess_anti_engine.replay.shard import open_shard_arrays
+    from chess_anti_engine.simple_rl import game_weighting as gw
+    from chess_anti_engine.simple_rl.collect import generation_shards, x_hash
+
+    t0, known = time.monotonic(), row_hashes(collect)
+    use = np.ones(known.size, dtype=bool) if games is None else np.isin(gw.collect_games(collect).key, chosen_games(collect, games))
+    parts, at = [], 0
+    for shard in generation_shards(collect):
+        with open_shard_arrays(shard, lazy=True, validate=True) as (arrs, _):
+            x = np.asarray(arrs["x"])
+        rows = np.flatnonzero(use[at:at + len(x)])
+        if any(int(x_hash(x[i])) != int(known[at + i]) for i in rows):
+            raise SystemExit(f"{shard}: a row is not the one that its side file names")
+        parts += [facts.Packed.of(facts.planes(x[rows[i:i + 1024]])) for i in range(0, rows.size, 1024)]
+        at += len(x)
+    if at != known.size:
+        raise SystemExit(f"{collect}: {at} rows, and {known.size} in the side files")
+    packed, small = facts.Packed.joined(parts), Blosc(cname="zstd", clevel=3, shuffle=Blosc.NOSHUFFLE)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    new = out.with_name(out.stem + ".new.npz")
+    np.savez(new, row=np.flatnonzero(use), x_hash=known[use], **{k: np.frombuffer(small.encode(np.ascontiguousarray(getattr(packed, k))), dtype=np.uint8) for k in ("bits", "squares", "whole")})
+    new.replace(out)
+    return {"rows": len(packed), "sha256": sha(out), "seconds": round(time.monotonic() - t0, 1)}
+
+
+def read_planes(inputs: Path, g: int) -> tuple[np.ndarray, np.ndarray, Any]:
+    """(the rows, their hashes, their planes) of a generation; refused if it is not the sealed file."""
+    from numcodecs import Blosc
+
+    path, small = inputs / f"planes/gen_{g:04d}.npz", Blosc()
+    if sha(path) != json.loads((inputs / "planes.json").read_text())[str(g)]["sha256"]:
+        raise SystemExit(f"{path} is not the sealed one")
+    with np.load(path) as z:
+        n = z["row"].size
+        raw = {k: np.frombuffer(small.decode(z[k].tobytes()), dtype=t).reshape(n, *shape) for k, t, shape in (
+            ("bits", np.uint8, (8 * facts.BITS.size,)), ("squares", np.float16, (facts.SQUARES.size, 8, 8)), ("whole", np.float16, (facts.WHOLE.size,)))}
+        return z["row"], z["x_hash"], facts.Packed(**raw)
+
+
+def cmd_planes(a: argparse.Namespace) -> int:
+    sys.path.insert(0, a.pin)
+    plan, inputs, scratch, turn = asked(a), Path(a.inputs).resolve(), Path(a.scratch), Turn(a)
+    known = json.loads((inputs / "planes.json").read_text()) if (inputs / "planes.json").exists() else {}
+    for k, g in enumerate(copied(plan)):
+        if str(g) in known:
+            continue
+        if why := turn.over():
+            say(stage="planes", left=len(copied(plan)) - k, stopped=why)
+            return 9
+        t0 = time.monotonic()
+        collect = unpacked(inputs, scratch, g)
+        try:
+            known[str(g)] = make_planes(collect, plan["unseen"]["games"] if g in plan["unseen"]["generations"] else None, inputs / f"planes/gen_{g:04d}.npz")
+        finally:
+            shutil.rmtree(collect)
+        write_json(inputs / "planes.json", known)
+        say(stage="planes", generation=g, **known[str(g)])
+        turn.did(time.monotonic() - t0)
+    say(stage="planes", complete=True, generations=len(known), rows=sum(x["rows"] for x in known.values()))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the wider input layer, and its start (CPU)
+# ---------------------------------------------------------------------------------------------------------------------
+
+def widened(net: Any) -> Any:
+    """The net with 144 more columns in its input layer, at zero. They are a tensor of their own beside the old weight and not a wider matrix: a product with another inner size may
+    add its terms in another order, and then the last bits of an answer could change. So: old product + new product, and the new one is 0."""
+    import torch
+    from torch.nn import functional
+
+    class JoinedEmbed(torch.nn.Linear):
+        def __init__(self, old: Any) -> None:
+            super().__init__(old.in_features, old.out_features, device="meta")      # draws nothing from torch's random numbers
+            self.weight, self.bias = old.weight, old.bias
+            self.joined = torch.nn.Parameter(old.weight.detach().new_zeros(old.out_features, facts.JOINED))
+
+        def forward(self, tokens: Any) -> Any:
+            if tokens.shape[-1] != self.in_features + facts.JOINED:
+                raise ValueError(f"{tokens.shape[-1]} planes for a net of {self.in_features} + {facts.JOINED}")
+            return super().forward(tokens[..., :self.in_features]) + functional.linear(tokens[..., self.in_features:], self.joined)
+
+    if type(net.embed) is not torch.nn.Linear or net.embed.in_features != facts.STORED:
+        raise ValueError(f"this net's input layer is {net.embed}")
+    net.embed = JoinedEmbed(net.embed)
+    return net
+
+
+def widen_checkpoint(payload: dict[str, Any]) -> dict[str, Any]:
+    """The trainer's own checkpoint with the new columns: zero in the weights, and a place without a state in the optimizer, which therefore begins them at its step 0."""
+    import torch
+
+    names, model = list(payload["opt_param_names"]), payload["model"]
+    at, out = names.index("embed.weight") + 1, OrderedDict()
+    for k, v in model.items():
+        out[k] = v
+        if k == "embed.bias":
+            out[COLUMN] = torch.zeros(model["embed.weight"].shape[0], facts.JOINED, dtype=model["embed.weight"].dtype)
+    groups = [{**g, "params": [i + (i >= at) for i in g["params"]]} for g in payload["opt"]["param_groups"]]
+    (home,) = [g for g in groups if at - 1 in g["params"]]
+    home["params"].insert(home["params"].index(at - 1) + 1, at)
+    return {**payload, "model": out, "opt_param_names": [*names[:at], COLUMN, *names[at:]],
+            "opt": {"state": {i + (i >= at): s for i, s in payload["opt"]["state"].items()}, "param_groups": groups}}
+
+
+def widen_average(state: dict[str, Any]) -> dict[str, Any]:
+    """The running average's own state with the new columns: they were zero in every net that it has averaged."""
+    import torch
+
+    weight = state["tensors"]["embed.weight"]
+    return {**state, "tensors": {**state["tensors"], COLUMN: torch.zeros(weight.shape[0], facts.JOINED, dtype=weight.dtype)}}
+
+
+def cmd_seal(a: argparse.Namespace) -> int:
+    """The widened start beside the line's own, the probe rows with their planes, and plan.json over everything. Once."""
+    import torch
+
+    sys.path.insert(0, a.pin)
+    plan, inputs = asked(a), Path(a.inputs).resolve()
+    if (inputs / "plan.json").exists():
+        raise SystemExit("plan.json exists; the plan is written once")
+    sources, planes = (json.loads((inputs / f"{x}.json").read_text()) for x in ("sources", "planes"))
+    if missing := [g for g in copied(plan) if str(g) not in sources or str(g) not in planes]:
+        raise SystemExit(f"generations {missing} are not copied or have no planes yet")
+    if other := [g for g in learned(plan) if sources[str(g)]["window"]["settings_sha256"] != plan["settings_sha256"]]:
+        raise SystemExit(f"the line learned generations {other} with other settings than the registered ones")
+    start, wide = inputs / "start", inputs / "wide"
+    shutil.rmtree(wide, ignore_errors=True)
+    wide.mkdir()
+    payload = widen_checkpoint(torch.load(start / "model.pt", map_location="cpu", weights_only=False))
+    torch.save(payload, wide / "model.pt")
+    write_json(wide / "names.json", payload["opt_param_names"])
+    torch.save(widen_average(torch.load(start / "weight_average_state.pt", map_location="cpu", weights_only=True)), wide / "weight_average_state.pt")
+    for name in ("presented.npz", "metrics.json"):
+        shutil.copyfile(start / name, wide / name)
+    manifest = json.loads((start / "manifest.json").read_text())
+    for name, output in START.items():
+        if (wide / name).exists() and output:
+            manifest["outputs"][output]["sha256"] = sha(wide / name)
+    write_json(wide / "manifest.json", manifest)
+    with np.load(inputs / "probe.npz") as z:
+        probe = {k: z[k] for k in z.files}
+    np.savez_compressed(wide / "probe.npz", **{**probe, "x": np.concatenate([probe["x"], facts.planes(np.asarray(probe["x"], dtype=np.float16))], 1)})
+    files = [*(f"start/{x}" for x in START), *(f"wide/{p.name}" for p in sorted(wide.iterdir())), *(f"windows/gen_{g:04d}.presented.npz" for g in learned(plan)), "probe.npz", "control/model_avg.pt",
+             "line_settings.json", "line_next.json", "sources.json", "planes.json"]       # sources.json and planes.json seal the large files
+    write_json(inputs / "plan.json", {**plan, "files": {f: sha(inputs / f) for f in files}})
+    say(stage="seal", plan_sha256=sha(inputs / "plan.json"), registered=plan == REGISTERED, rows_with_planes=sum(x["rows"] for x in planes.values()))
+    return 0
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the loop's own phase with 319 planes
+# ---------------------------------------------------------------------------------------------------------------------
+
+class WarmUp:
+    """The new columns' own warm-up, as long as the line's for a new net: their update number t is t / ``updates`` of what the optimizer computed, until t reaches ``updates``.
+    t is the optimizer's own count of this tensor, which its checkpoint carries from window to window. Built like the loop's ``ValueHeadStepScale``."""
+
+    def __init__(self, optimizer: Any, tensor: Any, updates: int) -> None:
+        self.tensor, self.updates, self.old, self.steps, self.shares = tensor, updates, None, 0, (0.0, 0.0)
+        optimizer.register_step_pre_hook(self._before)
+        optimizer.register_step_post_hook(self._after)
+
+    def _before(self, _optimizer: Any, _args: Any, _more: Any) -> None:
+        self.old = self.tensor.detach().clone()
+
+    def _after(self, optimizer: Any, _args: Any, _more: Any) -> None:
+        import torch
+
+        self.count = int(optimizer.state[self.tensor]["step"])
+        share, self.steps = min(1.0, self.count / self.updates), self.steps + 1
+        if share < 1.0:
+            with torch.no_grad():
+                self.tensor.copy_(self.old + share * (self.tensor.detach() - self.old))
+        self.shares = (self.shares[0] if self.steps > 1 else share, share)
+
+
+def other_rows(game: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """For each of ``rows`` a row of another game: the one half of all rows further on, or the next one after it that is of another game."""
+    at, n = (rows + game.size // 2) % game.size, game.size
+    for _ in range(n):
+        if not (same := game[at] == game[rows]).any():
+            return at
+        at = np.where(same, (at + 1) % n, at)
+    raise ValueError("there is only one game")
+
+
+def joined_rows(x: np.ndarray, planes: Any, at: np.ndarray, own: bool) -> Any:
+    """Rows of 319 planes for the loop: the stored x, and beside row i the planes number ``at[i]``. Rebuilt for each batch, like the loop's own packed rows, whose place they take."""
+    from chess_anti_engine.simple_rl.packed_rows import PackedPlanes, _rows_index
+
+    class JoinedRows(PackedPlanes):
+        def __init__(self) -> None:
+            self.shape, self.planes, self.dtype = (len(x), WIDE, 8, 8), WIDE, np.dtype(np.float16)
+
+        @property
+        def nbytes(self) -> int:
+            return int(x.nbytes + planes.nbytes)
+
+        def take_rows(self, idx: Any) -> np.ndarray:
+            idx = _rows_index(idx)
+            out = np.empty((idx.size, WIDE, 8, 8), dtype=np.float16)
+            out[:, :facts.STORED] = x[idx]
+            planes.take(at[idx], out[:, facts.STORED:])
+            if own:                                                             # the planes' count of our men is this row's own
+                count = (out[:, :5] > 0.5).sum((2, 3)) / facts.SIZES
+                if not np.array_equal(count.astype(np.float16), out[:, facts.STORED + 137:facts.STORED + 142, 0, 0]):
+                    raise RuntimeError("the planes beside a row are another row's")
+            return out
+
+    if x.shape[1:] != (facts.STORED, 8, 8) or x.dtype != np.float16 or len(at) != len(x):
+        raise ValueError(f"rows of {x.dtype} {x.shape}")
+    return JoinedRows()
+
+
+@contextlib.contextmanager
+def wide_nets(names: list[str] | None = None, updates: int = 0, log: dict[str, Any] | None = None) -> Iterator[None]:
+    """Every net that the repository builds or loads inside the block has the wider input layer. A trainer's new columns also get their warm-up."""
+    from chess_anti_engine import model as nets
+    from chess_anti_engine.simple_rl import learn as step
+    from chess_anti_engine.uci import model_loader
+
+    build, loads, build_trainer = nets.build_model, model_loader.build_model, step.build_trainer
+
+    def trainer_of(*a: Any, **k: Any) -> Any:
+        trainer = build_trainer(*a, **k)
+        if trainer._optimizer_param_names() != names:
+            raise RuntimeError("the optimizer holds its tensors in another order than the widened start")
+        assert log is not None
+        log["warm_up"] = WarmUp(trainer.opt, trainer.model.embed.joined, updates)
+        return trainer
+    nets.build_model, model_loader.build_model, step.build_trainer = lambda cfg: widened(build(cfg)), lambda cfg: widened(loads(cfg)), trainer_of
+    try:
+        yield
+    finally:
+        nets.build_model, model_loader.build_model, step.build_trainer = build, loads, build_trainer
+
+
+@contextlib.contextmanager
+def joined(inputs: Path, arm: str) -> Iterator[dict[str, Any]]:
+    """The loop's own learning phase, told 319 planes. Exchanged for the time of the block: its nets (``wide_nets``); its loaded window, whose x gets the planes of its own rows
+    (arm W) or of another game's (arm X, for a second step that nobody has allowed yet); and the batch's file mirror, which also has to put the lines to the right in the place
+    of those to the left."""
+    from chess_anti_engine.replay import augment
+    from chess_anti_engine.simple_rl import learn as step
+
+    log: dict[str, Any] = {"rows": 0, "held": 0}
+    window, flip = step.load_window, augment._mirror_x_batch
+    settings = json.loads((inputs / "line_settings.json").read_text())
+
+    def load_window(run_dir: Path, generation: int, s: Any, **more: Any) -> Any:
+        train, held, gens, ids = window(run_dir, generation, s, **more)
+        parts, game, first = [], [], {}
+        for g in gens:
+            row, known, planes = read_planes(inputs, g)
+            if not np.array_equal(row, np.arange(row.size)) or not np.array_equal(known, row_hashes(Path(run_dir) / f"gen_{g:04d}/collect")):
+                raise RuntimeError(f"the planes of generation {g} are not those of its rows")
+            first[g] = sum(len(p) for p in parts)
+            parts.append(planes)
+            game.append(np.asarray(step._generation_meta(Path(run_dir), g)["game_id"]))
+        planes, games = facts.Packed.joined(parts), np.concatenate(game)
+        at = np.asarray([first[g] for g in gens])[np.searchsorted(gens, ids[:, 0])] + ids[:, 1]
+        of_held = first[generation] + np.flatnonzero(step.holdout_mask({"game_id": game[gens.index(generation)]}, s.holdout_frac))
+        if len(of_held) != len(held["x"]):
+            raise RuntimeError("the held-out rows are not those of the newest generation")
+        if arm == "X":
+            at, of_held = other_rows(games, at), other_rows(games, of_held)
+        train["x"] = joined_rows(train["x"], planes, at, own=arm == "W")
+        held["x"] = joined_rows(np.asarray(held["x"]), planes, of_held, own=arm == "W")[:]
+        log.update(rows=len(at), held=len(of_held))
+        return train, held, gens, ids
+
+    def mirror(x: np.ndarray, mask: np.ndarray, **more: Any) -> np.ndarray:
+        if x.shape[1] != WIDE:
+            raise RuntimeError(f"a batch of {x.shape[1]} planes")
+        out, rows = flip(x, mask, **more), np.flatnonzero(mask)
+        out[rows, facts.STORED:] = out[rows, facts.STORED:][:, facts.MIRROR]
+        return out
+
+    step.load_window, augment._mirror_x_batch = load_window, mirror
+    try:
+        with wide_nets(json.loads((inputs / "wide/names.json").read_text()), int(settings["warmup_steps"]), log):
+            yield log
+    finally:
+        step.load_window, augment._mirror_x_batch = window, flip
+
+
+def lay_out(folder: Path, inputs: Path, scratch: Path, start: int, g: int, train: str) -> None:
+    """The net's folder before it learns generation ``g``: the start's training, and the two collects that the window reads, unpacked. Older ones go."""
+    for h in (g - 1, g):
+        gen = folder / f"gen_{h:04d}"
+        gen.mkdir(parents=True, exist_ok=True)
+        for name, to in (("collect", unpacked(inputs, scratch, h)), *((("train", inputs / train),) if h == start else ())):
+            if (gen / name).is_symlink():
+                (gen / name).unlink()
+            (gen / name).symlink_to(to, target_is_directory=True)
+    for old in scratch.glob("gen_*"):
+        if old.name not in (f"gen_{g - 1:04d}", f"gen_{g:04d}"):
+            shutil.rmtree(old)
+    if not (folder / "probe.npz").exists():
+        (folder / "probe.npz").symlink_to(inputs / ("wide/probe.npz" if train == "wide" else "probe.npz"))
+
+
+def learn(folder: Path, inputs: Path, scratch: Path, run: Path, plan: dict[str, Any], arm: str, windows: int, device: str) -> int:
+    """All windows that have no record yet, in order, with run FV's own way through the loop's phase (its net C: nothing beside the stored rows). 9: HOLD or STOP."""
+    seed = json.loads((inputs / "line_settings.json").read_text())["seed"]
+    for k in range(1, windows + 1):
+        g = plan["start"] + k
+        here = folder / f"gen_{g:04d}"
+        if (here / "done.json").exists():
+            continue
+        if stopped(run):
+            say(stage="train", stopped=f"before generation {g}: HOLD or STOP present")
+            return 9
+        t0 = time.perf_counter()
+        lay_out(folder, inputs, scratch, plan["start"], g, "start" if arm == "L" else "wide")
+        shutil.rmtree(here / "train", ignore_errors=True)
+        log: dict[str, Any] = {}
+        with contextlib.nullcontext(log) if arm == "L" else joined(inputs, arm) as log:
+            r = fv.one_window(folder, inputs, "C", g, seed, device)
+        done = {"arm": arm, "window_sha256": sha(here / "window.json"), "mirror": sealed(here, "train")["summary"]["mirror"], "seconds": round(time.perf_counter() - t0, 1)}
+        if arm != "L":
+            warm = log["warm_up"]
+            done["joined"] = {"rows": log["rows"], "held": log["held"], "updates_scaled": warm.steps, "updates_in_all": warm.count, "shares": warm.shares,
+                              "weight": float(warm.tensor.detach().double().norm()), "numbers": warm.tensor.numel()}
+            log.clear()
+            del warm
+        write_json(here / "done.json", done)
+        for name in NETS:                                                       # the start is a link and is never touched
+            if k > 1 and not (name == "model_avg.pt" and k - 1 in KEEP):
+                (folder / f"gen_{g - 1:04d}/train" / name).unlink(missing_ok=True)
+        gc.collect()
+        if device.startswith("cuda"):
+            import torch
+
+            torch.cuda.empty_cache()
+        say(stage="window", net=arm, generation=g, updates=r["updates"], seconds={**r["seconds"], "all": done["seconds"]}, heldout_policy=r["heldout_average"]["policy_ce"], joined=done.get("joined"))
+    return 0
+
+
+def same_answers(inputs: Path, device: str) -> dict[str, Any]:
+    """Before the first step the widened net gives the line's own answers, bit for bit: on the probe rows, in full numbers and in the trainer's half ones. And the new
+    columns are connected: with other weights there the answers move."""
+    import torch
+
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+    from chess_anti_engine.utils.amp import inference_autocast
+
+    old = load_model_from_checkpoint(inputs / "start/model.pt", device=device)
+    with wide_nets([]):
+        new = load_model_from_checkpoint(inputs / "wide/model.pt", device=device)
+    with np.load(inputs / "wide/probe.npz") as z:
+        x = z["x"]
+    out: dict[str, Any] = {"rows": len(x)}
+
+    def answers(net: Any, planes: int, half: bool) -> dict[str, Any]:
+        got: dict[str, list[Any]] = {}
+        with torch.no_grad(), inference_autocast(device=device, enabled=half, dtype="bf16"):
+            for i in range(0, len(x), 256):
+                for k, v in net(torch.from_numpy(np.ascontiguousarray(x[i:i + 256, :planes])).float().to(device)).items():
+                    if k in ("policy_own", "wdl"):
+                        got.setdefault(k, []).append(v.float().cpu())
+        return {k: torch.cat(v) for k, v in got.items()}
+    for half in (False, True):
+        a, b = answers(old, facts.STORED, half), answers(new, WIDE, half)
+        out["half" if half else "full"] = sorted(a) == ["policy_own", "wdl"] and all(torch.equal(a[k], b[k]) for k in a)
+    with torch.no_grad():
+        new.embed.joined[:, 0] = 1.0
+    b = answers(new, WIDE, False)
+    out["connected"] = not torch.equal(answers(old, facts.STORED, False)["policy_own"], b["policy_own"])
+    return out
+
+
+def ready(a: argparse.Namespace) -> tuple[Path, Path, Path, dict[str, Any]]:
+    """Inputs, run, scratch and plan of a command that computes. The pinned code is the only one that can be imported, and the card is asked for."""
+    inputs, run, pin = Path(a.inputs).resolve(), Path(a.run).resolve(), Path(a.pin).resolve()
+    sys.path.insert(0, str(pin))
+    import chess_anti_engine
+
+    if Path(str(chess_anti_engine.__file__)).resolve().parents[1] != pin:
+        raise SystemExit(f"this process runs the code of {chess_anti_engine.__file__}, not of {pin}")
+    plan = load(inputs)
+    from chess_anti_engine.utils.gpu_gate import require_gpu_idle
+
+    require_gpu_idle("input-planes", device=a.device)                           # exits 8 when anything else is on the card
+    return inputs, run, Path(a.scratch), plan
+
+
+def cmd_prove(a: argparse.Namespace) -> int:
+    """One window without the planes: the line's own next net, or nothing of this test can be read."""
+    run = Path(a.run).resolve()
+    if (run / "prove.json").exists() or stopped(run):
+        say(stage="prove", already=(run / "prove.json").exists())
+        return 0 if (run / "prove.json").exists() else 9
+    inputs, run, scratch, plan = ready(a)
+    folder = run / "line"
+    shutil.rmtree(folder, ignore_errors=True)
+    if rc := learn(folder, inputs, scratch, run, plan, "L", 1, a.device):
+        return rc
+    record = json.loads((folder / f"gen_{plan['start'] + 1:04d}/window.json").read_text())
+    line, mine = json.loads((inputs / "line_next.json").read_text())["values"], record.pop("values")
+    record["different"] = sorted(k for k in {**line, **mine} if line.get(k) != mine.get(k))
+    record["values"] = len(line)
+    write_json(run / "prove.json", record)
+    shutil.rmtree(folder)
+    say(stage="prove", values=len(line), different=len(record["different"]), such_as=record["different"][:3], reserved_mib=record.get("reserved_mib"))
+    return 0
+
+
+def cmd_train(a: argparse.Namespace) -> int:
+    run = Path(a.run).resolve()
+    if a.net != "W" and not a.owner_has_allowed_step_2:
+        raise SystemExit("the approval covers W alone; X belongs to step 2")
+    if stopped(run):
+        say(stage="train", stopped="HOLD or STOP present")
+        return 9
+    inputs, run, scratch, plan = ready(a)
+    if not (run / "same.json").exists():
+        write_json(run / "same.json", same_answers(inputs, a.device))
+        say(stage="same", **json.loads((run / "same.json").read_text()))
+    same = json.loads((run / "same.json").read_text())
+    if not (same["full"] and same["half"] and same["connected"]):
+        return 0                                                                # the reading says INVALID
+    return learn(run / a.net, inputs, scratch, run, plan, a.net, plan["windows"], a.device)
+
+
+# ---------------------------------------------------------------------------------------------------------------------
+# the reading
+# ---------------------------------------------------------------------------------------------------------------------
+
+def final_net(run: Path, plan: dict[str, Any]) -> tuple[Path, str]:
+    gen = run / "W" / f"gen_{learned(plan)[-1]:04d}"
+    want = json.loads((gen / "window.json").read_text())["model_avg_sha256"]
+    if sha(gen / "train/model_avg.pt") != want:
+        raise SystemExit(f"{gen}/train/model_avg.pt is not the net that was sealed")
+    return gen / "train/model_avg.pt", want
+
+
+def cmd_score(a: argparse.Namespace) -> int:
+    """Each row's losses under C and W, and under W with the planes of another game beside it (for a secondary reading)."""
+    run = Path(a.run).resolve()
+    if (run / "scores.json").exists() or stopped(run):
+        say(stage="score", already=(run / "scores.json").exists())
+        return 0 if (run / "scores.json").exists() else 9
+    inputs, run, scratch, plan = ready(a)
+    from chess_anti_engine.simple_rl import game_weighting as gw
+    from chess_anti_engine.simple_rl.collect import gather_rows, generation_shards
+    from chess_anti_engine.simple_rl.common import sha256_tree
+    from chess_anti_engine.simple_rl.learn import TRAIN_KEYS
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    path, mine = final_net(run, plan)
+    control = load_model_from_checkpoint(inputs / "control/model_avg.pt", device=a.device)
+    with wide_nets([]):
+        net = load_model_from_checkpoint(path, device=a.device)
+    if not float(net.embed.joined.detach().abs().max()) > 0:
+        raise SystemExit("the new columns of the net that is read are zero")
+    got: dict[str, list[np.ndarray]] = {}
+    sources = json.loads((inputs / "sources.json").read_text())
+    for g in plan["unseen"]["generations"]:
+        collect = unpacked(inputs, scratch, g)
+        if sha256_tree(collect / "shards") != sources[str(g)]["shards_sha256"]:
+            raise SystemExit(f"the rows of generation {g} are not the sealed ones")
+        row, known, planes = read_planes(inputs, g)
+        table, shards = gw.collect_games(collect), generation_shards(collect)
+        use = np.isin(table.key, chosen_games(collect, plan["unseen"]["games"]))
+        if not np.array_equal(np.flatnonzero(use), row) or not np.array_equal(row_hashes(collect)[row], known):
+            raise SystemExit(f"the planes of generation {g} are not those of the chosen games")
+        (rows,) = gather_rows([[(s, use[table.shard == i]) for i, s in enumerate(shards)]], keys=TRAIN_KEYS)
+        game, x, every = table.key[use], np.asarray(rows["x"]), np.arange(row.size)
+        loud = ((planes.squares[:, 0] < 0) | (planes.squares[:, 1] > 0)).any((1, 2))      # either side wins a man by taking: 56 % of the line's rows
+        for k, v in (("generation", np.full(row.size, g)), ("game", game), ("loud", loud)):
+            got.setdefault(k, []).append(v)
+        for name, model, its in (("C", control, x), ("W", net, joined_rows(x, planes, every, own=True)[:]), ("W_other", net, joined_rows(x, planes, other_rows(game, every), own=False)[:])):
+            losses = gr.row_losses(model, {**rows, "x": its}, a.device)
+            got.setdefault(f"{name}_policy", []).append(losses["ce"])
+            got.setdefault(f"{name}_value", []).append(losses["nll"])
+        if not np.all(rows["has_policy"]):
+            raise SystemExit(f"generation {g} has stored rows without a policy")
+        shutil.rmtree(collect)
+        say(stage="score", generation=g, rows=int(row.size))
+    np.savez(run / "losses.npz", **{k: np.concatenate(v) for k, v in got.items()})
+    write_json(run / "scores.json", {"losses_sha256": sha(run / "losses.npz"), "C": sha(inputs / "control/model_avg.pt"), "W": mine, "rows": int(sum(x.size for x in got["game"]))})
+    return 0
+
+
+def window_faults(run: Path, inputs: Path, plan: dict[str, Any], prove: dict[str, Any]) -> list[str]:
+    """Every window of W against the line's own same window: rows, order, updates, mirror; and whether the planes took part as planned."""
+    bad, all_updates = [], 0
+    sources, warm = json.loads((inputs / "sources.json").read_text()), json.loads((inputs / "line_settings.json").read_text())["warmup_steps"]
+    for k, g in enumerate(learned(plan)):
+        here, line = run / f"W/gen_{g:04d}", sources[str(g)]["window"]
+        r, done = (json.loads((here / f"{x}.json").read_text()) for x in ("window", "done"))
+        with np.load(inputs / f"windows/gen_{g:04d}.presented.npz") as z:
+            order = ids_digest(z["gen"], z["row"], ordered=True)
+        j, before, all_updates = done["joined"], all_updates, all_updates + r["updates"]
+        for what, holds in (
+                ("its record was changed", done["window_sha256"] == sha(here / "window.json")),
+                ("another net or generation", (done["arm"], r["generation"]) == ("W", g)),
+                ("other updates than the line's", r["updates"] == line["updates"]),
+                ("other rows, or another order, than the line's", r["own_order_sha256"] == order),
+                ("another mirror than the line's", done["mirror"] == line["mirror"]),
+                ("rows that do not count for policy and value", r["policy_rows"] == r["value_rows"] == r["own_rows"]),
+                ("a held-out row was shown", r["holdout_presented"] == 0),
+                ("the optimizer was not carried", r["optimizer_continued"] is True),
+                ("another code than the line's", r["code"] == line["code"] or core(plan) != REGISTERED),
+                ("not every row had its planes", j["rows"] * 2 == 2 * r["own_rows"]),
+                ("the new columns' own count of updates", (j["updates_scaled"], j["updates_in_all"]) == (r["updates"], all_updates)),
+                ("the new columns' warm-up", np.allclose(j["shares"], [min(1.0, (before + 1) / warm), min(1.0, all_updates / warm)])),
+                ("the new columns did not learn", j["weight"] > 0)):
+            if not holds:
+                bad.append(f"W, generation {g}: {what}")
+        if k == 0:
+            first, same = r["first_update"], prove["first_update"]
+            if first != same or r["own_coins_sha256"] != prove["own_coins_sha256"]:
+                bad.append(f"W's first update has the losses {first}, without the planes they were {same}: before the first step both nets must be one")
+    return bad
+
+
+def mean_and_error(d: np.ndarray, game: np.ndarray, use: np.ndarray | None = None) -> dict[str, float]:
+    """The mean over rows, and one standard error over whole games."""
+    use = np.ones(d.size, dtype=bool) if use is None else use
+    _, inverse = np.unique(game[use], return_inverse=True)
+    mean, se = gr.interval(d[use], inverse.reshape(-1), int(inverse.max()) + 1)
+    return {"mean": mean, "standard_error": se, "rows": int(use.sum())}
+
+
+def word(gain: float, limits: dict[str, float]) -> str:
+    return WORDS[0] if gain < limits["closed_below"] else WORDS[2] if gain >= limits["step_2_from"] else WORDS[1]
+
+
+def state(inputs: Path, run: Path) -> dict[str, Any]:
+    """The word, or what is due next. The driver does what stands in ``next``; the order of the test stands only here."""
+    plan = load(inputs, whole=False)
+    out: dict[str, Any] = {"registered_plan": core(plan) == REGISTERED, "word": None, "next": None, "problems": [], "windows": len(list(run.glob("W/gen_*/done.json")))}
+
+    def invalid(why: list[str]) -> dict[str, Any]:                              # no number is shown
+        return {**out, "word": "INVALID", "problems": why}
+    if not (run / "prove.json").exists():
+        return {**out, "next": "prove"}
+    prove = json.loads((run / "prove.json").read_text())
+    if prove["different"]:
+        return invalid([f"without the planes {len(prove['different'])} of {prove['values']} values of generation {plan['start'] + 1} are not the line's own, such as {prove['different'][0]}"])
+    if (run / "same.json").exists():
+        same = json.loads((run / "same.json").read_text())
+        if bad := [k for k in ("full", "half", "connected") if same[k] is not True]:
+            return invalid([f"the widened net before its first step: {', '.join(bad)} failed, over {same['rows']} rows"])
+    if out["windows"] < plan["windows"]:
+        return {**out, "next": "train"}
+    if bad := window_faults(run, inputs, plan, prove):
+        return invalid(bad)
+    if not (run / "scores.json").exists():
+        return {**out, "next": "score"}
+    scores = json.loads((run / "scores.json").read_text())
+    if scores["losses_sha256"] != sha(run / "losses.npz") or scores["W"] != final_net(run, plan)[1] or scores["C"] != plan["files"]["control/model_avg.pt"]:
+        return invalid(["the losses are not those of the two final nets"])
+    with np.load(run / "losses.npz") as z:
+        x = {k: z[k] for k in z.files}
+    _, game = np.unique(np.stack([x["generation"], x["game"]]), axis=1, return_inverse=True)
+    game, gain = game.reshape(-1), x["C_policy"] - x["W_policy"]
+    if np.unique(game).size != len(plan["unseen"]["generations"]) * plan["unseen"]["games"]:
+        return invalid([f"{np.unique(game).size} games were read"])
+    out["gain"] = {**mean_and_error(gain, game), "C": float(x["C_policy"].mean()), "W": float(x["W_policy"].mean())}
+    sources, line = json.loads((inputs / "sources.json").read_text()), {}
+    for g in learned(plan):
+        line[g] = sources[str(g)]["window"]["heldout_average"]["policy_ce"] - json.loads((run / f"W/gen_{g:04d}/window.json").read_text())["heldout_average"]["policy_ce"]
+    eighth = max(1, plan["windows"] // 4)
+    out["reported_only"] = {
+        "1 handed over: policy loss of W with another game's planes minus that of C": mean_and_error(x["W_other_policy"] - x["C_policy"], game),
+        "2 the gain where nobody wins a man by taking": mean_and_error(gain, game, ~x["loud"]), "2 the gain where somebody does": mean_and_error(gain, game, x["loud"]),
+        "value loss of C minus that of W": mean_and_error(x["C_value"] - x["W_value"], game),
+        "gain on each window's held-out games, mean of each quarter": [float(np.mean([line[g] for g in learned(plan)[i:i + eighth]])) for i in range(0, plan["windows"], eighth)]}
+    return {**out, "word": word(out["gain"]["mean"], plan["limits"])}
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
+    got = state(inputs, run)
+    write_json(Path(a.out), got)
+    if got["word"] is None:
+        print(f"none yet; {got['windows']} windows are learned; next: {got['next']}")
+        return 0
+    if got["word"] == "INVALID":
+        print("INVALID: " + "; ".join(got["problems"][:3]) + (f" and {len(got['problems']) - 3} more" if len(got["problems"]) > 3 else ""))
+        return 0
+    g, limits = got["gain"], load(inputs, whole=False)["limits"]
+    print(f"{got['word']}: gain {g['mean']:+.5f} nats of policy loss (standard error over games {g['standard_error']:.5f}; C {g['C']:.5f}, W {g['W']:.5f}, {g['rows']} rows). "
+          f"Under {limits['closed_below']} CLOSED, from {limits['step_2_from']} on STEP 2, which needs a new word of the owner" + ("" if got["registered_plan"] else " (not the registered plan: a rehearsal)"))
+    for name, x in got["reported_only"].items():
+        print(f"  reported only, {name}: " + (", ".join(f"{v:+.5f}" for v in x) if isinstance(x, list) else f"{x['mean']:+.5f} (se {x['standard_error']:.5f}, {x['rows']} rows)"))
+    return 0
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    on = ("pin", "inputs", "run", "scratch", "device")
+    commands: dict[str, tuple[Callable[[argparse.Namespace], int], tuple[str, ...]]] = {
+        "copy": (cmd_copy, ("pin", "inputs", "links", "names")), "planes": (cmd_planes, ("pin", "inputs", "scratch")), "seal": (cmd_seal, ("pin", "inputs")),
+        "prove": (cmd_prove, on), "train": (cmd_train, on), "score": (cmd_score, on), "read": (cmd_read, ("inputs", "run", "out"))}
+    for name, (_, needs) in commands.items():
+        s = sub.add_parser(name)
+        for flag in needs:
+            s.add_argument(f"--{flag}", required=True)
+        if name in ("copy", "planes", "seal"):
+            s.add_argument("--plan-core", default=None, help="a rehearsal's own plan (default: the registered one)")
+        if name in ("copy", "planes"):
+            s.add_argument("--minutes", type=float, default=0.0, help="begin no generation that would end after so many minutes")
+            s.add_argument("--pause", type=float, default=0.0, help="seconds of rest after each generation")
+            s.add_argument("--quiet", default="", help="files, separated by commas, whose presence ends the command after the generation in progress")
+        if name == "train":
+            s.add_argument("--net", choices=("W", "X"), default="W")
+            s.add_argument("--owner-has-allowed-step-2", action="store_true")
+    a = p.parse_args()
+    return commands[a.command][0](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

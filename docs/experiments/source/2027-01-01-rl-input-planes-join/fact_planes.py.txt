@@ -1,0 +1,138 @@
+"""fact_planes.py: the 144 planes that join the line's 175 stored ones (docs/experiments/2027-01-01-rl-input-planes-join.md). Made from the stored row alone: NumPy and the
+repository's own encoder, no torch.
+
+The side to move is at the bottom. Square = row * 8 + column. Our men are 1 to 6 (P N B R Q K), theirs 7 to 12. Plane by plane:
+
+    0-95     the first man on each line: for each of the 8 queen directions 12 planes, kind and owner of the first man met from this square; nothing if the line runs off the board
+    96-111   for each of the 8 knight jumps: our knight stands there; their knight stands there
+    112-131  the encoder's own later planes: v3_checks 4, v3_xray 6, v3_see 2, v3_passers 8
+    132-141  the same on every square: material difference and own count for P N B R Q, divided by 8 2 2 2 1
+    142      the same on every square: one bishop each, on squares of different colour
+    143      the men that give check now
+
+Kept as they are in the screens of 2026-12-30 (`facts.py`), whose small nets learned from them; the frozen planes of that screen are reproduced bit for bit."""
+from __future__ import annotations
+
+from typing import Any
+
+import numpy as np
+
+HISTORY = "lc0_root_legacy_meta"                # the encoding of the line's rows, for the one plane that the encoder derives from the en-passant mark
+STORED, JOINED = 175, 144
+DIRS = ((1, 0), (-1, 0), (0, 1), (0, -1), (1, 1), (1, -1), (-1, 1), (-1, -1))
+JUMPS = ((2, 1), (2, -1), (-2, 1), (-2, -1), (1, 2), (1, -2), (-1, 2), (-1, -2))
+LATER = ("v3_checks", "v3_xray", "v3_see", "v3_passers")
+SIZES = np.array([8, 2, 2, 2, 1], dtype=np.float32)
+#: How a plane is kept: a number a square (exchanges; how far a passed pawn has come), one number a row (the whole board), a bit a square (all others).
+SQUARES, WHOLE = np.array([122, 123, 124, 128]), np.arange(132, 143)
+BITS = np.setdiff1d(np.arange(JOINED), np.concatenate([SQUARES, WHOLE]))
+#: The planes of bits in runs: first plane, how many, where they begin among BITS.
+RUNS = [(int(BITS[i[0]]), len(i), int(i[0])) for i in np.split(np.arange(BITS.size), np.flatnonzero(np.diff(BITS) != 1) + 1)]
+
+
+def men(x: np.ndarray) -> np.ndarray:
+    """[n, 8, 8]: 0 empty, 1 to 6 ours, 7 to 12 theirs."""
+    on = np.asarray(x[:, :12]) > 0.5
+    return (on * np.arange(1, 13, dtype=np.uint8)[None, :, None, None]).sum(1).astype(np.uint8)
+
+
+def _from(a: np.ndarray, dr: int, dc: int) -> np.ndarray:
+    """``a`` seen from one step back: result[r, c] = a[r + dr, c + dc], 0 off the board."""
+    out = np.zeros_like(a)
+    out[:, max(0, -dr):8 - max(0, dr), max(0, -dc):8 - max(0, dc)] = a[:, max(0, dr):8 - max(0, -dr), max(0, dc):8 - max(0, -dc)]
+    return out
+
+
+def planes(x: np.ndarray) -> np.ndarray:
+    """[n, 144, 8, 8] float16 for stored rows ``x`` [n, 175, 8, 8]."""
+    from chess_anti_engine.encoding.plane_decode import recompute_extra_planes
+
+    if x.ndim != 4 or x.shape[1:] != (STORED, 8, 8):
+        raise ValueError(f"rows of {x.shape[1:]}, not of {STORED} planes")
+    n, m = len(x), men(x)
+    out, kinds, check = np.zeros((n, JOINED, 8, 8), np.float16), np.arange(1, 13)[:, None, None, None], np.zeros((n, 8, 8), dtype=bool)
+    for d, (dr, dc) in enumerate(DIRS):
+        first = np.zeros_like(m)
+        for _ in range(7):
+            near = _from(m, dr, dc)
+            first = np.where(near > 0, near, _from(first, dr, dc))
+        out[:, 12 * d:12 * d + 12] = np.moveaxis(first[None] == kinds, 0, 1)
+        check |= (first == 6) & ((m == 11) | (m == (10 if d < 4 else 9)))      # their queen, rook or bishop that meets our king first
+    for d, (dr, dc) in enumerate(JUMPS):
+        there = _from(m, dr, dc)
+        out[:, 96 + 2 * d], out[:, 97 + 2 * d] = there == 2, there == 8
+        check |= (there == 6) & (m == 8)
+    for dc in (-1, 1):
+        check |= (_from(m, -1, dc) == 6) & (m == 7)             # their pawns take towards us
+    full = np.asarray(x, dtype=np.float32)
+    out[:, 112:132] = np.concatenate([recompute_extra_planes(full, HISTORY, version=v)[:, 63:] for v in LATER], 1)
+    count = np.stack([(m == k).sum((1, 2)) for k in range(1, 13)], 1).astype(np.float32)
+    out[:, 132:137] = ((count[:, :5] - count[:, 6:11]) / SIZES)[:, :, None, None]
+    out[:, 137:142] = (count[:, :5] / SIZES)[:, :, None, None]
+    light = (np.add.outer(np.arange(8), np.arange(8)) % 2).astype(bool)
+    ours, theirs = (((m == k) & light).any((1, 2)) for k in (3, 9))
+    out[:, 142] = ((count[:, 2] == 1) & (count[:, 8] == 1) & (ours != theirs))[:, None, None]
+    out[:, 143] = check
+    return out
+
+
+def _turned(steps: tuple[tuple[int, int], ...]) -> np.ndarray:
+    return np.array([steps.index((dr, -dc)) for dr, dc in steps])
+
+
+#: The order of the planes once the files are mirrored: a line to the right becomes one to the left.
+MIRROR = np.concatenate([(_turned(DIRS)[:, None] * 12 + np.arange(12)).ravel(), 96 + (_turned(JUMPS)[:, None] * 2 + np.arange(2)).ravel(), np.arange(112, JOINED)])
+
+
+def mirrored(p: np.ndarray) -> np.ndarray:
+    """The planes of the boards with their files mirrored."""
+    return p[:, MIRROR][:, :, :, ::-1]
+
+
+class Packed:
+    """Planes of many rows in small room, rebuilt bit for bit: 1,566 bytes a row instead of 18,432. A plane that is not what BITS, SQUARES and WHOLE say of it is refused."""
+
+    def __init__(self, bits: np.ndarray, squares: np.ndarray, whole: np.ndarray) -> None:
+        if not (bits.dtype == np.uint8 and squares.dtype == whole.dtype == np.float16 and len(bits) == len(squares) == len(whole)
+                and bits.shape[1:] == (BITS.size * 8,) and squares.shape[1:] == (SQUARES.size, 8, 8) and whole.shape[1:] == (WHOLE.size,)):
+            raise ValueError("not the packed planes of this program")
+        self.bits, self.squares, self.whole = bits, squares, whole
+
+    def __len__(self) -> int:
+        return len(self.bits)
+
+    @property
+    def nbytes(self) -> int:
+        return int(self.bits.nbytes + self.squares.nbytes + self.whole.nbytes)
+
+    @classmethod
+    def of(cls, p: np.ndarray) -> Packed:
+        if p.dtype != np.float16 or p.shape[1:] != (JOINED, 8, 8):
+            raise ValueError(f"planes of {p.dtype} {p.shape[1:]}")
+        raw = p[:, BITS].view(np.uint16)
+        if not ((raw == 0) | (raw == 0x3C00)).all():
+            raise ValueError("a plane of bits holds another number than 0 and 1")
+        whole = p[:, WHOLE, 0, 0]
+        if not (p[:, WHOLE] == whole[:, :, None, None]).all():
+            raise ValueError("a plane for the whole board differs from square to square")
+        return cls(np.packbits((raw == 0x3C00).reshape(len(p), BITS.size * 64), axis=1), p[:, SQUARES].copy(), whole.copy())
+
+    def take(self, rows: Any, out: np.ndarray | None = None) -> np.ndarray:
+        """The planes of these rows; into ``out`` if given, which may be a part of a wider batch."""
+        rows = np.asarray(rows)
+        if out is None:
+            out = np.empty((rows.size, JOINED, 8, 8), dtype=np.float16)
+        flat = np.unpackbits(self.bits[rows], axis=1).reshape(rows.size, BITS.size, 8, 8)
+        numbers = out.view(np.uint16)                           # a bit becomes the bytes of 0.0 or 1.0; turning whole numbers into halves would take ten times as long
+        for first, size, at in RUNS:
+            np.multiply(flat[:, at:at + size], np.uint16(0x3C00), out=numbers[:, first:first + size], dtype=np.uint16, casting="unsafe")
+        out[:, SQUARES] = self.squares[rows]
+        out[:, WHOLE] = self.whole[rows][:, :, None, None]
+        return out
+
+    def only(self, rows: Any) -> Packed:
+        return Packed(self.bits[rows], self.squares[rows], self.whole[rows])
+
+    @classmethod
+    def joined(cls, parts: list[Packed]) -> Packed:
+        return cls(*(np.concatenate([getattr(p, k) for p in parts]) for k in ("bits", "squares", "whole")))
