@@ -601,6 +601,7 @@ def test_the_programs_of_the_two_forms_are_not_taken_for_each_other(tmp_path: Pa
     for filled in (False, True):
         folder = _filled(tmp_path / str(filled) / cf.CACHE, filled)
         assert cf.why_fill(folder, filled) is None
+        assert cf.why_fill(folder) is None      # who names no form asks whether the folder is whole: a job, before its players load ahead
         assert str(cf.why_fill(folder, not filled)).startswith("it holds the programs of nets that are fed")
 
 

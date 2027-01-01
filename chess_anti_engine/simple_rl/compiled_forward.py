@@ -128,11 +128,13 @@ def other_form(folder: Path, packed: bool) -> str | None:
     return "the programs of nets that are fed planes, or was begun for them (without --packed-input)"
 
 
-def why_fill(folder: Path, packed: bool = False) -> str | None:
+def why_fill(folder: Path, packed: bool | None = None) -> str | None:
     """Why the folder has to be filled (anew), or None: its programs can be used. Files that were added since do no harm: a process with helpers may
-    have made what it missed."""
+    have made what it missed. ``packed``: the form in which the asker's net is fed; None: the one that the folder is for."""
     if not folder.exists():
         return "there was none"
+    if packed is None:
+        packed = (folder / PACKED_MARK).exists()
     if (other := other_form(folder, packed)) is not None:  # and then ``empty_cache`` refuses
         return f"it holds {other}"
     try:
