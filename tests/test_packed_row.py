@@ -669,7 +669,7 @@ def test_a_folder_of_its_own_form_is_filled_anew_as_ever(tmp_path: Path) -> None
 
 #: What a clock gives, where a run lies, and what the setting itself changes in the record.
 APART = {"wall_seconds", "active_seconds", "started_at", "games_per_hour", "rows_per_second", "slowest_process_wall_seconds", "slowest_process_active_seconds",
-         "written_unix", "start_s", "seconds", "packed_input_realised", "packed_rows_run", "collect_dir"}
+         "written_unix", "start_s", "seconds", "packed_input_realised", "packed_rows_run", "collect_dir", "unpacked_positions"}
 
 
 def _steady(x: Any) -> Any:
@@ -702,6 +702,7 @@ def test_a_collect_plays_the_same_games_and_writes_the_same_rows(tmp_path: Path,
         assert x["packed_input_realised"] is True
         assert x["packed_rows_run"] > 100
     assert on.stats["packed_rows_run"] == sum(p["packed_rows_run"] for p in on.stats["procs"])
+    assert [["unpacked_positions" in p["compiled_forward"] for p in x.stats["procs"]] for x in made] == [[False], [True]]
     assert json.loads((on.gen / "manifest.json").read_text())["config"]["settings"]["packed_input"] is True
 
 
