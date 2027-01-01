@@ -61,7 +61,7 @@ def failed(which: str) -> set[str]:
     out.unlink(missing_ok=True)
     began = time.monotonic()
     try:
-        subprocess.run([sys.executable, "-u", "-m", "pytest", "-v", "--tb=line", f"--junitxml={out}", "-k", which, "tests/test_packed_row.py"], cwd=ROOT, check=False, stdout=LOG.open("w"), timeout=LIMIT_S)
+        subprocess.run([sys.executable, "-u", "-m", "pytest", "-v", "--tb=short", "--show-capture=no", f"--junitxml={out}", "-k", which, "tests/test_packed_row.py"], cwd=ROOT, check=False, stdout=LOG.open("w"), timeout=LIMIT_S)
     except subprocess.TimeoutExpired:
         return {f"HANGS for {LIMIT_S} s in " + LOG.read_text().splitlines()[-1]}
     cases = list(ET.parse(out).getroot().iter("testcase"))
@@ -76,7 +76,10 @@ def build() -> None:
 
 part, parts = int(sys.argv[1]), int(sys.argv[2])
 for which in (f"not {SLOW}", SLOW):
-    assert not (bad := failed(which)), (bad, LOG.read_text()[-6000:])
+    if bad := failed(which):
+        text = LOG.read_text()
+        print(text[text.index("= FAILURES ="):][:9000])
+        raise SystemExit(f"without a fault: {bad}")
 missed = []
 mine = FAULTS[part::parts]
 for name, file, there, instead in mine:
