@@ -1,6 +1,6 @@
 """The card's rest between two generations (``block.rest_s``, simple_rl/card_rest.py): how long it is, who waits for it, what a table may ask for, and what the audit wants to see.
 The last part makes a tiny line with the real supervisor, conductor and job, and takes the rest from the times of those who worked. Its block of twelve, the other order of ``stays`` and a lost
-player are slow, and no default run holds them:
+player are slow, and the CI leaves them out:
 
     python -m pytest -m slow tests/test_card_rest.py
 """
@@ -93,7 +93,7 @@ def _learns(at: Path, rest: CardRest | None, before: Any = None, **more: Any) ->
 
     run = _phase_run(at)
     said = train_generation(run_dir=run, generation=1, init_checkpoint=run / "gen_0000/model.pt", prev_trainer_checkpoint=None,
-                            settings=TrainSettings(**{**_COMMON, "weight_average": "ema", **more}), before_trainer=before, rest=rest)
+                            settings=TrainSettings(**_COMMON, weight_average="ema", **more), before_trainer=before, rest=rest)
     return run / "gen_0001/train", said
 
 
@@ -267,7 +267,7 @@ def test_the_first_generation_of_a_run_follows_one_that_may_know_of_no_rest(audi
 
 
 @pytest.mark.parametrize(("change", "why"), [
-    ({"said": None}, "was to let the card rest for 27 s, and its record says None"),
+    ({"said": None}, "was to let the card rest for 27 s, and its record says nothing"),
     ({"asked": 30}, "was to let the card rest for 30 s, and its record says"),
     ({"own": {"trainer_began": ENDS + 25.9}}, r"began 25\.9 s after the last work on the card, and 27 s of rest were asked for"),
     ({"own": {"last_work": ENDS - 20}}, "and by the records it was at 5000.0"),  # it counted from a player that was not the last one

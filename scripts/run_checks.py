@@ -445,12 +445,12 @@ class RunPhase(VpPhase):
     def card_rested(self) -> dict | None:
         """That the card had its whole rest before this generation's trainer if the run asks for that, and that none is spoken of if it does not. What the trainer says is compared with the
         records of those who worked before it: the players, and the learn step beside them."""
-        said, asked = read(self.d / "train/metrics.json")["summary"].get("card_rest"), run_block.rest_s(self.start)
+        said, asked = read(self.d / "train/metrics.json")["summary"].get("card_rest", {}), run_block.rest_s(self.start)
         if not asked:
-            require(said is None, f"line {self.line}: the card rested before the trainer of generation {self.g}, which the run does not ask for: {said}")
+            require(not said, f"line {self.line}: the card rested before the trainer of generation {self.g}, which the run does not ask for: {said}")
             return None
         who = f"line {self.line}: the trainer of generation {self.g}"
-        require(said is not None and said["asked_s"] == asked, f"{who} was to let the card rest for {asked} s, and its record says {said}")
+        require(said.get("asked_s") == asked, f"{who} was to let the card rest for {asked} s, and its record says {said or 'nothing'}")
         last = self.last_work()
         require(abs(said["last_work"] - last) < 1e-3, f"{who} says that the last work before it was at {said['last_work']}, and by the records it was at {last}")
         rested = said["trainer_began"] - last
