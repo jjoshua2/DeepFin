@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import contextlib
+import hashlib
 import importlib
 import json
 from collections.abc import Iterator, Sequence
@@ -343,7 +344,8 @@ def _searched(ev: Any, boards: Sequence[Any], entries: int = 0) -> dict[str, Any
     for turn in range(2):       # the second finds answers of the first
         probs, actions, values, *_ = run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(turn), cfg=cfg, evaluator=ev, cboards=[b.copy() for b in boards],
                                                              leaf_cache_entries=entries)
-        out.append((np.stack(probs).tobytes(), list(actions), np.asarray(values, dtype=np.float64).tobytes()))
+        said = np.stack(probs).tobytes() + np.asarray(values, dtype=np.float64).tobytes()
+        out.append((hashlib.sha256(said).hexdigest(), list(actions)))      # digests: pytest would take minutes to show how such bytes differ
     return {"searches": out, "cache": {k: x - counted[k] for k, x in _mcts_tree.leaf_cache_counters().items()}, "tt": _mcts_tree.tt_stats()}
 
 
@@ -375,10 +377,66 @@ def test_a_wrong_bit_in_the_words_changes_the_search(monkeypatch: pytest.MonkeyP
     assert _searched(packed, some)["searches"] != want["searches"]
 
 
-def test_the_cache_keeps_the_two_forms_apart() -> None:
+def one_position_twice(which: str) -> list[Any]:
+    """Two boards with the same men, side, rights and legal moves that are two inputs: by the way there, or by the clock."""
+    if which == "the clock":
+        return [CBoard.from_board(chess.Board(f"8/5k2/8/3R4/8/2K5/8/8 w - - {clock} 60")) for clock in (0, 40)]
+    boards = [chess.Board(), chess.Board()]
+    for b, way in zip(boards, ("g1f3 g8f6 b1c3 b8c6", "b1c3 b8c6 g1f3 g8f6"), strict=True):
+        for uci in way.split():
+            b.push_uci(uci)
+    assert boards[0] == boards[1]
+    return [CBoard.from_board(b) for b in boards]
+
+
+class _OneAnswer:
+    """An evaluator that says the same of every row."""
+    leaf_cache_identity = 1
+    supports_legal_bf16 = False
+
+    def __init__(self, packed: bool) -> None:
+        self.takes_packed_rows = packed
+
+    def evaluate_encoded(self, x: np.ndarray, **_: Any) -> tuple[np.ndarray, np.ndarray]:
+        assert x.ndim == (2 if self.takes_packed_rows else 4)
+        return np.zeros((len(x), 4672), np.float32), np.zeros((len(x), 3), np.float32)
+
+
+@pytest.mark.parametrize("which", ["the way there", "the clock"])
+def test_the_digest_of_a_packed_row_tells_two_inputs_apart(which: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The cache finds an entry by a fingerprint of the board and decides by the digest of the row. Here all boards have one fingerprint, and the net gives one
+    answer to all, so that the second search asks for the moves of the first: nothing but the digest can refuse them."""
+    from chess_anti_engine.mcts import leaf_cache
+
+    monkeypatch.setattr(leaf_cache, "_new_table", lambda capacity: _mcts_tree.LeafEvalCache(capacity, fingerprint_bits=0))
+    cfg = GumbelConfig(simulations=2, topk=2, input_history_encoding=packed_row.HISTORY, input_extra_features=packed_row.FEATURES)
+    counts = []
+    for packed in (False, True):
+        ev: Any = _OneAnswer(packed)
+        leaf_cache.drop_all()
+        first, second = one_position_twice(which)
+        seen = []
+        for board in (first, first, second):
+            before = _mcts_tree.leaf_cache_counters()
+            run_gumbel_root_many_c(None, None, device="cpu", rng=np.random.default_rng(3), cfg=cfg, evaluator=ev, cboards=[board.copy()], leaf_cache_entries=4096)
+            seen.append({k: x - before[k] for k, x in _mcts_tree.leaf_cache_counters().items()})
+        assert seen[1]["hits"] == seen[1]["lookups"] > 0        # the same board again: all from the cache
+        assert seen[2]["lookups"] == seen[1]["lookups"]
+        assert seen[2]["hits"] == 0
+        assert seen[2]["digest_rejects"] > 0
+        counts.append(seen)
+    assert counts[0] == counts[1]
+
+
+def test_the_form_of_the_rows_is_in_the_name_of_the_network() -> None:
+    """One net, one evaluator, and only what it is fed told otherwise: the cache must not take the answers of the one for the other's."""
     from chess_anti_engine.mcts.leaf_cache import network_identity, network_token
 
-    tokens = {network_token(network_identity(ev)[1], policy_temp=1.0, transport="dense") for ev in _evaluators()}
+    _, ev = _evaluators()
+    tokens = set()
+    for packed in (True, False):
+        ev.__dict__["_packed_rows"] = packed
+        tokens.add(network_token(network_identity(ev)[1], policy_temp=1.0, transport="dense"))
     assert len(tokens) == 2
 
 
