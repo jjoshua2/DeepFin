@@ -8,7 +8,7 @@ Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed. None o
 
 ## Why
 
-[The coin test](2027-01-01-rl-long-line-card-rest.md) ended with HOLDS: of 20 learn steps after a rest of about 27 s none was slow, of the 20 others 17 were [M]. Its rests were made from outside, by holding the supervisor. That record says that the lasting form may be `block.stays = "after_first_update"`.
+[The coin test](2027-01-01-rl-long-line-card-rest.md#verdict) ended with HOLDS: of 20 learn steps after a rest of about 27 s none was slow, of the 20 others 17 were [M]. Its rests were made from outside, by holding the supervisor. That record names `block.stays = "after_first_update"` as the form meant for the next pin, and says that it was not tried.
 
 **That setting would rest the card for only about 17 s [C].** So this one was built.
 
@@ -29,6 +29,22 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 - **Without `rest_s` nothing differs.** A table that does not name it has the same digest as before.
 - **Refused:** a value outside 1 to 60, a part of a second, and a table without `stays`.
 
+## What does not carry over from the coin test
+
+**With `rest_s` the trainer and the next players begin at the same moment. No record has seen that yet.**
+
+| From the last work to ..., median of 20 seals [M] | the next players | the trainer's build |
+|---|---:|---:|
+| coin test, with a rest | 27 s | 45 s |
+| coin test, as always | 4 s | 21 s |
+| `rest_s` = 27 | 27 s | 27 s [C] |
+
+- **In the 602 other seals of the record** the build came 14 to 26 s after the players had begun, and never closer [M].
+- **So the card is idle for as long as in the coin test, and what follows is different:** the players load their net while the trainer is made.
+- **In the coin test the supervisor's own work came later too.** Here only the card's work waits. That test could not separate the two.
+
+Whether the slow learn steps stay away in this form has to be measured on the card. If they do not, the next thing to try is a trainer that waits some 18 s longer than the players. In a quiet spell that costs little, because the learn step is done about 35 s before the play [M, means].
+
 ## What proves that it takes effect
 
 - **The record of every learn step** says under `card_rest` when the last work was, when the trainer went on, how long the card had rested, and how much of that the trainer waited.
@@ -40,7 +56,7 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 
 ## What it costs, and what it gives
 
-**In a bad spell a rested place was 34 s shorter, from seal to seal, the rest included** [M, by least squares over the 40 seals of the coin test, standard error about 12 s]. Not 46 s, as its second reading may be read: that one leaves out the rest itself.
+**In a bad spell a rested place was 34 s shorter, from seal to seal, the rest included** [M, by least squares over the 40 seals of the coin test, standard error about 12 s]. Its own record gets 32 s from pairs of the same seals, with a range of 13 to 50 s. Both are for the coin test's form, and not for this one.
 
 **In a quiet spell a rest of 27 s only costs time** [C]:
 
@@ -77,5 +93,6 @@ Seconds for each later place [C, a simple model with the shares from the records
 ## Before a table uses it
 
 1. **On the card, one block of at least three generations:** rests of 27 s and more at every place, games and rows equal to those without, and the seconds from seal to seal beside the line's own.
-2. **How long it should be.** 27 s is what was tried. Shorter ones are known only from rests that came by themselves.
-3. **A table and a record of its own,** a new pin, and the line's rules for both.
+2. **In a bad spell, the share of slow learn steps with this form.** The coin test's result does not answer that. In a quiet spell nothing can be read.
+3. **How long it should be.** 27 s is what was tried. Shorter ones are known only from rests that came by themselves.
+4. **A table and a record of its own,** a new pin, and the line's rules for both.
