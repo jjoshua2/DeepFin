@@ -280,8 +280,7 @@ class Block:
     def rests(self, phase: Any) -> None:
         """The rows of this learn step are ready, and its trainer is not made yet: the card rests. Players who would begin at the seal begin after that."""
         assert self.rest is not None
-        procs = read(phase.d / "collect/stats.json")["procs"]
-        self.rest.waits(max(run_block.ended(p) for p in procs))
+        self.rest.waits(phase.last_work())
         self._begins_at_once()
 
     def _begins_at_once(self) -> None:

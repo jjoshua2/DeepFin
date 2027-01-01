@@ -44,7 +44,7 @@ class Clock:
 
 def test_it_lasts_from_the_last_work_until_the_trainer_goes_on(monkeypatch, capsys):
     clock, rest = Clock(monkeypatch), CardRest(27)
-    rest.waits(played=985.0)  # 15 s ago: the rows were read since
+    rest.waits(985.0)  # 15 s ago: the rows were read since
     assert clock.slept == pytest.approx(12)
     clock.now += 0.5  # the players were told to begin
     rest.ends()
@@ -53,31 +53,21 @@ def test_it_lasts_from_the_last_work_until_the_trainer_goes_on(monkeypatch, caps
     assert rest.says() == {"asked_s": 27.0, "last_work": 985.0, "trainer_began": 1012.5, "rested_s": 27.5, "waited_s": 12.0, "trainer_left": 1112.5}
 
 
-def test_the_work_of_the_learn_step_before_counts_when_it_ended_later(monkeypatch):
-    clock, rest = Clock(monkeypatch), CardRest(27)
-    rest.waits(played=clock.now)
-    rest.ends()
-    rest.says()  # the trainer left the card at 1027
-    clock.now, clock.slept = 1030.0, 0.0
-    rest.waits(played=1010.0)  # its players were done before that
-    assert clock.slept == pytest.approx(24)
-    rest.ends()
-    assert rest.says()["last_work"] == 1027.0
-
-
 def test_nobody_waits_for_a_rest_that_is_over(monkeypatch):
     clock, rest = Clock(monkeypatch), CardRest(27)
-    rest.waits(played=900.0)
+    rest.waits(900.0)
     rest.ends()
     assert (clock.slept, rest.says()["rested_s"], rest.says()["waited_s"]) == (0, 100.0, 0.0)
 
 
-@pytest.mark.parametrize("step", [-3600.0, 3600.0])
-def test_a_clock_that_is_set_makes_nobody_wait_longer_than_a_whole_rest(monkeypatch, step):
+@pytest.mark.parametrize(("step", "waits"), [(-5.0, 32.0), (-3600.0, 54.0), (3600.0, 0.0)])
+def test_a_clock_that_is_set_costs_some_seconds_and_never_more_than_two_rests(monkeypatch, step, waits):
     clock, rest = Clock(monkeypatch), CardRest(27)
-    played, clock.step = clock.now, step
-    rest.waits(played)
-    assert clock.slept == (27 if step < 0 else 0)
+    last, clock.step = clock.now, step
+    rest.waits(last)
+    assert clock.slept == waits
+    rest.ends()
+    assert (rest.says()["rested_s"] >= 27) is (step > -27)  # so a small step rejects no generation
 
 
 def test_a_learn_step_for_which_nobody_waited_is_refused(monkeypatch):
@@ -87,7 +77,7 @@ def test_a_learn_step_for_which_nobody_waited_is_refused(monkeypatch):
         rest.says()
     with pytest.raises(RuntimeError, match="nobody waited for that"):
         rest.ends()
-    rest.waits(played=1000.0)
+    rest.waits(1000.0)
     rest.ends()
     with pytest.raises(RuntimeError, match="nobody waited for that"):  # the wait before one learn step is not another one's
         rest.ends()
@@ -156,18 +146,16 @@ def test_only_a_job_that_stays_can_keep_it(tmp_path, monkeypatch):
 
 
 @pytest.mark.parametrize("order", run_block.STAYS)
-def test_players_that_stay_begin_after_the_rest(kept, monkeypatch, tmp_path, order):
+def test_players_that_stay_begin_after_the_rest(kept, monkeypatch, order):
     b = kept.block(order)
     rested: list[float] = []
     b.rest = CardRest(27)
-    monkeypatch.setattr(b.rest, "waits", lambda played: (rested.append(played), kept.began.append("rest")))
-    (tmp_path / "collect").mkdir()
-    (tmp_path / "collect/stats.json").write_text(json.dumps({"procs": [{"started_at": 100.0, "wall_seconds": 60.0}, {"started_at": 101.0, "wall_seconds": 61.5}, {"started_at": 102.0, "wall_seconds": 7.0}]}))
+    monkeypatch.setattr(b.rest, "waits", lambda last: (rested.append(last), kept.began.append("rest")))
     for g in (1, 2, 3):
         kept.began.clear()
         kept.says(why=None)
         phase = _phase(g)
-        phase.d = tmp_path
+        phase.last_work = lambda g=g: 160.0 + g
         b.sealed(phase)
         assert kept.began == []
         b.rests(phase)
@@ -176,17 +164,15 @@ def test_players_that_stay_begin_after_the_rest(kept, monkeypatch, tmp_path, ord
         b.holds.takes()
         assert kept.began == ["rest", g + 1]
         b.words = None
-    assert rested == [162.5] * 3  # the last record of all
+    assert rested == [161.0, 162.0, 163.0]
 
 
-def test_players_that_end_at_the_seal_are_given_nothing_after_the_rest(kept, monkeypatch, tmp_path):
+def test_players_that_end_at_the_seal_are_given_nothing_after_the_rest(kept, monkeypatch):
     b = kept.block()
     b.holds.taken, b.rest, b.next = {}, CardRest(27), None
     monkeypatch.setattr(b.rest, "waits", lambda _: None)
-    (tmp_path / "collect").mkdir()
-    (tmp_path / "collect/stats.json").write_text(json.dumps({"procs": [{"started_at": 1.0, "wall_seconds": 1.0}]}))
     phase = _phase(4)
-    phase.d = tmp_path
+    phase.last_work = lambda: 1.0
     b.sealed(phase)
     b.rests(phase)
     assert (b.crew.ended, kept.began) == (True, [])
@@ -248,13 +234,23 @@ def audit(tmp_path, monkeypatch) -> Any:
         phase.players_rested(stats)
         return phase.train_check({})["lever"].get("card_rest"), phase.collected.get("card_rest")
 
-    return SimpleNamespace(says=says, own=own, before=before)
+    return SimpleNamespace(says=says, own=own, before=before, phase=phase)
 
 
 def test_the_row_of_a_generation_says_how_long_the_card_rested(audit):
     assert audit.says() == ({"rested_s": 27.2, "waited_s": 12.0}, {"asked_s": 27, "players_began_s": 27.5})
     later = {**audit.own, "last_work": ENDS + 40, "trainer_began": ENDS + 67.1}  # the trainer before was not done when the players were
     assert audit.says(said=later, prev={**audit.before, "trainer_left": ENDS + 40})[0] == {"rested_s": 27.1, "waited_s": 12.0}
+
+
+def test_the_last_work_is_the_players_or_that_of_the_learn_step_beside_them(audit):
+    audit.says()
+    assert audit.phase.last_work() == ENDS  # of the player that ended last
+    with pytest.raises(ValueError, match=r"by the records it was at 5003\.0"):
+        audit.says(prev={**audit.before, "trainer_left": ENDS + 3})
+    assert audit.phase.last_work() == ENDS + 3
+    audit.says(prev=None, base=4)
+    assert audit.phase.last_work() == ENDS
 
 
 def test_a_run_that_does_not_ask_says_nothing_of_it(audit):
