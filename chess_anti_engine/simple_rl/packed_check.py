@@ -4,8 +4,7 @@ The program gives out the planes that it has made and reads (``packed_forward.UN
 encoder writes for the same boards: for every batch size, because each has a program of its own, and on the device that the player plays on. The
 answers of the net would not show a wrong bit of one plane: their limits are far wider than what it changes.
 
-The boards are the collect's own openings and ``boards``: what openings do not have. Every plane is set somewhere and empty somewhere among them
-(tests/test_packed_row.py)."""
+The boards (``boards``) have what openings do not. Every plane is set somewhere and empty somewhere among them (tests/test_packed_row.py)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -86,14 +85,13 @@ def boards() -> list[Any]:
 
 
 class Unpacking:
-    """Rows, and what every program has to make of them."""
+    """The rows of ``boards``, and what every program has to make of them."""
 
-    def __init__(self, openings: Sequence[chess.Board]) -> None:
-        from chess_anti_engine.encoding._lc0_ext import CBoard
+    def __init__(self) -> None:
         from chess_anti_engine.encoding.packed_row import PLANES, encode_rows
         from chess_anti_engine.mcts._mcts_tree import batch_encode_146_lc0_root_legacy_meta
 
-        held = [CBoard.from_board(b) for b in openings] + boards()
+        held = boards()
         self.words = encode_rows(held)
         self.live = np.empty((len(held), PLANES, 8, 8), dtype=np.float32)
         batch_encode_146_lc0_root_legacy_meta(held, self.live)

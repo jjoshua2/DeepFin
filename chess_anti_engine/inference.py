@@ -843,7 +843,7 @@ class _EagerForwardGraphs:
 
     @contextlib.contextmanager
     def beside(self) -> Generator[None]:
-        """For a forward of the owner's net outside the graphs, by kernels that they have recorded: on the stream of the warm-ups, in the memory that those left."""
+        """For a forward of the owner's net outside the graphs, as a warm-up is one: on the stream of the warm-ups."""
         caller = torch.cuda.current_stream(self._owner.device)
         self._side.wait_stream(caller)
         with torch.cuda.stream(self._side):
@@ -1115,7 +1115,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     def unpacked(self, words: np.ndarray) -> torch.Tensor:
         """The planes that the compiled net makes of packed rows and reads, [rows, 175, 64] in its own dtype, on the host. They come out of the program that
         answers for a batch of this size (``rows_run``), called as it is for an answer: the same autocast, the same device. On a card that is the program
-        that the captured graph holds, run on the stream of its warm-up, whose memory is there already."""
+        that the captured graph holds, run on the stream of its warm-up. Ask before the first answer of a size: the warm-up then uses the same memory, and
+        the capture gives it back. Asked later, it stays with the process."""
         from chess_anti_engine.model.packed_forward import UNPACKED
 
         ensure_usable(self)

@@ -527,12 +527,12 @@ def test_the_c_search_refuses_a_buffer_that_it_would_read_otherwise(buffer: np.n
 
 # ---------------------------------------------------------------- the check before the first game
 
-def _starts(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+def _starts(monkeypatch: pytest.MonkeyPatch, ev: DirectGPUEvaluator | None = None) -> dict[str, Any]:
     from chess_anti_engine.encoding.model_inputs import encode_positions_batch_for_model
 
     monkeypatch.setattr(cf, "programs", lambda: {"programs": 2, "breaks": 0, "from_disk": 0})
     exact = _net()
-    ev = _evaluator(PackedForward(exact), sizes=(4, 8))
+    ev = ev or _evaluator(PackedForward(exact), sizes=(4, 8))
     boards = collect_mod._start_positions([{"line": x} for x in LINES])
     planes = encode_positions_batch_for_model(exact, boards)
     return cf.start(ev, (4, 8), boards, planes, cf.exact_answers(exact, planes, "cpu", chunk=4))
@@ -542,7 +542,7 @@ def test_a_player_holds_the_rows_against_the_live_encoder_before_it_plays(monkey
     got = _starts(monkeypatch)
     assert got["sizes"] == [4, 8]
     assert got["prior_mean"] < 0.002
-    assert got["unpacked_positions"] == len(LINES) + len(packed_check.boards()) > 400
+    assert got["unpacked_positions"] == len(packed_check.boards()) > 400
     real = packed_row.encode_rows
 
     def planted(boards: Sequence[Any], out: np.ndarray | None = None) -> np.ndarray:
@@ -550,8 +550,24 @@ def test_a_player_holds_the_rows_against_the_live_encoder_before_it_plays(monkey
         words[-1, 130] ^= 1 << 20     # one bit of one plane of the last position: far too little for the comparison of the answers
         return words
     monkeypatch.setattr(packed_row, "encode_rows", planted)
-    with pytest.raises(cf.NotCompiled, match=r"the program for 4 rows does not make the live encoder's planes of packed rows: 1 of \d+ positions differ"):
+    with pytest.raises(cf.NotCompiled, match=r"the program for 4 rows does not make the live encoder's planes of packed rows: 1 of the \d+ boards of the check differ"):
         _starts(monkeypatch)
+
+
+def test_its_programs_are_looked_at_before_their_first_answer_and_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Before: on a card the memory is then that of the warm-up. Once: a process that stays has the same programs for the next net."""
+    asked: list[tuple[str, int]] = []
+    for name in ("unpacked", "evaluate_encoded"):
+        real = getattr(DirectGPUEvaluator, name)
+        monkeypatch.setattr(DirectGPUEvaluator, name, lambda self, x, name=name, real=real: asked.append((name, len(x))) or real(self, x))
+    ev = _evaluator(PackedForward(_net()), sizes=(4, 8))
+    first = _starts(monkeypatch, ev)
+    assert list(dict.fromkeys(asked)) == [("unpacked", 4), ("evaluate_encoded", 4), ("unpacked", 8), ("evaluate_encoded", 8)]
+    asked.clear()
+    assert _starts(monkeypatch, ev)["unpacked_positions"] == first["unpacked_positions"]
+    assert asked == [("evaluate_encoded", 4), ("evaluate_encoded", 8)]
+    _starts(monkeypatch)        # another evaluator has programs of its own
+    assert ("unpacked", 8) in asked
 
 
 #: What a program could do wrong so that no opening shows it: words in, words out. En passant on the first file, a clock of 100, a repetition seven plies ago, a single right.
