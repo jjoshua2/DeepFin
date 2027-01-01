@@ -451,12 +451,16 @@ class RunPhase(VpPhase):
             return None
         who = f"line {self.line}: the trainer of generation {self.g}"
         require(said is not None and said["asked_s"] == asked, f"{who} was to let the card rest for {asked} s, and its record says {said}")
-        last, before = max(run_block.ended(p) for p in read(self.d / "collect/stats.json")["procs"]), self.rest_before()
-        last = last if before is None else max(last, before["trainer_left"])
+        last = self.last_work()
         require(abs(said["last_work"] - last) < 1e-3, f"{who} says that the last work before it was at {said['last_work']}, and by the records it was at {last}")
         rested = said["trainer_began"] - last
         require(rested >= asked - run_block.REST_CLOCK_S, f"{who} began {rested:.1f} s after the last work on the card, and {asked} s of rest were asked for")
         return {"rested_s": round(rested, 1), "waited_s": round(said["waited_s"], 1)}
+
+    def last_work(self) -> float:
+        """When somebody last gave the card work before this generation's trainer: its players, or the learn step beside them, which a run without a rest does not say."""
+        before = self.rest_before()
+        return max([run_block.ended(p) for p in read(self.d / "collect/stats.json")["procs"]] + ([] if before is None else [before["trainer_left"]]))
 
     def rest_before(self) -> dict | None:
         """What the generation before says of its rest. None: it was made by a run that asked for none."""

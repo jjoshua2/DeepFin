@@ -19,21 +19,20 @@ from typing import Any
 
 
 class CardRest:
-    """Of one process. One that makes several learn steps gives them the same one, as ``held_memory.HeldMemory``: it knows when the one before had done its work."""
+    """Of one process. One that makes several learn steps gives them the same one. Before each of them somebody calls ``waits``, and the learn step calls the others."""
 
     def __init__(self, seconds: float) -> None:
         self.seconds = float(seconds)
-        self._left: float | None = None  # when the learn step before had done its last work on the card
         self._last: float | None = None  # the last work before this rest
         self._waited = 0.0
         self._said: dict[str, Any] | None = None
 
-    def waits(self, played: float) -> None:
-        """Returns when the card has rested. ``played``: the last record of the generation's players."""
-        self._last, self._said = played if self._left is None else max(played, self._left), None
+    def waits(self, last_work: float) -> None:
+        """Returns when the card has rested. ``last_work``: when somebody last gave it work."""
+        self._last, self._said = last_work, None
         begun = time.monotonic()
-        # Never longer than the whole rest, whatever becomes of the clock that the others read.
-        while (more := min(self._last + self.seconds - time.time(), begun + self.seconds - time.monotonic())) > 0:
+        # A clock that is set back by less than the rest costs as many seconds. One that is set back further ends the wait here, and the audit will refuse the generation.
+        while (more := min(last_work + self.seconds - time.time(), begun + 2 * self.seconds - time.monotonic())) > 0:
             time.sleep(more)
         self._waited = time.monotonic() - begun
 
@@ -51,5 +50,4 @@ class CardRest:
         """For the record of the learn step, when it has done its last work on the card."""
         if self._said is None:
             raise RuntimeError("the card was to rest before this learn step, and did not")
-        self._left = time.time()
-        return {**self._said, "trainer_left": self._left}
+        return {**self._said, "trainer_left": time.time()}
