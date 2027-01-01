@@ -1,0 +1,174 @@
+{
+ "what": "CR, the test of the card's rest by a coin on the line LV, A-2910 to A-2955, 2027-01-01. What its verdict rests on.",
+ "reader": {
+  "command": "python3 -I reader.py 1",
+  "output": [
+   "HOLDS",
+   "rest: 0 of 20 learn steps slow, 0 seals missing; rest 27 s (median); 20 rests of 20 s and more; seal to the last work before the next: 175 s (mean of 20); the archive worked beside 3",
+   "as always: 17 of 20 learn steps slow, 0 seals missing; rest 4 s (median); 0 rests of 20 s and more; seal to the last work before the next: 221 s (mean of 20); the archive worked beside 1",
+   "second reading, inside the blocks: -46 s with a rest (by block: -48, -39, -72, -26)"
+  ]
+ },
+ "banked": {
+  "where": "the kit's folder CARD-REST-20270101, among the operations of the training computer; the stamps are those of the job logs of LV's seventh link, and the players' times those of its sealed collects (stats.json)",
+  "seals.jsonl": {
+   "sha256": "36f069a853b1078766855b6c904737c7df0d909d3a36cd24a9e2d000707483e8",
+   "bytes": 8770,
+   "lines": 45
+  },
+  "sealed_before_the_start": {
+   "SHA256SUMS": "1d6265acdb68b47b6668e1ca3487919b4458db63a5607fc13a97a1f97cd09f4b",
+   "rest.py": "493d1141af53d38148899102939d649797b60eda5da69969c285ab224b8e405a",
+   "reader.py": "06a89e9f2a350adb32001a37b1eb7496deaf4dda8527fc1235c878d32662e9b2",
+   "list.json": "fce4956ee2f1c21df75823d5085a1ef3de0f03b13fbd04541b05ec15d7cca3b7"
+  }
+ },
+ "definitions": {
+  "rows": "one for each seal of the test. Times are seconds since 1970-01-01 UTC. hold: when the supervisor was stopped and let go. archive: whether the archive of old files worked beside this generation, by its own notes. before_post_train_readings: that stamp of the generation before. players_ended: the last player's end of this generation's play. next_players_*: of the play of the next generation, which runs beside this learn step",
+  "slow": "receipt_written - last_update > 25, or last_update - first_update > 115",
+  "rest": "min(next_players_began, first_update) - max(players_ended, before_post_train_readings)",
+  "work": "max(next_players_ended, post_train_readings) - collect_sealed: from the seal to the last work before the next one",
+  "pairs": "for each seal at the places 2 to 10: collect_sealed of the next generation minus its own collect_sealed. Both lie in the same block and both are seals of the test, so no beginning of a block is in it. Grouped by the coin of this seal and that of the next one. Each entry: [this generation, seconds]. Not registered: made after the word was known"
+ },
+ "summary": {
+  "rest": {
+   "seals": 20,
+   "slow": 0,
+   "rest_median_s": 26.7,
+   "rests_of_20_s": 20,
+   "work_mean_s": 174.7,
+   "archive": 3,
+   "seal_after_players_ended_median_s": 25.4,
+   "trainer_build_after_players_ended_median_s": 45.3,
+   "next_players_after_players_ended_median_s": 26.7
+  },
+  "as always": {
+   "seals": 20,
+   "slow": 17,
+   "rest_median_s": 3.6,
+   "rests_of_20_s": 0,
+   "work_mean_s": 220.9,
+   "archive": 1,
+   "seal_after_players_ended_median_s": 2.6,
+   "trainer_build_after_players_ended_median_s": 21.0,
+   "next_players_after_players_ended_median_s": 3.6
+  }
+ },
+ "holds_s": {
+  "mean": 51.4,
+  "least": 25.2,
+  "most": 80.7
+ },
+ "pairs": {
+  "as always, then as always": {
+   "n": 8,
+   "mean_s": 232.3,
+   "each": [
+    [2914, 190.9],
+    [2915, 246.6],
+    [2922, 242.8],
+    [2923, 246.8],
+    [2939, 271.5],
+    [2940, 230.3],
+    [2941, 213.0],
+    [2952, 216.9]
+   ]
+  },
+  "as always, then rest": {
+   "n": 11,
+   "mean_s": 238.5,
+   "each": [
+    [2911, 300.8],
+    [2916, 254.5],
+    [2918, 239.3],
+    [2924, 238.7],
+    [2927, 194.1],
+    [2929, 217.4],
+    [2935, 275.6],
+    [2942, 288.1],
+    [2947, 185.9],
+    [2950, 192.5],
+    [2953, 236.9]
+   ]
+  },
+  "rest, then as always": {
+   "n": 11,
+   "mean_s": 177.4,
+   "each": [
+    [2910, 213.0],
+    [2913, 168.5],
+    [2917, 170.5],
+    [2926, 171.5],
+    [2928, 169.9],
+    [2934, 171.5],
+    [2938, 182.1],
+    [2946, 171.1],
+    [2949, 174.4],
+    [2951, 177.9],
+    [2954, 181.5]
+   ]
+  },
+  "rest, then rest": {
+   "n": 6,
+   "mean_s": 200.4,
+   "each": [
+    [2912, 223.3],
+    [2925, 199.8],
+    [2930, 196.0],
+    [2936, 192.6],
+    [2937, 195.5],
+    [2948, 195.3]
+   ]
+  }
+ },
+ "gain_if_every_seal_were_rested": {
+  "mean_s": 31.9,
+  "range_95_s": [
+   13.4,
+   49.8
+  ],
+  "how": "'as always, then as always' minus 'rest, then rest'. Range: both groups drawn again with replacement 100,000 times, random.Random(20270101). Rough: 8 and 6 pairs, taken as independent"
+ },
+ "rows": [
+  {"g": 2910, "block": 1, "place": 2, "coin": "rest", "did": "held", "hold": [1798800721.12, 1798800801.85], "archive": true, "before_post_train_readings": 1798800719.18, "players_ended": 1798800789.55, "collect_sealed": 1798800815.94, "trainer_build_started": 1798800834.9, "first_update": 1798800844.52, "last_update": 1798800934.08, "post_train_readings": 1798800943.0, "receipt_written": 1798800951.95, "next_players_began": 1798800816.99, "next_players_ended": 1798801026.25},
+  {"g": 2911, "block": 1, "place": 3, "coin": "as always", "did": "as always", "hold": null, "archive": true, "before_post_train_readings": 1798800943.0, "players_ended": 1798801026.25, "collect_sealed": 1798801028.93, "trainer_build_started": 1798801048.53, "first_update": 1798801056.9, "last_update": 1798801184.35, "post_train_readings": 1798801233.63, "receipt_written": 1798801251.6, "next_players_began": 1798801029.79, "next_players_ended": 1798801302.71},
+  {"g": 2912, "block": 1, "place": 4, "coin": "rest", "did": "held", "hold": [1798801251.67, 1798801314.99], "archive": true, "before_post_train_readings": 1798801233.63, "players_ended": 1798801302.71, "collect_sealed": 1798801329.77, "trainer_build_started": 1798801349.63, "first_update": 1798801358.76, "last_update": 1798801448.42, "post_train_readings": 1798801457.37, "receipt_written": 1798801459.12, "next_players_began": 1798801330.92, "next_players_ended": 1798801526.78},
+  {"g": 2913, "block": 1, "place": 5, "coin": "rest", "did": "held", "hold": [1798801459.35, 1798801538.85], "archive": true, "before_post_train_readings": 1798801457.37, "players_ended": 1798801526.78, "collect_sealed": 1798801553.07, "trainer_build_started": 1798801571.41, "first_update": 1798801580.45, "last_update": 1798801673.22, "post_train_readings": 1798801681.76, "receipt_written": 1798801683.57, "next_players_began": 1798801554.23, "next_players_ended": 1798801718.95},
+  {"g": 2914, "block": 1, "place": 6, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798801681.76, "players_ended": 1798801718.95, "collect_sealed": 1798801721.55, "trainer_build_started": 1798801738.87, "first_update": 1798801748.31, "last_update": 1798801838.14, "post_train_readings": 1798801874.47, "receipt_written": 1798801880.64, "next_players_began": 1798801722.39, "next_players_ended": 1798801908.93},
+  {"g": 2915, "block": 1, "place": 7, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798801874.47, "players_ended": 1798801908.93, "collect_sealed": 1798801912.49, "trainer_build_started": 1798801929.89, "first_update": 1798801938.29, "last_update": 1798802071.68, "post_train_readings": 1798802110.16, "receipt_written": 1798802117.57, "next_players_began": 1798801913.58, "next_players_ended": 1798802156.67},
+  {"g": 2916, "block": 1, "place": 8, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798802110.16, "players_ended": 1798802156.67, "collect_sealed": 1798802159.1, "trainer_build_started": 1798802176.64, "first_update": 1798802185.62, "last_update": 1798802261.43, "post_train_readings": 1798802350.02, "receipt_written": 1798802351.99, "next_players_began": 1798802159.94, "next_players_ended": 1798802388.7},
+  {"g": 2917, "block": 1, "place": 9, "coin": "rest", "did": "held", "hold": [1798802352.0, 1798802400.9], "archive": false, "before_post_train_readings": 1798802350.02, "players_ended": 1798802388.7, "collect_sealed": 1798802413.63, "trainer_build_started": 1798802432.71, "first_update": 1798802441.78, "last_update": 1798802533.27, "post_train_readings": 1798802542.69, "receipt_written": 1798802544.49, "next_players_began": 1798802414.7, "next_players_ended": 1798802581.59},
+  {"g": 2918, "block": 1, "place": 10, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798802542.69, "players_ended": 1798802581.59, "collect_sealed": 1798802584.15, "trainer_build_started": 1798802601.37, "first_update": 1798802610.34, "last_update": 1798802694.17, "post_train_readings": 1798802756.69, "receipt_written": 1798802784.56, "next_players_began": 1798802585.01, "next_players_ended": 1798802797.75},
+  {"g": 2919, "block": 1, "place": 11, "coin": "rest", "did": "held", "hold": [1798802784.79, 1798802810.02], "archive": false, "before_post_train_readings": 1798802756.69, "players_ended": 1798802797.75, "collect_sealed": 1798802823.45, "trainer_build_started": 1798802842.18, "first_update": 1798802851.24, "last_update": 1798802942.48, "post_train_readings": 1798802950.88, "receipt_written": 1798802952.64, "next_players_began": 1798802824.59, "next_players_ended": 1798802992.69},
+  {"g": 2922, "block": 2, "place": 2, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798803442.12, "players_ended": 1798803504.62, "collect_sealed": 1798803506.98, "trainer_build_started": 1798803524.45, "first_update": 1798803532.76, "last_update": 1798803646.9, "post_train_readings": 1798803714.39, "receipt_written": 1798803720.63, "next_players_began": 1798803507.77, "next_players_ended": 1798803747.03},
+  {"g": 2923, "block": 2, "place": 3, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798803714.39, "players_ended": 1798803747.03, "collect_sealed": 1798803749.75, "trainer_build_started": 1798803768.1, "first_update": 1798803777.53, "last_update": 1798803915.86, "post_train_readings": 1798803948.24, "receipt_written": 1798803950.12, "next_players_began": 1798803750.7, "next_players_ended": 1798803993.89},
+  {"g": 2924, "block": 2, "place": 4, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798803948.24, "players_ended": 1798803993.89, "collect_sealed": 1798803996.5, "trainer_build_started": 1798804014.97, "first_update": 1798804024.75, "last_update": 1798804113.04, "post_train_readings": 1798804190.16, "receipt_written": 1798804193.08, "next_players_began": 1798803997.55, "next_players_ended": 1798804210.45},
+  {"g": 2925, "block": 2, "place": 5, "coin": "rest", "did": "held", "hold": [1798804193.31, 1798804222.54], "archive": false, "before_post_train_readings": 1798804190.16, "players_ended": 1798804210.45, "collect_sealed": 1798804235.21, "trainer_build_started": 1798804256.39, "first_update": 1798804265.95, "last_update": 1798804359.04, "post_train_readings": 1798804367.38, "receipt_written": 1798804369.1, "next_players_began": 1798804236.32, "next_players_ended": 1798804409.61},
+  {"g": 2926, "block": 2, "place": 6, "coin": "rest", "did": "held", "hold": [1798804369.25, 1798804421.7], "archive": false, "before_post_train_readings": 1798804367.38, "players_ended": 1798804409.61, "collect_sealed": 1798804435.06, "trainer_build_started": 1798804454.65, "first_update": 1798804463.37, "last_update": 1798804557.93, "post_train_readings": 1798804566.67, "receipt_written": 1798804568.64, "next_players_began": 1798804436.57, "next_players_ended": 1798804603.76},
+  {"g": 2927, "block": 2, "place": 7, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798804566.67, "players_ended": 1798804603.76, "collect_sealed": 1798804606.59, "trainer_build_started": 1798804624.84, "first_update": 1798804634.42, "last_update": 1798804729.19, "post_train_readings": 1798804737.09, "receipt_written": 1798804738.87, "next_players_began": 1798804607.69, "next_players_ended": 1798804774.36},
+  {"g": 2928, "block": 2, "place": 8, "coin": "rest", "did": "held", "hold": [1798804738.99, 1798804786.66], "archive": false, "before_post_train_readings": 1798804737.09, "players_ended": 1798804774.36, "collect_sealed": 1798804800.65, "trainer_build_started": 1798804820.82, "first_update": 1798804830.36, "last_update": 1798804925.86, "post_train_readings": 1798804934.12, "receipt_written": 1798804935.97, "next_players_began": 1798804801.91, "next_players_ended": 1798804967.96},
+  {"g": 2929, "block": 2, "place": 9, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798804934.12, "players_ended": 1798804967.96, "collect_sealed": 1798804970.54, "trainer_build_started": 1798804988.03, "first_update": 1798804997.22, "last_update": 1798805091.28, "post_train_readings": 1798805134.15, "receipt_written": 1798805138.89, "next_players_began": 1798804971.53, "next_players_ended": 1798805162.3},
+  {"g": 2930, "block": 2, "place": 10, "coin": "rest", "did": "held", "hold": [1798805138.9, 1798805174.47], "archive": false, "before_post_train_readings": 1798805134.15, "players_ended": 1798805162.3, "collect_sealed": 1798805187.94, "trainer_build_started": 1798805210.35, "first_update": 1798805219.18, "last_update": 1798805313.52, "post_train_readings": 1798805321.67, "receipt_written": 1798805323.63, "next_players_began": 1798805189.39, "next_players_ended": 1798805358.54},
+  {"g": 2931, "block": 2, "place": 11, "coin": "rest", "did": "held", "hold": [1798805323.84, 1798805370.76], "archive": false, "before_post_train_readings": 1798805321.67, "players_ended": 1798805358.54, "collect_sealed": 1798805383.98, "trainer_build_started": 1798805405.24, "first_update": 1798805414.51, "last_update": 1798805505.98, "post_train_readings": 1798805515.25, "receipt_written": 1798805517.06, "next_players_began": 1798805385.06, "next_players_ended": 1798805563.2},
+  {"g": 2934, "block": 3, "place": 2, "coin": "rest", "did": "held", "hold": [1798806068.5, 1798806141.92], "archive": false, "before_post_train_readings": 1798806066.51, "players_ended": 1798806129.78, "collect_sealed": 1798806154.86, "trainer_build_started": 1798806173.92, "first_update": 1798806182.7, "last_update": 1798806274.43, "post_train_readings": 1798806282.87, "receipt_written": 1798806284.8, "next_players_began": 1798806155.87, "next_players_ended": 1798806323.9},
+  {"g": 2935, "block": 3, "place": 3, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798806282.87, "players_ended": 1798806323.9, "collect_sealed": 1798806326.32, "trainer_build_started": 1798806343.53, "first_update": 1798806352.14, "last_update": 1798806490.39, "post_train_readings": 1798806528.34, "receipt_written": 1798806533.85, "next_players_began": 1798806327.14, "next_players_ended": 1798806576.53},
+  {"g": 2936, "block": 3, "place": 4, "coin": "rest", "did": "held", "hold": [1798806533.86, 1798806588.81], "archive": false, "before_post_train_readings": 1798806528.34, "players_ended": 1798806576.53, "collect_sealed": 1798806601.93, "trainer_build_started": 1798806621.76, "first_update": 1798806631.24, "last_update": 1798806722.18, "post_train_readings": 1798806731.29, "receipt_written": 1798806733.04, "next_players_began": 1798806602.93, "next_players_ended": 1798806769.28},
+  {"g": 2937, "block": 3, "place": 5, "coin": "rest", "did": "held", "hold": [1798806733.18, 1798806781.35], "archive": false, "before_post_train_readings": 1798806731.29, "players_ended": 1798806769.28, "collect_sealed": 1798806794.55, "trainer_build_started": 1798806814.8, "first_update": 1798806823.91, "last_update": 1798806915.51, "post_train_readings": 1798806924.8, "receipt_written": 1798806926.95, "next_players_began": 1798806795.75, "next_players_ended": 1798806964.76},
+  {"g": 2938, "block": 3, "place": 6, "coin": "rest", "did": "held", "hold": [1798806926.98, 1798806976.92], "archive": false, "before_post_train_readings": 1798806924.8, "players_ended": 1798806964.76, "collect_sealed": 1798806990.09, "trainer_build_started": 1798807009.57, "first_update": 1798807018.68, "last_update": 1798807108.35, "post_train_readings": 1798807117.32, "receipt_written": 1798807119.16, "next_players_began": 1798806991.11, "next_players_ended": 1798807169.85},
+  {"g": 2939, "block": 3, "place": 7, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798807117.32, "players_ended": 1798807169.85, "collect_sealed": 1798807172.23, "trainer_build_started": 1798807190.59, "first_update": 1798807199.35, "last_update": 1798807353.2, "post_train_readings": 1798807384.36, "receipt_written": 1798807424.72, "next_players_began": 1798807173.09, "next_players_ended": 1798807440.91},
+  {"g": 2940, "block": 3, "place": 8, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798807384.36, "players_ended": 1798807440.91, "collect_sealed": 1798807443.7, "trainer_build_started": 1798807462.0, "first_update": 1798807470.34, "last_update": 1798807596.29, "post_train_readings": 1798807625.55, "receipt_written": 1798807635.4, "next_players_began": 1798807444.78, "next_players_ended": 1798807671.19},
+  {"g": 2941, "block": 3, "place": 9, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798807625.55, "players_ended": 1798807671.19, "collect_sealed": 1798807673.99, "trainer_build_started": 1798807692.44, "first_update": 1798807701.11, "last_update": 1798807791.46, "post_train_readings": 1798807855.62, "receipt_written": 1798807863.24, "next_players_began": 1798807675.04, "next_players_ended": 1798807884.38},
+  {"g": 2942, "block": 3, "place": 10, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798807855.62, "players_ended": 1798807884.38, "collect_sealed": 1798807886.95, "trainer_build_started": 1798807905.66, "first_update": 1798807914.6, "last_update": 1798808064.71, "post_train_readings": 1798808107.55, "receipt_written": 1798808109.33, "next_players_began": 1798807888.0, "next_players_ended": 1798808148.9},
+  {"g": 2943, "block": 3, "place": 11, "coin": "rest", "did": "held", "hold": [1798808109.48, 1798808161.15], "archive": false, "before_post_train_readings": 1798808107.55, "players_ended": 1798808148.9, "collect_sealed": 1798808175.01, "trainer_build_started": 1798808194.49, "first_update": 1798808203.67, "last_update": 1798808296.81, "post_train_readings": 1798808305.8, "receipt_written": 1798808307.59, "next_players_began": 1798808176.0, "next_players_ended": 1798808349.83},
+  {"g": 2946, "block": 4, "place": 2, "coin": "rest", "did": "held", "hold": [1798808814.55, 1798808881.15], "archive": false, "before_post_train_readings": 1798808812.72, "players_ended": 1798808868.91, "collect_sealed": 1798808894.36, "trainer_build_started": 1798808912.54, "first_update": 1798808922.44, "last_update": 1798809017.71, "post_train_readings": 1798809027.12, "receipt_written": 1798809028.9, "next_players_began": 1798808895.33, "next_players_ended": 1798809062.88},
+  {"g": 2947, "block": 4, "place": 3, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798809027.12, "players_ended": 1798809062.88, "collect_sealed": 1798809065.41, "trainer_build_started": 1798809082.37, "first_update": 1798809090.79, "last_update": 1798809185.23, "post_train_readings": 1798809193.59, "receipt_written": 1798809195.21, "next_players_began": 1798809066.38, "next_players_ended": 1798809226.72},
+  {"g": 2948, "block": 4, "place": 4, "coin": "rest", "did": "held", "hold": [1798809195.44, 1798809238.83], "archive": false, "before_post_train_readings": 1798809193.59, "players_ended": 1798809226.72, "collect_sealed": 1798809251.33, "trainer_build_started": 1798809271.62, "first_update": 1798809280.81, "last_update": 1798809376.83, "post_train_readings": 1798809386.18, "receipt_written": 1798809387.88, "next_players_began": 1798809252.47, "next_players_ended": 1798809419.77},
+  {"g": 2949, "block": 4, "place": 5, "coin": "rest", "did": "held", "hold": [1798809387.98, 1798809431.9], "archive": false, "before_post_train_readings": 1798809386.18, "players_ended": 1798809419.77, "collect_sealed": 1798809446.67, "trainer_build_started": 1798809467.12, "first_update": 1798809475.2, "last_update": 1798809565.31, "post_train_readings": 1798809574.1, "receipt_written": 1798809575.96, "next_players_began": 1798809447.92, "next_players_ended": 1798809617.86},
+  {"g": 2950, "block": 4, "place": 6, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798809574.1, "players_ended": 1798809617.86, "collect_sealed": 1798809621.06, "trainer_build_started": 1798809637.92, "first_update": 1798809647.18, "last_update": 1798809742.52, "post_train_readings": 1798809751.64, "receipt_written": 1798809753.42, "next_players_began": 1798809622.05, "next_players_ended": 1798809788.16},
+  {"g": 2951, "block": 4, "place": 7, "coin": "rest", "did": "held", "hold": [1798809753.47, 1798809800.38], "archive": false, "before_post_train_readings": 1798809751.64, "players_ended": 1798809788.16, "collect_sealed": 1798809813.52, "trainer_build_started": 1798809832.39, "first_update": 1798809841.28, "last_update": 1798809936.03, "post_train_readings": 1798809943.75, "receipt_written": 1798809945.51, "next_players_began": 1798809814.48, "next_players_ended": 1798809988.62},
+  {"g": 2952, "block": 4, "place": 8, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798809943.75, "players_ended": 1798809988.62, "collect_sealed": 1798809991.44, "trainer_build_started": 1798810010.63, "first_update": 1798810020.3, "last_update": 1798810112.84, "post_train_readings": 1798810171.02, "receipt_written": 1798810172.57, "next_players_began": 1798809992.46, "next_players_ended": 1798810205.55},
+  {"g": 2953, "block": 4, "place": 9, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798810171.02, "players_ended": 1798810205.55, "collect_sealed": 1798810208.33, "trainer_build_started": 1798810228.62, "first_update": 1798810237.83, "last_update": 1798810328.7, "post_train_readings": 1798810390.69, "receipt_written": 1798810392.24, "next_players_began": 1798810209.41, "next_players_ended": 1798810418.94},
+  {"g": 2954, "block": 4, "place": 10, "coin": "rest", "did": "held", "hold": [1798810392.37, 1798810431.2], "archive": false, "before_post_train_readings": 1798810390.69, "players_ended": 1798810418.94, "collect_sealed": 1798810445.22, "trainer_build_started": 1798810465.73, "first_update": 1798810475.05, "last_update": 1798810569.89, "post_train_readings": 1798810578.84, "receipt_written": 1798810580.61, "next_players_began": 1798810446.37, "next_players_ended": 1798810624.0},
+  {"g": 2955, "block": 4, "place": 11, "coin": "as always", "did": "as always", "hold": null, "archive": false, "before_post_train_readings": 1798810578.84, "players_ended": 1798810624.0, "collect_sealed": 1798810626.72, "trainer_build_started": 1798810646.09, "first_update": 1798810655.74, "last_update": 1798810737.21, "post_train_readings": 1798810786.76, "receipt_written": 1798810821.15, "next_players_began": 1798810627.83, "next_players_ended": 1798810866.03}
+ ]
+}
