@@ -156,7 +156,8 @@ def test_stuck_worker_admission_does_not_race_a_host_pause(
         else:
             engine.dispatch(parse_command("go movetime 100"))
             assert out.wait_bestmoves(1) == [_TIER_MOVES["root_policy"]], out.text()
-            assert "go waited" in out.text() and "answering at once" in out.text(), out.text()
+            assert "go waited" in out.text(), out.text()
+            assert "answering at once" in out.text(), out.text()
             assert worker.run.call_count == 0
             assert not entered.is_set()
         assert offset == pytest.approx(0.060)
