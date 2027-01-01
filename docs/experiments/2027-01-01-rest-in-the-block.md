@@ -55,7 +55,15 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 - **The audit does not believe it.** It takes the last work from the players' own records and from the learn step before, and refuses a trainer that began too early, after that work or after the players. In the next generation it refuses a player that began too early, by what the players say themselves, and one that began before a trainer who says that nobody did.
 - **The generation's row** has the seconds from the last work to the trainer and to the players, and from the first player to the trainer. The supervisor prints them.
 - **It allows one second,** because several processes read a clock that the system may set. A rejected generation ends its link, and a rest changes no bit. In the 50.7 hours of `LV`'s stamps that clock was never set by more than 0.1 ms [M]. If it is set back by less than the rest, the wait is as much longer, and nothing is rejected.
-- **A tiny line on the processor** made a block of twelve with a rest of 4 s, by the real supervisor, conductor and job. At each of the twelve places the trainer began 4.10 to 4.29 s after the last work, and at the eleven with a next play its first player 4.07 to 4.96 s after it, by their own times [M]. Every bit is that of a job for each generation. Without the setting every rest in the tiny line was shorter than 4 s.
+- **A tiny line on the processor** made two blocks of twelve by the real supervisor, conductor and job. The times are those of the workers, and not what the rest says of itself [M]:
+
+| From the last work to ... | Places | `rest_s` 4 alone | `rest_s` 4, `trainer_later_s` 3 |
+|---|---|---:|---:|
+| the trainer's build | 1 to 12 | 4.07 to 4.28 s | 7.06 to 7.30 s |
+| the next players | 2 to 11 | 4.07 to 4.08 s | 4.07 to 4.08 s |
+| the next players, after the first update | 1 | 4.84 s | 7.84 s |
+
+With both settings the trainer came 3.20 to 3.23 s after the players at places 2 to 11. Every bit is that of a job for each generation. Without a setting every rest in a tiny line of three generations was shorter than 4 s.
 
 **What the processor cannot show** is whether the driver does anything of its own in those seconds. Of ours, an idle player says once what memory it holds, and then only waits. The job seals, audits and reads the rows.
 
