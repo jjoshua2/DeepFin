@@ -3480,7 +3480,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     metric. The summary says under ``trainer_holds`` what was taken.
 
     ``rest``: the card was to rest before this phase (``card_rest``), and the caller's ``before_trainer`` has waited for that. It changes
-    nothing here. The summary says under ``card_rest`` how long it was. Refused when nobody has waited.
+    nothing here. The summary says under ``card_rest`` how long that was. Refused when nobody has waited.
 
     ``resume_files=False``: the snapshots keep no resume files (``write_snapshot``), for a caller whose supervisor
     never resumes a partial phase. Not a setting: it changes no update, weight, metric or manifest, only

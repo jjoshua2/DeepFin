@@ -1,14 +1,16 @@
 # 2027-01-01 · A rest of the card as a setting of the block
 
-**Built, off, not on the card yet.** A table can ask for it with `block.rest_s`. None does. A table, a pin and proofs on the card come later, with a record of their own.
+**Built, off, not on the card yet.** A table can ask for it with `block.rest_s` and `block.trainer_later_s`. None does. A table, a pin and proofs on the card come later, with a record of their own.
 
-**What it does:** after the last work of each generation nobody gives the card work for so many seconds, neither the trainer nor the players of the next generation. Reading the rows goes on. It changes no game, no row, no net and no order.
+**What it does:** after the last work of each generation nobody gives the card work for `rest_s` seconds, neither the trainer nor the players of the next generation. Reading the rows goes on. With `trainer_later_s` the trainer waits so many seconds longer than the players. Neither changes a game, a row or a net.
+
+**The first table should use the coin test's form: `rest_s` 27 and `trainer_later_s` 18** ([why](#the-two-forms-and-which-one-comes-first)).
 
 Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed. None of them has been checked by anybody but the author.
 
 ## Why
 
-[The coin test](2027-01-01-rl-long-line-card-rest.md) ended with HOLDS: of 20 learn steps after a rest of about 27 s none was slow, of the 20 others 17 were [M]. Its rests were made from outside, by holding the supervisor. That record says that the lasting form may be `block.stays = "after_first_update"`.
+[The coin test](2027-01-01-rl-long-line-card-rest.md#verdict) ended with HOLDS: of 20 learn steps after a rest of about 27 s none was slow, of the 20 others 17 were [M]. Its rests were made from outside, by holding the supervisor. That record names `block.stays = "after_first_update"` as the form meant for the next pin, and says that it was not tried.
 
 **That setting would rest the card for only about 17 s [C].** So this one was built.
 
@@ -25,14 +27,33 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 - **The rest begins with the last work:** the last record of the generation's players, or the end of the learn step beside them if that came later.
 - **The trainer's build touches the card.** The net and the optimizer go there, and the held-out rows are read before the first update. So the trainer waits before its build, and not only before its first update. What comes before, the seal, the audit and the rows, needs no card and goes on.
 - **The players** begin when the rest is over, where `stays` lets them begin at the seal. At place 1, and everywhere with `after_first_update`, they begin after the first update as before, and so later still.
+- **`trainer_later_s` counts from the moment when the players have been given the next generation.** Rows that are read late do not bring the trainer closer to them. Where nobody begins after the rest, at places 1 and 12, it counts from the rest that was asked for.
 - **It is the same at every place of a block.** Place 12 has no players after it, and place 1 has a new trainer.
 - **Without `rest_s` nothing differs.** A table that does not name it has the same digest as before.
-- **Refused:** a value outside 1 to 60, a part of a second, and a table without `stays`.
+- **Refused:** a value outside 1 to 60, a part of a second, `rest_s` without `stays`, and `trainer_later_s` without `rest_s` or with `after_first_update`, where no player begins before the trainer.
+
+## The two forms, and which one comes first
+
+| From the last work to ..., median of 20 seals [M] | the next players | the trainer's build |
+|---|---:|---:|
+| coin test, with a rest | 27 s | 45 s |
+| coin test, as always | 4 s | 21 s |
+| `rest_s` 27, `trainer_later_s` 18 [C] | 28 s | 45 s |
+| `rest_s` 27 alone [C] | 28 s | 27 s |
+
+**The first table should use 27 and 18.** It is the only order of which anything is known on the card. In the 602 other seals of the record, too, the build came 14 to 26 s after the players had begun, and never closer [M]. With `rest_s` alone the players load their net while the trainer is made, and no record has seen that.
+
+**It costs hardly more.** At places 2 to 11 everything then has the order that it has today, only later: with a quick learn step `LV`'s trainer is done 32 s before the play, as it is now [C, median, from its own stamps]. In `LY`, whose play is meant to be shorter, there is less room in both cases.
+
+**`rest_s` alone only after a measurement on the card.** It leaves the trainer 18 s more room, which only a much shorter play would need.
+
+**What differs from the coin test all the same:** there the supervisor was held, so the seal, the audit and the reading of the rows came after the rest. Here they are done within it. The coin test could not separate the card's pause from that delay.
 
 ## What proves that it takes effect
 
-- **The record of every learn step** says under `card_rest` when the last work was, when the trainer went on, how long the card had rested, and how much of that the trainer waited.
-- **The audit does not believe it.** It takes the last work from the players' own records and from the learn step before, and refuses a trainer that began too early. In the next generation it refuses a player that began too early, by what the players say themselves. Both lengths stand in the generation's row, and the supervisor prints them.
+- **The record of every learn step** says under `card_rest` when the last work was, when the players were given the next generation, when the trainer went on, and how much of that time it waited.
+- **The audit does not believe it.** It takes the last work from the players' own records and from the learn step before, and refuses a trainer that began too early, after that work or after the players. In the next generation it refuses a player that began too early, by what the players say themselves, and one that began before a trainer who says that nobody did.
+- **The generation's row** has the seconds from the last work to the trainer and to the players, and from the first player to the trainer. The supervisor prints them.
 - **It allows one second,** because several processes read a clock that the system may set. A rejected generation ends its link, and a rest changes no bit. In the 50.7 hours of `LV`'s stamps that clock was never set by more than 0.1 ms [M]. If it is set back by less than the rest, the wait is as much longer, and nothing is rejected.
 - **A tiny line on the processor** made a block of twelve with a rest of 4 s, by the real supervisor, conductor and job. At each of the twelve places the trainer began 4.10 to 4.29 s after the last work, and at the eleven with a next play its first player 4.07 to 4.96 s after it, by their own times [M]. Every bit is that of a job for each generation. Without the setting every rest in the tiny line was shorter than 4 s.
 
@@ -40,23 +61,23 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 
 ## What it costs, and what it gives
 
-**In a bad spell a rested place was 34 s shorter, from seal to seal, the rest included** [M, by least squares over the 40 seals of the coin test, standard error about 12 s]. Not 46 s, as its second reading may be read: that one leaves out the rest itself.
+**In a bad spell a rested place was 34 s shorter, from seal to seal, the rest included** [M, by least squares over the 40 seals of the coin test, standard error about 12 s]. Its own record gets 32 s from pairs of the same seals, with a range of 13 to 50 s. Both are for the coin test's order, and not for `rest_s` alone.
 
 **In a quiet spell a rest of 27 s only costs time** [C]:
 
 | Place | Costs | Why |
 |---|---:|---|
 | 2 to 11 | 23 s each | the next play begins 24 s after the seal in place of 1 s. With a quick learn step the play is what the cycle waits for: 168 s, and the learn step is done 133 s after the seal [M, means] |
-| 1 | 13 s | the trainer's build waits |
-| 12 | nothing | the players' ends take longer than the rest [M] |
+| 1 | 13 s, with `trainer_later_s` 18: 31 s | the trainer's build waits |
+| 12 | nothing, or some seconds with `trainer_later_s` | the players' ends take about 45 s [M, median] |
 
-**That is 20 s a generation, about a tenth.** A slow learn step costs 60 s [M]. So a rest pays only where it takes away more than about 38 of 100 slow steps [C].
+**That is 20 s a generation, and 22 s with `trainer_later_s` 18, about a tenth.** A slow learn step costs 60 s [M]. So a rest pays only where it takes away more than about 38 of 100 slow steps [C].
 
 `LY`'s shorter play changes little here: as long as the play is the longer part, the cost stays the same.
 
 ## Could the run switch it by itself?
 
-**Yes, and I recommend it as the next step. It is not built.** A rest changes no bit, so a rule may depend on the clock without changing any result.
+**Yes, as the next step, after a first table. It is not built, and was put off on 2027-01-01.** A rest changes no bit, so a rule may depend on the clock without changing any result.
 
 **The rule: after a learn step that was slow, rest at the next three seals.** Slow is what the coin test called slow: more than 25 s from the last update to the receipt, or more than 115 s from the first update to the last. The fourth seal has no rest again, and its learn step shows whether the spell is over. Without such a look nobody could know, because a rest hides what it prevents.
 
@@ -76,6 +97,7 @@ Seconds for each later place [C, a simple model with the shares from the records
 
 ## Before a table uses it
 
-1. **On the card, one block of at least three generations:** rests of 27 s and more at every place, games and rows equal to those without, and the seconds from seal to seal beside the line's own.
-2. **How long it should be.** 27 s is what was tried. Shorter ones are known only from rests that came by themselves.
-3. **A table and a record of its own,** a new pin, and the line's rules for both.
+1. **On the card, one block of at least three generations** with 27 and 18: both lengths at every place, games and rows equal to those without, and the seconds from seal to seal beside the line's own.
+2. **In a bad spell, the share of slow learn steps.** The coin test makes it likely that it is small, and no more than that, because the seal and the rows come earlier here. In a quiet spell nothing can be read.
+3. **How long it should be.** 27 s is what was tried. Shorter ones are known only from rests that came by themselves.
+4. **A table and a record of its own,** a new pin, and the line's rules for both.
