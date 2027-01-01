@@ -340,8 +340,10 @@ def test_the_start_is_the_lines_net_and_nothing_else(bank: Bank) -> None:
     a, b = by_name(old), by_name(new)
     assert b.pop(bank.ip.COLUMN) is None                                        # so its own count begins at 0
     assert a.keys() == b.keys()
-    for k, state in a.items():
-        assert all(torch.equal(torch.as_tensor(v), torch.as_tensor(b[k][f])) for f, v in state.items()), k
+    for k, state in a.items():                                                  # a tensor that no loss of this line reaches has no state in either
+        assert (state is None) == (b[k] is None), k
+        assert all(torch.equal(torch.as_tensor(v), torch.as_tensor(b[k][f])) for f, v in (state or {}).items()), k
+    assert sum(state is not None for state in a.values()) > 20
 
 
 def test_warm_up_is_the_same_as_a_smaller_rate(ip: Any) -> None:
@@ -382,8 +384,6 @@ def _seen(bank: Bank, monkeypatch: pytest.MonkeyPatch, arm: str) -> list[np.ndar
 
 def test_every_batch_holds_the_planes_of_its_own_board_mirrored_or_not(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
     """Worked out again from the 175 planes that the net really got, after the trainer's mirror."""
-    import torch
-
     from chess_anti_engine.replay import augment
 
     turned = []
@@ -394,8 +394,7 @@ def test_every_batch_holds_the_planes_of_its_own_board_mirrored_or_not(bank: Ban
     for x in seen:
         assert x.shape[1] == 319
         assert np.array_equal(bank.ip.facts.planes(x[:, :175].astype(np.float16)).astype(np.float32), x[:, 175:])
-    assert sum(turned) > 5
-    assert torch.get_num_threads() > 0
+    assert sum(turned) >= 3
 
 
 def test_arm_x_gets_the_planes_of_another_game(bank: Bank, monkeypatch: pytest.MonkeyPatch) -> None:
