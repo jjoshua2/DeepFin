@@ -103,6 +103,14 @@ def nothing_left(player: dict) -> bool:
     return bool(player.get("resumes")) and player.get("games_this_attempt") == 0
 
 
+def unread_left_out(line: str, stats: dict) -> dict:
+    """What the players of a collect left out because nothing reads it; each has to have come to where it is left out."""
+    left = [p["unread_dropped"] for p in stats["procs"]]
+    require(all(x["turns"] > 0 or nothing_left(p) for x, p in zip(left, stats["procs"], strict=True)),
+            f"line {line}: the players were to leave out what nothing reads, and what they left out is {left}")
+    return stats["unread_dropped"]
+
+
 def packed_rows_sent(line: str, stats: dict) -> int:
     """The rows that the nets of a collect were given packed, each player's counted where they went to its net, from its first game on."""
     sent = [p.get("packed_rows_run") for p in stats["procs"]]
@@ -555,9 +563,7 @@ class RunPhase(VpPhase):
             other = [k for k in FORWARD if ran[k] != want[k]]
             require(not other, f"line {self.line}: the network ran as { {k: ran[k] for k in other} }, not as { {k: want[k] for k in other} }")
         if want["drop_unread"]:  # counted by each player where it was left out
-            left = [p["unread_dropped"] for p in stats["procs"]]
-            require(all(x["turns"] > 0 or nothing_left(p) for x, p in zip(left, stats["procs"], strict=True)), f"line {self.line}: the players were to leave out what nothing reads, and what they left out is {left}")
-            self.collected["unread_dropped"] = stats["unread_dropped"]
+            self.collected["unread_dropped"] = unread_left_out(self.line, stats)
         if want["packed_input"]:
             self.collected["packed_rows_run"] = packed_rows_sent(self.line, stats)
         if want["forward_form"] != OFF["forward_form"]:

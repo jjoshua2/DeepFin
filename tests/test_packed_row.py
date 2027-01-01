@@ -258,6 +258,19 @@ def test_the_evaluator_gives_out_what_its_programs_unpack() -> None:
         plain.unpacked(words)
 
 
+def test_the_check_calls_the_net_as_an_answer_does(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The same module, rows, device and autocast."""
+    _, ev = _evaluators()
+    ev.__dict__.update(_use_amp=True, _amp_dtype=torch.bfloat16)     # as on a card; the processor makes nothing of it
+    calls, real, words = [], inference._forward_no_grad, packed_row.encode_rows(packed_check.boards()[:4])
+    monkeypatch.setattr(inference, "_forward_no_grad", lambda net, x, **k: calls.append((id(net), x.numpy().tobytes(), {a: b for a, b in k.items() if b is not None})) or real(net, x, **k))
+    ev.evaluate_encoded(words)
+    ev.unpacked(words)
+    assert len(calls) == 2
+    assert calls[0] == calls[1]
+    assert calls[1][2] == {"device": "cpu", "use_amp": True, "amp_dtype": torch.bfloat16}
+
+
 def test_beside_the_graphs_it_runs_on_the_stream_of_their_warm_ups(monkeypatch: pytest.MonkeyPatch) -> None:
     """Without a card: that the forward is made there, between the two waits, and read before the stream is left."""
     done: list[str] = []
@@ -802,3 +815,10 @@ def test_the_check_of_a_run_refuses_players_that_do_not_show_it(sent: tuple[Any,
     procs[1] |= second
     with contextlib.nullcontext() if passes else pytest.raises(Exception, match="were to feed the net packed rows"):
         run_checks.packed_rows_sent("A", {"packed_rows_run": total, "procs": procs})
+
+
+@pytest.mark.parametrize(("second", "passes"), [({}, False), ({**KILLED, "games_this_attempt": 0}, True), ({**KILLED, "games_this_attempt": 1}, False), ({"games_this_attempt": 0}, False)])
+def test_a_player_with_nothing_left_to_play_left_nothing_out_either(second: dict[str, Any], passes: bool) -> None:
+    stats = {"unread_dropped": {"turns": 9}, "procs": [{"unread_dropped": {"turns": 9}}, {"unread_dropped": {"turns": 0}, **second}]}
+    with contextlib.nullcontext() if passes else pytest.raises(Exception, match="were to leave out what nothing reads"):
+        assert run_checks.unread_left_out("A", stats) == {"turns": 9}
