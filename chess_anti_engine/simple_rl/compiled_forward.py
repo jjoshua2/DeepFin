@@ -129,6 +129,11 @@ def other_form(folder: Path, packed: bool) -> str | None:
     return "the programs of nets that are fed planes, or was begun for them (without --packed-input)"
 
 
+def _demand_form(folder: Path, packed: bool) -> None:
+    if (other := other_form(folder, packed)) is not None:
+        raise NotCompiled(f"{folder} holds {other}. Nothing in it was touched: give this run a folder of its own")
+
+
 def why_fill(folder: Path, packed: bool | None = None) -> str | None:
     """Why the folder has to be filled (anew), or None: its programs can be used. Files that were added since do no harm: a process with helpers may
     have made what it missed. ``packed``: the form in which the asker's net is fed; None: the one that the folder is for."""
@@ -164,8 +169,7 @@ def empty_cache(folder: Path, packed: bool = False) -> None:
     folder = folder.resolve()  # a run that shares its programs with others holds a link to their folder
     if folder.name != CACHE:
         raise ValueError(f"not a folder of compiled programs: {folder}")
-    if (other := other_form(folder, packed)) is not None:
-        raise NotCompiled(f"{folder} holds {other}. Nothing in it was touched: give this run a folder of its own")
+    _demand_form(folder, packed)
     if folder.exists():
         shutil.rmtree(folder)
     folder.mkdir(parents=True)
@@ -216,7 +220,8 @@ def sizes_for(max_rows: int) -> tuple[int, ...]:
 
 def compiled(model: Any, folder: Path, packed: bool = False) -> Any:
     """``model`` (a loaded net, search heads only) rewritten and compiled; the programs are made at the first forwards. ``packed``: it is fed packed
-    rows and unpacks them itself (model/packed_forward.py)."""
+    rows and unpacks them itself (model/packed_forward.py). A folder of the other form is refused here too: a collect whose players loaded ahead has filled none."""
+    _demand_form(folder, packed)
     import torch
     import torch._dynamo.config as config
     import torch._inductor.config as inductor

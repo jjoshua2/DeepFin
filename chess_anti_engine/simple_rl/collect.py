@@ -2666,6 +2666,8 @@ def _play_proc(spec: ProcSpec, *, shared: Any = None, arch: dict[str, Any] | Non
     else:
         model_device = shared.prepare().model_device  # the owner loads the model on the first worker's call
         evaluator = shared
+    if takes_packed_rows(evaluator) is not settings.packed_input:  # before the first game: a later try would keep what this one played, and seal it
+        raise ValueError(f"collect process {spec.proc}: --packed-input is {settings.packed_input}, but its net {'does not take' if settings.packed_input else 'takes'} them")
     stamp("collect_net_ready", generation=generation, proc=spec.proc, procs=settings.collect_procs)
 
     pending: dict[int, list[Any]] = {}

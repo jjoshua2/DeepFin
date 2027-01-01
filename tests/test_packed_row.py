@@ -35,7 +35,7 @@ from chess_anti_engine.simple_rl.reference import settings_diff
 from scripts import run_checks, run_table, simple_rl_loop
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
-from tests.test_collect_compiled_forward import DESIGN, LINES, _args, _collect, _graphs, _net, _settings
+from tests.test_collect_compiled_forward import DESIGN, LINES, _args, _checkpoint, _collect, _graphs, _net, _settings
 from tests.test_simple_rl_collect_game_resume import KILLS, Killed
 
 KINDS = {1: torch.uint8, 2: torch.int16, 4: torch.int32, 8: torch.int64}
@@ -653,6 +653,34 @@ def test_a_folder_of_the_other_form_is_refused_and_left_as_it_is(tmp_path: Path,
     assert not (run / "gen_0001/collect/manifest.json").exists()
 
 
+@pytest.mark.parametrize("helpers", [True, False], ids=["with helpers", "without"])
+@pytest.mark.parametrize("asked", [True, False], ids=["a packed player", "a player with planes"])
+def test_a_player_that_loads_ahead_is_refused_by_the_folder_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool, helpers: bool) -> None:
+    """No collect has looked at the folder for it. In the folder's own form it gets its net as before; here that is traced and not compiled. With torch's own
+    compiler: tests/test_players_stay.py, in both forms."""
+    theirs, run = _filled(tmp_path / "others" / cf.CACHE, not asked), tmp_path / "run"
+    run.mkdir()
+    (run / cf.CACHE).symlink_to(theirs)
+    checkpoint, was, compiles = _checkpoint(tmp_path / "net.pt", 1), _all_of(theirs), torch.compile
+
+    def loads(packed: bool, with_helpers: bool) -> Any:
+        spec: Any = SimpleNamespace(settings=_settings(eval_chunk_rows=96, forward_helpers=with_helpers, packed_input=packed), checkpoint=str(checkpoint), run_dir=str(run),
+                                    openings=tuple({"line": x} for x in LINES))
+        return collect_mod._own_network(spec, SimpleNamespace(volatility_q_scale=0.0, volatility_fpu=0.0))
+
+    monkeypatch.setenv("TORCHINDUCTOR_CACHE_DIR", str(theirs.resolve() / "inductor"))
+    monkeypatch.setattr(torch, "compile", lambda net, **k: compiles(net, backend=lambda graph, _: graph, **k))
+    monkeypatch.setattr(cf, "programs", lambda: {"programs": 2, "breaks": 0, "from_disk": 0})
+    with torch._dynamo.config.patch(suppress_errors=False, recompile_limit=64, fail_on_recompile_limit_hit=True):    # what ``compiled`` sets; the tests after this one have the old ones
+        with pytest.raises(cf.NotCompiled, match="Nothing in it was touched: give this run a folder of its own"):
+            loads(asked, helpers)
+        assert _all_of(theirs) == was
+        _, evaluator, _, record = loads(not asked, True)
+    assert packed_row.takes_packed_rows(evaluator) is not asked
+    assert record["sizes"] == [64, 96]
+    assert _all_of(theirs) == was
+
+
 def test_a_folder_of_its_own_form_is_filled_anew_as_ever(tmp_path: Path) -> None:
     """Also one of which a player removed the mark of a whole fill, and an empty one, which is nobody's."""
     for packed in (False, True):
@@ -747,11 +775,27 @@ def test_a_killed_player_goes_on_as_one_with_planes_does(tmp_path: Path, monkeyp
 
 
 @pytest.mark.parametrize("asked", [False, True])
-def test_a_player_whose_net_is_fed_otherwise_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
-    """Asked for and not done, or done and not asked for: nothing is sealed."""
+def test_a_player_whose_net_is_fed_otherwise_ends_before_its_first_game(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, asked: bool) -> None:
+    """Asked for and not done, or done and not asked for. It leaves no game that a later try with the right net would keep and seal as its own."""
     _plays_here(monkeypatch, not asked)
-    with pytest.raises(ValueError, match=f"--packed-input is {asked}, but its net {'does not take' if asked else 'takes'} them"):
-        _collect(tmp_path, _settings(collect_procs=1, games=2, eval_chunk_rows=96, packed_input=asked))
+    settings, gen = _settings(collect_procs=1, games=2, sims=4, max_plies=14, rows_per_shard=4, eval_chunk_rows=96, packed_input=asked), tmp_path / "run/gen_0001/collect"
+    for _ in range(2):
+        with pytest.raises(ValueError, match=f"--packed-input is {asked}, but its net {'does not take' if asked else 'takes'} them"):
+            _collect(tmp_path, settings)
+        assert not (gen / "manifest.json").exists()
+        assert not [p for p in gen.rglob("*") if p.name.startswith("shard_") or (p.name == "games.jsonl" and p.read_text())]
+    _plays_here(monkeypatch, asked)
+    player = _collect(tmp_path, settings)[0]["procs"][0]
+    assert (player["games"], player["games_this_attempt"]) == (2, 2)
+    assert (player.get("packed_rows_run", 0) > 0) is asked
+
+
+def test_a_player_whose_net_was_given_no_packed_row_ends(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Counted where they go to the net, and looked at after the last game."""
+    _plays_here(monkeypatch, True)
+    monkeypatch.setattr(DirectGPUEvaluator, "packed_rows_run", 0)
+    with pytest.raises(ValueError, match="--packed-input is True, but its net takes them and was given 0"):
+        _collect(tmp_path, _settings(collect_procs=1, games=2, sims=4, max_plies=14, eval_chunk_rows=96, packed_input=True))
     assert not (tmp_path / "run/gen_0001/collect/manifest.json").exists()
 
 
