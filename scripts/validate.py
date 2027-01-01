@@ -99,6 +99,7 @@ RECORD_TESTS = (
     "tests/test_grow_replay_record.py",
     "tests/test_hard_starts_extra_readings.py",
     "tests/test_hard_starts_replay_record.py",
+    "tests/test_input_planes_tool.py",
     "tests/test_job_stays_card_test.py",
     "tests/test_late_second_showing_record.py",
     "tests/test_long_line_after_ls_record.py",
