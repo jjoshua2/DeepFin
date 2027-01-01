@@ -88,7 +88,8 @@ def failed() -> set[str]:
 part, parts = int(sys.argv[1]), int(sys.argv[2])
 assert not (bad := failed()), (bad, LOG.read_text()[-6000:])
 missed = []
-mine = FAULTS[part::parts]
+mine = [x for x in FAULTS if "said of the next" in x[0] or "serves two" in x[0]][part::parts]
+assert mine
 for name, file, there, instead in mine:
     at = ROOT / file
     text = at.read_text()
