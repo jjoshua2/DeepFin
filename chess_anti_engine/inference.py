@@ -35,6 +35,7 @@ from chess_anti_engine.broker_hang import (
     resolve_hang_abort_seconds,
 )
 from chess_anti_engine.encoding import input_plane_count, model_input_plane_count
+from chess_anti_engine.encoding.packed_row import ROW_WORDS as _PACKED_ROW_WORDS
 from chess_anti_engine.model import (
     ModelConfig,
     TiedPassModelConfig,
@@ -590,6 +591,15 @@ def _compiled_sizes_checked(
     return out
 
 
+def _check_packed_settings(*, compiled_sizes: tuple[int, ...] | None, input_bf16: bool, legal_bf16: bool) -> None:
+    """Refuse what a net that takes packed rows would not be run with: only the collect's compiled forward is."""
+    if compiled_sizes is None:
+        raise ValueError("a net that takes packed rows runs compiled: give compiled_sizes")
+    if input_bf16 or legal_bf16:
+        raise ValueError("a net that takes packed rows has neither bf16 input nor the compact legal path: "
+                         "pass input_bf16=False and legal_bf16=False")
+
+
 def _eager_graph_refusal(
     model: torch.nn.Module, *, use_cuda: bool, pad_to_buckets: bool, legal_bf16: bool, compiled_sizes: bool = False,
 ) -> str | None:
@@ -831,6 +841,15 @@ class _EagerForwardGraphs:
         most, sizes = min(self._max_rows, self._owner._max_batch), self._owner.compiled_sizes
         return most if sizes is None else min(most, sizes[-1])
 
+    @contextlib.contextmanager
+    def beside(self) -> Generator[None]:
+        """For a forward of the owner's net outside the graphs, as a warm-up is one: on the stream of the warm-ups."""
+        caller = torch.cuda.current_stream(self._owner.device)
+        self._side.wait_stream(caller)
+        with torch.cuda.stream(self._side):
+            yield
+        caller.wait_stream(self._side)
+
     def _capture(self, xt: torch.Tensor) -> tuple[torch.cuda.CUDAGraph, torch.Tensor, torch.Tensor]:
         caller = torch.cuda.current_stream(xt.device)
         side = self._side
@@ -909,7 +928,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
     # Per-call counters and a timing, not settings: every other plain attribute is a setting that enters the
     # cross-ply leaf cache's network token (mcts/leaf_cache.py), e.g. ``_input_bf16``. Adds to the base's list.
     LEAF_CACHE_VOLATILE_ATTRS = frozenset({
-        "_chunked_forwards", "_forward_chunks", "_eager_relations_forwards", "warm_steady_call_s",
+        "_chunked_forwards", "_forward_chunks", "_eager_relations_forwards", "warm_steady_call_s", "_packed_rows_run",
     })
 
     def __init__(
@@ -950,6 +969,13 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         # warmup; MultiGpuPucvPool seeds its stuck-device threshold from it.
         self.warm_steady_call_s: float | None = None
 
+        # The net says what it is fed (model/packed_forward.py): planes of floats, or packed rows of 64-bit words, which
+        # it unpacks itself. Then the input buffers below hold words, and planes are refused (``_check_rows``).
+        self._packed_rows = bool(getattr(model, "takes_packed_rows", False))
+        self._packed_rows_run = 0   # rows that were handed to the net packed (a caller's own padding among them)
+        if self._packed_rows:
+            _check_packed_settings(compiled_sizes=self._compiled_sizes, input_bf16=input_bf16, legal_bf16=legal_bf16)
+
         _pin = self._use_cuda
         self._input_bf16 = bool(input_bf16 and self._use_cuda and use_amp)
         # Compact legal-policy path opt-out (CAE_UCI_COMPACT_BF16 gate in UCI):
@@ -959,13 +985,14 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         # the existing selfplay/broker behavior.
         self._legal_bf16 = bool(legal_bf16)
         _channels = input_plane_count(getattr(model, "input_extra_features", None))
+        _row = (_PACKED_ROW_WORDS,) if self._packed_rows else (_channels, _BOARD_H, _BOARD_W)
         # Padding rows are read before any caller writes them; zero them once so
         # a padded forward never runs on uninitialised memory.
         _alloc_in = torch.zeros if self._pad_to_buckets else torch.empty
         self._pinned_inputs: list[torch.Tensor] = [
             _alloc_in(
-                (self._max_batch, _channels, _BOARD_H, _BOARD_W),
-                dtype=torch.float32, pin_memory=_pin,
+                (self._max_batch, *_row),
+                dtype=torch.int64 if self._packed_rows else torch.float32, pin_memory=_pin,
             ) for _ in range(self._n_slots)
         ]
         self._pinned_inputs_bf16: list[torch.Tensor] | None = (
@@ -1074,6 +1101,42 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             return None
         return {**self._eager_graphs.stats(), "eager_relations": self._eager_relations_forwards,
                 "chunked_forwards": self._chunked_forwards, "forward_chunks": self._forward_chunks}
+
+    @property
+    def takes_packed_rows(self) -> bool:
+        """Whether the net behind this evaluator is fed packed rows (int64 words), and the input buffers hold them."""
+        return self._packed_rows
+
+    @property
+    def packed_rows_run(self) -> int:
+        """How many rows the net has been given packed (0 for a net that takes planes)."""
+        return self._packed_rows_run
+
+    def unpacked(self, words: np.ndarray) -> torch.Tensor:
+        """The planes that the compiled net makes of packed rows and reads, [rows, 175, 64] in its own dtype, on the host. They come out of the program that
+        answers for a batch of this size (``rows_run``), called as it is for an answer: the same autocast, the same device. On a card that is the program
+        that the captured graph holds, run on the stream of its warm-up. Ask before the first answer of a size: the warm-up then uses the same memory, and
+        the capture gives it back. Asked later, it stays with the process."""
+        from chess_anti_engine.model.packed_forward import UNPACKED
+
+        ensure_usable(self)
+        if not self._packed_rows:
+            raise ValueError("this net takes planes: it unpacks nothing")
+        self._check_rows(words)
+        if self.rows_run(len(words)) != len(words):
+            raise ValueError(f"{len(words)} rows: give as many as a compiled size holds, or they would have a program of their own")
+        xt, graphs = torch.from_numpy(words).to(self.device), self._eager_graphs
+        with contextlib.nullcontext() if graphs is None else graphs.beside():
+            out = _forward_no_grad(self.model, xt, device=self.device, use_amp=self._use_amp, amp_dtype=self._amp_dtype)
+            return out[UNPACKED].cpu()
+
+    def _check_rows(self, x: np.ndarray) -> None:
+        """Refuse a batch in the other form than the net's. Nothing converts one into the other."""
+        if not self._packed_rows:
+            if x.ndim != 4:
+                raise ValueError(f"expected 4D input, got {x.ndim}D")
+        elif x.ndim != 2 or x.shape[1] != _PACKED_ROW_WORDS or x.dtype != np.int64:
+            raise ValueError(f"this net takes packed rows, int64 (N, {_PACKED_ROW_WORDS}): got {x.dtype} {x.shape}")
 
     @property
     def compiled_sizes(self) -> tuple[int, ...] | None:
@@ -1238,6 +1301,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         stream before returning (both callers do).
         """
         self._refuse_relations(relations)
+        if self._packed_rows:
+            self._packed_rows_run += bsz
         spans = self._chunk_spans(bsz)
         if spans is None:  # the unchunked forward, unchanged
             if self._eager_graphs is not None:
@@ -1337,8 +1402,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         live_rows: int | None = None,
     ) -> tuple[np.ndarray, np.ndarray]:
         ensure_usable(self)
-        if x.ndim != 4:
-            raise ValueError(f"expected 4D input, got {x.ndim}D")
+        self._check_rows(x)
         bsz = x.shape[0]
         if bsz > self._max_batch:
             raise ValueError(f"batch {bsz} > max {self._max_batch}")
@@ -1361,6 +1425,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         pin_pol = self._pinned_pols[slot]
         pin_wdl = self._pinned_wdls[slot]
         if not self._use_cuda:
+            if self._packed_rows:
+                self._packed_rows_run += bsz
             spans = self._chunk_spans(bsz)
             if spans is None:
                 return self._cpu_forward(pin_in[:bsz], relations)
@@ -1441,6 +1507,8 @@ class DirectGPUEvaluator(LocalModelEvaluator):
             return "CUDA graphs are off (the direct transport writes the captured graphs' input)"
         if self._pinned_inputs_bf16 is not None:
             return "bf16 input staging is on"
+        if self._packed_rows:
+            return "its net takes packed rows (the owner's buffers hold planes)"
         chunk = self._forward_chunk_rows
         if chunk is None or chunk > graphs.max_rows:
             return f"forward chunks of {chunk} rows exceed the {graphs.max_rows}-row captured graphs"
@@ -1520,8 +1588,7 @@ class DirectGPUEvaluator(LocalModelEvaluator):
         upstream (forward-size diagnostics only; the forward is unchanged).
         """
         ensure_usable(self)
-        if x.ndim != 4:
-            raise ValueError(f"expected 4D input, got {x.ndim}D")
+        self._check_rows(x)
         bsz = x.shape[0]
         if bsz > self._max_batch:
             raise ValueError(f"batch {bsz} > max {self._max_batch}")

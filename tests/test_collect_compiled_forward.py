@@ -638,7 +638,7 @@ def test_helpers_are_looked_for_before_the_first_game_too(tmp_path: Path, monkey
     from torch._inductor import async_compile
 
     monkeypatch.setattr(async_compile, "_pool_set", {"a pool"})
-    monkeypatch.setattr(cf, "compiled", lambda net, _: net)
+    monkeypatch.setattr(cf, "compiled", lambda net, *_: net)
     monkeypatch.setattr(collect_mod, "_evaluator", lambda net, _: SimpleNamespace(model=net))
     monkeypatch.setattr(cf, "exact_answers", lambda *_: None)
     got: list[Any] = []

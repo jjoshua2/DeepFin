@@ -768,7 +768,7 @@ def _in_this_process(patch: pytest.MonkeyPatch) -> None:
     patch.setattr(collect, "_enter_proc", lambda spec: None)
     patch.setattr(collect, "_fill_forward_cache", lambda spec: None)
     patch.setattr(common, "exit_after_durable_outputs", lambda code: None)
-    patch.setattr(compiled_forward, "compiled", lambda model, folder: FastForward(model, dtype=torch.float32))
+    patch.setattr(compiled_forward, "compiled", lambda model, folder, *_: FastForward(model, dtype=torch.float32))
     patch.setattr(inference, "_is_compiled_module", lambda module: isinstance(module, FastForward))
     patch.setattr(compiled_forward, "realised_form", lambda model: compiled_forward.LEAN16_COMPILED)
     patch.setattr(compiled_forward, "programs", lambda: {"programs": 2, "breaks": 0, "from_disk": 2})

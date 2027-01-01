@@ -28,7 +28,7 @@ from chess_anti_engine.simple_rl.common import sha256_file
 from chess_anti_engine.simple_rl.players_ahead import Crew, Loaded, Part
 from scripts.simple_rl_collect_gates import content_digest
 from tests.simple_rl_helpers import quiet_stockfish
-from tests.test_collect_compiled_forward import LINES, _checkpoint, _collect, _net, _planes, _settings, _wrapped
+from tests.test_collect_compiled_forward import DESIGN, LINES, _checkpoint, _collect, _net, _planes, _settings, _wrapped
 
 REPO = Path(__file__).resolve().parents[1]
 
@@ -123,9 +123,11 @@ def test_a_player_that_has_loaded_is_seeded_when_its_part_comes(tmp_path: Path, 
 def before(request: pytest.FixtureRequest, tmp_path_factory: pytest.TempPathFactory) -> Iterator[SimpleNamespace]:
     """A sealed first generation of two processes, whose networks ran in the form that is asked for. The next one is played with another net."""
     root = tmp_path_factory.mktemp("before")
-    settings = _settings(forward_form=request.param, eval_chunk_rows=96)
+    settings = _settings(**(request.param if isinstance(request.param, dict) else {"forward_form": request.param}), eval_chunk_rows=96)
     with pytest.MonkeyPatch.context() as m:
         m.setattr(collect, "_open_stockfish", quiet_stockfish)
+        if settings.packed_input:
+            m.setitem(DESIGN, "input_history_encoding", "lc0_root_legacy_meta")     # the one input that is in packed rows
         _collect(root, settings, 1)
         yield SimpleNamespace(root=root, settings=settings, nets=[root / "net1.pt", _checkpoint(root / "net2.pt", 2)])
 

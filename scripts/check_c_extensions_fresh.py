@@ -86,6 +86,7 @@ EXTENSION_SPECS: tuple[ExtensionSpec, ...] = (
             "chess_anti_engine/mcts/_search_terminal.h",
             "chess_anti_engine/encoding/_cboard_impl.h",
             "chess_anti_engine/encoding/_features_impl.h",
+            "chess_anti_engine/encoding/_packed_row_impl.h",
             "chess_anti_engine/encoding/_bitboard_planes_impl.h",
             "chess_anti_engine/encoding/_slider_attacks_impl.h",
         ),

@@ -31,7 +31,8 @@ last generation fails.
                         from the players of a compiled net, whose programs are on disk: one that is missing there ends the job, and the next
                         try makes them anew. It is named beside forward_form, and also when it stays false. drop_unread: true leaves out
                         the work of play that no game and no row reads (GameConfig.drop_unread); it changes no bit of either, and is
-                        named from then on, as forward_form is
+                        named from then on, as forward_form is. packed_input: true sends a compiled net each position as 166 64-bit words in
+                        place of 175 planes of floats, which it unpacks itself (the collect's --packed-input); named from then on, too
     block               may be left out, and is for a chain only: its generations are made in blocks (scripts/run_block.py)
       generations       how many at most share one pass of the GPU gate, at least 2
       lanes             1: a generation begins when the one before it is sealed and checked, as without a block. 2 is refused: not built

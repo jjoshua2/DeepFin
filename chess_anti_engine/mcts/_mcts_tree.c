@@ -35,6 +35,8 @@
 #include "../encoding/_cboard_impl.h"
 /* Feature planes for fused encode_146 */
 #include "../encoding/_features_impl.h"
+/* The same input as 166 words; the network makes the planes from them */
+#include "../encoding/_packed_row_impl.h"
 
 #define IS_SUPPORTED_EXTRA_FEATURES(n) \
     ((n) == FEAT_EXTRA_V1 || (n) == FEAT_EXTRA_V2 || \
@@ -1595,6 +1597,29 @@ static void cboard_encode_planes_bf16_into(const CBoard *b, uint16_t * restrict 
 static void cboard_encode_planes_lc0_root_bf16_into(const CBoard *b, uint16_t * restrict out, int n_extra);
 static void cboard_encode_planes_lc0_root_legacy_meta_bf16_into(const CBoard *b, uint16_t * restrict out, int n_extra);
 
+/* The form of a search's leaf rows, read off its encode buffer. */
+enum { ENC_ROW_F32 = 0, ENC_ROW_BF16 = 1, ENC_ROW_PACKED = 2 };
+
+static inline size_t enc_row_bytes(int form, int n_extra) {
+    if (form == ENC_ROW_PACKED) return PACKED_ROW_WORDS * sizeof(uint64_t);
+    return (size_t)(112 + n_extra) * 64 * (form == ENC_ROW_BF16 ? sizeof(uint16_t) : sizeof(float));
+}
+
+/* One leaf into its row, every byte of it. The packed form exists for history mode 2 only (start_gumbel_sims refuses
+ * the others). */
+static inline void enc_row_into(const CBoard *b, void *row, int form, int n_extra, int input_history_mode) {
+    if (form == ENC_ROW_PACKED)
+        cboard_encode_packed_row(b, (uint64_t *)row);
+    else if (form == ENC_ROW_F32)
+        cboard_encode_history_planes_into(b, (float *)row, n_extra, input_history_mode);
+    else if (input_history_mode == 2)
+        cboard_encode_planes_lc0_root_legacy_meta_bf16_into(b, (uint16_t *)row, n_extra);
+    else if (input_history_mode)
+        cboard_encode_planes_lc0_root_bf16_into(b, (uint16_t *)row, n_extra);
+    else
+        cboard_encode_planes_bf16_into(b, (uint16_t *)row, n_extra);
+}
+
 /* Coerce + validate an optional (>=N, 5, 64, 64) uint8 relations buffer.
  * Returns 1 on success (out_arr/out_data set; NULL when obj is None),
  * 0 on error with a Python exception set. */
@@ -1782,7 +1807,8 @@ static inline uint64_t lec_round(uint64_t acc, uint64_t w) {
 /* 128-bit digest of an encoded row: four independent 64-bit lanes (the xxHash64
  * round, each a bijection of its lane for a fixed word), folded two ways. Word
  * at a time, so a 44.8 KB float32 row costs a couple of microseconds, against
- * the byte-at-a-time encoded_row_fingerprint128 the PUCT path uses. */
+ * the byte-at-a-time encoded_row_fingerprint128 the PUCT path uses. A packed row
+ * is 1,328 bytes, and equal exactly where the float rows are (_packed_row_impl.h). */
 static void lec_row_digest(const unsigned char *p, size_t n, uint64_t *out0, uint64_t *out1) {
     uint64_t a = LEC_P1 + LEC_P2 + (uint64_t)n;
     uint64_t b = LEC_P2 ^ (uint64_t)n;
@@ -1973,9 +1999,9 @@ typedef struct {
 
     /* Encoding buffer (borrowed pointer — owned by Python) */
     void *enc_data;
-    int enc_is_bf16;
+    int enc_form;                /* ENC_ROW_* */
     int input_history_lc0_root;
-    int n_extra_planes;          /* registered extra width from enc buffer dim 1 */
+    int n_extra_planes;          /* registered extra width from enc buffer dim 1 (packed rows: v2_threats) */
     int32_t enc_capacity;
     PyObject *enc_arr_ref;       /* Strong ref to keep enc buffer alive */
     uint8_t *rel_data;           /* Optional (cap,5,64,64) u8 relations buffer */
@@ -2485,26 +2511,13 @@ static int lec_encode_batch(StoredPrepState *s, GumbelSimState *g, int32_t first
                             void *enc_data) {
     if (lec_stored_ensure(s, s->n_leaves, s->legal_flat_used) < 0) return -1;
     LeafEvalCacheObject *c = g->lec;
-    const int n_extra = g->n_extra_planes;
-    const size_t row_elems = (size_t)(112 + n_extra) * 64;
-    const size_t row_bytes = row_elems * (g->enc_is_bf16 ? sizeof(uint16_t) : sizeof(float));
+    const size_t row_bytes = enc_row_bytes(g->enc_form, g->n_extra_planes);
     uint64_t n_lookups = 0, n_hits = 0, n_rejects = 0, n_tb = 0, n_wide = 0;
     for (int32_t li = first; li < s->n_leaves; li++) {
         const int32_t r = s->n_rows;
         unsigned char *dst = (unsigned char *)enc_data + (size_t)r * row_bytes;
         const CBoard *cb = &s->leaf_cboards[li];
-        if (g->enc_is_bf16) {
-            uint16_t *out = (uint16_t *)dst;
-            if (g->input_history_lc0_root == 2)
-                cboard_encode_planes_lc0_root_legacy_meta_bf16_into(cb, out, n_extra);
-            else if (g->input_history_lc0_root)
-                cboard_encode_planes_lc0_root_bf16_into(cb, out, n_extra);
-            else
-                cboard_encode_planes_bf16_into(cb, out, n_extra);
-        } else {
-            cboard_encode_history_planes_into(cb, (float *)dst, n_extra,
-                                              g->input_history_lc0_root);
-        }
+        enc_row_into(cb, dst, g->enc_form, g->n_extra_planes, g->input_history_lc0_root);
         const int32_t n_legal = s->legal_count[li];
         int8_t state = LEC_LEAF_ROW;
         if (lec_tb_eligible(cb, g->lec_tb_pieces)) {
@@ -2785,6 +2798,7 @@ static int32_t gss_prepare_batch(
 
     /* Parallel encoding */
     {
+        const size_t row_bytes = enc_row_bytes(g->enc_form, g->n_extra_planes);
         int32_t n_to_encode = s->n_leaves - old_n_leaves;
         int32_t base = old_n_leaves;
 #ifdef _OPENMP
@@ -2792,21 +2806,8 @@ static int32_t gss_prepare_batch(
 #endif
         for (int32_t i = 0; i < n_to_encode; i++) {
             int32_t li = base + i;
-            int n_extra = g->n_extra_planes;
-            size_t row = (size_t)li * (size_t)(112 + n_extra) * 64;
-            if (g->enc_is_bf16) {
-                uint16_t *out = (uint16_t *)enc_data;
-                if (g->input_history_lc0_root == 2)
-                    cboard_encode_planes_lc0_root_legacy_meta_bf16_into(&s->leaf_cboards[li], out + row, n_extra);
-                else if (g->input_history_lc0_root)
-                    cboard_encode_planes_lc0_root_bf16_into(&s->leaf_cboards[li], out + row, n_extra);
-                else
-                    cboard_encode_planes_bf16_into(&s->leaf_cboards[li], out + row, n_extra);
-            } else {
-                float *out = (float *)enc_data;
-                cboard_encode_history_planes_into(&s->leaf_cboards[li],
-                    out + row, n_extra, g->input_history_lc0_root);
-            }
+            enc_row_into(&s->leaf_cboards[li], (unsigned char *)enc_data + (size_t)li * row_bytes,
+                         g->enc_form, g->n_extra_planes, g->input_history_lc0_root);
             if (g->rel_data)
                 cboard_compute_relations(&s->leaf_cboards[li],
                                          g->rel_data + (size_t)li * REL_ROW_BYTES);
@@ -6150,6 +6151,11 @@ static PyObject *gss_advance(MCTSTreeObject *self) {
  * answer: n_leaves and the encoded rows, pol/wdl, get_pending_legal_indices,
  * pending_leaf_cboards, get_pending_tb_leaves and mark_tb_solved all count
  * ROWS. Refused together with rel_buf. See the LeafEvalCache comment.
+ *
+ * enc_buf says the form of the rows: 4-D float32 or uint16 (bf16 bits) planes, or
+ * (N, PACKED_ROW_WORDS) int64, the packed row of encoding/_packed_row_impl.h, which
+ * holds the planes of lc0_root_legacy_meta + v2_threats only: refused with another
+ * input_history_lc0_root than 2, and with rel_buf.
  */
 static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args) {
     PyObject *root_cbs_list, *root_ids_obj, *remaining_list, *gumbels_list;
@@ -6267,12 +6273,13 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
     PyArrayObject *enc_arr = NULL;
     if (PyArray_Check(enc_buf_obj)) {
         PyArrayObject *candidate = (PyArrayObject *)enc_buf_obj;
-        if (PyArray_NDIM(candidate) == 4 && PyArray_ISCARRAY(candidate)) {
+        /* Two dimensions are the packed rows, and only they are int64. */
+        if ((PyArray_NDIM(candidate) == 4 || PyArray_NDIM(candidate) == 2) && PyArray_ISCARRAY(candidate)) {
             enc_arr = candidate;
             Py_INCREF(enc_arr);
         } else {
             PyErr_SetString(PyExc_ValueError,
-                "enc_buf must be a writable C-contiguous native 4-D array");
+                "enc_buf must be a writable C-contiguous native 4-D array (or 2-D, packed rows)");
         }
     } else {
         PyErr_SetString(PyExc_TypeError, "enc_buf must be a NumPy array");
@@ -6284,9 +6291,24 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
         return NULL;
     }
     int enc_typenum = PyArray_TYPE(enc_arr);
-    int enc_is_bf16 = 0;
-    if (enc_typenum == NPY_UINT16) {
-        enc_is_bf16 = 1;
+    int enc_form = ENC_ROW_F32;
+    if (PyArray_NDIM(enc_arr) == 2) {
+        enc_form = ENC_ROW_PACKED;
+        const char *why = NULL;
+        if (enc_typenum != NPY_INT64 || PyArray_DIM(enc_arr, 1) != PACKED_ROW_WORDS)
+            why = "a 2-D enc_buf must be the packed rows, int64 (>=N, PACKED_ROW_WORDS)";
+        else if (input_history_lc0_root != 2)
+            why = "packed rows hold the lc0_root_legacy_meta history only: input_history_lc0_root must be 2";
+        else if (rel_buf_obj != Py_None)
+            why = "packed rows have no relations buffer";
+        if (why) {
+            Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
+            Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
+            PyErr_SetString(PyExc_ValueError, why);
+            return NULL;
+        }
+    } else if (enc_typenum == NPY_UINT16) {
+        enc_form = ENC_ROW_BF16;
     } else if (enc_typenum != NPY_FLOAT32) {
         Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
         Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
@@ -6303,16 +6325,17 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
             "root_ids/budget/root_qs must have at least n_boards elements");
         return NULL;
     }
-    if (!IS_SUPPORTED_EXTRA_FEATURES(PyArray_DIM(enc_arr, 1) - 112) ||
-        PyArray_DIM(enc_arr, 2) != 8 ||
-        PyArray_DIM(enc_arr, 3) != 8) {
+    if (enc_form != ENC_ROW_PACKED &&
+        (!IS_SUPPORTED_EXTRA_FEATURES(PyArray_DIM(enc_arr, 1) - 112) ||
+         PyArray_DIM(enc_arr, 2) != 8 ||
+         PyArray_DIM(enc_arr, 3) != 8)) {
         Py_DECREF(root_ids_arr); Py_DECREF(budget_arr);
         Py_DECREF(root_qs_arr); Py_DECREF(enc_arr);
         PyErr_SetString(PyExc_ValueError,
             "enc_buf must have shape (>=N, registered planes, 8, 8)");
         return NULL;
     }
-    int n_extra_planes = (int)PyArray_DIM(enc_arr, 1) - 112;
+    int n_extra_planes = enc_form == ENC_ROW_PACKED ? FEAT_EXTRA_V2 : (int)PyArray_DIM(enc_arr, 1) - 112;
 
     /* Preflight identity while the previous pending batch is still intact.
      * Refusing a changed context must not discard its continuation or strand
@@ -6511,7 +6534,7 @@ static PyObject *MCTSTree_start_gumbel_sims(MCTSTreeObject *self, PyObject *args
 
     /* Encoding buffer (strong ref to keep alive) */
     g->enc_data = PyArray_DATA(enc_arr);
-    g->enc_is_bf16 = enc_is_bf16;
+    g->enc_form = enc_form;
     g->input_history_lc0_root = input_history_lc0_root;
     g->n_extra_planes = n_extra_planes;
     {
@@ -8298,6 +8321,47 @@ static PyObject *py_batch_encode_146_lc0_root_legacy_meta(PyObject *self, PyObje
     Py_RETURN_NONE;
 }
 
+/* batch_encode_packed(cboards_list, out_array)
+ * N CBoards as packed rows, int64 (>=N, PACKED_ROW_WORDS): the planes of lc0_root_legacy_meta + v2_threats in 1,328
+ * bytes a row (encoding/_packed_row_impl.h; model/packed_forward.py unpacks them). GIL released. */
+static PyObject *py_batch_encode_packed(PyObject *self, PyObject *args) {
+    PyObject *cboards_list;
+    PyObject *out_obj;
+
+    if (!PyArg_ParseTuple(args, "OO", &cboards_list, &out_obj))
+        return NULL;
+    if (!PyList_Check(cboards_list)) {
+        PyErr_SetString(PyExc_TypeError, "cboards_list must be a list");
+        return NULL;
+    }
+    PyArrayObject *out_arr = FROMANY_2D_RW(out_obj, NPY_INT64);
+    if (!out_arr) return NULL;
+    Py_ssize_t n = PyList_Size(cboards_list);
+    if (PyArray_DIM(out_arr, 0) < n || PyArray_DIM(out_arr, 1) != PACKED_ROW_WORDS) {
+        Py_DECREF(out_arr);
+        PyErr_Format(PyExc_ValueError, "out_array must have shape (>=N, %d)", PACKED_ROW_WORDS);
+        return NULL;
+    }
+    if (n == 0) { Py_DECREF(out_arr); Py_RETURN_NONE; }
+
+    CBoard *boards = (CBoard *)malloc((size_t)n * sizeof(CBoard));
+    if (!boards) { Py_DECREF(out_arr); return PyErr_NoMemory(); }
+    if (extract_cboards(cboards_list, (int32_t)n, boards, NULL) < 0) {
+        free(boards); Py_DECREF(out_arr); return NULL;
+    }
+    uint64_t *out = (uint64_t *)PyArray_DATA(out_arr);
+    Py_BEGIN_ALLOW_THREADS
+#ifdef _OPENMP
+    #pragma omp parallel for schedule(static) if(n > 64)
+#endif
+    for (int32_t i = 0; i < (int32_t)n; i++)
+        cboard_encode_packed_row(&boards[i], out + (size_t)i * PACKED_ROW_WORDS);
+    Py_END_ALLOW_THREADS
+    free(boards);
+    Py_DECREF(out_arr);
+    Py_RETURN_NONE;
+}
+
 /* batch_encode_146_bf16(cboards_list, out_array)
  * Encode N CBoards into a pre-allocated (N, registered_planes, 8, 8) uint16 array holding
  * bfloat16 bit patterns. GIL released during encoding. */
@@ -8866,6 +8930,9 @@ static PyMethodDef module_methods[] = {
     {"batch_encode_146_lc0_root_legacy_meta", py_batch_encode_146_lc0_root_legacy_meta, METH_VARARGS,
      "batch_encode_146_lc0_root_legacy_meta(cboards_list, out_array) -> None. "
      "Encode CBoards with LC0 root-history and legacy EP/rule50 metadata into float32 array."},
+    {"batch_encode_packed", py_batch_encode_packed, METH_VARARGS,
+     "batch_encode_packed(cboards_list, out_array) -> None. "
+     "Encode CBoards (lc0_root_legacy_meta + v2_threats) as packed rows, int64 (>=N, PACKED_ROW_WORDS). GIL released."},
     {"batch_encode_146_bf16", py_batch_encode_146_bf16, METH_VARARGS,
      "batch_encode_146_bf16(cboards_list, out_array) -> None. "
      "Encode CBoards into registered plane count uint16 bf16 array. GIL released."},
@@ -8926,6 +8993,13 @@ PyMODINIT_FUNC PyInit__mcts_tree(void) {
         PyModule_AddIntConstant(m, "LEAF_CACHE_MAX_LEGAL", LEC_MAX_LEGAL) < 0 ||
         PyModule_AddIntConstant(m, "LEAF_CACHE_WAYS", LEC_WAYS) < 0 ||
         PyModule_AddIntConstant(m, "LEAF_CACHE_MAX_CAPACITY", LEC_MAX_CAPACITY) < 0) {
+        Py_DECREF(m);
+        return NULL;
+    }
+
+    /* The width of batch_encode_packed's rows, and the sign that start_gumbel_sims takes an encode buffer of them.
+     * ext_check.REQUIRED_SYMBOLS refuses a build without it. */
+    if (PyModule_AddIntConstant(m, "PACKED_ROW_WORDS", PACKED_ROW_WORDS) < 0) {
         Py_DECREF(m);
         return NULL;
     }
