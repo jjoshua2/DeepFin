@@ -34,9 +34,9 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 - **The record of every learn step** says under `card_rest` when the last work was, when the trainer went on, how long the card had rested, and how much of that the trainer waited.
 - **The audit does not believe it.** It takes the last work from the players' own records and from the learn step before, and refuses a trainer that began too early. In the next generation it refuses a player that began too early, by what the players say themselves. Both lengths stand in the generation's row, and the supervisor prints them.
 - **It allows one second,** because several processes read a clock that the system may set. A rejected generation ends its link, and a rest changes no bit. In the 50.7 hours of `LV`'s stamps that clock was never set by more than 0.1 ms [M]. If it is set back by less than the rest, the wait is as much longer, and nothing is rejected.
-- **A tiny line on the processor** makes a block of twelve with a rest of 4 s, by the real supervisor, conductor and job. At each place both the trainer and the next players began 4 s and more after the last work, by their own times. Every bit is that of a job for each generation. Without the setting every rest there was shorter.
+- **A tiny line on the processor** made a block of twelve with a rest of 4 s, by the real supervisor, conductor and job. At each of the twelve places the trainer began 4.10 to 4.29 s after the last work, and at the eleven with a next play its first player 4.07 to 4.96 s after it, by their own times [M]. Every bit is that of a job for each generation. Without the setting every rest in the tiny line was shorter than 4 s.
 
-What the processor cannot show is whether the driver does anything of its own in those seconds. In an idle player nothing of ours runs.
+**What the processor cannot show** is whether the driver does anything of its own in those seconds. Of ours, an idle player says once what memory it holds, and then only waits. The job seals, audits and reads the rows.
 
 ## What it costs, and what it gives
 

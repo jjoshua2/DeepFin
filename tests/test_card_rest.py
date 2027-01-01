@@ -1,5 +1,6 @@
 """The card's rest between two generations (``block.rest_s``, simple_rl/card_rest.py): how long it is, who waits for it, what a table may ask for, and what the audit wants to see.
-The last part makes a tiny line with the real supervisor, conductor and job, and takes the rest from the times of those who worked. Its block of twelve is slow, and no default run holds it:
+The last part makes a tiny line with the real supervisor, conductor and job, and takes the rest from the times of those who worked. Its block of twelve, the other order of ``stays`` and a lost
+player are slow, and no default run holds them:
 
     python -m pytest -m slow tests/test_card_rest.py
 """
@@ -111,7 +112,7 @@ def test_the_learn_step_reads_its_rows_during_the_rest_and_makes_its_trainer_aft
     done.clear()
     rest = CardRest(1)
     on, said = _learns(tmp_path / "on", rest, lambda: (done.append("rest"), rest.waits(time.time())))
-    assert done[:4] == ["load_window", "rest", "build_trainer", "heldout_metrics"]
+    assert done[:5] == ["build_trainer", "load_window", "rest", "build_trainer", "heldout_metrics"]  # the first makes generation 0, which is this test's own
     for name in ("metrics.json", "manifest.json"):
         assert bt._report(off / name) == bt._report(on / name), name
     for name in sorted(p.name for p in off.iterdir() if p.suffix == ".pt"):
@@ -328,7 +329,7 @@ def control(vp, tmp_path_factory) -> dict[str, str]:
     return _control(vp, tmp_path_factory.mktemp("control") / "w", 3)
 
 
-@pytest.mark.parametrize("order", run_block.STAYS)
+@pytest.mark.parametrize("order", ["at_seal", pytest.param("after_first_update", marks=pytest.mark.slow)])
 def test_a_rest_makes_the_same_bits_and_is_there_at_every_place(vp, control, tmp_path, order):
     w = _made(_stays(vp, tmp_path / "w", 3, order, rest=REST), [0])
     assert _bits(w) == control
@@ -344,6 +345,7 @@ def test_without_it_the_card_rests_less(vp, control, tmp_path):
     assert "card_rest" not in (w.run / "end.json").read_text()
 
 
+@pytest.mark.slow
 def test_a_block_that_loses_a_player_rests_all_the_same(vp, control, tmp_path):
     """The next generation begins a block with new players, long after the rest."""
     w = _made(_stays(vp, tmp_path / "w", 3, kills=(("early game", 2, "player"),), rest=REST), [0])
