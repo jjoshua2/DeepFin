@@ -575,8 +575,8 @@ CLOCKED = re.compile(r"wall|seconds|_s$|_ns$|_at$|_unix$|per_hour|per_second|pid
 
 def _report(p: Path) -> str:
     def steady(x: Any) -> Any:
-        if isinstance(x, dict):  # ``trainer_holds``: the machine's memory that a trainer took, which only a run that asks for it speaks of
-            return {k: steady(v) for k, v in x.items() if k != "trainer_holds" and not CLOCKED.search(k)}
+        if isinstance(x, dict):  # ``trainer_holds``, ``card_rest``: the machine's memory that a trainer took and its wait, which only a run that asks for them speaks of
+            return {k: steady(v) for k, v in x.items() if k not in ("trainer_holds", "card_rest") and not CLOCKED.search(k)}
         return [steady(v) for v in x] if isinstance(x, list) else x
 
     return json.dumps(steady(json.loads(p.read_text())), sort_keys=True)

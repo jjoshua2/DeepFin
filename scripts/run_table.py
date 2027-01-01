@@ -278,6 +278,13 @@ class Table:
         if "stays" in r.group("block"):
             out["stays"] = r.take("block", "stays", of=_one_of(*run_block.STAYS))
             check(out.get("trainer_holds", False), "block.stays needs block.trainer_holds: a trainer that asks the driver for memory beside players who stay is answered when they rest, or later")
+        for k in ("rest_s", "trainer_later_s"):
+            if k in r.group("block"):
+                out[k] = r.take("block", k, of=lambda x: _whole(1)(x) and x <= run_block.REST_MOST_S)
+        if "trainer_later_s" in out:
+            check("rest_s" in out and out.get("stays") == "at_seal", "block.trainer_later_s needs block.rest_s, and block.stays at_seal: in the other order no player begins before the trainer")
+        if "rest_s" in out:
+            check("stays" in out, "block.rest_s needs block.stays: only a job that makes the whole block knows when the work before has ended, and keeps its players until the rest is over")
         check(not out.get("older_net") or out.get("players_ahead", False),
               "block.older_net needs block.players_ahead: only players that load ahead can play before their turn, and the older net is the price of that")
         check(not out.get("trainer_first") or out.get("older_net", False),

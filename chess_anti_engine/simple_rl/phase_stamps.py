@@ -69,7 +69,7 @@ HOLDS = {
     "collect_first_move": "engines, tablebases, first network turn (the same process)",
     "collect_played": "play, drain, last shard, process exits (not with seal_beside_ends)",
     "collect_sealed": "merge, row statistics, manifest",
-    "trainer_build_started": "collect check, window load, targets",
+    "trainer_build_started": "collect check, window load, targets, what is left of the card's rest",
     "trainer_built": "trainer construction, its imports and CUDA context",
     "updates_started": "optimizer restore, probes, average, resume key",
     "first_update": "first update",

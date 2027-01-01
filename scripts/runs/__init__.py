@@ -54,6 +54,12 @@ last generation fails.
                         generation; the first learn step of a block has the second order in both cases, because its trainer has no memory
                         yet. Refused without trainer_holds and without seal_beside_ends. It changes no bit. The end
                         record says under cut_short which blocks ended early, and why
+      rest_s            may be left out: the card does not rest. 1 to 60: for so many seconds after the last work of each generation nobody gives the
+                        card work, neither the trainer nor the players of the next one. Reading the rows goes on. Refused without stays. It changes
+                        no bit. The audit wants to see the whole rest in every generation's record
+      trainer_later_s   may be left out: the trainer is made when the card has rested. 1 to 60: it is made so many seconds later than the players have been
+                        given the next generation, or than the rest where nobody begins then. Refused without rest_s, and with after_first_update, where
+                        no player begins before the trainer. It changes no bit. The audit wants to see it in every generation's record
     seal_beside_ends    may be left out, as false. true: a job seals its collect, checks it and reads its rows as soon as each player has written its
                         last record, and waits for their ends only before it makes the trainer. A player that ends with an error stops the
                         generation as without it. With a compiled net it needs run_change.forward_helpers false
