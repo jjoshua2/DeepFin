@@ -134,6 +134,60 @@ def test_a_job_in_a_block_starts_as_it_does_without_one(bench, capsys):
         assert len(seen["fds"]) == len(alone["fds"]) - 2  # the two that were taken out: nothing else is open
 
 
+@pytest.mark.parametrize("name", ["vn_control", "vk_control", "vlc_control", "vm_control"])
+def test_supervisors_pin_blas_threads_despite_inherited_mkl(tmp_path, monkeypatch, name):
+    """The actual launch path supplies its own one-thread environment, rather than relying on the parent shell."""
+    import importlib
+
+    mod: Any = importlib.import_module("scripts." + name)
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    monkeypatch.setenv("MKL_NUM_THREADS", "2")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "4")
+
+    class Captured(Exception):
+        pass
+
+    seen: dict[str, str] = {}
+
+    def capture(*args: Any, **kwargs: Any) -> Any:
+        seen.update(kwargs["env"])
+        raise Captured
+
+    walk: Any = SimpleNamespace(run=tmp_path, si={}, att={})
+    monkeypatch.setattr(mod, "stop_reason", lambda *a: None)
+    monkeypatch.setattr(mod, "write", lambda *a: None)
+    with monkeypatch.context() as m:
+        m.setattr(mod.subprocess, "Popen", capture)
+        with pytest.raises(Captured):
+            mod.Run.launch(walk, {"label": "I", "argv": ["not launched"]}, tmp_path / "launch.log", 0, 0)
+    keys = ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")
+    assert [seen[k] for k in keys] == ["1", "1", "1"]
+    assert [os.environ[k] for k in keys] == ["3", "2", "4"]
+
+
+@pytest.mark.parametrize("block", [False, True])
+def test_one_thread_reaches_a_job_and_its_child(bench, monkeypatch, block):
+    """Run the actual supervisor (and conductor for a block), using the existing fake card and CPU-only torch."""
+    monkeypatch.setenv("OMP_NUM_THREADS", "3")
+    monkeypatch.setenv("MKL_NUM_THREADS", "2")
+    monkeypatch.setenv("OPENBLAS_NUM_THREADS", "4")
+    b = bench(block=block)
+    code = """import json, os, subprocess, sys, torch
+keys = ('OMP_NUM_THREADS', 'MKL_NUM_THREADS', 'OPENBLAS_NUM_THREADS')
+mine = [os.environ[k] for k in keys] + [torch.get_num_threads()]
+child = subprocess.check_output([sys.executable, '-c',
+    'import os, json, torch; print(json.dumps([os.environ[k] for k in '
+    '("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")] + [torch.get_num_threads()]))'],
+    text=True, timeout=30)
+print('THREADS ' + json.dumps([mine, json.loads(child)]), flush=True)
+"""
+    rec = b.launch(ADMITTED + code)
+    assert rec.code == 0, rec.text
+    report = next(line.removeprefix("THREADS ") for line in rec.text.splitlines() if line.startswith("THREADS "))
+    assert json.loads(report) == [["1", "1", "1", 1], ["1", "1", "1", 1]]
+    assert [os.environ[k] for k in ("OMP_NUM_THREADS", "MKL_NUM_THREADS", "OPENBLAS_NUM_THREADS")] == ["3", "2", "4"]
+
+
 def test_only_the_first_job_of_a_block_waits_for_the_gate(bench):
     b = bench()
     first, second = (b.launch(ADMITTED) for _ in range(2))

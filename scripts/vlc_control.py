@@ -456,7 +456,7 @@ class Run:
         if reason:
             halt(reason)
         write(active, request)
-        env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
+        env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1")
         stop = None
         with log.open("xb") as f:
             wall, begin = time.time_ns(), time.monotonic_ns()
