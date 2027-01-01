@@ -201,7 +201,8 @@ def produce(phase: VnPhase, label: str, crew: Any = None, block: Any = None) -> 
         looks()
         _controls(phase.run, label)
         if run_block.rest_s(phase.start):
-            require(block is not None and leaving is not None, "only a job that stays for its block lets the card rest")
+            if block is None or leaving is None:
+                raise ValueError("only a job that stays for its block lets the card rest")
 
             def rested() -> None:
                 leaving.gone()
