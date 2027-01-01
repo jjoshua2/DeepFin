@@ -1,6 +1,6 @@
 # 2027-01-01 · CR · Do the slow generations of the long line become rarer when the card rests before a seal?
 
-**Registered before any seal of the test. Not launched.** The coordinator, who did not write this record, reviews the kit and starts it. It acts on the running line [`LV`](2026-12-29-rl-long-line-goes-on.md), needs no new pin, and changes no game, row or net.
+**RAN on 2027-01-01, A-2910 to A-2955. The word is HOLDS: 0 of 20 learn steps were slow after a rest, and 17 of 20 without one ([verdict](#verdict)).** Everything above the verdict was registered before the first seal of the test and is unchanged, but for this paragraph. The coordinator, who did not write this record, had the kit reviewed and started it. It acts on the running line [`LV`](2026-12-29-rl-long-line-goes-on.md), needs no new pin, and changes no game, row or net.
 
 Numbers are marked **[M]** measured, **[C]** calculated, **[G]** guessed.
 
@@ -81,4 +81,37 @@ The kit is no part of this repository. It was sealed before the start, and it re
 
 ## Verdict
 
-None yet.
+**HOLDS (2027-01-01).** Read after the last of the 40 learn steps, with the command above and the sealed files, by the rule that was fixed before. The rule wants at most 7 slow learn steps after a rest and at least 7 fewer than without: it is 0, and 17 fewer. Numbers without a mark are measured.
+
+| 20 seals each | Slow learn steps | Rest of the card, median | Rests of 20 s and more | Seal to the last work before the next, mean | Seals beside which the archive worked |
+|---|---|---|---|---|---|
+| **rest** | **0 of 20** | 27 s | 20 | 175 s | 3 |
+| **as always** | **17 of 20** | 4 s | 0 | 221 s | 1 |
+
+- **No seal is missing, and all 20 holds ended by the rule,** 12 s after the sixth player's last record. They lasted 51 s on average, 25 to 81 s. The second process never had to let go, and no block ended early.
+- **The second reading, inside the blocks:** 46 s less with a rest (by block: 48, 39, 72 and 26 s less). It decides nothing.
+
+### What the rest itself costs
+
+The 46 s are not the gain, because they leave out the rest before the next seal. From one seal to the next, with the beginnings of the blocks left out:
+
+| This seal | The next seal | Pairs | Seconds from seal to seal, mean |
+|---|---|---|---|
+| rest | rest | 6 | **200** |
+| as always | as always | 8 | **232** |
+| rest | as always | 11 | 177 |
+| as always | rest | 11 | 239 |
+
+**If every seal were rested, a generation would take about 32 s less in such a spell, 200 against 232 s [C].** This table was not registered, was made after the word was known, and rests on 6 and 8 pairs. It is an estimate and no result of the test.
+
+### What it shows, and what it does not
+
+- **It shows that a rest of the card made on purpose, by holding the supervisor just before a seal, prevents the slow learn step after it.** In the older record the long rests had come by themselves, so they could have been a mere sign of a calm moment. A list drawn beforehand excludes that.
+- **It does not show why.** Nothing was measured of the system that the computer runs under. And while the supervisor is held its own work comes later too, so the test does not fully separate the card's pause from that delay.
+- **It speaks for a bad spell.** Without a rest 17 of 20 were slow here, against 73 % in the older record. In a good spell a rest costs time and has little to prevent.
+- **It is one stretch of about three hours on one line.** Places 1 and 12, and the first and last block of a link, were not tried.
+- **A rest at every seal was not tried either.** Only 6 of the rested seals came right after another rested one; none of their learn steps was slow.
+- **The archive** worked beside 3 rested seals and 1 other. So it does not explain the slow ones.
+- **It says nothing about strength.** No game, row or net was changed.
+
+**What follows, by the table above:** a next pin may let the players begin after the trainer's first update, by a record of its own. Nothing is changed in the line by this record.
