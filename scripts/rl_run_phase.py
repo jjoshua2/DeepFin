@@ -239,7 +239,8 @@ class Block:
     """What a job that stays keeps from one generation of its block to the next, and what it does between them. rl_vn_phase.produce calls ``sealed``, and the trainer calls
     ``holds.takes`` at its first update."""
 
-    def __init__(self, link: socket.socket, order: str) -> None:
+    def __init__(self, link: socket.socket, order: str, rest_s: int = 0, trainer_later_s: int = 0) -> None:
+        from chess_anti_engine.simple_rl.card_rest import CardRest
         from chess_anti_engine.simple_rl.held_memory import HeldMemory
 
         begins = self._begins
@@ -251,6 +252,7 @@ class Block:
 
         self.link, self.at_seal = link, order == "at_seal"
         self.holds = Holds()
+        self.rest = CardRest(rest_s, trainer_later_s) if rest_s else None
         self.crew: Crew | None = None
         self.next: dict[str, Any] | None = None  # the generation that the players begin with before its turn
         self.words: _Words | None = None  # what they say of it until then
@@ -272,8 +274,19 @@ class Block:
             crew.end()
             return
         self.phase = phase
+        if self.rest is None:
+            self._begins_at_once()
+
+    def rests(self, phase: Any) -> None:
+        """The rows of this learn step are ready, and its trainer is not made yet: the card rests. Players who would begin at the seal begin after that, and the trainer with them or later."""
+        assert self.rest is not None
+        self.rest.waits(phase.last_work(), self._begins_at_once)
+
+    def _begins_at_once(self) -> bool:
+        """Whether the players have been given the next generation here."""
         if self.at_seal and self.holds.taken is not None:  # the first trainer has nothing yet, and would ask for all of it beside them
             self._begins()
+        return self.words is not None
 
     def _begins(self) -> None:
         """The players begin with the next generation, unless they have, or the conductor forbids it."""
@@ -354,7 +367,7 @@ def stays(run: Path, checks: run_checks.Checks, fd: int) -> int:
     from chess_anti_engine.simple_rl.collect import CollectSettings
     from chess_anti_engine.simple_rl.players_ahead import Crew, writes_to
 
-    phase, block, why = checks.phase(run, line, g), Block(link, order), None
+    phase, block, why = checks.phase(run, line, g), Block(link, order, run_block.rest_s(start), run_block.trainer_later_s(start)), None
     settings = CollectSettings(**phase.collect)
     if settings.forward_form != compiled_forward.MODULE:  # as in ``goes_ahead``
         why = compiled_forward.why_fill(phase.loop / compiled_forward.CACHE)
