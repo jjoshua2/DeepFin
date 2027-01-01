@@ -64,6 +64,7 @@ from chess_anti_engine.simple_rl.collect import (
     shard_row_meta,
 )
 from chess_anti_engine.simple_rl import weight_average as wavg
+from chess_anti_engine.simple_rl.card_rest import CardRest
 from chess_anti_engine.simple_rl.held_memory import HeldMemory
 from chess_anti_engine.simple_rl.packed_rows import per_row, take, window_bytes
 from chess_anti_engine.simple_rl.phase_stamps import stamp
@@ -3464,7 +3465,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                      prev_trainer_checkpoint: Path | None, settings: TrainSettings,
                      replay_samples: TrainedRows | None = None, ahead: OlderInputs | None = None,
                      resume_files: bool = True, previous_first: bool = False, before_trainer: Callable[[], None] | None = None,
-                     holds: HeldMemory | None = None) -> dict[str, Any]:
+                     holds: HeldMemory | None = None, rest: CardRest | None = None) -> dict[str, Any]:
     """``ahead``: the older rows and the ledger, read during the collect (``read_ahead``). Same phase either way.
 
     ``previous_first``: the net before, which the snapshots and the end compare with, is loaded before the first update
@@ -3477,6 +3478,9 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     ``holds``: the memory that the rest of the phase will ask for is taken when the first update is made, before its stamp
     (``held_memory``), for a caller that lets others compute on the card from that stamp on. It changes no update, weight or
     metric. The summary says under ``trainer_holds`` what was taken.
+
+    ``rest``: the card was to rest before this phase (``card_rest``), and the caller's ``before_trainer`` has waited for that. It changes
+    nothing here. The summary says under ``card_rest`` how long it was. Refused when nobody has waited.
 
     ``resume_files=False``: the snapshots keep no resume files (``write_snapshot``), for a caller whose supervisor
     never resumes a partial phase. Not a setting: it changes no update, weight, metric or manifest, only
@@ -3491,6 +3495,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
     settings.validate()
     if holds is not None and settings.cuda_graphs:
         raise ValueError("holds: a recorded training pass (cuda_graphs) gives torch's stores back to the driver, so nothing would be held")
+    if rest is not None and float(settings.policy_prior_mix) < 1.0 and settings.prior_mix_source == "reference":
+        raise ValueError("rest: a prior mix from a reference runs that net on the card while the rows are made ready, so the card would not rest")
     if ahead is not None:
         ahead.check(run_dir, generation, settings)
     # First of all: the snapshot plan below would refuse the same empty phase for a less useful reason.
@@ -3573,6 +3579,8 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
                          "updates, and a phase collect is not sealed")
     if before_trainer is not None:
         before_trainer()
+    if rest is not None:
+        rest.ends()
     if holds is not None:
         holds.lets_go()
     stamp("trainer_build_started", generation=generation)
@@ -3993,6 +4001,7 @@ def train_generation(*, run_dir: Path, generation: int, init_checkpoint: Path,
         **({} if grad_probe is None else {"trunk_grad_probe": grad_probe}),
         **({} if graphs is None else {"cuda_graphs": graph_counts(graphs, averager)}),
         **({} if holds is None else {"trainer_holds": holds.says()}),
+        **({} if rest is None else {"card_rest": rest.says()}),
     }
     write_json_atomic(out_dir / "metrics.json", {"summary": summary, "trainer_metrics": m})
     stamp("post_train_readings", generation=generation)

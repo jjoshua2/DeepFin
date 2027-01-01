@@ -51,6 +51,9 @@ that comes with it for its own: from then on its checks compare that one with th
 
   - ``at_seal``: the next generation's play begins as soon as the collect is sealed and its players are idle. In the first learn step of a block nobody has the trainer's memory
     yet, so there it begins after the first update, as in ``trainer_first``. ``after_first_update``: so in every generation.
+  - With ``block.rest_s`` too, which changes no bit either, the card rests for so many seconds after the last work of each generation
+    (chess_anti_engine/simple_rl/card_rest.py). The job reads the rows of its learn step meanwhile. Then the players begin, where they would have begun at the seal, and the trainer
+    is made. Every generation's record must show the whole rest, before its own trainer and before the players of the next one.
   - The players end with the last collect of the block or of the run, before its learn step. They end too, and the block ends with the generation that learns, when a HOLD lies beside
     the run, when the machine has less memory free than the supervisor wants for a job, when one of them is lost or late, when they or the trainer have grown beyond a limit (``grown``),
     and when the trainer is not done ``TRAINER_LATE_S`` after the last record of their play. The next generation then begins a block with new players, and its ``RUN_AHEAD`` line and
@@ -85,6 +88,8 @@ STAYING = "RUN_STAYS"  # the same of a job that stays for its whole block
 STAYS = ("at_seal", "after_first_update")  # when its players begin with the next generation
 EARLY = "early.json"  # in a generation's folder as long as all that is there was played before its job's turn
 PUT_AWAY = "early"  # the folder in the run that takes early play that was not gone on with
+REST_MOST_S = 60  # ``rest_s``
+REST_CLOCK_S = 1.0  # so much shorter than asked a rest may look to the audit: several processes read the clock for it, and the system may set that
 SILENT_S, LOADING_S = 120, 300  # ``silent``: a player at play, and one that has not begun
 TRAINER_LATE_S = 60.0  # so long after the last record of a play the players of a job that stays rest beside a trainer that is not done
 # By so much more memory than after the block's second generation one player, all of them, or the trainer may hold, of the machine's and of the card's.
@@ -256,6 +261,16 @@ def stays(start: dict) -> str | None:
 def players_stay(start: dict) -> bool:
     """Whether the players of this run may play several generations in a row (players_ahead.Crew)."""
     return stays(start) is not None
+
+
+def rest_s(start: dict) -> int:
+    """For how many seconds after the last work of a generation the card rests; 0: it does not."""
+    return (start.get("block") or {}).get("rest_s", 0)
+
+
+def ended(player: dict) -> float:
+    """When a player of a sealed collect had its last record (``time.time``). ``player``: its entry in stats.json."""
+    return player["started_at"] + player["wall_seconds"]
 
 
 def grown(second: dict[str, dict], now: dict[str, dict]) -> str | None:

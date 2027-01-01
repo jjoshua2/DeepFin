@@ -200,6 +200,14 @@ def produce(phase: VnPhase, label: str, crew: Any = None, block: Any = None) -> 
             raise
         looks()
         _controls(phase.run, label)
+        if run_block.rest_s(phase.start):
+            require(block is not None and leaving is not None, "only a job that stays for its block lets the card rest")
+
+            def rested() -> None:
+                leaving.gone()
+                block.rests(phase)
+
+            waits = {"before_trainer": rested, "rest": block.rest}
         train_generation(run_dir=phase.loop, generation=phase.g, init_checkpoint=prev / "model.pt",
                          prev_trainer_checkpoint=prev / "model.pt", settings=t, ahead=ahead,
                          resume_files=phase.resume_files, previous_first=run_block.trainer_first(phase.start),

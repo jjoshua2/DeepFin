@@ -438,7 +438,41 @@ class RunPhase(VpPhase):
         out = super().train_check(games)
         if (held := self.held_by_the_trainer()) is not None:
             out["lever"]["trainer_holds"] = held
+        if (rest := self.card_rested()) is not None:
+            out["lever"]["card_rest"] = rest
         return out
+
+    def card_rested(self) -> dict | None:
+        """That the card had its whole rest before this generation's trainer if the run asks for that, and that none is spoken of if it does not. What the trainer says is compared with the
+        records of those who worked before it: the players, and the learn step beside them."""
+        said, asked = read(self.d / "train/metrics.json")["summary"].get("card_rest"), run_block.rest_s(self.start)
+        if not asked:
+            require(said is None, f"line {self.line}: the card rested before the trainer of generation {self.g}, which the run does not ask for: {said}")
+            return None
+        who = f"line {self.line}: the trainer of generation {self.g}"
+        require(said is not None and said["asked_s"] == asked, f"{who} was to let the card rest for {asked} s, and its record says {said}")
+        last, before = max(run_block.ended(p) for p in read(self.d / "collect/stats.json")["procs"]), self.rest_before()
+        last = last if before is None else max(last, before["trainer_left"])
+        require(abs(said["last_work"] - last) < 1e-3, f"{who} says that the last work before it was at {said['last_work']}, and by the records it was at {last}")
+        rested = said["trainer_began"] - last
+        require(rested >= asked - run_block.REST_CLOCK_S, f"{who} began {rested:.1f} s after the last work on the card, and {asked} s of rest were asked for")
+        return {"rested_s": round(rested, 1), "waited_s": round(said["waited_s"], 1)}
+
+    def rest_before(self) -> dict | None:
+        """What the generation before says of its rest. None: it was made by a run that asked for none."""
+        here = self.g - 1 > vn_checks.fork(self.start, self.line)
+        path = self.prev / "train/metrics.json"
+        said = read(path)["summary"].get("card_rest") if here or path.is_file() else None
+        require(said is not None or not here, f"line {self.line}: the record of generation {self.g - 1} says nothing of a rest of the card")
+        return said
+
+    def players_rested(self, stats: dict) -> None:
+        """The same of the players: none of them began within the rest that followed the generation before. They say themselves when they did."""
+        if (asked := run_block.rest_s(self.start)) and (before := self.rest_before()) is not None:
+            after = min(p["started_at"] for p in stats["procs"]) - before["last_work"]
+            require(after >= before["asked_s"] - run_block.REST_CLOCK_S,
+                    f"line {self.line}: a player of generation {self.g} began {after:.1f} s after the last work of the one before, and {before['asked_s']:g} s of rest were asked for")
+            self.collected["card_rest"] = {"asked_s": asked, "players_began_s": round(after, 1)}
 
     def players_came_to_their_end(self) -> None:
         """Each ended with 0, or, where they stay for the next generation, has said that it is idle after this one."""
@@ -486,6 +520,7 @@ class RunPhase(VpPhase):
         said = f"line {self.line}: {len(ahead)} players had loaded ahead, with the nets {ahead}"
         require(stats.get("loaded_ahead", 0) == len(ahead), f"{said}, and the collect says {stats.get('loaded_ahead', 0)}")
         stayed = self.players_stayed(stats)
+        self.players_rested(stats)
         if ahead:  # with the net that the generation before played, or with the one that they play when that is there already. Those that have played the one before hold its net
             loaded = self.actor()["sha256"] if older and not stayed else read(self.prev / "collect/manifest.json")["inputs"]["checkpoint"]["sha256"]
             require("players_ahead" in self.start and ahead == [loaded] * self.PROCS, said)

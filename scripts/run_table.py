@@ -275,6 +275,9 @@ class Table:
         if "stays" in r.group("block"):
             out["stays"] = r.take("block", "stays", of=_one_of(*run_block.STAYS))
             check(out.get("trainer_holds", False), "block.stays needs block.trainer_holds: a trainer that asks the driver for memory beside players who stay is answered when they rest, or later")
+        if "rest_s" in r.group("block"):
+            out["rest_s"] = r.take("block", "rest_s", of=lambda x: _whole(1)(x) and x <= run_block.REST_MOST_S)
+            check("stays" in out, "block.rest_s needs block.stays: only a job that makes the whole block knows when the work before has ended, and keeps its players until the rest is over")
         check(not out.get("older_net") or out.get("players_ahead", False),
               "block.older_net needs block.players_ahead: only players that load ahead can play before their turn, and the older net is the price of that")
         check(not out.get("trainer_first") or out.get("older_net", False),
