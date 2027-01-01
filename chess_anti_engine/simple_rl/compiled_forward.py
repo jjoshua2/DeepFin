@@ -32,6 +32,7 @@ import platform
 import shutil
 import threading
 import time
+import weakref
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -128,11 +129,13 @@ def other_form(folder: Path, packed: bool) -> str | None:
     return "the programs of nets that are fed planes, or was begun for them (without --packed-input)"
 
 
-def why_fill(folder: Path, packed: bool = False) -> str | None:
+def why_fill(folder: Path, packed: bool | None = None) -> str | None:
     """Why the folder has to be filled (anew), or None: its programs can be used. Files that were added since do no harm: a process with helpers may
-    have made what it missed."""
+    have made what it missed. ``packed``: the form in which the asker's net is fed; None: the one that the folder is for."""
     if not folder.exists():
         return "there was none"
+    if packed is None:
+        packed = (folder / PACKED_MARK).exists()
     if (other := other_form(folder, packed)) is not None:  # and then ``empty_cache`` refuses
         return f"it holds {other}"
     try:
@@ -387,26 +390,39 @@ def _demand_from_disk(folder: Path, had: set[tuple[str, int, int]], rows: int) -
                       f"process without compile helpers makes none itself. {FILLED} is removed: the next collect makes them all anew before it plays")
 
 
+#: The nets of this process whose programs have shown the planes that they make of packed rows, and for how many boards.
+_LOOKED_AT: weakref.WeakKeyDictionary[Any, int] = weakref.WeakKeyDictionary()
+
+
+def _fed(evaluator: Any, boards: Sequence[chess.Board], planes: np.ndarray) -> tuple[np.ndarray, Any]:
+    """What the evaluator is given for these positions: ``planes``, or packed rows when its net takes them; then also what its programs have to show, if they have not."""
+    from chess_anti_engine.encoding._lc0_ext import CBoard
+    from chess_anti_engine.encoding.packed_row import encode_rows, takes_packed_rows
+    from chess_anti_engine.simple_rl.packed_check import Unpacking
+
+    if not takes_packed_rows(evaluator):
+        return planes, None
+    return encode_rows([CBoard.from_board(b) for b in boards]), None if evaluator.model in _LOOKED_AT else Unpacking()
+
+
 def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], planes: np.ndarray,
           exact: tuple[np.ndarray, np.ndarray], only_from: Path | None = None) -> dict[str, Any]:
     """Run every size through the evaluator that the search will use, and hold its answers against the exact network's.
     Raises when a program is missing, a number is not finite or the answers are too far off. The net's own numbers are looked at, too: a bad one that these
     positions do not use (a promotion's) would change no answer here. Of a net that is fed packed rows every program also shows the planes that it makes of
-    them, for these positions and for what openings do not have, and ends the process if one bit is not the live encoder's (packed_check.py). ``only_from``: the folder of the programs, for a
+    them, for boards that have what openings do not (packed_check.py), and one bit that is not the live encoder's ends the process. Once in a process: one
+    that stays keeps its programs, and the weights of the next net go into them bit by bit (``takes``). ``only_from``: the folder of the programs, for a
     process that is to make none itself. It ends at the first one that is not there or does not run, and the folder counts as not filled from then on."""
-    from chess_anti_engine.encoding.packed_row import takes_packed_rows
-    from chess_anti_engine.simple_rl.packed_check import Unpacking
-
     t0, had = time.monotonic(), set() if only_from is None else _kernels(only_from)
     net = evaluator.model
     if bad := [k.removeprefix("_orig_mod.") for k, t in (*net.named_parameters(), *net.named_buffers()) if not t.isfinite().all()]:
         raise NotCompiled(f"the net holds numbers that are not finite, in {', '.join(bad)}: its file is bad, or it does not fit fp16")
     rows, moves = legal_moves(boards)
     worst = {"prior_mean": 0.0, "value_mean": 0.0}
-    unpacking = Unpacking(boards) if takes_packed_rows(evaluator) else None
-    fed = planes if unpacking is None else unpacking.words  # the boards' rows come first
+    fed, unpacking = _fed(evaluator, boards, planes)
     for n in sizes:
         try:
+            wrong = [] if unpacking is None else unpacking.wrong(evaluator, n)  # before the first answer: ``DirectGPUEvaluator.unpacked`` says why
             pol, wdl = evaluator.evaluate_encoded(fed[np.arange(n) % len(boards)])
         except Exception:
             if only_from is not None:  # whatever it was, the next try is not to meet the same folder
@@ -414,6 +430,9 @@ def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], p
             raise
         if only_from is not None:
             _demand_from_disk(only_from, had, n)
+        if unpacking is not None and wrong:
+            raise NotCompiled(f"the program for {n} rows does not make the live encoder's planes of packed rows: {len(wrong)} of the {len(unpacking.words)} boards of the check differ, "
+                              f"the first is number {wrong[0]}")
         m = min(n, len(boards))
         r, a = rows[rows < m], moves[rows < m]
         if not (np.isfinite(pol[r, a]).all() and np.isfinite(wdl).all()):
@@ -425,11 +444,10 @@ def start(evaluator: Any, sizes: Sequence[int], boards: Sequence[chess.Board], p
             raise NotCompiled(f"the compiled forward's answers at {n} rows are {far['prior_mean']:.4f} (prior) and "
                               f"{far['value_mean']:.4f} (value) from the exact network's; allowed are {PRIOR_MEAN} and {VALUE_MEAN}")
         worst = {k: max(worst[k], far[k]) for k in worst}
-        if unpacking is not None and (wrong := unpacking.wrong(evaluator, n)):
-            raise NotCompiled(f"the program for {n} rows does not make the live encoder's planes of packed rows: {len(wrong)} of {len(unpacking.words)} positions differ, the first is "
-                              f"number {wrong[0]}")
+    if unpacking is not None:
+        _LOOKED_AT[net] = len(unpacking.words)
     return {"sizes": list(sizes), **_demand(sizes, "at the start"), **{k: round(x, 6) for k, x in worst.items()},
-            "positions": len(boards), **({} if unpacking is None else {"unpacked_positions": len(unpacking.words)}), "start_s": round(time.monotonic() - t0, 3)}
+            "positions": len(boards), **({"unpacked_positions": _LOOKED_AT[net]} if net in _LOOKED_AT else {}), "start_s": round(time.monotonic() - t0, 3)}
 
 
 def finish(evaluator: Any, sizes: Sequence[int]) -> None:
