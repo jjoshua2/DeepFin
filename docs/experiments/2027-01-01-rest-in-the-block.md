@@ -43,7 +43,7 @@ They come from the stamps of 781 generations of `LV`, A-2176 to A-2956. In the s
 - **So the card is idle for as long as in the coin test, and what follows is different:** the players load their net while the trainer is made.
 - **In the coin test the supervisor's own work came later too.** Here only the card's work waits. That test could not separate the two.
 
-Whether the slow learn steps stay away in this form has to be measured on the card. If they do not, the next thing to try is a trainer that waits some 18 s longer than the players. In a quiet spell that costs little, because the learn step is done about 35 s before the play [M, means].
+Whether the slow learn steps stay away in this form has to be measured on the card. If they do not, the next thing to try is a trainer that waits some 18 s longer than the players. In a quiet spell that costs little, because in `LV` the learn step is done about 35 s before the play [M, means]. In `LY`, whose play is meant to be shorter, there is less room.
 
 ## What proves that it takes effect
 
