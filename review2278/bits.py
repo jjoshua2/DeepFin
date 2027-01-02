@@ -26,7 +26,7 @@ from tests.test_simple_rl_learn import _write_generation
 
 cfg = model_config_from_arch({"_schema_version": ARCH_SCHEMA_VERSION, **asdict(ModelConfig()), **TINY_ARCH, "num_layers": 2, "ffn_mult": 1.5,
                               "smolgen_mode": "per_layer"})
-BASE = {"device": "cpu", "lr": 1e-3, "batch_size": 8, "holdout_frac": 0.0, "window": 1, "grad_clip": "zclip", "value_head_lr_mult": 0.5,
+BASE = {"device": "cpu", "lr": 1e-3, "batch_size": 8, "holdout_frac": 0.0, "grad_clip": "zclip", "value_head_lr_mult": 0.5,
         "warmup_steps": 3, "optimizer_state": "continue", "weight_average": "ema", "weight_average_decay": 0.9, "mirror_prob": 0.5}
 CASES = {"nadamw": {}, "muon": {"optimizer": "muon", "matrix_optimizer_scope": "block_all", "matrix_lr_multiplier": 5.0},
          "aurora": {"optimizer": "aurora", "matrix_optimizer_scope": "block_all", "matrix_lr_multiplier": 5.0},

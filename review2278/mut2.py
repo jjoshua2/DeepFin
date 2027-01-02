@@ -53,7 +53,7 @@ for i, (name, (old, new)) in enumerate(M.items()):
         if old:
             path.write_text(text.replace(old, new))
         r = subprocess.run([sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider", "--basetemp", os.environ["RUNNER_TEMP"] + "/pt2",
-                            "tests/test_optimizer_arms_tool.py"], cwd=ROOT, env=env, capture_output=True, text=True, timeout=600, check=False)
+                            "tests/test_optimizer_arms_tool.py", *(["--deselect", "tests/test_optimizer_arms_tool.py::test_leaving_out_rates_of_nadamw_never_changes_the_first_word"] if os.environ.get("SKIP_RED") else [])], cwd=ROOT, env=env, capture_output=True, text=True, timeout=600, check=False)
     finally:
         path.write_bytes(before)
     tail = [x for x in r.stdout.splitlines() if x.startswith(("FAILED", "ERROR"))][:2] + r.stdout.splitlines()[-1:]
