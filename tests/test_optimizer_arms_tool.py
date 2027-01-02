@@ -546,7 +546,7 @@ def test_other_first_weights_and_the_scores_of_another_net_are_noticed(oa: Any, 
     train = copied.run / "muon_2.5e-3/run/gen_0002/train"
     assert str(losses["net_sha256"]) == json.loads((train / "manifest.json").read_text())["outputs"]["model_avg"]["sha256"]
     losses["net_sha256"] = np.asarray("0" * 64)
-    np.savez(score, **losses)  # pyright: ignore[reportArgumentType]
+    np.savez(score, **losses)
     out = copied.read()
     assert out["verdict"] == "INVALID"
     assert out["problems"] == ["muon_5e-3: it did not start from the banked weights", "muon_2.5e-3: the scores of window 2 are those of another net"]
