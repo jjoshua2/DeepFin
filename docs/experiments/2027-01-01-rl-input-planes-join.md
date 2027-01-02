@@ -1,6 +1,8 @@
 # 2027-01-01 · IP · Does the long line's net learn more when 144 ready-made planes join its input?
 
-**REGISTERED, not launched.** One net goes on from the line's raw net of generation 2895 and learns the line's next 32 generations again, with 144 more input planes that begin at zero weight. The control is what the line itself made of the same rows. One number decides, a policy loss. About 35 to 42 minutes of the card, in a pause in which the line stands still anyway.
+**PLAYED on 2027-01-02, not read yet.** The reader refused a count of games that was wrong in the reader, and [it was amended](#amendment-of-2027-01-02-the-games-that-are-read) before any number was seen.
+
+One net goes on from the line's raw net of generation 2895 and learns the line's next 32 generations again, with 144 more input planes that begin at zero weight. The control is what the line itself made of the same rows. One number decides, a policy loss. About 35 to 42 minutes of the card, in a pause in which the line stands still anyway.
 
 **Hypothesis:** the planes lower the net's policy loss on games that it has not learned by at least 0.015 nats, about 8 Elo. **Expected is the opposite, nine times in ten [G]:** a gain under 0.005.
 
@@ -78,10 +80,21 @@ It is not proposed here. It makes sense as one more arm when a net from new weig
 3. **The first update of W has exactly the losses of the proof's first update,** in the trainer itself, with the same mirror coins.
 4. **In every window** the rows and their order, the number of updates and the mirror's counts are those of the line's own window; no held-out row is shown; the optimizer was carried on; every row had planes; the new columns took part in every update with the warm-up that was due; and they are not zero at the end.
 5. **The planes beside a row are its own.** They were worked out from the row's stored input after that input's hash was compared; the loader compares the hashes again; and in every batch their count of men is compared with the row's own.
-6. The losses are those of the two final nets, and exactly 10,000 games were read.
+6. The losses are those of the two final nets, and exactly 10,000 games were read. *(Amended on 2027-01-02: [exactly those of them that have a stored row](#amendment-of-2027-01-02-the-games-that-are-read).)*
 7. **The planes were not ignored in the judging:** W's policy loss with its own planes and with another game's may not be equal in every row. Without this check such a fault would read as CLOSED, the word that is expected anyway.
 
 **The planes themselves** are compared in the tests with a second calculation from python-chess's own attack tables, on positions of random games and on their mirror images. The same calculation over 1,600 real rows of four generations found none that differs by more than the rounding of half-size numbers (0.0002) [M].
+
+## Amendment of 2027-01-02: the games that are read
+
+Written after the run was played and before any of its numbers was seen. **The limits, the deciding number, the chosen games, the nets and the judged rows stay as they were. Nothing is trained or judged again.**
+
+- **What happened:** the run was played to its end, and the reading said INVALID, "9998 games were read". With INVALID the reader shows no loss and no gain.
+- **What was wrong:** the reader, not the run. 1,000 games a generation are chosen from the list of games, and the check demanded 10,000 of them among the judged rows. A game only has a row for a move that was searched 100 times. Two of the chosen games, one of generation 2928 and one of generation 2935, ended before they had such a move: they have a result and no row, so no loss can name them.
+- **How it was found:** from the numbers of the games and the lists of games alone. No loss was opened for it. The mend was made the same way, by somebody who has seen no number of this run.
+- **What the check demands now:** for each generation by itself, the judged rows are of exactly the chosen games that have at least one stored row, game by game. That is 9,998 games: 999 of generation 2928, 999 of 2935 and 1,000 of each other one. It is no tolerance: one game missing, one too many, one in the place of another, or one under another generation makes the run INVALID as before. The reader takes the games from the list that was sealed before the run.
+- **What the two games change:** nothing in the gain. It is a mean over rows, and they have none.
+- **Nothing else in the reader was changed.** The deciding command is the same, given with the amended file.
 
 ## The run
 

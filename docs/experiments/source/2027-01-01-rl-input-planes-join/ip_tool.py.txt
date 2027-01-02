@@ -772,6 +772,43 @@ def mean_and_error(d: np.ndarray, game: np.ndarray, use: np.ndarray | None = Non
     return {"mean": mean, "standard_error": se, "rows": int(use.sum())}
 
 
+def games_to_read(inputs: Path, g: int, games: int, source: dict[str, Any]) -> set[int]:
+    """The chosen games of an unseen generation that have a stored row: a short mate without a move of 100 searches has none, so no loss can name it. The choice and the keys are those
+    of ``chosen_games``, told here without the repository, from the list of games in the sealed archive: plan.json seals sources.json, that the manifest, and that the list."""
+    with tarfile.open(inputs / f"rows/gen_{g:04d}.tar") as tar:
+        text = {}
+        for entry in tar:
+            if entry.name in ("manifest.json", "games.jsonl"):
+                file = tar.extractfile(entry)
+                assert file is not None
+                text[entry.name] = file.read()
+            if len(text) == 2:
+                break
+    if hashlib.sha256(text["manifest.json"]).hexdigest() != source["manifest_sha256"] \
+            or hashlib.sha256(text["games.jsonl"]).hexdigest() != json.loads(text["manifest.json"])["outputs"]["games"]["sha256"]:
+        raise SystemExit(f"the games of generation {g} are not the sealed ones")
+    seen, order = set[int](), []
+    for i, line in enumerate(json.loads(x) for x in text["games.jsonl"].decode().splitlines() if x.strip()):
+        n = int(line["game_id"])
+        key = -i if n in seen else n                                            # a further game with the same id has its negative place as its key
+        seen.add(n)
+        if line["result"] != "*":
+            order.append((hashlib.sha256(f"unseen:{line['game_id']}:{i}".encode()).digest(), key, int(line["rows"])))
+    return {key for _, key, rows in sorted(order)[:games] if rows > 0}
+
+
+def game_faults(inputs: Path, plan: dict[str, Any], generation: np.ndarray, game: np.ndarray) -> list[str]:
+    """Whether the rows that were judged are of exactly the games that had to be read, generation by generation. Sees no loss."""
+    sources, bad = json.loads((inputs / "sources.json").read_text()), []
+    if other := sorted(set(np.unique(generation).tolist()) - set(plan["unseen"]["generations"])):
+        bad.append(f"rows of generations {other} were read")
+    for g in plan["unseen"]["generations"]:
+        want, got = games_to_read(inputs, g, plan["unseen"]["games"], sources[str(g)]), set(np.unique(game[generation == g]).tolist())
+        if want != got:
+            bad.append(f"generation {g}: {len(want - got)} chosen games with stored rows were not read, and {len(got - want)} games were read that should not be")
+    return bad
+
+
 def word(gain: float, limits: dict[str, float]) -> str:
     return WORDS[0] if gain < limits["closed_below"] else WORDS[2] if gain >= limits["step_2_from"] else WORDS[1]
 
@@ -805,8 +842,8 @@ def state(inputs: Path, run: Path) -> dict[str, Any]:
         x = {k: z[k] for k in z.files}
     _, game = np.unique(np.stack([x["generation"], x["game"]]), axis=1, return_inverse=True)
     game, gain = game.reshape(-1), x["C_policy"] - x["W_policy"]
-    if np.unique(game).size != len(plan["unseen"]["generations"]) * plan["unseen"]["games"]:
-        return invalid([f"{np.unique(game).size} games were read"])
+    if bad := game_faults(inputs, plan, x["generation"], x["game"]):
+        return invalid(bad)
     if np.array_equal(x["W_policy"], x["W_other_policy"]):
         return invalid(["W has the same policy loss in every row with its own planes and with another game's: the planes were ignored when it was judged"])
     out["gain"] = {**mean_and_error(gain, game), "C": float(x["C_policy"].mean()), "W": float(x["W_policy"].mean())}
