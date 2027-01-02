@@ -537,7 +537,7 @@ class Run:
         # memory compaction, mostly for nothing (four players writing their rows at once: 9.2 to 13.6 s against 3.3; the learn
         # step's copy of a generation: 5 to 7 s against 3.5, measured with another switch). Where that holds and where not stands under
         # "Large pages" in docs/simple_rl_loop.md. The job's collect processes inherit the setting.
-        env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0")
+        env = dict(os.environ, PYTHONPATH=str(ROOT), OMP_NUM_THREADS="1", MKL_NUM_THREADS="1", OPENBLAS_NUM_THREADS="1", NUMPY_MADVISE_HUGEPAGE="0")
         stop = None
         with log.open("xb") as f:
             wall, begin = time.time_ns(), time.monotonic_ns()
