@@ -51,6 +51,9 @@ def test_a_window_killed_in_its_middle_gives_the_same_net(oa: Any, done: Path, t
                      torch.load(train / "model.pt", map_location="cpu", weights_only=False), oa.window_record(train),
                      json.loads((run.run / arm / "run/presentation_ledger.json").read_text())["generations"])
         plan = json.loads((run.inputs / "plan.json").read_text())
+        for w in {plan["first"], 2}:
+            if not oa.score_file(run.run, arm, w).exists():    # an arm that the tool's own test never scored: only the net's name is read here
+                np.savez(oa.score_file(run.run, arm, w), net_sha256=np.asarray(oa.net_of(run.run, plan, arm, w)[1]))
         assert oa.problems(run.run, plan, {arm: 2}) == []
     a, b = nets["whole"], nets["killed"]
     assert all(torch.equal(a[0][k], b[0][k]) for k in a[0])
