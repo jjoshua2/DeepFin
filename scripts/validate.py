@@ -109,6 +109,7 @@ RECORD_TESTS = (
     "tests/test_long_line_job_stays_record.py",
     "tests/test_long_line_whole_set_record.py",
     "tests/test_nets_side_by_side_record.py",
+    "tests/test_optimizer_arms_tool.py",
     "tests/test_player_count_record.py",
     "tests/test_players_ahead_record.py",
     "tests/test_puct_vs_default_cell.py",
