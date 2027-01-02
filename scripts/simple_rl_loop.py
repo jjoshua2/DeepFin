@@ -66,7 +66,7 @@ from chess_anti_engine.simple_rl.evaluate import (
     validate_tripwires,
 )
 from chess_anti_engine.simple_rl.learn import (
-    GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
+    AUX_OPTIMIZERS, GRAD_CLIP_MODES, MATRIX_OPTIMIZER_SCOPES, MODEL_FILE, OPTIMIZER_HPARAM_SOURCES, TrainSettings,
     check_holdout_split, check_snapshot_plan, lineage_capped_collects, planned_phase_updates, planned_snapshot_updates,
     preflight_init_optimizer, refuse_capped_collects, resolve_optimizer_hparams, train_generation,
     preflight_train_redo, scheduled_sl_rows, trainer_kwargs,
@@ -302,6 +302,7 @@ def train_settings(a: argparse.Namespace, run_dir: Path) -> TrainSettings:
         aurora_pp_iterations=a.aurora_pp_iterations, aurora_pp_beta=a.aurora_pp_beta,
         aurora_polar_steps=a.aurora_polar_steps, aurora_polar_method=a.aurora_polar_method,
         aurora_polar_dtype=a.aurora_polar_dtype, grad_clip=a.grad_clip, zclip_max_norm=a.zclip_max_norm,
+        matrix_momentum=a.matrix_momentum, aux_optimizer=a.aux_optimizer, aurora_wide_polar=a.aurora_wide_polar,
         lr_schedule=a.lr_schedule,
         accum_steps=a.accum_steps, snapshot_rows=parse_snapshot_updates(a.snapshot_rows, flag="--snapshot-rows"),
         value_rows_per_game=a.value_rows_per_game, value_head_lr_mult=a.value_head_lr_mult,
@@ -623,6 +624,9 @@ ADDED_SINCE_PINNING = {"init_optimizer_state": "fresh",
                        "short_value_horizons": "", "w_short_value": 0.0, "short_value_horizon": 8,
                        # Every run before --cuda-graphs launched its training kernel by kernel.
                        "cuda_graphs": False,
+                       # Every run before these three flags had Muon / Aurora at momentum 0.95, AdamW for the other
+                       # tensors, and Aurora's leverage-uniform step on wide matrices too.
+                       "matrix_momentum": None, "aux_optimizer": "adamw", "aurora_wide_polar": False,
                        # Every run before --gumbel-target-batch searched with the C default batch.
                        "gumbel_target_batch": 0,
                        # Every run before --interior-raw-value / --interior-puct descended by the Gumbel rule from
@@ -1427,7 +1431,9 @@ def _train_args(p: argparse.ArgumentParser) -> None:
                         "its scheduler is not restored -- this run's --lr schedule drives the rate)")
     t.add_argument("--matrix-optimizer-scope", default="default", choices=MATRIX_OPTIMIZER_SCOPES,
                    help="Aurora/Muon (and SOAP) only, refused with any other optimizer: which matrices the "
-                        "matrix group owns (the SL base used mlp_out)")
+                        "matrix group owns (the SL base used mlp_out). block_all = the matrices inside the blocks; "
+                        "block_all_smolgen = those and the smolgen generators' (most of the numbers in a net with "
+                        "per-layer smolgen), refused for a net without smolgen")
     t.add_argument("--optimizer-hparams-source", default="trainer", choices=OPTIMIZER_HPARAM_SOURCES,
                    help="where every unset optimizer knob below comes from: 'trainer' (default, unchanged) = the "
                         "Trainer's constructor defaults; 'init-checkpoint' = the run's init checkpoint's saved "
@@ -1445,6 +1451,16 @@ def _train_args(p: argparse.ArgumentParser) -> None:
     t.add_argument("--aurora-polar-method", default=None,
                    help="Aurora (Trainer default simple; SL base polar_express)")
     t.add_argument("--aurora-polar-dtype", default=None, help="Aurora (Trainer default auto; SL base fp16)")
+    t.add_argument("--matrix-momentum", type=float, default=None,
+                   help="Aurora/Muon: momentum of the matrix group, in [0, 1) (Trainer default 0.95)")
+    t.add_argument("--aux-optimizer", default="adamw", choices=AUX_OPTIMIZERS,
+                   help="Aurora/Muon: the rule of every tensor outside the matrix group. adamw (default, unchanged): "
+                        "betas 0.9 / 0.95, eps 1e-8; nadamw: exactly the step that --optimizer nadamw gives them "
+                        "(betas 0.9 / 0.98, eps 1e-7, Nesterov term), so that a comparison with it changes only the "
+                        "matrix group")
+    t.add_argument("--aurora-wide-polar", action="store_true",
+                   help="Aurora: matrices with fewer rows than columns take the plain polar factor, as the published "
+                        "Aurora has it (default: the leverage-uniform step for them too)")
     t.add_argument("--grad-clip", default=None, choices=GRAD_CLIP_MODES,
                    help="gradient clipping (default none, unchanged; the SL base ran zclip): zclip = the "
                         "Trainer's adaptive z-score clip with a 25-step warmup")

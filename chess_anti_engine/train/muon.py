@@ -7,6 +7,8 @@ from typing import overload
 import torch
 from torch import Tensor
 
+from .aux_nadamw import nadamw_group_step, runs_nadamw
+
 
 def _zeropower_via_newton_schulz5(
     grad: Tensor,
@@ -51,7 +53,8 @@ class MuonWithAuxAdam(torch.optim.Optimizer):
     """Muon for hidden matrix weights, AdamW for everything else.
 
     This follows the common Muon setup: use Muon on 2D hidden/trunk weights and
-    AdamW on auxiliary parameters such as heads, norms, and biases.
+    AdamW on auxiliary parameters such as heads, norms, and biases (NAdamW in a
+    group that asks for it, see ``aux_nadamw``).
     """
 
     def __init__(
@@ -129,6 +132,10 @@ class MuonWithAuxAdam(torch.optim.Optimizer):
                     ortho = self._zeropower_via_newton_schulz5(mat, steps=ns_steps)
                     ortho = ortho * math.sqrt(max(1.0, mat.shape[0] / max(1, mat.shape[1])))
                     param.add_(ortho.reshape_as(param), alpha=-lr)
+                continue
+
+            if runs_nadamw(group):
+                nadamw_group_step(self.state, group)
                 continue
 
             beta1, beta2 = tuple(group.get("betas", (0.9, 0.95)))

@@ -9,6 +9,11 @@ from itertools import repeat
 import torch
 from torch import Tensor
 
+from .aux_nadamw import nadamw_group_step, runs_nadamw
+
+# Group key, present (True) only when wide matrices take the plain polar factor; see `_aurora_update`.
+AURORA_WIDE_POLAR_KEY = "aurora_wide_polar"
+
 _POLAR_EXPRESS_COEFFS_RAW = (
     (8.28721201814563, -23.595886519098837, 17.300387312530933),
     (4.107059111542203, -2.9478499167379106, 0.5448431082926601),
@@ -146,10 +151,17 @@ def _aurora_update(
     polar_dtype: str | torch.dtype | None = None,
     polar_safety: float = 1.01,
     eps: float = 1e-7,
+    wide_polar: bool = False,
     polar_express_fn: Callable[..., Tensor] | None = None,
     check_finite: bool = True,
 ) -> Tensor:
-    """Leverage-uniform polar update for a 2D matrix."""
+    """Leverage-uniform polar update for a 2D matrix.
+
+    A square matrix takes the plain polar factor. A wide one (rows < cols) is
+    turned over and takes the leverage-uniform step too; with ``wide_polar`` it
+    takes the plain polar factor instead, as the published Aurora does (its
+    leverage-uniform step is for tall matrices only).
+    """
     if update.ndim != 2:
         raise ValueError(f"Expected a 2D tensor, got shape={tuple(update.shape)}")
     if pp_iterations < 1:
@@ -159,7 +171,7 @@ def _aurora_update(
 
     orig_rows, orig_cols = int(update.size(0)), int(update.size(1))
     work_dtype = _resolve_polar_dtype(polar_dtype)
-    if orig_rows == orig_cols:
+    if orig_rows == orig_cols or (wide_polar and orig_rows < orig_cols):
         out = _polar_factor(
             update,
             method=polar_method,
@@ -218,6 +230,7 @@ class _CapturedAuroraUpdate:
         polar_dtype: str | torch.dtype | None,
         polar_safety: float,
         eps: float,
+        wide_polar: bool,
     ) -> None:
         self.static_input = torch.empty_like(sample)
         self.static_input.copy_(sample)
@@ -232,6 +245,7 @@ class _CapturedAuroraUpdate:
                 polar_dtype=polar_dtype,
                 polar_safety=polar_safety,
                 eps=eps,
+                wide_polar=wide_polar,
                 check_finite=False,
             )
 
@@ -601,6 +615,7 @@ def _describe_step_cursor(cursor: _StepCursor | None) -> str | None:
         "adamw_scan": "AdamW parameter (scan)",
         "adamw_loop": "AdamW parameter (per-parameter loop)",
         "adamw_foreach_recovery": "AdamW parameter (per-tensor recovery of a batched bucket)",
+        "nadamw_group": "NAdamW group beginning with parameter",
     }[kind]
     return (
         f"{label} {item_index} of group {group_index} "
@@ -675,7 +690,9 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
     """Aurora for 2D hidden weights, AdamW for auxiliary tensors.
 
     Aurora is a Muon-style matrix optimizer, so norms, biases, embeddings not
-    selected by the caller, and output heads stay on AdamW fallback groups.
+    selected by the caller, and output heads stay on AdamW fallback groups
+    (NAdamW in a group that asks for it, see ``aux_nadamw``; `last_adamw_stats`
+    counts the AdamW tensors only).
     """
 
     def __init__(
@@ -768,6 +785,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
         polar_dtype: str | torch.dtype | None,
         polar_safety: float,
         eps: float,
+        wide_polar: bool = False,
     ) -> Tensor:
         use_graph = (
             update.device.type == "cuda"
@@ -785,6 +803,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
                 polar_dtype=polar_dtype,
                 polar_safety=polar_safety,
                 eps=eps,
+                wide_polar=wide_polar,
                 check_finite=not self._coalesce_finite_checks,
             )
         key = (
@@ -796,6 +815,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
             polar_dtype,
             float(polar_safety),
             float(eps),
+            bool(wide_polar),
         )
         captured = self._update_graphs.get(key)
         if captured is None:
@@ -808,6 +828,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
                 polar_dtype=polar_dtype,
                 polar_safety=polar_safety,
                 eps=eps,
+                wide_polar=wide_polar,
             )
             self._update_graphs[key] = captured
         return captured(update)
@@ -866,6 +887,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
                 polar_method = str(group.get("aurora_polar_method", "simple"))
                 polar_dtype = group.get("aurora_polar_dtype", None)
                 polar_safety = float(group.get("aurora_polar_safety", 1.01))
+                wide_polar = bool(group.get(AURORA_WIDE_POLAR_KEY, False))
                 uw_floor = float(group.get("aurora_uw_floor", 0.0))
                 collect_uw_stats = self._collect_uw_stats or uw_floor > 0.0
                 eps = float(group.get("eps", 1e-8))
@@ -906,6 +928,7 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
                         polar_dtype=polar_dtype,
                         polar_safety=polar_safety,
                         eps=eps,
+                        wide_polar=wide_polar,
                     )
                     if collect_uw_stats:
                         weight_fro = param.float().norm().clamp_min(eps)
@@ -991,6 +1014,12 @@ class AuroraWithAuxAdam(torch.optim.Optimizer):
                     self.last_polar_stats = _polar_stats(
                         polar_samples, polar_steps=polar_steps, errors=polar_errors,
                     )
+                continue
+
+            if runs_nadamw(group):
+                if group["params"]:
+                    self._step_cursor = ("nadamw_group", group_index, 0, group["params"][0])
+                nadamw_group_step(self.state, group)
                 continue
 
             beta1, beta2 = tuple(group.get("betas", (0.9, 0.95)))

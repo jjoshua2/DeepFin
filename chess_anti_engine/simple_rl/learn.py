@@ -127,7 +127,9 @@ LEVER_OFF_SETTINGS: dict[str, Any] = {"w_soft": 0.0, "w_future": 0.0, "w_moves_l
                                       "soft_policy_temp": DEFAULT_SOFT_POLICY_TEMP,
                                       "policy_surprise_mix": 0.0, "policy_surprise_cap": 0.0,
                                       "trunk_grad_probe": False, "cuda_graphs": False,
-                                      "w_short_value": 0.0, "short_value_horizon": DEFAULT_SHORT_VALUE_HORIZON}
+                                      "w_short_value": 0.0, "short_value_horizon": DEFAULT_SHORT_VALUE_HORIZON,
+                                      "matrix_momentum": None, "aux_optimizer": "adamw",
+                                      "aurora_wide_polar": False}
 # The root statistics policy_surprise_weights reads (dropped with the other TARGET_SOURCE_KEYS).
 SURPRISE_SOURCE_KEYS: tuple[str, ...] = ("has_root_log_prior", "root_log_prior", "root_child_visits")
 SURPRISE_ROW_WEIGHT = "policy_row_weight"
@@ -144,7 +146,8 @@ OPTIMIZERS = ("nadamw", "adamw", "muon", "aurora", "soap")
 WEIGHT_DECAY_MODES = ("weight_decay", "soda")
 # Canonical Trainer matrix_optimizer_scope names (train/trainer.py
 # _matrix_optimizer_filter; the aliases it also accepts are not offered here).
-MATRIX_OPTIMIZER_SCOPES = ("default", "block_all", "mlp_only", "mlp_out", "mlp_out_v", "mlp_attn_all")
+MATRIX_OPTIMIZER_SCOPES = ("default", "block_all", "mlp_only", "mlp_out", "mlp_out_v", "mlp_attn_all",
+                           "block_all_smolgen")
 # Optimizers whose construction reads matrix_optimizer_scope (the Aurora/Muon
 # matrix group, SOAP's split); weight_decay_mode "soda" reads it too.
 SCOPED_OPTIMIZERS = ("aurora", "muon", "soap")
@@ -167,6 +170,9 @@ LR_SCHEDULES = ("flat", "cosine-phase")
 AURORA_KNOBS = ("aurora_pp_iterations", "aurora_pp_beta", "aurora_polar_steps", "aurora_polar_method",
                 "aurora_polar_dtype")
 SPLIT_KNOBS = ("matrix_lr_multiplier", "matrix_weight_decay", "aux_weight_decay")
+# Read by the same two optimizers, off by default and passed to the Trainer only when on.
+SPLIT_SETTINGS = ("matrix_momentum", "aux_optimizer", "aurora_wide_polar")
+AUX_OPTIMIZERS = ("adamw", "nadamw")  # train/aux_nadamw.py AUX_OPTIMIZERS, without its torch import
 _CHECKPOINT_CLIP_FIELD = "grad_clip_mode"
 
 
@@ -296,6 +302,12 @@ class TrainSettings:
     aurora_polar_steps: int | None = None
     aurora_polar_method: str | None = None
     aurora_polar_dtype: str | None = None
+    # Three more of the Muon / Aurora split, recorded only when set (LEVER_OFF_SETTINGS): the matrix group's momentum
+    # (None = the Trainer's 0.95), the rule of every other tensor ("nadamw" = the step --optimizer nadamw gives them),
+    # and the plain polar factor for wide matrices, as the published Aurora has it.
+    matrix_momentum: float | None = None
+    aux_optimizer: str = "adamw"
+    aurora_wide_polar: bool = False
     # Gradient clipping: None = "none" (the driver's historical setting) unless
     # resolved from the init checkpoint; "zclip" = the Trainer's adaptive
     # z-score clip (25-step EMA warmup), with an optional hard cap.
@@ -502,6 +514,7 @@ class TrainSettings:
         if unread:
             raise ValueError(f"{unread} are read only by the Aurora split (matrix knobs also by Muon); with "
                              f"optimizer {self.optimizer!r} they would be ignored")
+        self._validate_split_settings(opt)
         if self.aux_weight_decay is not None and no_split:
             raise ValueError("aux_weight_decay can be set only with optimizer aurora or muon; with optimizer "
                              f"{self.optimizer!r} this loop keeps the decay fixed at 1e-4")
@@ -583,6 +596,21 @@ class TrainSettings:
                                  "sample_with_replacement")
             if snaps[0] < 1 or any(b <= a for a, b in itertools.pairwise(snaps)):
                 raise ValueError(f"snapshot_updates must be strictly increasing positive update counts, got {snaps}")
+
+    def _validate_split_settings(self, opt: str) -> None:
+        """matrix_momentum, aux_optimizer and aurora_wide_polar: in range, and only where the optimizer reads them."""
+        m = self.matrix_momentum
+        if m is not None and (isinstance(m, bool) or not 0.0 <= float(m) < 1.0):
+            raise ValueError(f"matrix_momentum must be in [0, 1), got {m!r}")
+        if self.aux_optimizer not in AUX_OPTIMIZERS:
+            raise ValueError(f"aux_optimizer must be one of {AUX_OPTIMIZERS}, got {self.aux_optimizer!r}")
+        if not isinstance(self.aurora_wide_polar, bool):
+            raise ValueError(f"aurora_wide_polar must be true or false, got {self.aurora_wide_polar!r}")
+        for name, readers in (("matrix_momentum", ("aurora", "muon")), ("aux_optimizer", ("aurora", "muon")),
+                              ("aurora_wide_polar", ("aurora",))):
+            if getattr(self, name) != LEVER_OFF_SETTINGS[name] and opt not in readers:
+                raise ValueError(f"{name} {getattr(self, name)!r} is read only by {readers}; with optimizer "
+                                 f"{self.optimizer!r} it would be ignored")
 
     def _validate_rates(self) -> None:
         """A rate that is no number, or below 0, would reach the Trainer only after a whole collect."""
@@ -2442,6 +2470,7 @@ def trainer_kwargs(settings: TrainSettings, *, phase_updates: int | None = None)
         "matrix_optimizer_scope": settings.matrix_optimizer_scope,
         "grad_clip_mode": settings.realised_grad_clip(), "zclip_max_norm": settings.zclip_max_norm,
         **{k: getattr(settings, k) for k in (*AURORA_KNOBS, *SPLIT_KNOBS) if getattr(settings, k) is not None},
+        **{k: getattr(settings, k) for k in SPLIT_SETTINGS if getattr(settings, k) != LEVER_OFF_SETTINGS[k]},
         "feature_dropout_p": 0.0, "fdp_king_safety": 0.0, "fdp_pins": 0.0, "fdp_pawns": 0.0,
         "fdp_mobility": 0.0, "fdp_outposts": 0.0, "resid_channel_dropout": 0.0,
         "resid_channel_balance_weight": 0.0, "rebuild_sf_targets": False, "sf_policy_sparse_ce": False,
@@ -2523,14 +2552,14 @@ def group_key_diff(configured: list[dict[str, Any]], checkpoint: list[dict[str, 
 # saved groups by param_group_table_of.
 TABLE_KEYS = ("lr", "betas", "eps", "weight_decay", "aurora_momentum", "aurora_nesterov", "aurora_pp_iterations",
               "aurora_pp_beta", "aurora_polar_steps", "aurora_polar_method", "aurora_polar_dtype",
-              "aurora_polar_safety", "aurora_uw_floor")
+              "aurora_polar_safety", "aurora_uw_floor", "aurora_wide_polar", "aux_optimizer")
 
 
 def _group_class(g: dict[str, Any], optimizer_class: str) -> str:
     if "use_aurora" in g:
-        return "aurora" if g["use_aurora"] else "adamw"
+        return "aurora" if g["use_aurora"] else str(g.get("aux_optimizer", "adamw"))
     if "use_muon" in g:
-        return "muon" if g["use_muon"] else "adamw"
+        return "muon" if g["use_muon"] else str(g.get("aux_optimizer", "adamw"))
     return optimizer_class
 
 
@@ -2585,10 +2614,10 @@ def resolve_optimizer_hparams(settings: TrainSettings, checkpoint: Path | None) 
 
     The checkpoint must hold the Trainer's Aurora layout (four groups: matrix,
     matrix no-decay, aux decay, aux no-decay); its matrix-LR multiplier is the
-    matrix group's lr over the aux decay group's. Keys the driver cannot set
-    (AdamW betas / eps, Aurora momentum / Nesterov / safety / uw floor) must
-    already equal what the Trainer builds, else the setup is not reproducible
-    and this refuses. Explicitly set knobs win and are recorded as such.
+    matrix group's lr over the aux decay group's. Keys this source does not
+    carry over (AdamW betas / eps, Aurora momentum / Nesterov / safety / uw
+    floor, aux_optimizer, aurora_wide_polar) must already equal what the Trainer
+    builds by default, else this refuses. Explicitly set knobs win and are recorded as such.
     """
     import dataclasses
 
@@ -2609,8 +2638,12 @@ def resolve_optimizer_hparams(settings: TrainSettings, checkpoint: Path | None) 
              "aurora_polar_safety": 1.01, "aurora_uw_floor": 0.0}
     bad = {k: _plain(groups[0].get(k)) for k, v in fixed.items() if not _close(_plain(groups[0].get(k)), v)}
     if bad:
-        raise ValueError(f"{checkpoint}: optimizer keys the driver cannot set differ from the Trainer's {fixed}: "
+        raise ValueError(f"{checkpoint}: optimizer keys this source does not carry over differ from the Trainer's {fixed}: "
                          f"{bad}; the setup is not reproducible")
+    on = sorted({k for g in groups for k in ("aux_optimizer", "aurora_wide_polar") if g.get(k)})
+    if on:
+        raise ValueError(f"{checkpoint}: its optimizer was built with {on}, which this source does not carry over; use "
+                         "optimizer_hparams_source trainer and set every knob")
     mat, aux = groups[0], groups[2]
     found: dict[str, Any] = {k: _plain(mat[k]) for k in AURORA_KNOBS}
     # A keyword update, not subscript writes: tests/test_construction_only_config_keys.py reads
