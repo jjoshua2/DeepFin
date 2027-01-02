@@ -73,7 +73,7 @@ After 36 windows: **PASS** from **0.020**, with the same limit on the value, els
 
 **The deciding command:** `<python> -IBu oa_tool.py read --run <run> --inputs <inputs> --out <run>/decision.json`
 
-Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `263b3990e2fbbb8a5e1461340dbfaa8552d1d02592809e1204af650ed35031fb`. It does only the step that is due, so no arm can be added after
+Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `8bafa4cafa53fad3afa7b49acee5705734f977c673de7853f6553b20f077912e`. It does only the step that is due, so no arm can be added after
 a loss was seen. `read` says INVALID when an arm did not make the planned updates, saw other rows or another order, trained on a held-out row, or when its
 live optimizer was not the one in the table (rule, matrix count, momentum, rates).
 
@@ -81,7 +81,8 @@ live optimizer was not the one in the table (rule, matrix count, momentum, rates
 
 1. **No card, before the pause.** Copy the tool, `bn_tool.py` and `gr_tool.py` side by side. Then `plan --bank <BN's folder>`, `sources`, and `setup` for
    every arm that can become due. Each setup hashes 36 generations of rows.
-   About 3 minutes an arm [calculated from BN's 5 minutes for 71]. An arm that was not set up is set up in the session, on card time.
+   The first took 3 min 20 s, the next 1 min 20 s [measured on the processor with the real bank]. An arm that was not set up is set up in the session, on
+   card time. The checkout must stay at its commit after the setups: each one seals it.
 2. **On the card, in a planned pause of the line:** `session`. It takes the steps in the registered order and ends with the reading.
    - **In one piece or in parts.** `session --arms N` ends after N trainings, before the next one begins. The same command later goes on there, with the same
      result: each window starts from sealed files.
