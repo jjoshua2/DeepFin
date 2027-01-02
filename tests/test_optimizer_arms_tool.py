@@ -1,0 +1,495 @@
+"""Run OA's tool (docs/experiments/2027-01-01-optimizer-arms.md). Its order of steps and its rule are walked through on made-up scores; then a
+tiny net goes the whole way, against a bank that run BN's own tool made, and one fault is planted for each check."""
+from __future__ import annotations
+
+import json
+import math
+import shutil
+import subprocess
+import sys
+from collections.abc import Callable
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+
+from tests.test_catch_up_record import _load
+
+DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
+ROOT = DOCS.parents[1]
+RECORD = DOCS / "2027-01-01-optimizer-arms.md"
+TOOL = DOCS / "source/2027-01-01-optimizer-arms/oa_tool.py.txt"
+SIBLINGS = {"gr_tool": DOCS / "source/2026-12-21-grow-12-blocks-replay/gr_tool.py.txt",
+            "bn_tool": DOCS / "source/2026-12-23-bigger-net-stage1/bn_tool.py.txt"}
+HOLDOUT, GAMES = 0.25, 400
+
+
+def _tool(patch: pytest.MonkeyPatch) -> Any:
+    for name, path in SIBLINGS.items():        # as they lie beside the tool in a bank
+        patch.setitem(sys.modules, name, _load(name, path))
+    vars(sys.modules["gr_tool"])["BOOT"] = 500
+    return _load("oa_tool", TOOL)
+
+
+@pytest.fixture
+def oa(monkeypatch: pytest.MonkeyPatch) -> Any:
+    return _tool(monkeypatch)
+
+
+def _give(oa: Any, *argv: object) -> int:
+    old, sys.argv = sys.argv, ["oa_tool.py", *map(str, argv)]
+    try:
+        return oa.main()
+    finally:
+        sys.argv = old
+
+
+# ---------------------------------------------------------------- the order of the steps and the rule, on made-up scores
+
+class World:
+    """A run whose arms have the given mean losses: policy, and value where it is not 0.89. ``noise`` is the spread of a game's own lead."""
+
+    def __init__(self, oa: Any, run: Path, policy: dict[str, float], value: dict[str, float] | None = None, *, equal: bool = True,
+                 longer: dict[str, float] | None = None, broken: dict[str, int] | None = None, noise: float = 0.02) -> None:
+        self.oa, self.run, self.equal, self.noise, self.broken = oa, run, equal, noise, broken or {}
+        self.plan = dict(oa.REGISTERED)
+        self.value = {k: value or {} for k in (18, 36)}
+        self.policy = {18: policy, 36: {**policy, **(longer or {})}}
+        self.steps: list[str] = []
+        (run / "scores").mkdir(parents=True)
+        np.savez(run / "scores/rows.npz", game_id=np.repeat(np.arange(GAMES), 2), has_policy=np.tile([True, False], GAMES))
+
+    def _score(self, arm: str, window: int) -> None:
+        rng = np.random.default_rng(len(arm) + window)
+        spread = np.repeat(rng.normal(0, self.noise, GAMES), 2)
+        spread -= spread.mean()
+        np.savez(self.oa.score_file(self.run, arm, window), ce=self.policy[window].get(arm, 1.9) + spread,
+                 nll=np.full(2 * GAMES, self.value[window].get(arm, 0.89)))
+
+    def walk(self) -> list[dict[str, Any]]:
+        """Do each step that is due until the reading; the readings made on the way."""
+        oa, run = self.oa, self.run
+        for _ in range(40):
+            command, arm, window = oa.due(run, self.plan)
+            self.steps.append(" ".join(str(x) for x in (command, arm, window) if x))
+            if command == "read":
+                return oa.path_of(run, self.plan)[0]
+            if command == "identity":
+                oa.write_json(run / "identity.json", {"equal": self.equal})
+            elif command == "train":
+                if self.broken.get(arm, 99) <= window:
+                    (run / arm).mkdir(exist_ok=True)
+                    oa.write_json(run / arm / "failed.json", {"window": self.broken[arm]})
+                else:
+                    train = run / arm / "run" / f"gen_{window:04d}" / "train"
+                    train.mkdir(parents=True)
+                    (train / "manifest.json").write_text("{}")
+            else:
+                for name in oa.ARMS:
+                    if oa.trained(run, name, window) and not oa.failed(run, name, window) and not oa.score_file(run, name, window).exists():
+                        self._score(name, window)
+        raise AssertionError(f"no end: {self.steps}")
+
+    @property
+    def trains(self) -> list[str]:
+        return [x.removeprefix("train ") for x in self.steps if x.startswith("train")]
+
+
+#: The form of run BN's small net: it decides how many matrices there are. Two blocks for the tiny net.
+ARCH = {"num_layers": 2, "ffn_mult": 1.5, "qkv_projection": "split", "smolgen_mode": "per_layer", "smolgen_pooling": "flatten",
+        "smolgen_relation_basis": True}
+
+BASE = {"nadamw_1e-3": 1.68, "nadamw_2e-3": 1.70, "nadamw_5e-4": 1.72, "muon_5e-3": 1.64, "muon_2.5e-3": 1.66, "muon_1e-2": 1.67}
+MUON_3 = ["muon_5e-3 18", "muon_2.5e-3 18", "muon_1e-2 18"]
+
+
+def test_a_clear_lead_passes_after_muon_and_three_rates_of_nadamw(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, BASE)
+    (only,) = world.walk()
+    assert world.steps == [
+        "identity nadamw_1e-3 1", "train muon_5e-3 18", "train muon_2.5e-3 18", "score 18", "train muon_1e-2 18", "score 18",
+        "train nadamw_2e-3 18", "score 18", "train nadamw_5e-4 18", "score 18", "read"]
+    assert (only["matrix_arm"], only["nadamw_arm"], only["word"]) == ("muon_5e-3", "nadamw_1e-3", "PASS")
+    assert only["policy"]["lead"] == pytest.approx(0.04)
+    assert only["policy"]["low"] < 0.04 < only["policy"]["high"]
+
+
+def test_the_control_is_trained_again_when_its_first_window_is_not_the_banked_one(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, BASE, equal=False)
+    world.walk()
+    assert world.trains[0] == "nadamw_1e-3 18"
+
+
+@pytest.mark.parametrize(("muon", "aurora", "trains"), [
+    (1.681, 1.60, MUON_3),                              # behind the control: nothing more is run
+    (1.675, 1.668, [*MUON_3, "aurora_5e-3 18"]),        # a small lead: Aurora could reach the line, and did not
+])
+def test_a_stop_needs_no_other_rate_of_nadamw(oa: Any, tmp_path: Path, muon: float, aurora: float, trains: list[str]) -> None:
+    world = World(oa, tmp_path, {**BASE, "muon_5e-3": muon, "muon_2.5e-3": 1.69, "muon_1e-2": 1.69, "aurora_5e-3": aurora})
+    assert [r["word"] for r in world.walk()] == ["STOP"]
+    assert world.trains == trains
+
+
+@pytest.mark.parametrize(("change", "trains", "aurora"), [
+    ({"muon_1e-2": 1.655, "muon_2e-2": 1.66}, [*MUON_3, "muon_2e-2 18"], "aurora_1e-2 18"),
+    ({"muon_1e-2": 1.655, "muon_2e-2": 1.653}, [*MUON_3, "muon_2e-2 18"], "aurora_2e-2 18"),
+    ({"muon_2.5e-3": 1.655, "muon_1.25e-3": 1.653}, [*MUON_3[:2], "muon_1.25e-3 18"], "aurora_1.25e-3 18"),
+    ({"muon_2.5e-3": 1.655, "muon_1.25e-3": 1.66}, [*MUON_3[:2], "muon_1.25e-3 18"], "aurora_2.5e-3 18"),
+])
+def test_muons_rate_is_followed_to_its_best_and_aurora_takes_it(oa: Any, tmp_path: Path, change: dict[str, float], trains: list[str], aurora: str) -> None:
+    world = World(oa, tmp_path, {**BASE, "muon_5e-3": 1.66, "muon_2.5e-3": 1.67, **change}, noise=0.01)
+    world.walk()
+    assert world.trains[:len(trains)] == trains
+    assert [x for x in world.trains if x.startswith("aurora")] == [aurora]      # a lead of 0.025 to 0.027: Aurora could make it a PASS
+
+
+def test_nadamw_is_followed_in_its_better_direction(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, {**BASE, "nadamw_2e-3": 1.66, "nadamw_4e-3": 1.642})
+    (only,) = world.walk()
+    assert [x for x in world.trains if x.startswith("nadamw")] == ["nadamw_2e-3 18", "nadamw_4e-3 18"]
+    assert (only["nadamw_arm"], only["word"]) == ("nadamw_4e-3", "STOP")        # 1.64 against 1.642
+
+
+@pytest.mark.parametrize(("lead", "longer", "words"), [
+    (0.0149, None, ["STOP"]), (-0.05, None, ["STOP"]), (0.0301, None, ["PASS"]),
+    (0.0151, 0.0201, ["LONGER", "PASS"]), (0.0299, 0.0199, ["LONGER", "STOP"]),
+])
+def test_the_rule_has_its_registered_limits(oa: Any, tmp_path: Path, lead: float, longer: float | None, words: list[str]) -> None:
+    only = {"muon_2.5e-3": 1.8, "muon_1e-2": 1.8, "muon_5e-3": 1.68 - lead}
+    world = World(oa, tmp_path, {**BASE, **only}, longer={} if longer is None else {"muon_5e-3": 1.68 - longer}, noise=0.01)
+    assert [r["word"] for r in world.walk()] == words
+    if longer is not None:      # the banked control needs no training, also for the second reading
+        assert world.steps[-5:] == ["train aurora_5e-3 18", "score 18", "train muon_5e-3 36", "score 36", "read"]
+
+
+def test_both_go_on_when_the_best_nadamw_is_not_the_banked_one(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, {**BASE, "nadamw_2e-3": 1.66, "nadamw_4e-3": 1.67})
+    world.walk()
+    assert world.trains[-2:] == ["nadamw_2e-3 36", "muon_5e-3 36"]
+
+
+def test_a_wide_interval_or_a_worse_value_is_no_pass_at_once(oa: Any, tmp_path: Path) -> None:
+    wide = World(oa, tmp_path / "wide", {**BASE, "muon_5e-3": 1.648}, noise=0.15).walk()
+    assert wide[0]["policy"]["low"] < oa.RULE["pass_low"]
+    assert wide[0]["word"] == "LONGER"
+    for worse, words in ((0.0039, ["PASS"]), (0.0041, ["LONGER", "STOP"])):
+        world = World(oa, tmp_path / str(worse), BASE, {"muon_5e-3": 0.89 + worse})
+        assert [r["word"] for r in world.walk()] == words
+
+
+def test_an_arm_that_breaks_has_lost_and_the_rest_goes_on(oa: Any, tmp_path: Path) -> None:
+    (only,) = World(oa, tmp_path / "one", BASE, broken={"muon_1e-2": 3}).walk()
+    assert (only["matrix_arm"], only["word"]) == ("muon_5e-3", "PASS")
+    world = World(oa, tmp_path / "high", {**BASE, "muon_1.25e-3": 1.645}, broken={"muon_5e-3": 2, "muon_2.5e-3": 9})
+    (only,) = world.walk()                              # both first rates broke: on to the lower one
+    assert (world.trains[2], only["matrix_arm"], only["word"]) == ("muon_1.25e-3 18", "muon_1.25e-3", "PASS")
+    world = World(oa, tmp_path / "all", BASE, broken=dict.fromkeys(oa.MUON, 2))
+    (only,) = world.walk()
+    assert only["word"] == "STOP"
+    assert len(world.trains) == 3
+    # Broken between the two readings: the first reading stays what it was, the second says STOP.
+    world = World(oa, tmp_path / "late", {**BASE, "muon_5e-3": 1.66, "muon_2.5e-3": 1.67}, broken={"muon_5e-3": 25})
+    assert [(r["matrix_arm"], r["word"]) for r in world.walk()] == [("muon_5e-3", "LONGER"), ("muon_5e-3", "STOP")]
+
+
+def test_leaving_arms_out_never_changes_the_first_word(oa: Any, tmp_path: Path) -> None:
+    """Against all arms of the longer plan, on 60 drawn worlds: Muon with one best rate, Aurora at most 0.015 ahead of it, NAdamW with one best rate."""
+    rng, rates, seen, left_out = np.random.default_rng(3), ("1.25e-3", "2.5e-3", "5e-3", "1e-2", "2e-2"), set(), 0
+    for i in range(60):
+        centre, depth = rng.integers(0, 5), 1.68 - rng.uniform(-0.02, 0.05)
+        muon = {f"muon_{r}": depth + 0.007 * abs(k - centre) for k, r in enumerate(rates)}
+        aurora = {x.replace("muon", "aurora"): v - rng.uniform(-0.01, 0.0149) for x, v in muon.items()}
+        best_rate = rng.integers(0, 4)
+        nadamw = {f"nadamw_{r}": 1.68 + 0.01 * (abs(k - best_rate) - abs(1 - best_rate)) for k, r in enumerate(("5e-4", "1e-3", "2e-3", "4e-3"))}
+        world = World(oa, tmp_path / str(i), {**muon, **aurora, **nadamw}, noise=1e-5)
+        word = world.walk()[0]["word"]
+        # Every arm of the longer plan: Muon's best of the rates it can reach, Aurora at that rate, NAdamW's best of three.
+        reach = rates[:3] if muon["muon_2.5e-3"] <= muon["muon_5e-3"] else rates[1:]
+        b = min(reach, key=lambda r, m=muon: m[f"muon_{r}"])
+        other = "nadamw_5e-4" if nadamw["nadamw_1e-3"] < nadamw["nadamw_2e-3"] else "nadamw_4e-3"
+        lead = min(nadamw["nadamw_1e-3"], nadamw["nadamw_2e-3"], nadamw[other]) - min(muon[f"muon_{b}"], aurora[f"aurora_{b}"])
+        assert word == ("STOP" if lead < 0.015 else "PASS" if lead >= 0.030 else "LONGER"), (i, lead)
+        seen.add(word)
+        left_out += 6 - sum(x.endswith(" 18") for x in world.trains)
+    assert seen == {"STOP", "LONGER", "PASS"}
+    assert left_out >= 60       # on average an arm a session, or more
+
+
+# ---------------------------------------------------------------- the registered plan
+
+def test_the_registered_flags_are_the_banks_own(oa: Any) -> None:
+    theirs = list(oa.bn.REGISTERED["train_flags"])
+    i = theirs.index("--optimizer")
+    assert theirs[i:i + 2] == ["--optimizer", "nadamw"]
+    assert oa.REGISTERED["train_flags"] == theirs[:i] + theirs[i + 2:]
+    assert (oa.REGISTERED["seed"], oa.REGISTERED["lr"]) == (oa.bn.REGISTERED["seed"], oa.bn.REGISTERED["lr"])
+    assert oa.REGISTERED["deciding_generations"] == oa.bn.REGISTERED["deciding_generations"]
+    assert {oa.REGISTERED["first"], oa.REGISTERED["longer"]} <= set(oa.bn.REGISTERED["score_windows"])
+
+
+def test_the_registered_net_has_the_matrices_that_the_plan_counts(oa: Any) -> None:
+    import torch
+
+    from chess_anti_engine.model import ARCH_SCHEMA_VERSION, ModelConfig, build_model
+    from chess_anti_engine.train.trainer import _matrix_optimizer_filter
+    from chess_anti_engine.uci.model_loader import model_config_from_arch
+    from dataclasses import asdict
+
+    with torch.device("meta"):
+        net = build_model(model_config_from_arch({**asdict(ModelConfig()), "_schema_version": ARCH_SCHEMA_VERSION, "embed_dim": 256,
+                                                  "num_heads": 8, **ARCH, "num_layers": 8}))
+    keep = _matrix_optimizer_filter("block_all_smolgen", include_embed_default=False)
+    names = [n for n, p in net.named_parameters() if keep(n, p)]
+    assert sum(n.startswith("blocks.") for n in names) == 48
+    assert len(names) == oa.REGISTERED["matrix_tensors"]
+
+
+@pytest.mark.parametrize("arm", ["nadamw_2e-3", "muon_2.5e-3", "muon_1e-2", "aurora_1e-2", "muon098_7e-3"])
+def test_an_arms_flags_make_its_rates_and_change_nothing_else(oa: Any, tmp_path: Path, arm: str) -> None:
+    from chess_anti_engine.simple_rl.learn import recorded_settings
+    from scripts import simple_rl_loop
+
+    def settings(name: str) -> dict[str, Any]:
+        flags = ["replay", "--out-dir", str(tmp_path / "o"), "--sources-file", "s", "--model-config", "m", "--device", "cpu", "--seed", "7",
+                 *oa.REGISTERED["train_flags"], *oa.arm_flags(oa.REGISTERED, name)]
+        return recorded_settings(simple_rl_loop.train_settings(simple_rl_loop.parser().parse_args(flags), tmp_path))
+
+    mine, control = settings(arm), settings(oa.CONTROL)
+    assert {k for k in {**mine, **control} if mine.get(k) != control.get(k)} == oa.DIFFERS[oa.kind_of(arm)]
+    rate = mine["lr"] * (mine["matrix_lr_multiplier"] or 1.0)
+    assert rate == pytest.approx(oa.rate_of(arm), rel=1e-12)
+    if not arm.startswith("nadamw"):
+        assert mine["lr"] == control["lr"] == 1e-3
+
+
+# ---------------------------------------------------------------- a tiny net the whole way
+
+
+def _bank(oa: Any, root: Path) -> Path:
+    """A tiny bank in run BN's form: made by its own setup and training, of five generations."""
+    from tests.simple_rl_helpers import TINY_ARCH
+    from tests.test_simple_rl_replay import _source_run
+
+    bn, gr, bank = oa.bn, oa.gr, root / "bank"
+    (bank / "inputs").mkdir(parents=True)
+    source = _source_run(root, 5)
+    stores = [source / f"gen_{g:04d}" / "collect" for g in range(1, 6)]
+    (bank / "inputs/small.json").write_text(json.dumps({**TINY_ARCH, **ARCH}))
+    oa.write_json(bank / "inputs/sources.json", [bn.sealed_record(s) for s in stores])
+    (bank / "inputs/sources.txt").write_text("".join(f"{s}\n" for s in stores))
+    oa.write_json(bank / "inputs/plan.json", {
+        **bn.REGISTERED, "seed": 7, "lr": 1e-3, "last_windows": 1, "generations": [1, 2, 3, 4, 5], "score_windows": [2, 3, 5],
+        "deciding_generations": [4, 5], "train_flags": [*_flags(oa), "--optimizer", "nadamw"],
+        "files": {"small.json": oa.sha(bank / "inputs/small.json")}, "sources_sha256": oa.sha(bank / "inputs/sources.json")})
+    a = SimpleNamespace(pin=str(ROOT), inputs=str(bank / "inputs"), run=str(bank / "run"), device="cpu", arm="small", threads=0, stop_after=0)
+    assert bn.cmd_setup(a) == 0
+    assert bn.cmd_train(a) == 0
+    from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
+
+    (bank / "run/scores").mkdir()
+    for window in (2, 3):
+        model = load_model_from_checkpoint(bank / f"run/small/run/gen_{window:04d}/train/model_avg.pt", device="cpu")
+        parts = [gr.row_losses(model, gr.heldout_rows(s, HOLDOUT)[0], "cpu") for s in stores[3:]]
+        scores = {k: np.concatenate([p[k] for p in parts]) for k in parts[0]}
+        np.savez(bank / f"run/scores/small_w{window:02d}.npz", **scores)  # pyright: ignore[reportArgumentType]
+    return bank
+
+
+def _flags(oa: Any) -> list[str]:
+    flags = list(oa.REGISTERED["train_flags"])
+    for flag, value in (("--batch-size", "8"), ("--warmup-steps", "6"), ("--holdout-frac", str(HOLDOUT))):
+        flags[flags.index(flag) + 1] = value
+    return flags
+
+
+class Run:
+    def __init__(self, oa: Any, root: Path) -> None:
+        self.oa, self.root, self.inputs, self.run = oa, root, root / "inputs", root / "run"
+        self.card = ("--pin", ROOT, "--inputs", self.inputs, "--run", self.run, "--device", "cpu")
+
+    def give(self, command: str, *more: object) -> int:
+        return _give(self.oa, command, *self.card, *more)
+
+    def read(self, name: str = "again.json") -> dict[str, Any]:
+        assert _give(self.oa, "read", "--run", self.run, "--inputs", self.inputs, "--out", self.run / name) == 0
+        return json.loads((self.run / name).read_text())
+
+
+def _plan(oa: Any, bank: Path) -> dict[str, Any]:
+    def sealed(window: int) -> str:
+        return json.loads((bank / f"run/small/run/gen_{window:04d}/train/manifest.json").read_text())["outputs"]["model_avg"]["sha256"]
+
+    # A tiny net of two blocks: 2 x 6 matrices in the blocks, 2 x 4 in the generators and the one that they share.
+    return {**oa.REGISTERED, "bank_plan_sha256": oa.sha(bank / "inputs/plan.json"), "control_nets": {"2": sealed(2), "3": sealed(3)}, "first": 2,
+            "longer": 3, "deciding_generations": [4, 5], "seed": 7, "matrix_tensors": 21, "train_flags": _flags(oa)}
+
+
+@pytest.fixture(scope="module")
+def done(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """The tool's own way from the bank to the decision, once, with the steps of `session` in this process."""
+    root = tmp_path_factory.mktemp("arms")
+    with pytest.MonkeyPatch.context() as patch:
+        oa = _tool(patch)
+        bank = _bank(oa, root)
+        r = Run(oa, root / "oa")
+        r.inputs.mkdir(parents=True)
+        oa.write_json(root / "core.json", _plan(oa, bank))
+        assert _give(oa, "plan", "--pin", ROOT, "--inputs", r.inputs, "--bank", bank, "--plan-core", root / "core.json") == 0
+        assert _give(oa, "sources", "--pin", ROOT, "--inputs", r.inputs) == 0
+        for arm in oa.MUON[:2]:
+            assert r.give("setup", "--arm", arm) == 0
+        real = subprocess.run
+
+        def run(argv: list[str], **how: Any) -> Any:     # `session` starts the tool anew for each step; the trainings stay programs of their own
+            return SimpleNamespace(returncode=_give(oa, *argv[3:])) if "oa_tool" in str(argv[2]) else real(argv, **how)
+
+        patch.setattr(oa.subprocess, "run", run)
+        seen = []
+        while (rc := r.give("session", "--arms", 1)) == 9:     # split after every training; each time it goes on where it was
+            seen.append([arm for arm in oa.ARMS if (r.run / arm / "run/gen_0002/train/manifest.json").exists()])
+            scored = [arm for arm in oa.ARMS if oa.score_file(r.run, arm, 2).exists()]
+            assert len(seen[-1]) == len(seen)                   # one more training each time
+            assert len(seen) == 1 or set(seen[-1]) <= set(scored)
+        assert (rc, len(seen) >= 2) == (0, True)
+    return root
+
+
+@pytest.fixture
+def copied(oa: Any, done: Path, tmp_path: Path) -> Run:
+    shutil.copytree(done / "oa", tmp_path / "oa")
+    return Run(oa, tmp_path / "oa")
+
+
+def test_the_tiny_run_goes_the_whole_way_and_its_control_is_the_banked_net(oa: Any, done: Path, copied: Run) -> None:
+    assert json.loads((copied.run / "identity.json").read_text()) == {"equal": True, "differences": []}
+    decision = json.loads((copied.run / "decision.json").read_text())
+    assert decision["problems"] == []
+    assert decision["control"] == "banked"
+    assert decision["registered_plan"] is False
+    assert decision["verdict"] in ("PASS", "STOP")
+    assert {oa.CONTROL, *oa.MUON[:2]} < set(decision["levels"])
+    assert copied.read() == decision                                        # a second reading says the same
+    for arm in oa.MUON[:2]:
+        kept = sorted(p.name for p in (copied.run / arm / "run/gen_0001/train").glob("*.pt"))
+        assert kept == []                                                   # no later window reads them
+        table = json.loads((copied.run / arm / "run/gen_0002/train/manifest.json").read_text())["config"]["realised"]["optimizer"]["param_group_table"]
+        assert (table[0]["class"], table[0]["params"], table[2]["class"]) == ("muon", 21, "nadamw")
+    plan = json.loads((copied.inputs / "plan.json").read_text())
+    assert Path(plan["bank"]) == done / "bank"
+
+
+def test_only_the_step_that_is_due_is_done(oa: Any, copied: Run) -> None:
+    for argv in (("train", "--arm", "muon098_7e-3"), ("score",), ("identity",)):
+        with pytest.raises(SystemExit, match="is not due"):
+            copied.give(*argv)
+    decision = json.loads((copied.run / "decision.json").read_text())
+    oa.write_json(copied.run / "decision.json", {**decision, "verdict": "STOP"})
+    with pytest.raises(SystemExit, match="is not due"):
+        copied.give("train", "--arm", oa.GO_LOG)
+    (copied.run / "STOP").write_text("")
+    with pytest.raises(SystemExit) as stop:
+        copied.give("score")
+    assert stop.value.code == 9
+
+
+def test_the_arms_after_a_pass_change_no_verdict(oa: Any, copied: Run) -> None:
+    before = json.loads((copied.run / "decision.json").read_text())
+    assert oa.reported(copied.run, {}) == ()            # no PASS, no such arm
+    oa.write_json(copied.run / "decision.json", {**before, "verdict": "PASS"})
+    more = oa.reported(copied.run, json.loads((copied.inputs / "plan.json").read_text()))
+    assert more[-1] == oa.GO_LOG
+    for arm in more:
+        assert copied.give("train", "--arm", arm) == 0
+    assert copied.give("score") == 0
+    after = copied.read()
+    assert {arm: x["problems"] for arm, x in after.pop("reported_only").items()} == {arm: [] for arm in more}
+    assert after == before
+
+
+def _manifest(run: Run, arm: str, window: int, change: Callable[[dict[str, Any]], object]) -> None:
+    path = run.run / arm / f"run/gen_{window:04d}/train/manifest.json"
+    value = json.loads(path.read_text())
+    change(value)
+    path.write_text(json.dumps(value))
+
+
+def _table(m: dict[str, Any]) -> list[dict[str, Any]]:
+    return m["config"]["realised"]["optimizer"]["param_group_table"]
+
+
+FAULTS: dict[str, tuple[str, Callable[[dict[str, Any]], object]]] = {
+    "momentum": ("muon_momentum 0.9, not 0.95", lambda m: m["config"]["realised"]["optimizer"]["groups"][0].update(muon_momentum=0.9)),
+    "scope": ("params 12, not 21", lambda m: _table(m)[0].update(params=12)),
+    "the other tensors' rule": ("class adamw, not nadamw", lambda m: _table(m)[2].update({"class": "adamw"})),
+    "matrix rate": ("rate 0.02, not", lambda m: _table(m)[0].update(lr=0.02)),
+    "base rate": ("rate 0.005, not", lambda m: _table(m)[3].update(lr=0.005)),
+    "updates": ("did not make the planned updates", lambda m: m["summary"].update(updates=1)),
+    "state": ("did not carry the optimizer", lambda m: m["summary"].update(optimizer_continued=False)),
+}
+
+
+@pytest.mark.parametrize("fault", FAULTS)
+def test_a_planted_fault_makes_the_run_invalid(copied: Run, fault: str) -> None:
+    message, change = FAULTS[fault]
+    _manifest(copied, "muon_5e-3", 2, change)
+    out = copied.read()
+    assert out["verdict"] == "INVALID"
+    assert any(message in x and x.startswith("muon_5e-3: window 2") for x in out["problems"]), out["problems"]
+    assert "readings" not in out
+
+
+def test_other_rows_a_held_out_row_and_another_scorer_are_noticed(oa: Any, copied: Run) -> None:
+    presented = copied.run / "muon_5e-3/run/gen_0002/train/presented.npz"
+    with np.load(presented) as z:
+        rows = {k: z[k] for k in z.files}
+    np.savez(presented, **{k: v[::-1] if v.ndim else v for k, v in rows.items()})
+    ledger = copied.run / "muon_2.5e-3/run/presentation_ledger.json"
+    value = json.loads(ledger.read_text())
+    next(iter(value["generations"].values()))["holdout_presented"] = 1
+    ledger.write_text(json.dumps(value))
+    score = oa.score_file(copied.run, oa.CONTROL, 2)
+    with np.load(score) as z:
+        losses = {k: z[k] for k in z.files}
+    np.savez(score, **{**losses, "nll": losses["nll"] + 0.01})      # of the value, so that the order of the steps stays the same
+    found = copied.read()["problems"]
+    assert [x for x in found if "rows in their order" in x]
+    assert [x for x in found if "a held-out row was presented" in x]
+    assert [x for x in found if "does not give the banked scores" in x]
+
+
+def test_an_altered_control_or_plan_is_refused(oa: Any, copied: Run, done: Path, tmp_path: Path) -> None:
+    bank = tmp_path / "bank"
+    shutil.copytree(done / "bank", bank)
+    plan = json.loads((copied.inputs / "plan.json").read_text())
+    oa.write_json(copied.inputs / "plan.json", {**plan, "bank": str(bank)})
+    arm = json.loads((bank / "run/small/arm.json").read_text())
+    arm["settings"]["0.001"]["w_wdl"] = 0.5
+    oa.write_json(bank / "run/small/arm.json", arm)
+    with pytest.raises(SystemExit, match=r"not those of the banked net: \['w_wdl'\]"):
+        copied.give("setup", "--arm", "muon098_7e-3")
+    oa.write_json(copied.inputs / "plan.json", {**plan, "tool_sha256": "0" * 64})
+    with pytest.raises(SystemExit, match="another version of this tool"):
+        copied.read()
+
+
+def test_a_window_that_differs_in_the_last_digit_is_not_the_banked_one(oa: Any, done: Path) -> None:
+    record = oa.window_record(done / "bank/run/small/run/gen_0001/train")
+    assert oa.unlike(record, json.loads(json.dumps(record)), "w") == []
+    other = json.loads(json.dumps(record))
+    other["raw_l2_norm"] = math.nextafter(other["raw_l2_norm"], math.inf)
+    other["losses"]["a loss of newer code"] = 1.0
+    assert len(oa.unlike(record, other, "w")) == 1
+
+
+def test_an_arm_whose_gradient_is_not_finite_has_lost(oa: Any, copied: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    def breaks(_args: Any, _run: Path, _k: int) -> None:
+        raise RuntimeError("non-finite gradient")
+
+    args = SimpleNamespace(pin=str(ROOT), inputs=str(copied.inputs), run=str(copied.run), device="cpu")
+    c = oa.arm_context(args, oa.GO_LOG)
+    monkeypatch.setattr(c["loop"], "do_train", breaks)
+    assert oa.train_to(c, 2, "cpu") == 0
+    assert oa.failed(copied.run, c["arm"], 1)
+    assert oa.level(copied.run, c["arm"], 2)["policy"] == math.inf
