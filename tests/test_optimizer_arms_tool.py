@@ -232,7 +232,8 @@ def test_leaving_out_rates_of_nadamw_never_changes_the_first_word(oa: Any, tmp_p
     Aurora always runs, and at most one further matrix rate does."""
     rng, seen, left_out = np.random.default_rng(3), set(), 0
     for i in range(60):
-        scores = {arm: 1.68 + rng.uniform(-0.045, 0.03) for arm in (*oa.MUON, *oa.AURORA)}
+        behind = rng.uniform(-0.02, 0.05)               # from clearly ahead to clearly behind
+        scores = {arm: 1.68 + behind + rng.uniform(-0.04, 0.03) for arm in (*oa.MUON, *oa.AURORA)}
         scores |= {arm: 1.68 + rng.uniform(-0.015, 0.03) for arm in oa.NADAMW[1:]} | {oa.CONTROL: 1.68}
         world = World(oa, tmp_path / str(i), scores, noise=1e-5)
         word = world.walk()[0]["word"]
