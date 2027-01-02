@@ -604,8 +604,6 @@ class TrainSettings:
             raise ValueError(f"matrix_momentum must be in [0, 1), got {m!r}")
         if self.aux_optimizer not in AUX_OPTIMIZERS:
             raise ValueError(f"aux_optimizer must be one of {AUX_OPTIMIZERS}, got {self.aux_optimizer!r}")
-        if not isinstance(self.aurora_wide_polar, bool):
-            raise ValueError(f"aurora_wide_polar must be true or false, got {self.aurora_wide_polar!r}")
         for name, readers in (("matrix_momentum", ("aurora", "muon")), ("aux_optimizer", ("aurora", "muon")),
                               ("aurora_wide_polar", ("aurora",))):
             if getattr(self, name) != LEVER_OFF_SETTINGS[name] and opt not in readers:
