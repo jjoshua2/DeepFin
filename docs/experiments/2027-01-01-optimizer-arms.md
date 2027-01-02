@@ -93,8 +93,9 @@ After 36 windows: **PASS** from **0.020**, with the same limit on the value, els
 - For scale: BN's larger net was 0.0365 lower after 71 windows, and that was worth +38 Elo in a direct match.
 - **PASS** earns a proposal: a second seed of the two best arms, which is cheap, and then a second session on the mature line. It changes no line and no rate;
   that is the owner's decision.
-- **STOP** says that no lead of 0.03 or more is likely, for the recipe tested here. It is not followed up now: no second session, and no new test without new
-  evidence. It does not show that neither optimizer can ever help here; the table under "What it cannot show" says how often a real lead would be stopped.
+- **STOP** says that no lead of 0.03 or more is likely for the better of the two, with the recipe tested here. It is not followed up now: no second session, and
+  no new test without new evidence. It does not show that neither optimizer can ever help here, and it does not close Aurora alone. "What it cannot show" says
+  how often a real lead would be stopped.
 - **Reported only, after a PASS, if wanted:** `muon098_7e-3`, the published Go setting (momentum 0.98). It cannot change the word.
 
 **The deciding command:** `<python> -IBu oa_tool.py read --run <run> --inputs <inputs> --out <run>/decision.json`
@@ -106,13 +107,19 @@ live optimizer was not the one in the table (rule, matrix count, momentum, rates
 ## How to run it
 
 1. **Before the pause, with the processor's Python,** one whose torch is the processor's build. Copy the tool, `bn_tool.py` and `gr_tool.py` side by side. Then
-   `plan --bank <BN's folder>`, `sources`, and `setup` for twelve arms: NAdamW's four, and Muon and Aurora at 1.25e-3, 2.5e-3, 5e-3 and 1e-2.
+   `plan --bank <BN's folder>`, `sources`, and `setup` for **all 19 arms that can become due:**
+   - NAdamW: 1e-3, 2e-3, 5e-4, 4e-3.
+   - Muon: 6.25e-4, 1.25e-3, 1.8e-3, 2.5e-3, 3.5e-3, 5e-3, 7e-3, 1e-2, 2e-2.
+   - Aurora: 6.25e-4, 1.25e-3, 2.5e-3, 5e-3, 1e-2, 2e-2.
+   - **Every setup must print `starts_from_the_banked_weights` true.** The session starts only then.
    - **Why this Python:** a setup draws the new weights with a torch optimizer. Under a CUDA build that opens the card's device even when the card is hidden,
      and the running line would be refused the card. `setup` refuses such a Python.
    - **The result is the same.** Run BN's control was made in this way: set up with torch 2.14.0+cpu, trained with 2.10.0+cu128. Each setup compares its new
      weights with the control's bit for bit, and `read` says INVALID if they differ.
-   - Each hashes 36 generations of rows: 3 min 20 s for the first, 1 min 20 s for the next [measured on the processor with the real bank].
-   - A rarer arm is set up in the session: behind the gate, with the card's Python, one to three minutes of card time.
+   - **No setup is left for the session.** It would draw the weights with the card's torch 2.10, and nobody has shown that this draws the same ones. If it does
+     not, the whole run is INVALID at the end. Should `muon098_7e-3` be wanted after a PASS, it is set up in the same way first.
+   - Each hashes 36 generations of rows: 3 min 20 s for the first, 1 min 20 s for the next [measured on the processor with the real bank]. So about 28 minutes
+     for all [calculated].
    - The checkout must stay at its commit after the setups: each one seals it.
 2. **In a planned pause of the line, with the card's Python:** `session`. It takes the steps in the registered order and ends with the reading.
    - **In one piece or in parts.** `session --arms N` ends after N trainings, before the next one begins. The same command later goes on there, with the same
@@ -170,8 +177,12 @@ There is nothing to roll back.
 - **The other tensors' rate under Muon and Aurora.** It stays at 1e-3. If NAdamW's best rate is another one, only NAdamW has had its other tensors tuned.
 - **NAdamW beyond 5e-4 and 4e-3.** It gets no further rate there, while Muon and Aurora do. A PASS against one of these two should be read with that in mind.
 - **The best of four or five matrix arms against the best of three.** That favours the matrix side a little.
-- **Aurora at its own best rate, if it ends more than 0.015 behind.** It has one rate then, borrowed from Muon. The reading gives its loss beside Muon's at the
-  same rate, and a STOP with Aurora ahead of Muon there should be read with that in mind.
+- **Aurora alone.** The test asks whether the better of the two beats NAdamW. Aurora gets a second rate only when it is the better one. Whenever Muon is, also
+  when it is close, Aurora has had only the rate borrowed from Muon.
+  - So a lead that only Aurora has is stopped more often than one that only Muon has: at a true lead of 0.030 in 24% against 12% of cases, at 0.020 in 44%
+    against 30%. [Calculated in the review: 2,000 drawn cases each, Aurora's best rate 0.77 to 0.90 of Muon's, 0.012 lost at twice or half the best rate,
+    scatter of one run 0.0134. With the costs of a wrong rate of May 2026 it is 36% against 18% at 0.030.]
+  - The reading gives Aurora's loss beside Muon's at the same rate. A STOP with Aurora ahead there leaves Aurora open.
 - **The rows favour NAdamW.** Their policy targets come from the search of a line that NAdamW trained.
 - **Nothing about the mature line.** There the rates are a quarter and the step noise matters more.
 - **Nothing about speed.** Updates a second are reported. A slower step would have to be paid for.
