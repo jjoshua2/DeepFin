@@ -5,7 +5,7 @@ windows are the banked NAdamW control. Only the optimizer differs. The averaged 
 
     <python> -IBu oa_tool.py plan     --pin P --inputs I --bank B          # CPU: write plan.json, sources.json, sources.txt (once)
     <python> -IBu oa_tool.py sources  --pin P --inputs I                   # CPU: every source and banked net is what the plan pinned
-    <python> -IBu oa_tool.py setup    --pin P --inputs I --run R --device cuda --arm A     # CPU: opens no device; for every arm
+    <python> -IBu oa_tool.py setup    --pin P --inputs I --run R --device cuda --arm A     # only with the processor's build of torch
     <python> -IBu oa_tool.py session  --pin P --inputs I --run R --device cuda             # all that follows, in the registered order
                                                                            # --arms N: end before the training after the N-th (exit 9)
     <python> -IBu oa_tool.py identity --pin P --inputs I --run R --device cuda
@@ -27,6 +27,7 @@ import importlib.util
 import json
 import math
 import resource
+import runpy
 import shutil
 import subprocess
 import sys
@@ -418,7 +419,18 @@ def setup(c: dict[str, Any]) -> dict[str, Any]:
     return seal
 
 
+def card_build() -> str | None:
+    """The CUDA version that this Python's torch was built for, None for the processor's build. Read from torch's own file, without importing it."""
+    spec = importlib.util.find_spec("torch")
+    assert spec is not None and spec.origin is not None
+    return runpy.run_path(str(Path(spec.origin).with_name("version.py")))["cuda"]
+
+
 def cmd_setup(a: argparse.Namespace) -> int:
+    """Before the pause, beside the running line. The new weights are drawn with a torch optimizer, and under a CUDA build that opens the card's
+    device even when the card is hidden; the line would then be refused the card."""
+    if cuda := card_build():
+        raise SystemExit(f"setup needs the processor's build of torch; this Python's is built for CUDA {cuda} and would open the card's device")
     setup(arm_context(a, a.arm))
     return 0
 
@@ -435,10 +447,10 @@ def peak_memory(device: str) -> dict[str, int]:
 
 def train_to(c: dict[str, Any], window: int, device: str) -> int:
     """Windows up to ``window``. A gradient that is not finite ends the arm for good: it lost."""
+    bn.gate(device)     # first: a setup that is still missing is made here and opens the card's device too
     run_dir, plan, arm = c["run_dir"], c["plan"], setup(c)
     from chess_anti_engine.simple_rl.learn import planned_phase_updates
 
-    bn.gate(device)
     for p in arm["windows"][:window]:
         k, args = int(p["window"]), c["args"]
         args.command = "train"   # so that do_train does not gather the replay command's trained-row samples
@@ -621,6 +633,13 @@ def problems(run: Path, plan: dict[str, Any], arms: dict[str, int]) -> list[str]
         ledger = json.loads((run / arm / "run" / "presentation_ledger.json").read_text())["generations"]
         if any(h["holdout_presented"] for h in ledger.values()):
             bad.append(f"{arm}: a held-out row was presented")
+    for arm, last in arms.items():
+        for window in sorted({plan["first"], last}):
+            if failed(run, arm, window):
+                continue
+            with np.load(score_file(run, arm, window)) as z:
+                if str(z["net_sha256"]) != net_of(run, plan, arm, window)[1]:
+                    bad.append(f"{arm}: the scores of window {window} are those of another net")
     if banked(run):   # this scorer on the banked nets against the banked scores
         for window in {plan["first"], *(w for arm, w in arms.items() if arm == CONTROL)}:
             with np.load(Path(plan["bank"]) / "run" / "scores" / f"{BN_ARM}_w{window:02d}.npz") as x, np.load(score_file(run, CONTROL, window)) as y:

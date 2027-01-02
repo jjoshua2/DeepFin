@@ -30,7 +30,9 @@ def _tool(patch: pytest.MonkeyPatch) -> Any:
     for name, path in SIBLINGS.items():        # as they lie beside the tool in a bank
         patch.setitem(sys.modules, name, _load(name, path))
     vars(sys.modules["gr_tool"])["BOOT"] = 500
-    return _load("oa_tool", TOOL)
+    oa = _load("oa_tool", TOOL)
+    patch.setattr(oa, "card_build", lambda: None)      # whatever torch runs these tests
+    return oa
 
 
 @pytest.fixture
@@ -444,6 +446,110 @@ def test_the_arm_after_a_pass_changes_no_verdict(oa: Any, copied: Run) -> None:
     after = copied.read()
     assert {arm: x["problems"] for arm, x in after.pop("reported_only").items()} == {oa.GO_LOG: []}
     assert after == before
+
+
+def _passed(oa: Any, copied: Run) -> None:
+    """Say PASS, so that one more arm may be trained by name."""
+    decision = json.loads((copied.run / "decision.json").read_text())
+    oa.write_json(copied.run / "decision.json", {**decision, "verdict": "PASS"})
+
+
+def _sealed(run: Run, arm: str) -> list[int]:
+    return [k for k in (1, 2, 3) if (run.run / arm / f"run/gen_{k:04d}/train/manifest.json").exists()]
+
+
+def test_nothing_is_trained_or_scored_when_the_gate_refuses(oa: Any, copied: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    asked = []
+
+    def refuse(device: str) -> None:
+        asked.append(device)
+        raise SystemExit(8)
+
+    monkeypatch.setattr(oa.bn, "gate", refuse)
+    _passed(oa, copied)
+    score = oa.score_file(copied.run, "muon_5e-3", 2)
+    score.unlink()
+    for argv in (("train", "--arm", oa.GO_LOG), ("score",)):
+        with pytest.raises(SystemExit) as stop:
+            copied.give(*argv)
+        assert stop.value.code == 8
+    assert asked == ["cpu", "cpu"]
+    assert not (copied.run / oa.GO_LOG).exists()        # not even set up: that opens the card's device too
+    assert not score.exists()
+
+
+def test_hold_ends_an_arm_between_two_windows_and_it_goes_on_there(oa: Any, copied: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    said, hold = oa.say, copied.run / "HOLD"
+
+    def say(**what: object) -> None:
+        said(**what)
+        if what["stage"] == "window":
+            hold.write_text("")
+
+    monkeypatch.setattr(oa, "say", say)
+    _passed(oa, copied)
+    assert copied.give("train", "--arm", oa.GO_LOG) == 9
+    assert _sealed(copied, oa.GO_LOG) == [1]
+    hold.unlink()
+    assert copied.give("train", "--arm", oa.GO_LOG) == 0
+    assert _sealed(copied, oa.GO_LOG) == [1, 2]
+
+
+def test_a_control_whose_first_window_is_another_is_found_and_trained_anew(oa: Any, copied: Run, done: Path, tmp_path: Path) -> None:
+    bank = tmp_path / "bank"
+    shutil.copytree(done / "bank", bank)
+    oa.write_json(copied.inputs / "plan.json", {**json.loads((copied.inputs / "plan.json").read_text()), "bank": str(bank)})
+    path = bank / "run/small/run/gen_0001/train/manifest.json"
+    value = json.loads(path.read_text())
+    losses = value["summary"]["losses"]
+    name = next(k for k, v in losses.items() if isinstance(v, float) and v > 0)
+    losses[name] = math.nextafter(losses[name], math.inf)                       # the last digit of one loss
+    path.write_text(json.dumps(value))
+    (copied.run / "identity.json").unlink()
+    shutil.rmtree(copied.run / oa.CONTROL)
+    assert copied.give("identity") == 0
+    said = json.loads((copied.run / "identity.json").read_text())
+    assert said["equal"] is False
+    assert [x.split(":")[0] for x in said["differences"]] == [f"window 1.losses.{name}"]
+    assert oa.due(copied.run, oa.load_plan(copied.inputs)) == ("train", oa.CONTROL, 2)
+
+
+def test_a_session_ends_at_a_step_that_failed(oa: Any, copied: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    oa.score_file(copied.run, "muon_5e-3", 2).unlink()
+    calls = []
+
+    def run(argv: list[str], **_how: Any) -> Any:
+        calls.append(argv[3])
+        return SimpleNamespace(returncode=8)
+
+    monkeypatch.setattr(oa.subprocess, "run", run)
+    assert copied.give("session") == 8
+    assert calls == ["score"]
+
+
+def test_setup_refuses_a_torch_that_was_built_for_the_card(oa: Any, copied: Run, monkeypatch: pytest.MonkeyPatch) -> None:
+    import torch
+
+    assert _load("oa_tool", TOOL).card_build() == torch.version.cuda
+    monkeypatch.setattr(oa, "card_build", lambda: "12.8")
+    with pytest.raises(SystemExit, match="needs the processor's build of torch"):
+        copied.give("setup", "--arm", oa.GO_LOG)
+    assert not (copied.run / oa.GO_LOG).exists()
+
+
+def test_other_first_weights_and_the_scores_of_another_net_are_noticed(oa: Any, copied: Run) -> None:
+    seal = copied.run / "muon_5e-3/arm.json"
+    oa.write_json(seal, {**json.loads(seal.read_text()), "starts_from_the_banked_weights": False})
+    score = oa.score_file(copied.run, "muon_2.5e-3", 2)
+    with np.load(score) as z:
+        losses = {k: z[k] for k in z.files}
+    train = copied.run / "muon_2.5e-3/run/gen_0002/train"
+    assert str(losses["net_sha256"]) == json.loads((train / "manifest.json").read_text())["outputs"]["model_avg"]["sha256"]
+    losses["net_sha256"] = np.asarray("0" * 64)
+    np.savez(score, **losses)  # pyright: ignore[reportArgumentType]
+    out = copied.read()
+    assert out["verdict"] == "INVALID"
+    assert out["problems"] == ["muon_5e-3: it did not start from the banked weights", "muon_2.5e-3: the scores of window 2 are those of another net"]
 
 
 def _manifest(run: Run, arm: str, window: int, change: Callable[[dict[str, Any]], object]) -> None:
