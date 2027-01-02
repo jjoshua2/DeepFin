@@ -73,7 +73,7 @@ After 36 windows: **PASS** from **0.020**, with the same limit on the value, els
 
 **The deciding command:** `<python> -IBu oa_tool.py read --run <run> --inputs <inputs> --out <run>/decision.json`
 
-Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `e1dac8054c8770f2dc3ba2e7a3a7c4332dad822bf79952f5a1cf8fdbdf0d593a`. It does only the step that is due, so no arm can be added after
+Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `263b3990e2fbbb8a5e1461340dbfaa8552d1d02592809e1204af650ed35031fb`. It does only the step that is due, so no arm can be added after
 a loss was seen. `read` says INVALID when an arm did not make the planned updates, saw other rows or another order, trained on a held-out row, or when its
 live optimizer was not the one in the table (rule, matrix count, momentum, rates).
 
