@@ -67,7 +67,9 @@ def test_the_matrices_momentum_and_nothing_else_is_in_the_sealed_state(oa: Any, 
         for st in saved["opt"]["state"].values():
             k = "+".join(sorted(st))
             kinds[k] = kinds.get(k, 0) + 1
-        print(arm, kinds)
+        summary = json.loads((done / "oa/run" / arm / "run/gen_0002/train/manifest.json").read_text())["summary"]
+        print("STATE", arm, kinds, "value head's realised step ratio", summary["value_head_lr"]["realised_step_ratio"],
+              "in param groups", summary["value_head_lr"]["param_groups"])
         if not arm.startswith("nadamw"):
             assert kinds["momentum_buffer"] == 21
             assert set(kinds) == {"momentum_buffer", "exp_avg+exp_avg_sq+mu_product+step"}
