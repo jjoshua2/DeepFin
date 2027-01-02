@@ -14,8 +14,8 @@ windows are the banked NAdamW control. Only the optimizer differs. The averaged 
     <python> -IBu oa_tool.py next     --run R --inputs I                   # numpy: the step that is due
     <python> -IBu oa_tool.py read     --run R --inputs I --out R/decision.json      # numpy: THE deciding command
 
-`train` and `score` do only the step that is due, so nobody can add an arm after seeing a loss. After a PASS two more arms may be
-trained by name; they decide nothing. A killed arm goes on at the first window without a sealed manifest. bn_tool.py and gr_tool.py
+`train` and `score` do only the step that is due, so nobody can add an arm after seeing a loss. After a PASS one more arm may be
+trained by name; it decides nothing. A killed arm goes on at the first window without a sealed manifest. bn_tool.py and gr_tool.py
 of runs BN and GR lie beside this file and are checked by sha256.
 Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or STOP present, 1 anything else.
 """
@@ -58,8 +58,10 @@ RULE = {"pass": 0.030, "pass_low": 0.020, "stop": 0.015, "longer_pass": 0.020, "
 #: Arms are named <optimizer>_<rate>: the rate of the whole net for nadamw, of the matrix group for the other two. `due` says which of them run.
 CONTROL = "nadamw_1e-3"
 NADAMW = (CONTROL, "nadamw_2e-3", "nadamw_5e-4", "nadamw_4e-3")
-MUON = ("muon_5e-3", "muon_2.5e-3", "muon_1e-2", "muon_1.25e-3", "muon_2e-2")
-AURORA = tuple(arm.replace("muon", "aurora") for arm in MUON)      # one of them at most: at Muon's best rate
+RATES = ("6.25e-4", "1.25e-3", "2.5e-3", "5e-3", "1e-2", "2e-2")     # of the matrix group, each twice the one before
+HALFWAY = {("1.25e-3", "2.5e-3"): "1.8e-3", ("2.5e-3", "5e-3"): "3.5e-3", ("5e-3", "1e-2"): "7e-3"}
+MUON = tuple(f"muon_{rate}" for rate in (*RATES, *HALFWAY.values()))
+AURORA = tuple(f"aurora_{rate}" for rate in RATES)
 GO_LOG = "muon098_7e-3"                            # the Go log's setting; only after a PASS, decides nothing
 ARMS = (*NADAMW, *MUON, *AURORA, GO_LOG)
 SPLIT = ("--matrix-optimizer-scope", "block_all_smolgen", "--aux-optimizer", "nadamw")
@@ -260,9 +262,26 @@ def need(run: Path, arms: tuple[str, ...], window: int) -> None:
         raise Due("score", "", window)
 
 
+def further(levels: dict[str, dict[str, float]], better: str) -> tuple[str, bool]:
+    """One further matrix rate for ``better``, the better of Muon's and Aurora's best, and whether the rate that Aurora took from Muon lies at an
+    end of Muon's three. At an end: one step further out. Between two others: towards the side on which Muon did better, a whole step for
+    Aurora, which has only that one rate, and half a step for Muon, whose whole step has been run."""
+    tried = sorted((arm.split("_")[1] for arm in levels if kind_of(arm) == "muon"), key=float)
+    at = tried.index(next(arm.split("_")[1] for arm in levels if kind_of(arm) == "aurora"))
+    end = at in (0, len(tried) - 1)
+    if end:
+        way = 1 if at else -1
+    else:
+        way = 1 if levels[f"muon_{tried[at + 1]}"]["policy"] < levels[f"muon_{tried[at - 1]}"]["policy"] else -1
+    i = RATES.index(tried[at])
+    if kind_of(better) == "aurora" or end:
+        return f"{kind_of(better)}_{RATES[i + way]}", end
+    return f"muon_{HALFWAY[RATES[min(i, i + way)], RATES[max(i, i + way)]]}", end
+
+
 def path_of(run: Path, plan: dict[str, Any]) -> tuple[list[dict[str, Any]], dict[str, int]]:
-    """The registered order, as far as it goes: (the readings, the windows of each arm on the way). An arm is run only while it can change
-    the word. Raises ``Due`` at the first step that is not done."""
+    """The registered order, as far as it goes: (the readings, the windows of each arm on the way). The control, three rates of Muon and Aurora
+    at the best of them always run. Raises ``Due`` at the first step that is not done."""
     if not (run / "identity.json").exists():
         raise Due("identity", CONTROL, 1)
     first, levels = plan["first"], dict[str, dict[str, float]]()
@@ -271,26 +290,27 @@ def path_of(run: Path, plan: dict[str, Any]) -> tuple[list[dict[str, Any]], dict
         need(run, arms, first)
         levels.update({arm: level(run, arm, first) for arm in arms})
 
-    # Muon's rate: two neighbours, then on in the better direction, and once more if the highest is the best.
-    do(CONTROL, *MUON[:2])
-    do("muon_1e-2" if levels[MUON[0]]["policy"] < levels[MUON[1]]["policy"] else "muon_1.25e-3")   # down also when both broke
-    if best(levels, ("muon",)) == "muon_1e-2":
-        do("muon_2e-2")
-    aurora = best(levels, ("muon",)).replace("muon", "aurora")
+    # Muon's rate: two neighbours, then on in the better direction. Aurora takes the best of the three, or the lowest when all three broke.
+    do(CONTROL, "muon_5e-3", "muon_2.5e-3")
+    third = "muon_1e-2" if levels["muon_5e-3"]["policy"] < levels["muon_2.5e-3"]["policy"] else "muon_1.25e-3"   # down also when both broke
+    do(third)
+    muon = best(levels, ("muon",))
+    do((third if math.isinf(levels[muon]["policy"]) else muon).replace("muon", "aurora"))
+    one_more_rate = True
     while True:
         pair = best(levels, ("muon", "aurora")), best(levels, ("nadamw",))
         now = reading(run, *pair, first, False)
         lead = now["policy"]["lead"] if "policy" in now else -math.inf
         more = None
-        if lead >= RULE["stop"]:   # another rate of NAdamW can only make the lead smaller, so below this line none is needed
+        if lead >= RULE["stop"]:     # another rate of NAdamW can only make the lead smaller, so below this line none is needed
             tried = [arm for arm in levels if kind_of(arm) == "nadamw"]
             if len(tried) < 3:
                 more = NADAMW[1] if len(tried) == 1 else "nadamw_5e-4" if pair[1] == CONTROL else "nadamw_4e-3"
-            elif now["word"] != "PASS":
-                more = aurora
-        elif lead >= 0:            # Aurora was never more than 0.015 ahead of Muon: from below 0 it cannot reach the line
-            more = aurora
-        if more is None or more in levels:
+        elif one_more_rate and not math.isinf(lead):     # no STOP for a rate that may be badly tuned
+            arm, end = further(levels, pair[0])
+            if end or lead >= -RULE["stop"]:
+                more, one_more_rate = arm, False
+        if more is None:
             break
         do(more)
     readings, windows = [now], dict.fromkeys(levels, first)
@@ -310,17 +330,10 @@ def due(run: Path, plan: dict[str, Any]) -> tuple[str, str, int]:
     return "read", "", 0
 
 
-def reported(run: Path, plan: dict[str, Any]) -> tuple[str, ...]:
-    """The arms that may run after a PASS, for the next session's choice. They decide nothing: Aurora at Muon's best rate, if it was not
-    needed, and the Go log's setting."""
+def reported(run: Path) -> tuple[str, ...]:
+    """The arm that may run after a PASS, for the next session's choice. It decides nothing."""
     path = run / "decision.json"
-    if not path.exists() or json.loads(path.read_text())["verdict"] != "PASS":
-        return ()
-    windows = path_of(run, plan)[1]
-    if any(kind_of(arm) == "aurora" for arm in windows):
-        return (GO_LOG,)
-    muon = best({arm: level(run, arm, plan["first"]) for arm in windows}, ("muon",))
-    return muon.replace("muon", "aurora"), GO_LOG
+    return (GO_LOG,) if path.exists() and json.loads(path.read_text())["verdict"] == "PASS" else ()
 
 
 def cmd_next(a: argparse.Namespace) -> int:
@@ -468,7 +481,7 @@ def refuse_not_due(a: argparse.Namespace, step: tuple[str, str]) -> tuple[str, s
 def cmd_train(a: argparse.Namespace) -> int:
     refuse_stopped(a)
     plan = load_plan(Path(a.inputs).resolve())
-    window = plan["first"] if a.arm in reported(Path(a.run), plan) else refuse_not_due(a, ("train", a.arm))[2]
+    window = plan["first"] if a.arm in reported(Path(a.run)) else refuse_not_due(a, ("train", a.arm))[2]
     return train_to(arm_context(a, a.arm), window, a.device)
 
 
@@ -522,7 +535,7 @@ def cmd_score(a: argparse.Namespace) -> int:
     inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
     plan = load_plan(inputs)
     first = plan["first"]
-    extra = [arm for arm in reported(run, plan) if trained(run, arm, first) and not failed(run, arm, first) and not score_file(run, arm, first).exists()]
+    extra = [arm for arm in reported(run) if trained(run, arm, first) and not failed(run, arm, first) and not score_file(run, arm, first).exists()]
     window = first if extra else refuse_not_due(a, ("score", ""))[2]
     sys.path.insert(0, a.pin)
     from chess_anti_engine.uci.model_loader import load_model_from_checkpoint
@@ -638,7 +651,7 @@ def cmd_read(a: argparse.Namespace) -> int:
         speeds = {arm: [summary(run, arm, k) for k in range(2, first + 1)] for arm in whole if not (arm == CONTROL and banked(run))}
         out["updates_per_second"] = {arm: sum(s["updates"] for s in x) / sum(s["updates"] / s["updates_per_second"] for s in x)
                                      for arm, x in speeds.items()}
-        extra = [arm for arm in reported(run, plan) if arm not in arms and score_file(run, arm, first).exists()]
+        extra = [arm for arm in reported(run) if arm not in arms and score_file(run, arm, first).exists()]
         if extra:
             out["reported_only"] = {arm: {"level": level(run, arm, first), "against_the_best_nadamw": lead_of(run, arm, theirs, first, "ce"),
                                           "against_the_best_matrix_arm": lead_of(run, arm, readings[0]["matrix_arm"], first, "ce"),

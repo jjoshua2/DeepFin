@@ -29,18 +29,40 @@ order: 2,384 updates of 512. The net is today's, 256 wide with 8 blocks. Only th
 | `nadamw_1e-3`, **the control** | 1e-3 | | | banked by BN |
 | `muon_5e-3`, `muon_2.5e-3` | | 5e-3, 2.5e-3 | 1e-3 | always |
 | `muon_1e-2` or `muon_1.25e-3` | | 1e-2 or 1.25e-3 | 1e-3 | always, on the better side |
-| `muon_2e-2` | | 2e-2 | 1e-3 | if 1e-2 is the best |
-| `nadamw_2e-3` | 2e-3 | | | if the best matrix arm leads the control by 0.015 or more |
+| `aurora_<rate>` | | the best of Muon's three | 1e-3 | always |
+| one further matrix rate | | see below | 1e-3 | if the better of Muon and Aurora is within 0.015 of NAdamW, ahead or behind |
+| `nadamw_2e-3` | 2e-3 | | | if the better of Muon and Aurora leads the control by 0.015 or more |
 | `nadamw_5e-4` or `nadamw_4e-3` | 5e-4 or 4e-3 | | | the same, on the better side |
-| `aurora_<rate>` | | Muon's best rate | 1e-3 | if the lead is 0 or more and there is no PASS without it |
 
-**An arm runs only while it can change the word.**
+- **All three optimizers always run.** Aurora has its own run also when Muon is behind the control. *(Changed on 2027-01-02, before any launch. The first
+  version left Aurora out then, on the word of the earlier runs that this test calls unfair.)*
+- **NAdamW's two other rates run only if they can change the word.** They can only make the lead smaller, so below 0.015 it is STOP without them. Nothing can
+  pass before NAdamW has had three rates.
+- **The further rate goes to the better of the two,** once, and "NAdamW" in its condition is the best rate of NAdamW run so far.
+  - If Muon's best rate lies between two others, it goes towards the side on which Muon did better: a whole step for Aurora (half or twice the rate), half a
+    step for Muon (1.8e-3, 3.5e-3 or 7e-3), whose whole step has been run.
+  - If Muon's best rate is the lowest or the highest of its three, it goes one step further out. Then it runs also from further behind than 0.015, because
+    the curve was still falling.
 
-- Another rate of NAdamW can only make the lead smaller. So below 0.015 against the control alone it is STOP, and NAdamW needs no training.
-- NAdamW gets three rates like Muon before anything can pass. Otherwise the control would be tuned less.
-- In our records Aurora was at most 0.015 ahead of Muon. So it cannot reach the line when Muon is behind NAdamW, and it is not needed when Muon passes alone.
-- On 60 drawn cases the first word is always the one that all arms together give, if Aurora's lead over Muon stays below that 0.015 and each optimizer
-  has a single best rate (`tests/test_optimizer_arms_tool.py`).
+**How sure is a single matrix rate? Not sure enough to call a loss.**
+
+- **What the matching says [calculated].** These matrix rates make a step as long as NAdamW's at 1e-3, from the optimizer state that the NAdamW arm of
+  12-10 stored:
+
+  | | 48 block matrices | 33 smolgen matrices |
+  |---|---:|---:|
+  | Muon | 4.8e-3 | 4.9e-3 |
+  | Aurora | 3.7e-3 | 4.6e-3 |
+
+- **What it does not say.** An equally long step is not the best step. It is one step, after 321 updates from weights that NAdamW had shaped, not a run from new
+  weights. And neither optimizer has ever trained our smolgen matrices.
+- **What a wrong rate costs.** In our supervised runs of May 2026 with Aurora (feed-forward matrices only, one run a rate) the best matrix rate was 6e-3.
+  Half of it was 0.025 worse in policy loss, one and a half times it 0.03 worse. That is more than the 0.015 that separates STOP from the rest. Two seeds
+  differ by about 0.019, so these costs are rough.
+- **So I expect the best rate within a factor of two of 5e-3 for both [guess].** Muon's three rates cover that. Aurora has one rate of its own, borrowed from
+  Muon, and a second one if it is the better of the two and close.
+
+**In all arms:**
 
 - **Matrix group:** the 48 matrices of the blocks and the 33 of the smolgen generators, 82% of the net's numbers
   (`--matrix-optimizer-scope block_all_smolgen`).
@@ -68,21 +90,20 @@ After 36 windows: **PASS** from **0.020**, with the same limit on the value, els
 - For scale: BN's larger net was 0.0365 lower after 71 windows, and that was worth +38 Elo in a direct match.
 - **PASS** earns a proposal for a second session on the mature line. It changes no line and no rate; that is the owner's decision.
 - **STOP** closes Muon and Aurora for this loop, also for new nets.
-- **Reported only, after a PASS, if wanted:** Aurora at Muon's best rate, if it was not needed, to choose the optimizer for the second session; and
-  `muon098_7e-3`, the published Go setting (momentum 0.98). They cannot change the word.
+- **Reported only, after a PASS, if wanted:** `muon098_7e-3`, the published Go setting (momentum 0.98). It cannot change the word.
 
 **The deciding command:** `<python> -IBu oa_tool.py read --run <run> --inputs <inputs> --out <run>/decision.json`
 
-Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `8bafa4cafa53fad3afa7b49acee5705734f977c673de7853f6553b20f077912e`. It does only the step that is due, so no arm can be added after
+Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `4bdefd130be5eb5eb28ebcb84c8e5d7dd7e5f0e17288ebb0d0c8d9802f8edbc1`. It does only the step that is due, so no arm can be added after
 a loss was seen. `read` says INVALID when an arm did not make the planned updates, saw other rows or another order, trained on a held-out row, or when its
 live optimizer was not the one in the table (rule, matrix count, momentum, rates).
 
 ## How to run it
 
 1. **No card, before the pause.** Copy the tool, `bn_tool.py` and `gr_tool.py` side by side. Then `plan --bank <BN's folder>`, `sources`, and `setup` for
-   every arm that can become due. Each setup hashes 36 generations of rows.
-   The first took 3 min 20 s, the next 1 min 20 s [measured on the processor with the real bank]. An arm that was not set up is set up in the session, on
-   card time. The checkout must stay at its commit after the setups: each one seals it.
+   twelve arms: NAdamW's four, and Muon and Aurora at 1.25e-3, 2.5e-3, 5e-3 and 1e-2. Each setup hashes 36 generations of rows: 3 min 20 s for the first,
+   1 min 20 s for the next [measured on the processor with the real bank]. A rarer arm is set up in the session, on card time. The checkout must stay at its
+   commit after the setups: each one seals it.
 2. **On the card, in a planned pause of the line:** `session`. It takes the steps in the registered order and ends with the reading.
    - **In one piece or in parts.** `session --arms N` ends after N trainings, before the next one begins. The same command later goes on there, with the same
      result: each window starts from sealed files.
@@ -94,10 +115,10 @@ An arm takes about 13 minutes with NAdamW, 17 to 22 with Muon, 22 to 30 with Aur
 
 | How it ends | Card time |
 |---|---:|
-| STOP, Muon behind the control | about 1 h |
-| STOP after Aurora too | 1 h 20 min to 1 h 40 min |
-| PASS by Muon alone | about 1 h 30 min |
-| Close: Aurora as well | 1 h 45 min to 2 h 10 min |
+| STOP, Muon and Aurora clearly behind | 1 h 20 min to 1 h 45 min |
+| STOP after the further rate | 1 h 35 min to 2 h 15 min |
+| PASS after NAdamW's two other rates | 1 h 45 min to 2 h 10 min |
+| Everything: the further rate and NAdamW's two | 2 h to 2 h 40 min |
 | LONGER | 20 to 45 min more |
 
 - On a busy machine about half as long again.
@@ -124,9 +145,9 @@ There is nothing to roll back.
 - **One seed for each arm.** Supervised runs of ours from new weights scattered by about 0.019 in policy loss between seeds. Here all arms share the first
   weights and the order of the rows, which should help [guess]. So a lead just above 0.030 can still be chance; the neighbouring rates show whether the
   curve is smooth.
-- **The best of three to five matrix arms against the best of three.** That favours the matrix side a little.
-- **Aurora by itself, when Muon is behind the control.** Then STOP closes Aurora without a run of its own. That rests on our earlier runs, where it was
-  at most 0.015 ahead of Muon and only the feed-forward matrices or the blocks were under it.
+- **The best of four or five matrix arms against the best of three.** That favours the matrix side a little.
+- **Aurora at its own best rate, if it ends more than 0.015 behind.** It has one rate then, borrowed from Muon. The reading gives its loss beside Muon's at the
+  same rate, and a STOP with Aurora ahead of Muon there should be read with that in mind.
 - **The rows favour NAdamW.** Their policy targets come from the search of a line that NAdamW trained.
 - **Nothing about the mature line.** There the rates are a quarter and the step noise matters more.
 - **Nothing about speed.** Updates a second are reported. A slower step would have to be paid for.
