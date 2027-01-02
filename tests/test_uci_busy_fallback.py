@@ -29,7 +29,7 @@ from chess_anti_engine.uci.protocol import CmdGo, parse_command, stamp_received
 from chess_anti_engine.uci.search import SearchResult
 from chess_anti_engine.uci.search import _as_position
 from tests.position_as_board import board_of
-from tests.test_uci_time_forfeits import _mock_worker, _Out
+from tests.test_uci_time_forfeits import _mock_worker, _Out, _start_stuck_search
 from tests.test_uci_time_forfeits import out as out  # the fixture
 
 _FIXTURE = str(Path(__file__).resolve().parent / "fixtures" / "syzygy_3man")
@@ -93,9 +93,8 @@ def test_the_busy_worker_route_takes_the_first_tier_that_has_a_move(
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
-        engine.dispatch(parse_command("go movetime 100"))
-        assert entered.wait(5)
-        assert len(out.wait_bestmoves(1)) == 1  # the watchdog answered move 1
+        _start_stuck_search(engine, entered, out)
+        assert worker.run.call_count == 1
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
         engine.dispatch(parse_command("go movetime 100"))
         moves = out.wait_bestmoves(2)
@@ -110,6 +109,61 @@ def test_the_busy_worker_route_takes_the_first_tier_that_has_a_move(
     # The watchdog's answer and the busy one. The released search returned: one
     # that raises is counted a third time.
     assert engine.bestmove_fallback_used == 2, out.text()
+
+
+@pytest.mark.parametrize("controlled", [False, True])
+def test_stuck_worker_admission_does_not_race_a_host_pause(
+    out: _Out, monkeypatch: pytest.MonkeyPatch, controlled: bool,
+) -> None:
+    """Inject the same 60 ms admission delay, without sleeping.
+
+    A 100 ms go has a 70 ms search deadline at default overhead, and the
+    queued-go gate needs 20 ms left. The real gate must answer at once when
+    the command clock advances; the stuck-worker fixture must instead reach
+    the worker and let the real watchdog answer. Neither changes the engine's
+    production timing policy.
+    """
+    entered, release = threading.Event(), threading.Event()
+
+    def stuck_run(root: Position, **_kw: Any) -> SearchResult:
+        entered.set()
+        assert release.wait(20)
+        return _first_legal(root)
+
+    worker = _mock_worker()
+    worker.run.side_effect = stuck_run
+    worker.root_policy_bestmove.return_value = _TIER_MOVES["root_policy"]
+    offset = 0.0
+
+    def delayed_clock() -> float:
+        return time.monotonic() + offset
+
+    engine = Engine(worker, options=EngineOptions(), clock=delayed_clock)
+    try:
+        engine.dispatch(parse_command("position startpos moves e2e4"))
+        wait = engine._wait_for_search
+
+        def delayed_wait(*args: Any, **kwargs: Any) -> None:
+            nonlocal offset
+            wait(*args, **kwargs)
+            offset += 0.060
+
+        monkeypatch.setattr(engine, "_wait_for_search", delayed_wait)
+        if controlled:
+            _start_stuck_search(engine, entered, out)
+            assert worker.run.call_count == 1
+            assert engine._clock is delayed_clock
+        else:
+            engine.dispatch(parse_command("go movetime 100"))
+            assert out.wait_bestmoves(1) == [_TIER_MOVES["root_policy"]], out.text()
+            assert "go waited" in out.text(), out.text()
+            assert "answering at once" in out.text(), out.text()
+            assert worker.run.call_count == 0
+            assert not entered.is_set()
+        assert offset == pytest.approx(0.060)
+    finally:
+        release.set()
+        engine.close()
 
 
 def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
@@ -134,9 +188,8 @@ def test_a_slow_table_probe_does_not_hold_the_busy_answer(out: _Out) -> None:
     engine = Engine(worker, options=EngineOptions())
     try:
         engine.dispatch(parse_command("position startpos moves e2e4"))
-        engine.dispatch(parse_command("go movetime 100"))
-        assert entered.wait(5)
-        assert len(out.wait_bestmoves(1, timeout=5.0)) == 1
+        _start_stuck_search(engine, entered, out, timeout=5.0)
+        assert worker.run.call_count == 1
         engine.dispatch(parse_command("position startpos moves e2e4 e7e5 g1f3"))
         start = time.monotonic()
         engine.dispatch(parse_command("go movetime 100"))
