@@ -478,6 +478,22 @@ def test_a_planted_fault_makes_the_run_invalid(copied: Run, fault: str) -> None:
     assert "readings" not in out
 
 
+@pytest.mark.parametrize(("key", "other"), [("aurora_polar_dtype", "auto"), ("aurora_wide_polar", False), ("aurora_momentum", 0.9)])
+def test_an_aurora_that_did_not_run_as_published_makes_the_run_invalid(copied: Run, key: str, other: object) -> None:
+    decision = json.loads((copied.run / "decision.json").read_text())
+    arm = next(x for x in decision["levels"] if x.startswith("aurora"))
+
+    def change(m: dict[str, Any]) -> None:
+        for table in (_table(m), m["config"]["realised"]["optimizer"]["groups"]):
+            if key in table[0]:
+                table[0][key] = other
+
+    _manifest(copied, arm, 2, change)
+    out = copied.read()
+    assert out["verdict"] == "INVALID"
+    assert any(x.startswith(f"{arm}: window 2") and f"{key} {other}, not" in x for x in out["problems"]), out["problems"]
+
+
 def test_other_rows_a_held_out_row_and_another_scorer_are_noticed(oa: Any, copied: Run) -> None:
     presented = copied.run / "muon_5e-3/run/gen_0002/train/presented.npz"
     with np.load(presented) as z:

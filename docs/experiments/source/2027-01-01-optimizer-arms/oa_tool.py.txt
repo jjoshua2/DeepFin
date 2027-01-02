@@ -66,12 +66,12 @@ GO_LOG = "muon098_7e-3"                            # the Go log's setting; only 
 ARMS = (*NADAMW, *MUON, *AURORA, GO_LOG)
 SPLIT = ("--matrix-optimizer-scope", "block_all_smolgen", "--aux-optimizer", "nadamw")
 FLAGS = {"nadamw": ("--optimizer", "nadamw"), "muon": ("--optimizer", "muon", *SPLIT),
-         "aurora": ("--optimizer", "aurora", *SPLIT, "--aurora-wide-polar"),
+         "aurora": ("--optimizer", "aurora", *SPLIT, "--aurora-wide-polar", "--aurora-polar-dtype", "fp32"),
          "muon098": ("--optimizer", "muon", *SPLIT, "--matrix-momentum", "0.98")}
 MOMENTUM = {"muon": 0.95, "aurora": 0.95, "muon098": 0.98}
 #: The recorded settings in which an arm may differ from the control, and must.
 DIFFERS = {"nadamw": {"lr"}, "muon": {"optimizer", "matrix_optimizer_scope", "aux_optimizer", "matrix_lr_multiplier"}}
-DIFFERS["aurora"] = {*DIFFERS["muon"], "aurora_wide_polar"}
+DIFFERS["aurora"] = {*DIFFERS["muon"], "aurora_wide_polar", "aurora_polar_dtype"}
 DIFFERS["muon098"] = {*DIFFERS["muon"], "matrix_momentum"}
 SIBLINGS = {"gr_tool": "0579a32f2e697ef20cfae6e21053e092a2f7722e2373f369a155bcb4da1e09f1",
             "bn_tool": "8517a84f3fd537fb02f4a3c33ef96d799d7a3de2d0b88e026b6ea921d0a75733"}
@@ -584,7 +584,7 @@ def realised(plan: dict[str, Any], arm: str, table: list[dict[str, Any]], share:
     if kind != "nadamw":
         rule = "aurora" if kind == "aurora" else "muon"
         need(table[0], rate_of(arm), {"class": rule, f"{rule}_momentum": MOMENTUM[kind], "params": plan["matrix_tensors"],
-                                      **({"aurora_wide_polar": True} if kind == "aurora" else {})})
+                                      **({"aurora_wide_polar": True, "aurora_polar_dtype": "fp32"} if kind == "aurora" else {})})
         if table[1]["params"]:
             bad.append("matrices without decay")
         table = table[2:]
