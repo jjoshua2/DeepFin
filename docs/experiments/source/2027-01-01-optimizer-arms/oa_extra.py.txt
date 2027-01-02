@@ -1,0 +1,168 @@
+"""oa_extra.py: further rates of Aurora after run OA's session, report only (docs/experiments/2027-01-01-optimizer-arms.md, "Further rates of Aurora").
+
+Aurora's one sure run takes the best rate of Muon. After a STOP, and after a close first reading with Muon as the better one, this trains
+Aurora at half and at twice that rate, if the session has not done so, and reports them. It decides nothing and never writes decision.json.
+
+    <python> -IBu oa_extra.py next --pin P --inputs I --run R --device cuda              # numpy: the rates that are owed, or why none is
+    <python> -IBu oa_extra.py run  --pin P --inputs I --run R --device cuda [--arms 1]   # all that follows, each step in a process of its own
+
+`run` uses the steps train (--arm A), score and read. They are those of oa_tool.py, which lies beside this file unchanged and is checked by
+sha256: its GPU gate, its HOLD and STOP, its held-out rows. The arms must have been set up before (oa_tool.py setup). A killed run goes on
+where it was. Exit codes: 0 done, 8 the GPU gate refused, 9 HOLD or STOP present, 1 anything else.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import importlib.util
+import json
+import math
+import subprocess
+import sys
+from pathlib import Path
+from typing import Any
+
+TOOL_SHA256 = "03fc0d4020be60e872b819c1395d82ba859d99da431b252318f49ff867fdfd03"
+REPORT = "extra_aurora.json"
+
+
+def _tool() -> Any:
+    if "oa_tool" not in sys.modules:
+        path = Path(__file__).resolve().with_name("oa_tool.py")
+        if hashlib.sha256(path.read_bytes()).hexdigest() != TOOL_SHA256:
+            raise SystemExit("oa_tool.py beside this file is not the one of run OA")
+        spec = importlib.util.spec_from_file_location("oa_tool", path)
+        assert spec is not None and spec.loader is not None
+        sys.modules["oa_tool"] = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(sys.modules["oa_tool"])
+    return sys.modules["oa_tool"]
+
+
+oa = _tool()
+
+
+def session(run: Path, plan: dict[str, Any]) -> tuple[str, list[dict[str, Any]], list[str]]:
+    """The ended session: its word, its readings and the arms on its way. Refused when it has not ended or its decision is not the reading
+    of the scores that lie there."""
+    path = run / "decision.json"
+    try:
+        readings, windows = oa.path_of(run, plan)
+    except oa.Due as step:
+        raise SystemExit(f"the session has not ended; its next step is {' '.join(map(str, step.args))}") from None
+    decision = json.loads(path.read_text()) if path.exists() else {}
+    if decision.get("verdict") not in ("PASS", "STOP") or decision["readings"] != json.loads(json.dumps(readings)):
+        raise SystemExit("decision.json is missing, INVALID or not the reading of these scores: no further rate is run")
+    return decision["verdict"], readings, list(windows)
+
+
+def owed(run: Path, plan: dict[str, Any]) -> tuple[str, ...]:
+    """The registered condition and rates: half of the rate that Aurora took from Muon, then twice, without one that the session ran."""
+    word, readings, arms = session(run, plan)
+    close = len(readings) == 2 and oa.kind_of(readings[0]["matrix_arm"]) == "muon"
+    if word == "PASS" and not close:
+        raise SystemExit("PASS at once, or with Aurora as the better one: no further rate is owed")
+    ran = [arm for arm in arms if oa.kind_of(arm) == "aurora"]      # the first is the one at Muon's best rate
+    i = oa.RATES.index(ran[0].split("_")[1])
+    return tuple(arm for arm in (f"aurora_{oa.RATES[i - 1]}", f"aurora_{oa.RATES[i + 1]}") if arm not in ran)
+
+
+def step_of(run: Path, plan: dict[str, Any], arms: tuple[str, ...]) -> tuple[str, str]:
+    for arm in arms:
+        if not oa.trained(run, arm, plan["first"]):
+            return "train", arm
+        if not oa.failed(run, arm, plan["first"]) and not oa.score_file(run, arm, plan["first"]).exists():
+            return "score", ""
+    return "read", ""
+
+
+def cmd_step(a: argparse.Namespace) -> int:
+    """Train or score with the tool's own commands. They take these arms as they take the one after a PASS: outside the order, for no word."""
+    run, plan = Path(a.run), oa.load_plan(Path(a.inputs).resolve())
+    arms = owed(run, plan)
+    if (now := step_of(run, plan, arms)) != (a.command, a.arm if a.command == "train" else ""):
+        raise SystemExit(f"{a.command} {a.arm or ''} is not due; the next step is {' '.join(now)}")
+    if a.command == "train":
+        seal = run / a.arm / "arm.json"
+        if not seal.exists() or not json.loads(seal.read_text())["starts_from_the_banked_weights"]:
+            raise SystemExit(f"{a.arm} was not set up from the banked weights: oa_tool.py setup, with the processor's build of torch")
+    after_a_pass = oa.reported
+    oa.reported = lambda _run: arms
+    try:
+        return oa.cmd_train(a) if a.command == "train" else oa.cmd_score(a)
+    finally:
+        oa.reported = after_a_pass
+
+
+def cmd_read(a: argparse.Namespace) -> int:
+    """Every rate of Aurora that was run, beside the session's best arms. Leads are in policy loss, positive when Aurora is better."""
+    run, plan = Path(a.run), oa.load_plan(Path(a.inputs).resolve())
+    word, readings, arms = session(run, plan)
+    first, extra = plan["first"], owed(run, plan)
+    done = [arm for arm in extra if oa.failed(run, arm, first) or oa.score_file(run, arm, first).exists()]
+    theirs, ours = readings[0]["nadamw_arm"], readings[0]["matrix_arm"]
+    rates = {}
+    for arm in sorted([*(x for x in arms if oa.kind_of(x) == "aurora"), *done], key=oa.rate_of):
+        rates[arm] = {"ran": "after the session" if arm in done else "in the session", "problems": oa.problems(run, plan, {arm: first})}
+        if oa.failed(run, arm, first):
+            rates[arm]["broke"] = True
+            continue
+        muon = arm.replace("aurora", "muon")
+        against = {"the_best_nadamw": theirs, "the_best_matrix_arm": ours, **({"muon_at_this_rate": muon} if muon in arms else {})}
+        rates[arm].update(level=oa.level(run, arm, first),
+                          **{f"against_{k}": {kind: oa.lead_of(run, arm, other, first, loss) for kind, loss in (("policy", "ce"), ("value", "nll"))}
+                             for k, other in against.items() if other != arm and not oa.failed(run, other, first)})
+    out = {"decides": "nothing", "the_sessions_word": word, "best_nadamw": theirs, "best_matrix_arm": ours,
+           "owed": list(extra), "not_run": [arm for arm in extra if arm not in done], "aurora": rates}
+    oa.write_json(run / REPORT, out)
+    print(f"report only; the session's word stays {word}")
+    for arm, x in rates.items():
+        lead = x.get("against_the_best_nadamw", {}).get("policy", {"lead": -math.inf, "low": -math.inf, "high": -math.inf})
+        print(f"  {arm} ({x['ran']}): " + ("broke" if "broke" in x else f"policy loss lower than {theirs} by {lead['lead']:+.4f} [{lead['low']:+.4f}, {lead['high']:+.4f}]"),
+              *(f"PROBLEM: {p}" for p in x["problems"]))
+    if out["not_run"]:
+        print("  not run:", *out["not_run"])
+    return 0
+
+
+def cmd_next(a: argparse.Namespace) -> int:
+    run, plan = Path(a.run), oa.load_plan(Path(a.inputs).resolve())
+    arms = owed(run, plan)
+    print("owed:", *(arms or ("nothing",)), "| next step:", *step_of(run, plan, arms))
+    return 0
+
+
+def cmd_run(a: argparse.Namespace) -> int:
+    """The steps in their order, each in a process of its own, until the report; with ``--arms 1`` the report comes after one training."""
+    run, plan = Path(a.run).resolve(), oa.load_plan(Path(a.inputs).resolve())
+    arms, trainings, before = owed(run, plan), 0, None
+    while True:
+        command, arm = step_of(run, plan, arms)
+        if command == "train" and trainings == a.arms:
+            command, arm = "read", ""
+        if (command, arm) == before:
+            print(f"{command} {arm} ended without its result")
+            return 1
+        before = command, arm
+        trainings += command == "train"
+        argv = [sys.executable, "-IBu", str(Path(__file__).resolve()), command, "--pin", a.pin, "--inputs", a.inputs, "--run", a.run, "--device", a.device]
+        rc = subprocess.run([*argv, *(["--arm", arm] if arm else [])], check=False).returncode
+        if rc or command == "read":
+            return rc
+
+
+def main() -> int:
+    p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sub = p.add_subparsers(dest="command", required=True)
+    commands = {"next": cmd_next, "run": cmd_run, "train": cmd_step, "score": cmd_step, "read": cmd_read}
+    for name in commands:
+        s = sub.add_parser(name)
+        for flag in ("pin", "inputs", "run", "device"):
+            s.add_argument(f"--{flag}", required=True)
+        s.add_argument("--arm", default=None, help="train: the arm that is due")
+        s.add_argument("--arms", type=int, default=None, help="run: report after this many trainings (default: all that are owed)")
+    a = p.parse_args()
+    return commands[a.command](a)
+
+
+if __name__ == "__main__":
+    sys.exit(main())
