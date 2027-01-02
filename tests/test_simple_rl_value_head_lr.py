@@ -331,8 +331,8 @@ def test_a_coupled_categorical_head_trained_with_weight_is_refused() -> None:
 
 @pytest.mark.parametrize("optimizer", ["muon", "aurora"])
 def test_the_orthogonalised_branch_is_linear_in_lr(optimizer: str) -> None:
-    """No current matrix scope routes the value head into the Muon / Aurora matrix group (every scope selects only
-    ``blocks.`` tensors), so the trainer-level tests exercise their AdamW branch. This checks the other branch on a
+    """No current matrix scope routes the value head into the Muon / Aurora matrix group (every scope selects
+    ``blocks.`` tensors, and block_all_smolgen the smolgen generators), so the trainer-level tests exercise their AdamW branch. This checks the other branch on a
     synthetic matrix: the hook at lr equals a plain optimizer at M x lr, decoupled decay included, over 20 steps of a
     fixed gradient sequence, and the momentum buffers are identical."""
     from chess_anti_engine.train.aurora import AuroraWithAuxAdam

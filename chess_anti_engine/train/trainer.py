@@ -95,7 +95,15 @@ from chess_anti_engine.replay.shard import (
     sf_eval_pv_orphan_flags,
 )
 
-from .aurora import AuroraWithAuxAdam, OptimizerStepFailed
+from .aurora import AURORA_WIDE_POLAR_KEY, AuroraWithAuxAdam, OptimizerStepFailed
+from .aux_nadamw import (
+    AUX_OPTIMIZER_KEY,
+    AUX_OPTIMIZERS,
+    NADAMW_BETAS,
+    NADAMW_EPS,
+    nadamw_group_settings,
+    runs_nadamw,
+)
 from .compile_probe import CompileProbe, apply_compile
 from .pass_graph import PassGraph, PassResult, Record
 from .constants import DEFAULT_GUMBEL_TOPK, normalize_gumbel_topk
@@ -126,11 +134,13 @@ SummaryWriter = _SummaryWriter  # skylos: ignore (used via runtime fallback)
 
 
 def _restore_nadam_host_scalars(optimizer: torch.optim.Optimizer) -> None:
-    """Restore NAdam's non-capturable scalar placement after any state load."""
-    if not isinstance(optimizer, torch.optim.NAdam):
-        return
+    """Restore NAdam's non-capturable scalar placement after any state load.
+
+    Covers ``torch.optim.NAdam`` and the groups of Muon / Aurora that run its
+    rule (``aux_nadamw``)."""
+    whole = isinstance(optimizer, torch.optim.NAdam)
     for group in optimizer.param_groups:
-        if group.get("capturable", False):
+        if group.get("capturable", False) or not (whole or runs_nadamw(group)):
             continue
         for parameter in group["params"]:
             state = optimizer.state.get(parameter)
@@ -1411,6 +1421,14 @@ def _extract_named_params(
     return extracted
 
 
+SMOLGEN_SCOPE = "block_all_smolgen"
+
+
+def _is_smolgen_matrix(name: str, param: torch.nn.Parameter) -> bool:
+    """A weight matrix of the smolgen (attention-bias) generators, per layer or shared."""
+    return param.ndim >= 2 and name.startswith(("layer_smolgens.", "smolgen."))
+
+
 def _matrix_optimizer_filter(
     scope: str,
     *,
@@ -1440,6 +1458,11 @@ def _matrix_optimizer_filter(
         )
     if scope in ("blocks", "block_all", "all_blocks", "all_block"):
         return _is_block_matrix
+    if scope == SMOLGEN_SCOPE:
+  # `block_all` takes the names under `blocks.` only, and the smolgen generators
+  # sit beside the blocks: in a net with per-layer smolgen they can hold more
+  # numbers than every block matrix together.
+        return lambda name, p: _is_block_matrix(name, p) or _is_smolgen_matrix(name, p)
     if scope in ("mlp", "mlp_only", "ffn", "ffn_only"):
         return lambda name, p: _is_block_matrix(name, p) and _is_ffn(name)
     if scope in ("mlp_out", "mlp_o", "mlp_attn_o", "mlp_attention_o"):
@@ -1454,7 +1477,7 @@ def _matrix_optimizer_filter(
         )
     raise ValueError(
         f"Unknown matrix_optimizer_scope {scope!r}. Supported: default, block_all, "
-        "mlp_only, mlp_out, mlp_out_v, mlp_attn_all"
+        "block_all_smolgen, mlp_only, mlp_out, mlp_out_v, mlp_attn_all"
     )
 
 
@@ -3165,6 +3188,9 @@ class Trainer:
         matrix_lr_multiplier: float = 20.0,
         matrix_weight_decay: float = 1e-4,
         aux_weight_decay: float = 1e-4,
+        matrix_momentum: float = 0.95,
+        aux_optimizer: str = "adamw",
+        aurora_wide_polar: bool = False,
         global_board_preprocess_lr_multiplier: float = 1.0,
         global_board_preprocess_weight_decay: float = 0.0,
         global_board_adapter_lr_multiplier: float = 1.0,
@@ -3291,6 +3317,23 @@ class Trainer:
 
         optimizer = str(optimizer).lower()
         matrix_optimizer_scope = str(matrix_optimizer_scope).lower()
+  # Three settings of the Muon / Aurora split, constructor-only (no yaml key maps
+  # to them). One that the built optimizer would not read is refused here.
+        matrix_momentum = float(matrix_momentum)
+        if not 0.0 <= matrix_momentum < 1.0:
+            raise ValueError(f"matrix_momentum must be in [0, 1), got {matrix_momentum!r}")
+        aux_optimizer = str(aux_optimizer).lower()
+        if aux_optimizer not in AUX_OPTIMIZERS:
+            raise ValueError(f"aux_optimizer must be one of {AUX_OPTIMIZERS}, got {aux_optimizer!r}")
+        if optimizer not in ("muon", "aurora") and (matrix_momentum != 0.95 or aux_optimizer != "adamw"):
+            raise ValueError(f"matrix_momentum and aux_optimizer are read by muon and aurora only, not {optimizer!r}")
+        if aurora_wide_polar and optimizer != "aurora":
+            raise ValueError(f"aurora_wide_polar is read by aurora only, not {optimizer!r}")
+        if matrix_optimizer_scope == SMOLGEN_SCOPE and not any(
+            _is_smolgen_matrix(name, param) for name, param in self.model.named_parameters()
+        ):
+            raise ValueError(f"matrix_optimizer_scope {SMOLGEN_SCOPE}: this model has no smolgen matrices, so the "
+                             "scope would be block_all under another name")
         weight_decay_mode = str(weight_decay_mode).lower()
         if weight_decay_mode not in ("weight_decay", "soda"):
             raise ValueError(
@@ -3391,16 +3434,19 @@ class Trainer:
                         "lr": float(lr) * float(global_board_adapter_lr_multiplier),
                     }
                 )
+            aux: dict[str, Any] = nadamw_group_settings() if aux_optimizer == "nadamw" else {}
+            for group in branch_groups:
+                group.update(aux)
             if optimizer == "muon":
                 param_groups = [
                     {"params": hd, "weight_decay": matrix_wd, "use_muon": True, "lr": matrix_lr},
                     {"params": hnd, "weight_decay": 0.0, "use_muon": True, "lr": matrix_lr},
-                    {"params": ad, "weight_decay": aux_wd, "use_muon": False, "lr": float(lr)},
-                    {"params": and_, "weight_decay": 0.0, "use_muon": False, "lr": float(lr)},
+                    {"params": ad, "weight_decay": aux_wd, "use_muon": False, "lr": float(lr), **aux},
+                    {"params": and_, "weight_decay": 0.0, "use_muon": False, "lr": float(lr), **aux},
                     *branch_groups,
                 ]
                 use_soda_weight_decay = _mark_soda(param_groups)
-                self.opt = MuonWithAuxAdam(param_groups)
+                self.opt = MuonWithAuxAdam(param_groups, muon_momentum=matrix_momentum)
             else:
                 param_groups = [
                     {
@@ -3409,15 +3455,17 @@ class Trainer:
                         "use_aurora": True,
                         "lr": matrix_lr,
                         "aurora_uw_floor": float(aurora_uw_floor),
+                        **({AURORA_WIDE_POLAR_KEY: True} if aurora_wide_polar else {}),
                     },
-                    {"params": hnd, "weight_decay": 0.0, "use_aurora": False, "lr": float(lr)},
-                    {"params": ad, "weight_decay": aux_wd, "use_aurora": False, "lr": float(lr)},
-                    {"params": and_, "weight_decay": 0.0, "use_aurora": False, "lr": float(lr)},
+                    {"params": hnd, "weight_decay": 0.0, "use_aurora": False, "lr": float(lr), **aux},
+                    {"params": ad, "weight_decay": aux_wd, "use_aurora": False, "lr": float(lr), **aux},
+                    {"params": and_, "weight_decay": 0.0, "use_aurora": False, "lr": float(lr), **aux},
                     *branch_groups,
                 ]
                 use_soda_weight_decay = _mark_soda(param_groups)
                 self.opt = AuroraWithAuxAdam(
                     param_groups,
+                    aurora_momentum=matrix_momentum,
                     aurora_pp_iterations=int(aurora_pp_iterations),
                     aurora_pp_beta=float(aurora_pp_beta),
                     aurora_polar_steps=int(aurora_polar_steps),
@@ -3426,6 +3474,8 @@ class Trainer:
                     aurora_polar_safety=float(aurora_polar_safety),
                     aurora_cuda_graphs=bool(aurora_cuda_graphs),
                 )
+            if aux:
+                self.opt.register_load_state_dict_post_hook(_restore_nadam_host_scalars)
         else:
   # Selective weight decay: apply only to non-bias, non-LayerNorm parameters.
             if weight_decay_mode == "soda" and soda_scope == "hidden_matrix_only":
@@ -3475,7 +3525,7 @@ class Trainer:
   # PyTorch NAdam supports decoupled_weight_decay since 2.x; param-group
   # weight_decay values are applied per-group.
             self.opt = torch.optim.NAdam(
-                param_groups, lr=lr, betas=(0.9, 0.98), eps=1e-7,
+                param_groups, lr=lr, betas=NADAMW_BETAS, eps=NADAMW_EPS,
                 decoupled_weight_decay=True,
             )
             # A post-hook covers exact, warm and delegated optimizer restores.
@@ -7395,6 +7445,10 @@ class Trainer:
             )
             return
         for idx, (group, hparams) in enumerate(zip(groups, configured, strict=True)):
+            for key in (AUX_OPTIMIZER_KEY, "momentum_decay", AURORA_WIDE_POLAR_KEY):
+  # Present only when the setting is on, so "off" is re-applied by removing it.
+                if key not in hparams and group.pop(key, None) is not None:
+                    log.info("Restore switched optimizer group %d %s on; re-applying the configured off", idx, key)
             for key, value in hparams.items():
                 if _scalar_hparam_differs(group.get(key), value):
                     log.info(

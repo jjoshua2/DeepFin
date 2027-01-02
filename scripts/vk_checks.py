@@ -45,7 +45,9 @@ OFF = {"w_soft": 0.0, "w_future": 0.0, "w_moves_left": 0.0, "soft_policy_temp": 
        # the short-term value target, added after this run was registered: off in every line
        "w_short_value": 0.0, "short_value_horizon": 8,
        # recorded training passes, added later still
-       "cuda_graphs": False}
+       "cuda_graphs": False,
+       # settings of the Muon / Aurora split: no line here uses either optimizer
+       "matrix_momentum": None, "aux_optimizer": "adamw", "aurora_wide_polar": False}
 # Each line's change against the parent's train settings. M changes nothing; w_moves_left stays 0 everywhere.
 # S's weights are not capped (policy_surprise_cap stays at its off value). A cap is registered by adding
 # "policy_surprise_cap": <value> to S's entry here and nowhere else: the settings, the child's check and
