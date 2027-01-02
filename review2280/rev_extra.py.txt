@@ -1,0 +1,106 @@
+"""The reviewer's own run of OA's extra script, with real processes (not for the repository)."""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+from pathlib import Path
+from typing import Any
+
+import numpy as np
+
+from tests.test_optimizer_arms_tool import EXTRA, ROOT, SIBLINGS, TOOL, Run, copied, done, oa  # noqa: F401
+
+
+def _all(folder: Path) -> dict[str, str]:
+    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_real_processes(oa: Any, copied: Run, done: Path, tmp_path: Path) -> None:  # noqa: F811
+    lie = tmp_path / "scripts"
+    lie.mkdir()
+    for name, path in {**SIBLINGS, "oa_tool": TOOL, "oa_extra": EXTRA}.items():
+        shutil.copy(path, lie / f"{name}.py")
+    env = {**os.environ, "CUDA_VISIBLE_DEVICES": "", "OMP_NUM_THREADS": "1"}
+
+    def give(script: str, *argv: object, background: bool = False) -> Any:
+        cmd = [sys.executable, "-IBu", str(lie / f"{script}.py"), *map(str, argv)]
+        if background:
+            return subprocess.Popen(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        r = subprocess.run(cmd, env=env, capture_output=True, text=True, check=False)
+        print("GIVE", script, argv[0], "rc", r.returncode, "|", (r.stdout + r.stderr).strip().splitlines()[-1:][0][:230] if (r.stdout + r.stderr).strip() else "")
+        return r
+
+    def read(name: str) -> dict[str, Any]:
+        assert give("oa_tool", "read", "--run", copied.run, "--inputs", copied.inputs, "--out", copied.run / name).returncode == 0
+        return json.loads((copied.run / name).read_text())
+
+    bank = tmp_path / "bank"
+    shutil.copytree(done / "bank", bank)
+    oa.write_json(copied.inputs / "plan.json", {**json.loads((copied.inputs / "plan.json").read_text()), "bank": str(bank)})
+    for path in (bank / "run/scores/small_w02.npz", oa.score_file(copied.run, oa.CONTROL, 2)):
+        with np.load(path) as z:
+            scores = {k: z[k] for k in z.files}
+        np.savez(path, **{**scores, "ce": scores["ce"] - 1.0})
+    (copied.run / "decision.json").unlink()
+    assert give("oa_extra", "run", *copied.card).returncode == 1                # the session has no decision
+    rc = give("oa_tool", "session", *copied.card).returncode
+    while rc == 0 and not (copied.run / "decision.json").exists():
+        rc = give("oa_tool", "session", *copied.card).returncode
+    decision = json.loads((copied.run / "decision.json").read_text())
+    print("SESSION", decision["verdict"], [(r["matrix_arm"], r["word"]) for r in decision["readings"]])
+    r = give("oa_extra", "next", *copied.card)
+    owed = r.stdout.split("owed:")[1].split("|")[0].split()
+    print("OWED", owed)
+    for arm in owed:
+        if not (copied.run / arm / "arm.json").exists():
+            assert give("oa_extra", "run", *copied.card).returncode == 1        # not set up: refused, no setup made here
+            assert not (copied.run / arm).exists()
+            assert give("oa_tool", "setup", *copied.card, "--arm", arm).returncode == 0
+    before = _all(copied.run)
+
+    p = give("oa_extra", "run", *copied.card, background=True)                 # HOLD while the first window trains
+    first = copied.run / owed[0] / "run/gen_0001/train"
+    for _ in range(1200):
+        if first.exists() or p.poll() is not None:
+            break
+        time.sleep(0.05)
+    (copied.run / "HOLD").write_text("")
+    out, _ = p.communicate(timeout=600)
+    windows = [k for k in (1, 2) if (copied.run / owed[0] / f"run/gen_{k:04d}/train/manifest.json").exists()]
+    print("HOLD rc", p.returncode, "windows sealed", windows, "|", out.strip().splitlines()[-1][:200])
+    assert p.returncode == 9
+    assert windows == [1]
+    assert give("oa_extra", "run", *copied.card).returncode == 9
+    (copied.run / "HOLD").unlink()
+
+    p = give("oa_extra", "run", *copied.card, background=True)                 # killed in its second window
+    second = copied.run / owed[0] / "run/gen_0002/train"
+    for _ in range(1200):
+        if second.exists() or p.poll() is not None:
+            break
+        time.sleep(0.05)
+    subprocess.run(["pkill", "-KILL", "-P", str(p.pid)], check=False)
+    out, _ = p.communicate(timeout=600)
+    print("KILLED rc", p.returncode, "sealed:", (second / "manifest.json").exists())
+    r = give("oa_extra", "run", *copied.card)
+    print(r.stdout[-900:])
+    assert r.returncode == 0
+    report = json.loads((copied.run / "extra_aurora.json").read_text())
+    assert report["not_run"] == []
+    assert all(x["problems"] == [] for x in report["aurora"].values())
+    after = _all(copied.run)
+    changed = sorted(k for k, v in before.items() if after.get(k) != v)
+    print("CHANGED OF BEFORE:", changed)
+    assert all(k.split("/")[0] in owed for k in changed)
+    assert after["decision.json"] == before["decision.json"]
+    assert read("again.json") == decision
+    assert give("oa_tool", "session", *copied.card).returncode == 0            # the session, given once more, says the same
+    assert json.loads((copied.run / "decision.json").read_text()) == decision
+    (lie / "oa_tool.py").write_text((lie / "oa_tool.py").read_text() + "\n")
+    assert give("oa_extra", "next", *copied.card).returncode == 1
+    assert ROOT.exists()
