@@ -334,7 +334,6 @@ def done(tmp_path_factory: pytest.TempPathFactory) -> Path:
         oa = _tool(patch)
         bank = _bank(oa, root)
         r = Run(oa, root / "oa")
-        r.inputs.mkdir(parents=True)
         oa.write_json(root / "core.json", _plan(oa, bank))
         assert _give(oa, "plan", "--pin", ROOT, "--inputs", r.inputs, "--bank", bank, "--plan-core", root / "core.json") == 0
         assert _give(oa, "sources", "--pin", ROOT, "--inputs", r.inputs) == 0

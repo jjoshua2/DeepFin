@@ -134,6 +134,7 @@ def cmd_plan(a: argparse.Namespace) -> int:
     sources = {"train": records[:plan["longer"]], "deciding": [r for r in records if r["generation"] in plan["deciding_generations"]]}
     if len(sources["train"]) != plan["longer"] or len(sources["deciding"]) != len(plan["deciding_generations"]):
         raise SystemExit("the bank does not hold every generation that this plan names")
+    inputs.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(bank / "inputs" / f"{BN_ARM}.json", inputs / "net.json")
     if sha(inputs / "net.json") != theirs["files"][f"{BN_ARM}.json"]:
         raise SystemExit("the bank's net is not the one that its plan pinned")
