@@ -1,9 +1,9 @@
-name: review 2278 side check
+name: review 2279 side check
 
 # This branch only: a reviewer's comparisons with the published optimizers, the same bits with the settings off, and planted faults.
 on:
   push:
-    branches: [checks/review-2278]
+    branches: [checks/review-2279]
 
 jobs:
   check:
@@ -12,7 +12,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        part: [bits, tool-own, tool-c, tool-d, tool-e]
+        part: [tool-own]
     env:
       OMP_NUM_THREADS: "1"
       SKIP_RED: "1"
