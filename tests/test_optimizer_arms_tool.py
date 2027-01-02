@@ -101,16 +101,20 @@ class World:
 ARCH = {"num_layers": 2, "ffn_mult": 1.5, "qkv_projection": "split", "smolgen_mode": "per_layer", "smolgen_pooling": "flatten",
         "smolgen_relation_basis": True}
 
-BASE = {"nadamw_1e-3": 1.68, "nadamw_2e-3": 1.70, "nadamw_5e-4": 1.72, "muon_5e-3": 1.64, "muon_2.5e-3": 1.66, "muon_1e-2": 1.67}
-MUON_3 = ["muon_5e-3 18", "muon_2.5e-3 18", "muon_1e-2 18"]
+FIRST = ("muon_5e-3", "muon_2.5e-3")
+BASE = {"nadamw_1e-3": 1.68, "nadamw_2e-3": 1.70, "nadamw_5e-4": 1.72, "muon_5e-3": 1.64, "muon_2.5e-3": 1.66, "muon_1e-2": 1.67,
+        "aurora_5e-3": 1.65}
+#: What always runs, when Muon's best rate is the middle one.
+ALWAYS = ["muon_5e-3 18", "muon_2.5e-3 18", "muon_1e-2 18", "aurora_5e-3 18"]
+NADAMW_2 = ["nadamw_2e-3 18", "nadamw_5e-4 18"]
 
 
-def test_a_clear_lead_passes_after_muon_and_three_rates_of_nadamw(oa: Any, tmp_path: Path) -> None:
+def test_a_clear_lead_passes_after_every_optimizer_had_its_rates(oa: Any, tmp_path: Path) -> None:
     world = World(oa, tmp_path, BASE)
     (only,) = world.walk()
     assert world.steps == [
         "identity nadamw_1e-3 1", "train muon_5e-3 18", "train muon_2.5e-3 18", "score 18", "train muon_1e-2 18", "score 18",
-        "train nadamw_2e-3 18", "score 18", "train nadamw_5e-4 18", "score 18", "read"]
+        "train aurora_5e-3 18", "score 18", "train nadamw_2e-3 18", "score 18", "train nadamw_5e-4 18", "score 18", "read"]
     assert (only["matrix_arm"], only["nadamw_arm"], only["word"]) == ("muon_5e-3", "nadamw_1e-3", "PASS")
     assert only["policy"]["lead"] == pytest.approx(0.04)
     assert only["policy"]["low"] < 0.04 < only["policy"]["high"]
@@ -122,34 +126,59 @@ def test_the_control_is_trained_again_when_its_first_window_is_not_the_banked_on
     assert world.trains[0] == "nadamw_1e-3 18"
 
 
-@pytest.mark.parametrize(("muon", "aurora", "trains"), [
-    (1.681, 1.60, MUON_3),                              # behind the control: nothing more is run
-    (1.675, 1.668, [*MUON_3, "aurora_5e-3 18"]),        # a small lead: Aurora could reach the line, and did not
+@pytest.mark.parametrize(("muon", "aurora", "more", "word"), [
+    (1.720, 1.640, NADAMW_2, "PASS"),                   # Muon far behind: Aurora has its own run all the same, and passes alone
+    (1.720, 1.710, [], "STOP"),                         # both clearly behind
+    (1.696, 1.720, [], "STOP"),                         # 0.016 behind
+    (1.694, 1.720, ["muon_3.5e-3 18"], "STOP"),         # 0.014 behind: one further rate for the better of the two
+    (1.666, 1.720, ["muon_3.5e-3 18"], "STOP"),         # 0.014 ahead
+    (1.700, 1.694, ["aurora_2.5e-3 18"], "STOP"),       # the same for Aurora
+    (1.700, 1.666, ["aurora_2.5e-3 18"], "STOP"),
 ])
-def test_a_stop_needs_no_other_rate_of_nadamw(oa: Any, tmp_path: Path, muon: float, aurora: float, trains: list[str]) -> None:
-    world = World(oa, tmp_path, {**BASE, "muon_5e-3": muon, "muon_2.5e-3": 1.69, "muon_1e-2": 1.69, "aurora_5e-3": aurora})
+def test_aurora_always_runs_and_a_close_one_gets_a_further_rate(oa: Any, tmp_path: Path, muon: float, aurora: float, more: list[str],
+                                                                word: str) -> None:
+    world = World(oa, tmp_path, {**BASE, "muon_5e-3": muon, "muon_2.5e-3": 1.73, "muon_1e-2": 1.74, "aurora_5e-3": aurora})
+    assert [r["word"] for r in world.walk()] == [word]
+    assert world.trains == [*ALWAYS, *more]
+
+
+@pytest.mark.parametrize(("muon", "taken", "muons", "auroras"), [
+    ({"5e-3": 1.67, "2.5e-3": 1.68, "1e-2": 1.69}, "5e-3", "3.5e-3", "2.5e-3"),             # between two others: to Muon's better side
+    ({"5e-3": 1.67, "2.5e-3": 1.69, "1e-2": 1.68}, "5e-3", "7e-3", "1e-2"),
+    ({"5e-3": 1.68, "2.5e-3": 1.67, "1.25e-3": 1.69}, "2.5e-3", "3.5e-3", "5e-3"),
+    ({"5e-3": 1.69, "2.5e-3": 1.67, "1.25e-3": 1.68}, "2.5e-3", "1.8e-3", "1.25e-3"),
+    ({"5e-3": 1.68, "2.5e-3": 1.69, "1e-2": 1.67}, "1e-2", "2e-2", "2e-2"),                 # at an end: further out
+    ({"5e-3": 1.69, "2.5e-3": 1.68, "1.25e-3": 1.67}, "1.25e-3", "6.25e-4", "6.25e-4"),
+])
+def test_aurora_takes_muons_best_rate_and_the_further_rate_lies_on_the_better_side(
+    oa: Any, tmp_path: Path, muon: dict[str, float], taken: str, muons: str, auroras: str,
+) -> None:
+    scores = {"nadamw_1e-3": 1.68, **{f"muon_{rate}": x for rate, x in muon.items()}}
+    for aurora, further in ((1.70, f"muon_{muons}"), (1.666, f"aurora_{auroras}")):
+        world = World(oa, tmp_path / further, {**scores, f"aurora_{taken}": aurora})
+        world.walk()
+        assert world.trains[3:] == [f"aurora_{taken} 18", f"{further} 18"]
+        assert set(world.trains[:3]) == {f"muon_{rate} 18" for rate in muon}
+
+
+def test_a_best_rate_at_an_end_is_followed_also_from_far_behind(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, {"nadamw_1e-3": 1.68, "muon_5e-3": 1.80, "muon_2.5e-3": 1.85, "muon_1e-2": 1.75, "aurora_1e-2": 1.76, "muon_2e-2": 1.74})
     assert [r["word"] for r in world.walk()] == ["STOP"]
-    assert world.trains == trains
+    assert world.trains[3:] == ["aurora_1e-2 18", "muon_2e-2 18"]
 
 
-@pytest.mark.parametrize(("change", "trains", "aurora"), [
-    ({"muon_1e-2": 1.655, "muon_2e-2": 1.66}, [*MUON_3, "muon_2e-2 18"], "aurora_1e-2 18"),
-    ({"muon_1e-2": 1.655, "muon_2e-2": 1.653}, [*MUON_3, "muon_2e-2 18"], "aurora_2e-2 18"),
-    ({"muon_2.5e-3": 1.655, "muon_1.25e-3": 1.653}, [*MUON_3[:2], "muon_1.25e-3 18"], "aurora_1.25e-3 18"),
-    ({"muon_2.5e-3": 1.655, "muon_1.25e-3": 1.66}, [*MUON_3[:2], "muon_1.25e-3 18"], "aurora_2.5e-3 18"),
-])
-def test_muons_rate_is_followed_to_its_best_and_aurora_takes_it(oa: Any, tmp_path: Path, change: dict[str, float], trains: list[str], aurora: str) -> None:
-    world = World(oa, tmp_path, {**BASE, "muon_5e-3": 1.66, "muon_2.5e-3": 1.67, **change}, noise=0.01)
-    world.walk()
-    assert world.trains[:len(trains)] == trains
-    assert [x for x in world.trains if x.startswith("aurora")] == [aurora]      # a lead of 0.025 to 0.027: Aurora could make it a PASS
+def test_the_further_rate_can_win_and_then_nadamw_gets_its_rates_too(oa: Any, tmp_path: Path) -> None:
+    world = World(oa, tmp_path, {**BASE, "muon_5e-3": 1.68, "muon_2.5e-3": 1.69, "muon_1e-2": 1.70, "aurora_5e-3": 1.67, "aurora_2.5e-3": 1.64})
+    (only,) = world.walk()
+    assert world.trains == [*ALWAYS, "aurora_2.5e-3 18", *NADAMW_2]
+    assert (only["matrix_arm"], only["word"]) == ("aurora_2.5e-3", "PASS")
 
 
-def test_nadamw_is_followed_in_its_better_direction(oa: Any, tmp_path: Path) -> None:
+def test_a_lead_that_a_better_nadamw_takes_away_earns_the_further_rate_too(oa: Any, tmp_path: Path) -> None:
     world = World(oa, tmp_path, {**BASE, "nadamw_2e-3": 1.66, "nadamw_4e-3": 1.642})
     (only,) = world.walk()
-    assert [x for x in world.trains if x.startswith("nadamw")] == ["nadamw_2e-3 18", "nadamw_4e-3 18"]
-    assert (only["nadamw_arm"], only["word"]) == ("nadamw_4e-3", "STOP")        # 1.64 against 1.642
+    assert world.trains == [*ALWAYS, "nadamw_2e-3 18", "nadamw_4e-3 18", "muon_3.5e-3 18"]       # NAdamW is followed on its better side
+    assert (only["nadamw_arm"], only["word"]) == ("nadamw_4e-3", "STOP")                          # 1.64 against 1.642
 
 
 @pytest.mark.parametrize(("lead", "longer", "words"), [
@@ -157,11 +186,11 @@ def test_nadamw_is_followed_in_its_better_direction(oa: Any, tmp_path: Path) -> 
     (0.0151, 0.0201, ["LONGER", "PASS"]), (0.0299, 0.0199, ["LONGER", "STOP"]),
 ])
 def test_the_rule_has_its_registered_limits(oa: Any, tmp_path: Path, lead: float, longer: float | None, words: list[str]) -> None:
-    only = {"muon_2.5e-3": 1.8, "muon_1e-2": 1.8, "muon_5e-3": 1.68 - lead}
+    only = {"muon_2.5e-3": 1.8, "muon_1e-2": 1.8, "aurora_5e-3": 1.8, "muon_5e-3": 1.68 - lead}
     world = World(oa, tmp_path, {**BASE, **only}, longer={} if longer is None else {"muon_5e-3": 1.68 - longer}, noise=0.01)
     assert [r["word"] for r in world.walk()] == words
     if longer is not None:      # the banked control needs no training, also for the second reading
-        assert world.steps[-5:] == ["train aurora_5e-3 18", "score 18", "train muon_5e-3 36", "score 36", "read"]
+        assert world.steps[-5:] == ["train nadamw_5e-4 18", "score 18", "train muon_5e-3 36", "score 36", "read"]
 
 
 def test_both_go_on_when_the_best_nadamw_is_not_the_banked_one(oa: Any, tmp_path: Path) -> None:
@@ -185,36 +214,39 @@ def test_an_arm_that_breaks_has_lost_and_the_rest_goes_on(oa: Any, tmp_path: Pat
     world = World(oa, tmp_path / "high", {**BASE, "muon_1.25e-3": 1.645}, broken={"muon_5e-3": 2, "muon_2.5e-3": 9})
     (only,) = world.walk()                              # both first rates broke: on to the lower one
     assert (world.trains[2], only["matrix_arm"], only["word"]) == ("muon_1.25e-3 18", "muon_1.25e-3", "PASS")
-    world = World(oa, tmp_path / "all", BASE, broken=dict.fromkeys(oa.MUON, 2))
-    (only,) = world.walk()
-    assert only["word"] == "STOP"
-    assert len(world.trains) == 3
+    # Muon broke at all three rates: Aurora runs at the lowest of them, and can still win, or earn the rate below.
+    for aurora, more, word in ((1.64, NADAMW_2, "PASS"), (1.67, ["aurora_6.25e-4 18"], "STOP")):
+        world = World(oa, tmp_path / word, {**BASE, "aurora_1.25e-3": aurora}, broken=dict.fromkeys(oa.MUON, 2))
+        assert [r["word"] for r in world.walk()] == [word]
+        assert world.trains[3:] == ["aurora_1.25e-3 18", *more]
+    world = World(oa, tmp_path / "all", BASE, broken=dict.fromkeys((*oa.MUON, *oa.AURORA), 2))
+    assert [r["word"] for r in world.walk()] == ["STOP"]
+    assert len(world.trains) == 4
     # Broken between the two readings: the first reading stays what it was, the second says STOP.
-    world = World(oa, tmp_path / "late", {**BASE, "muon_5e-3": 1.66, "muon_2.5e-3": 1.67}, broken={"muon_5e-3": 25})
+    world = World(oa, tmp_path / "late", {**BASE, "muon_5e-3": 1.66, "muon_2.5e-3": 1.67, "aurora_5e-3": 1.67}, broken={"muon_5e-3": 25})
     assert [(r["matrix_arm"], r["word"]) for r in world.walk()] == [("muon_5e-3", "LONGER"), ("muon_5e-3", "STOP")]
 
 
-def test_leaving_arms_out_never_changes_the_first_word(oa: Any, tmp_path: Path) -> None:
-    """Against all arms of the longer plan, on 60 drawn worlds: Muon with one best rate, Aurora at most 0.015 ahead of it, NAdamW with one best rate."""
-    rng, rates, seen, left_out = np.random.default_rng(3), ("1.25e-3", "2.5e-3", "5e-3", "1e-2", "2e-2"), set(), 0
+def test_leaving_out_rates_of_nadamw_never_changes_the_first_word(oa: Any, tmp_path: Path) -> None:
+    """On 60 drawn worlds, whatever the losses are: the word is the one that the matrix arms which ran give against all three rates of NAdamW.
+    Aurora always runs, and at most one further matrix rate does."""
+    rng, seen, left_out = np.random.default_rng(3), set(), 0
     for i in range(60):
-        centre, depth = rng.integers(0, 5), 1.68 - rng.uniform(-0.02, 0.05)
-        muon = {f"muon_{r}": depth + 0.007 * abs(k - centre) for k, r in enumerate(rates)}
-        aurora = {x.replace("muon", "aurora"): v - rng.uniform(-0.01, 0.0149) for x, v in muon.items()}
-        best_rate = rng.integers(0, 4)
-        nadamw = {f"nadamw_{r}": 1.68 + 0.01 * (abs(k - best_rate) - abs(1 - best_rate)) for k, r in enumerate(("5e-4", "1e-3", "2e-3", "4e-3"))}
-        world = World(oa, tmp_path / str(i), {**muon, **aurora, **nadamw}, noise=1e-5)
+        scores = {arm: 1.68 + rng.uniform(-0.045, 0.03) for arm in (*oa.MUON, *oa.AURORA)}
+        scores |= {arm: 1.68 + rng.uniform(-0.015, 0.03) for arm in oa.NADAMW[1:]} | {oa.CONTROL: 1.68}
+        world = World(oa, tmp_path / str(i), scores, noise=1e-5)
         word = world.walk()[0]["word"]
-        # Every arm of the longer plan: Muon's best of the rates it can reach, Aurora at that rate, NAdamW's best of three.
-        reach = rates[:3] if muon["muon_2.5e-3"] <= muon["muon_5e-3"] else rates[1:]
-        b = min(reach, key=lambda r, m=muon: m[f"muon_{r}"])
-        other = "nadamw_5e-4" if nadamw["nadamw_1e-3"] < nadamw["nadamw_2e-3"] else "nadamw_4e-3"
-        lead = min(nadamw["nadamw_1e-3"], nadamw["nadamw_2e-3"], nadamw[other]) - min(muon[f"muon_{b}"], aurora[f"aurora_{b}"])
+        ran = [x.split()[0] for x in world.trains if x.endswith(" 18")]
+        matrix = [arm for arm in ran if not arm.startswith("nadamw")]
+        assert any(arm.startswith("aurora") for arm in matrix)
+        assert len(matrix) in (4, 5)
+        third = "nadamw_5e-4" if scores[oa.CONTROL] <= scores["nadamw_2e-3"] else "nadamw_4e-3"
+        lead = min(scores[arm] for arm in (oa.CONTROL, "nadamw_2e-3", third)) - min(scores[arm] for arm in matrix)
         assert word == ("STOP" if lead < 0.015 else "PASS" if lead >= 0.030 else "LONGER"), (i, lead)
         seen.add(word)
-        left_out += 6 - sum(x.endswith(" 18") for x in world.trains)
+        left_out += len(ran) - len(matrix) == 0
     assert seen == {"STOP", "LONGER", "PASS"}
-    assert left_out >= 60       # on average an arm a session, or more
+    assert left_out > 5
 
 
 # ---------------------------------------------------------------- the registered plan
@@ -246,7 +278,7 @@ def test_the_registered_net_has_the_matrices_that_the_plan_counts(oa: Any) -> No
     assert len(names) == oa.REGISTERED["matrix_tensors"]
 
 
-@pytest.mark.parametrize("arm", ["nadamw_2e-3", "muon_2.5e-3", "muon_1e-2", "aurora_1e-2", "muon098_7e-3"])
+@pytest.mark.parametrize("arm", ["nadamw_2e-3", "muon_2.5e-3", "muon_1e-2", "muon_6.25e-4", "aurora_1e-2", "muon098_7e-3"])
 def test_an_arms_flags_make_its_rates_and_change_nothing_else(oa: Any, tmp_path: Path, arm: str) -> None:
     from chess_anti_engine.simple_rl.learn import recorded_settings
     from scripts import simple_rl_loop
@@ -337,7 +369,7 @@ def done(tmp_path_factory: pytest.TempPathFactory) -> Path:
         oa.write_json(root / "core.json", _plan(oa, bank))
         assert _give(oa, "plan", "--pin", ROOT, "--inputs", r.inputs, "--bank", bank, "--plan-core", root / "core.json") == 0
         assert _give(oa, "sources", "--pin", ROOT, "--inputs", r.inputs) == 0
-        for arm in oa.MUON[:2]:
+        for arm in FIRST:
             assert r.give("setup", "--arm", arm) == 0
         real = subprocess.run
 
@@ -368,9 +400,10 @@ def test_the_tiny_run_goes_the_whole_way_and_its_control_is_the_banked_net(oa: A
     assert decision["control"] == "banked"
     assert decision["registered_plan"] is False
     assert decision["verdict"] in ("PASS", "STOP")
-    assert {oa.CONTROL, *oa.MUON[:2]} < set(decision["levels"])
+    assert {oa.CONTROL, *FIRST} < set(decision["levels"])
+    assert any(arm.startswith("aurora") for arm in decision["levels"])
     assert copied.read() == decision                                        # a second reading says the same
-    for arm in oa.MUON[:2]:
+    for arm in FIRST:
         kept = sorted(p.name for p in (copied.run / arm / "run/gen_0001/train").glob("*.pt"))
         assert kept == []                                                   # no later window reads them
         table = json.loads((copied.run / arm / "run/gen_0002/train/manifest.json").read_text())["config"]["realised"]["optimizer"]["param_group_table"]
@@ -394,22 +427,21 @@ def test_only_the_step_that_is_due_is_done(oa: Any, copied: Run) -> None:
         assert stop.value.code == 9
 
 
-def test_the_arms_after_a_pass_change_no_verdict(oa: Any, copied: Run) -> None:
+def test_the_arm_after_a_pass_changes_no_verdict(oa: Any, copied: Run) -> None:
     before = json.loads((copied.run / "decision.json").read_text())
-    assert oa.reported(copied.run, {}) == ()            # no PASS, no such arm
+    oa.write_json(copied.run / "decision.json", {**before, "verdict": "STOP"})
+    assert oa.reported(copied.run) == ()                # no PASS, no such arm
     oa.write_json(copied.run / "decision.json", {**before, "verdict": "PASS"})
-    more = oa.reported(copied.run, json.loads((copied.inputs / "plan.json").read_text()))
-    assert more[-1] == oa.GO_LOG
-    for arm in more:
-        assert copied.give("train", "--arm", arm) == 0
-    (copied.run / "HOLD").write_text("")                # a pause holds these arms too
+    assert oa.reported(copied.run) == (oa.GO_LOG,)
+    assert copied.give("train", "--arm", oa.GO_LOG) == 0
+    (copied.run / "HOLD").write_text("")                # a pause holds this arm too
     with pytest.raises(SystemExit) as stop:
         copied.give("score")
     assert stop.value.code == 9
     (copied.run / "HOLD").unlink()
     assert copied.give("score") == 0
     after = copied.read()
-    assert {arm: x["problems"] for arm, x in after.pop("reported_only").items()} == {arm: [] for arm in more}
+    assert {arm: x["problems"] for arm, x in after.pop("reported_only").items()} == {oa.GO_LOG: []}
     assert after == before
 
 
