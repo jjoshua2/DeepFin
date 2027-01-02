@@ -2,6 +2,7 @@
 tiny net goes the whole way, against a bank that run BN's own tool made, and one fault is planted for each check."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import shutil
@@ -21,6 +22,7 @@ DOCS = Path(__file__).resolve().parents[1] / "docs/experiments"
 ROOT = DOCS.parents[1]
 RECORD = DOCS / "2027-01-01-optimizer-arms.md"
 TOOL = DOCS / "source/2027-01-01-optimizer-arms/oa_tool.py.txt"
+EXTRA = TOOL.with_name("oa_extra.py.txt")
 SIBLINGS = {"gr_tool": DOCS / "source/2026-12-21-grow-12-blocks-replay/gr_tool.py.txt",
             "bn_tool": DOCS / "source/2026-12-23-bigger-net-stage1/bn_tool.py.txt"}
 HOLDOUT, GAMES = 0.25, 400
@@ -361,6 +363,17 @@ def _plan(oa: Any, bank: Path) -> dict[str, Any]:
             "longer": 3, "deciding_generations": [4, 5], "seed": 7, "matrix_tensors": 21, "train_flags": _flags(oa)}
 
 
+def _steps_in_this_process(patch: pytest.MonkeyPatch, *tools: Any) -> None:
+    """`session` and `run` start their tool anew for each step; here they call it. Every other program stays one of its own."""
+    real = subprocess.run
+
+    def run(argv: list[str], **how: Any) -> Any:
+        tool = next((t for t in tools if Path(str(argv[2])) == Path(t.__file__).resolve()), None) if len(argv) > 3 else None
+        return real(argv, **how) if tool is None else SimpleNamespace(returncode=_give(tool, *argv[3:]))
+
+    patch.setattr(subprocess, "run", run)
+
+
 @pytest.fixture(scope="module")
 def done(tmp_path_factory: pytest.TempPathFactory) -> Path:
     """The tool's own way from the bank to the decision, once, with the steps of `session` in this process."""
@@ -374,12 +387,7 @@ def done(tmp_path_factory: pytest.TempPathFactory) -> Path:
         assert _give(oa, "sources", "--pin", ROOT, "--inputs", r.inputs) == 0
         for arm in FIRST:
             assert r.give("setup", "--arm", arm) == 0
-        real = subprocess.run
-
-        def run(argv: list[str], **how: Any) -> Any:     # `session` starts the tool anew for each step; the trainings stay programs of their own
-            return SimpleNamespace(returncode=_give(oa, *argv[3:])) if "oa_tool" in str(argv[2]) else real(argv, **how)
-
-        patch.setattr(oa.subprocess, "run", run)
+        _steps_in_this_process(patch, oa)
         seen = []
         while (rc := r.give("session", "--arms", 1)) == 9:     # split after every training; each time it goes on where it was
             seen.append([arm for arm in oa.ARMS if (r.run / arm / "run/gen_0002/train/manifest.json").exists()])
@@ -653,3 +661,125 @@ def test_an_arm_whose_gradient_is_not_finite_has_lost(oa: Any, copied: Run, monk
     assert oa.train_to(c, 2, "cpu") == 0
     assert oa.failed(copied.run, c["arm"], 1)
     assert oa.level(copied.run, c["arm"], 2)["policy"] == math.inf
+
+
+# ---------------------------------------------------------------- the further rates of Aurora after the session, report only
+
+@pytest.fixture
+def extra(oa: Any, monkeypatch: pytest.MonkeyPatch) -> Any:
+    monkeypatch.setitem(sys.modules, "oa_tool", oa)
+    return _load("oa_extra", EXTRA)
+
+
+def _ended(world: World) -> tuple[Path, dict[str, Any]]:
+    readings = world.walk()
+    world.oa.write_json(world.run / "decision.json", {"verdict": readings[-1]["word"], "readings": readings})
+    return world.run, world.plan
+
+
+FAR = {"muon_5e-3": 1.72, "muon_2.5e-3": 1.73, "muon_1e-2": 1.74, "aurora_5e-3": 1.75}
+CLOSE = {"muon_5e-3": 1.66, "muon_2.5e-3": 1.67, "muon_1e-2": 1.67, "aurora_5e-3": 1.67}
+
+
+@pytest.mark.parametrize(("scores", "longer", "words", "arms"), [
+    (FAR, {}, ["STOP"], ("aurora_2.5e-3", "aurora_1e-2")),                                              # half the rate first
+    ({**FAR, "aurora_5e-3": 1.71}, {}, ["STOP"], ("aurora_2.5e-3", "aurora_1e-2")),                     # Aurora better, but far behind
+    ({**FAR, "aurora_5e-3": 1.675}, {}, ["STOP"], ("aurora_1e-2",)),                                    # it had its further rate, 2.5e-3
+    ({**FAR, "muon_1e-2": 1.70, "aurora_1e-2": 1.75}, {}, ["STOP"], ("aurora_5e-3", "aurora_2e-2")),    # the borrowed rate is another
+    (CLOSE, {"muon_5e-3": 1.65}, ["LONGER", "PASS"], ("aurora_2.5e-3", "aurora_1e-2")),
+    (CLOSE, {"muon_5e-3": 1.67}, ["LONGER", "STOP"], ("aurora_2.5e-3", "aurora_1e-2")),
+])
+def test_half_and_twice_the_borrowed_rate_are_owed(extra: Any, oa: Any, tmp_path: Path, scores: dict[str, float], longer: dict[str, float],
+                                                   words: list[str], arms: tuple[str, ...]) -> None:
+    world = World(oa, tmp_path, {**BASE, **scores}, longer=longer, noise=0.01)
+    run, plan = _ended(world)
+    assert [r["word"] for r in json.loads((run / "decision.json").read_text())["readings"]] == words
+    assert extra.owed(run, plan) == arms
+    assert extra.step_of(run, plan, arms) == ("train", arms[0])
+
+
+def test_no_further_rate_without_the_registered_end(extra: Any, oa: Any, tmp_path: Path) -> None:
+    run, plan = _ended(World(oa, tmp_path / "pass", BASE))                                                   # PASS at once
+    with pytest.raises(SystemExit, match="no further rate is owed"):
+        extra.owed(run, plan)
+    better = {**CLOSE, "muon_5e-3": 1.665, "aurora_5e-3": 1.66}
+    run, plan = _ended(World(oa, tmp_path / "aurora", {**BASE, **better}, longer={"aurora_5e-3": 1.65}, noise=0.01))   # Aurora passed by itself
+    assert json.loads((run / "decision.json").read_text())["verdict"] == "PASS"
+    with pytest.raises(SystemExit, match="no further rate is owed"):
+        extra.owed(run, plan)
+    run, plan = _ended(World(oa, tmp_path / "far", {**BASE, **FAR}))
+    decision = json.loads((run / "decision.json").read_text())
+    for other in ({**decision, "verdict": "INVALID"}, {**decision, "readings": []}):
+        oa.write_json(run / "decision.json", other)
+        with pytest.raises(SystemExit, match="no further rate is run"):
+            extra.owed(run, plan)
+    oa.score_file(run, "aurora_5e-3", 18).unlink()
+    with pytest.raises(SystemExit, match="the session has not ended; its next step is score"):
+        extra.owed(run, plan)
+
+
+def _files(folder: Path) -> dict[str, str]:
+    return {str(p.relative_to(folder)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(folder.rglob("*")) if p.is_file()}
+
+
+def test_the_further_rates_are_trained_and_reported_and_touch_nothing_of_the_session(
+    extra: Any, oa: Any, copied: Run, done: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _steps_in_this_process(monkeypatch, oa, extra)
+    # A bank whose control is far better, so that the session ends with STOP.
+    bank = tmp_path / "bank"
+    shutil.copytree(done / "bank", bank)
+    oa.write_json(copied.inputs / "plan.json", {**json.loads((copied.inputs / "plan.json").read_text()), "bank": str(bank)})
+    for path in (bank / "run/scores/small_w02.npz", oa.score_file(copied.run, oa.CONTROL, 2)):
+        with np.load(path) as z:
+            scores = {k: z[k] for k in z.files}
+        scores["ce"] = scores["ce"] - 1.0
+        np.savez(path, **scores)
+    (copied.run / "decision.json").unlink()
+    assert copied.give("session") == 0
+    assert json.loads((copied.run / "decision.json").read_text())["verdict"] == "STOP"
+
+    plan = oa.load_plan(copied.inputs)
+    arms = extra.owed(copied.run, plan)
+    with pytest.raises(SystemExit, match="was not set up from the banked weights"):
+        _give(extra, "train", *copied.card, "--arm", arms[0])
+    for arm in arms:
+        assert copied.give("setup", "--arm", arm) == 0
+    before = _files(copied.run)
+    with monkeypatch.context() as patch:                            # the tool's own gate stands before it
+        patch.setattr(oa.bn, "gate", lambda _device: sys.exit(8))
+        with pytest.raises(SystemExit) as stop:
+            _give(extra, "train", *copied.card, "--arm", arms[0])
+        assert stop.value.code == 8
+    (copied.run / "HOLD").write_text("")
+    with pytest.raises(SystemExit) as stop:
+        _give(extra, "train", *copied.card, "--arm", arms[0])
+    assert stop.value.code == 9
+    (copied.run / "HOLD").unlink()
+    assert _files(copied.run) == before
+
+    left = []
+    for _ in arms:                                                  # one training at a time
+        assert _give(extra, "run", *copied.card, "--arms", 1) == 0
+        left.append(json.loads((copied.run / extra.REPORT).read_text())["not_run"])
+    assert left == [list(arms[k:]) for k in range(1, len(arms) + 1)]
+    report = json.loads((copied.run / extra.REPORT).read_text())
+    assert (report["decides"], report["the_sessions_word"]) == ("nothing", "STOP")
+    for arm in arms:
+        assert report["aurora"][arm]["problems"] == []
+        assert report["aurora"][arm]["against_the_best_nadamw"]["policy"]["lead"] < -0.5
+        assert report["aurora"][arm]["ran"] == "after the session"
+    after = _files(copied.run)
+    grows = {f"{arm}/run/lineage_sha_cache.json" for arm in arms}                     # the trainer's own cache in the folders of these arms
+    assert {k for k, v in before.items() if after.get(k) != v} <= grows               # not the decision, the scores, a seal or a window
+    assert all(k.startswith((*(f"{arm}/" for arm in arms), *(f"scores/{arm}_" for arm in arms), extra.REPORT)) for k in after.keys() - before.keys())
+    assert copied.read() == json.loads((copied.run / "decision.json").read_text())    # the tool's reading is the same
+    with pytest.raises(SystemExit, match="is not due; the next step is read"):
+        _give(extra, "train", *copied.card, "--arm", arms[0])
+
+
+def test_the_record_names_the_scripts_that_lie_there(extra: Any) -> None:
+    record = RECORD.read_text()
+    for path in (TOOL, EXTRA):
+        assert hashlib.sha256(path.read_bytes()).hexdigest() in record
+    assert hashlib.sha256(TOOL.read_bytes()).hexdigest() == extra.TOOL_SHA256

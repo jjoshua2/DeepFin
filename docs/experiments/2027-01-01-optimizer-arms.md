@@ -104,6 +104,25 @@ Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `0
 a loss was seen. `read` says INVALID when an arm did not make the planned updates, saw other rows or another order, trained on a held-out row, or when its
 live optimizer was not the one in the table (rule, matrix count, momentum, rates).
 
+## Further rates of Aurora, report only
+
+*Added on 2027-01-02, after the setups and before any arm was trained.* The session gives Aurora one sure run, at the rate borrowed from Muon. So that Aurora is
+not left with that, it gets half and twice that rate afterwards.
+
+- **When:** the session ends with STOP; or its first reading was LONGER with Muon as the better one, whatever the second reading says. Not after any other PASS,
+  and not when `read` says INVALID.
+- **Which:** half the borrowed rate first, because the step matching puts Aurora a little below Muon; then twice. A rate that the session has run is not run again,
+  so only one is left when Aurora had its further rate.
+- **It decides nothing.** The session's word stays, and `decision.json` is not written. Whatever Aurora shows here comes from more tries than the other two had
+  and was looked at after the word. A lead of 0.030 or more would be the reason for a new registered test with new seeds, not a PASS.
+- **Same conditions as in the session:** the same first weights, rows and updates, the same held-out rows, the same checks of every window.
+- **Cost:** 25 to 30 minutes of the card for one rate, 45 to 60 for both, in a quiet hour [calculated]. The session measures Aurora's real speed. All six rates of
+  Aurora are set up before the session.
+- **How:** [`oa_extra.py`](source/2027-01-01-optimizer-arms/oa_extra.py.txt), sha256 `a1f66d98958715a0e8d4f595601394fa4e087a4528dc3326b6fb3127c29bc30c`, beside the unchanged
+  `oa_tool.py`, whose commands it calls. It trains in the folders of these arms and writes `extra_aurora.json`.
+
+`<python> -IBu oa_extra.py run --pin <pin> --inputs <inputs> --run <run> --device cuda` (`--arms 1`: one rate, then the report; the same command goes on)
+
 ## How to run it
 
 1. **Before the pause, with the processor's Python,** one whose torch is the processor's build. Copy the tool, `bn_tool.py` and `gr_tool.py` side by side. Then
@@ -182,7 +201,8 @@ There is nothing to roll back.
   - So a lead that only Aurora has is stopped more often than one that only Muon has: at a true lead of 0.030 in 24% against 12% of cases, at 0.020 in 44%
     against 30%. [Calculated in the review: 2,000 drawn cases each, Aurora's best rate 0.77 to 0.90 of Muon's, 0.012 lost at twice or half the best rate,
     scatter of one run 0.0134. With the costs of a wrong rate of May 2026 it is 36% against 18% at 0.030.]
-  - The reading gives Aurora's loss beside Muon's at the same rate. A STOP with Aurora ahead there leaves Aurora open.
+  - The reading gives Aurora's loss beside Muon's at the same rate. A STOP with Aurora ahead there leaves Aurora open. The further rates above show more of
+    its curve.
 - **The rows favour NAdamW.** Their policy targets come from the search of a line that NAdamW trained.
 - **Nothing about the mature line.** There the rates are a quarter and the step noise matters more.
 - **Nothing about speed.** Updates a second are reported. A slower step would have to be paid for.
