@@ -516,7 +516,7 @@ def _judged(bank: Bank, change: Callable[[dict[str, np.ndarray]], dict[str, np.n
     """What is read when the losses hold other rows, as if the run itself had written them so."""
     with np.load(bank.run / "losses.npz") as z:
         x = change({k: z[k] for k in z.files})
-    np.savez(bank.run / "losses.npz", **x)
+    np.savez(bank.run / "losses.npz", **x)  # pyright: ignore[reportArgumentType]
     _edit(bank.run / "scores.json", lambda s: s.update(losses_sha256=bank.ip.sha(bank.run / "losses.npz")))
     return bank.read()
 
@@ -556,6 +556,13 @@ def test_a_game_that_was_not_read_makes_it_invalid(bank: Bank) -> None:
     assert got["word"] == "INVALID"
     assert "gain" not in got
     assert got["problems"] == [f"generation {UNSEEN[0]}: 1 chosen games with stored rows were not read, and 0 games were read that should not be"]
+
+
+def test_a_generation_of_which_nothing_was_read_makes_it_invalid(bank: Bank) -> None:
+    got = _judged(bank, lambda x: {k: v[x["generation"] != UNSEEN[1]] for k, v in x.items()})
+    assert got["word"] == "INVALID"
+    assert "gain" not in got
+    assert got["problems"] == [f"generation {UNSEEN[1]}: 4 chosen games with stored rows were not read, and 0 games were read that should not be"]
 
 
 @pytest.mark.parametrize("whose", ["without rows", "not chosen"])
