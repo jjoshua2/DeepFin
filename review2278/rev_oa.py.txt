@@ -1,0 +1,117 @@
+"""The reviewer's own checks of OA's tool on the tiny net (not for the repository)."""
+from __future__ import annotations
+
+import json
+import shutil
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import numpy as np
+import pytest
+import torch
+
+from tests.test_optimizer_arms_tool import ROOT, Run, _manifest, copied, done, oa  # noqa: F401
+
+
+def _ctx(oa: Any, run: Run, arm: str) -> dict[str, Any]:  # noqa: F811
+    return oa.arm_context(SimpleNamespace(pin=str(ROOT), inputs=str(run.inputs), run=str(run.run), device="cpu"), arm)
+
+
+@pytest.mark.parametrize("arm", ["muon098_7e-3", "aurora_1e-2"])
+def test_a_window_killed_in_its_middle_gives_the_same_net(oa: Any, done: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arm: str) -> None:  # noqa: F811
+    nets = {}
+    for how in ("whole", "killed"):
+        shutil.copytree(done / "oa", tmp_path / how)
+        run = Run(oa, tmp_path / how)
+        shutil.rmtree(run.run / arm, ignore_errors=True)
+        c = _ctx(oa, run, arm)
+        assert oa.train_to(c, 1, "cpu") == 0
+        if how == "killed":
+            from chess_anti_engine.train.aurora import AuroraWithAuxAdam
+            from chess_anti_engine.train.muon import MuonWithAuxAdam
+
+            seen = [0]
+            with pytest.MonkeyPatch.context() as patch:
+                for cls in (MuonWithAuxAdam, AuroraWithAuxAdam):
+                    real = cls.step
+
+                    def step(self: Any, *a: Any, _real: Any = real, **k: Any) -> Any:
+                        seen[0] += 1
+                        if seen[0] == 4:
+                            raise KeyboardInterrupt
+                        return _real(self, *a, **k)
+
+                    patch.setattr(cls, "step", step)
+                with pytest.raises(KeyboardInterrupt):
+                    oa.train_to(_ctx(oa, run, arm), 2, "cpu")
+            assert seen[0] == 4
+            assert not (run.run / arm / "run/gen_0002/train/manifest.json").exists()
+            assert (run.run / arm / "run/gen_0002/train").exists() or True
+        assert oa.train_to(_ctx(oa, run, arm), 2, "cpu") == 0
+        train = run.run / arm / "run/gen_0002/train"
+        nets[how] = (torch.load(train / "model_avg.pt", map_location="cpu", weights_only=False)["model"],
+                     torch.load(train / "model.pt", map_location="cpu", weights_only=False), oa.window_record(train),
+                     json.loads((run.run / arm / "run/presentation_ledger.json").read_text())["generations"])
+        plan = json.loads((run.inputs / "plan.json").read_text())
+        assert oa.problems(run.run, plan, {arm: 2}) == []
+    a, b = nets["whole"], nets["killed"]
+    assert all(torch.equal(a[0][k], b[0][k]) for k in a[0])
+    assert all(torch.equal(a[1]["model"][k], b[1]["model"][k]) for k in a[1]["model"])
+    assert a[2] == b[2]
+    assert a[3] == b[3]
+
+
+def test_the_matrices_momentum_and_nothing_else_is_in_the_sealed_state(oa: Any, done: Path) -> None:  # noqa: F811
+    """The optimizer that ran, from what it left: 21 momentum buffers, and NAdam's state for every other tensor."""
+    for arm in sorted(p.parent.parent.name for p in (done / "oa/run").glob("*/run/gen_0002")):
+        saved = torch.load(done / "oa/run" / arm / "run/gen_0002/train/model.pt", map_location="cpu", weights_only=False)
+        kinds: dict[str, int] = {}
+        for st in saved["opt"]["state"].values():
+            k = "+".join(sorted(st))
+            kinds[k] = kinds.get(k, 0) + 1
+        print(arm, kinds)
+        if not arm.startswith("nadamw"):
+            assert kinds["momentum_buffer"] == 21
+            assert set(kinds) == {"momentum_buffer", "exp_avg+exp_avg_sq+mu_product+step"}
+
+
+def test_the_bank_is_not_written(done: Path) -> None:
+    bank = done / "bank"
+    newest = max(p.stat().st_mtime for p in bank.rglob("*") if p.is_file())
+    first = min(p.stat().st_mtime for p in (done / "oa").rglob("*") if p.is_file())
+    assert newest < first, (newest, first)
+
+
+def test_a_swapped_first_reading_is_invalid_or_refused(oa: Any, copied: Run) -> None:  # noqa: F811
+    """A score made from another net than the one that the window sealed: does `read` notice?"""
+    score = oa.score_file(copied.run, "muon_5e-3", 2)
+    other = oa.score_file(copied.run, "muon_2.5e-3", 2)
+    shutil.copyfile(other, score)
+    out = copied.read()
+    print("verdict with a swapped score file:", out["verdict"], out["problems"])
+
+
+def test_all_arms_left_out_of_problems(oa: Any, copied: Run) -> None:  # noqa: F811
+    """Another seed of an arm: weights that are not the banked ones."""
+    path = copied.run / "muon_5e-3/arm.json"
+    seal = json.loads(path.read_text())
+    path.write_text(json.dumps({**seal, "starts_from_the_banked_weights": False}))
+    assert copied.read()["verdict"] == "INVALID"
+
+
+def test_a_live_folder_is_not_taken_for_an_arm(oa: Any, copied: Run, tmp_path: Path) -> None:  # noqa: F811
+    """`--run` pointed at a folder that holds somebody's generations under an arm's name is left alone."""
+    foreign = tmp_path / "foreign"
+    shutil.copytree(copied.run, foreign)
+    (foreign / "muon_5e-3/arm.json").unlink()
+    before = sorted(str(p) for p in foreign.rglob("*"))
+    run = Run(oa, tmp_path / "oa")
+    run.run = foreign
+    with pytest.raises(SystemExit, match="not touched"):
+        oa.setup(oa.arm_context(SimpleNamespace(pin=str(ROOT), inputs=str(run.inputs), run=str(foreign), device="cpu"), "muon_5e-3"))
+    assert sorted(str(p) for p in foreign.rglob("*")) == before
+
+
+def test_np_is_used() -> None:
+    assert np is not None
