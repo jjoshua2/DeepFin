@@ -388,9 +388,10 @@ def test_only_the_step_that_is_due_is_done(oa: Any, copied: Run) -> None:
     with pytest.raises(SystemExit, match="is not due"):
         copied.give("train", "--arm", oa.GO_LOG)
     (copied.run / "STOP").write_text("")
-    with pytest.raises(SystemExit) as stop:
-        copied.give("score")
-    assert stop.value.code == 9
+    for argv in (("score",), ("identity",), ("train", "--arm", oa.GO_LOG)):
+        with pytest.raises(SystemExit) as stop:
+            copied.give(*argv)
+        assert stop.value.code == 9
 
 
 def test_the_arms_after_a_pass_change_no_verdict(oa: Any, copied: Run) -> None:
@@ -401,6 +402,11 @@ def test_the_arms_after_a_pass_change_no_verdict(oa: Any, copied: Run) -> None:
     assert more[-1] == oa.GO_LOG
     for arm in more:
         assert copied.give("train", "--arm", arm) == 0
+    (copied.run / "HOLD").write_text("")                # a pause holds these arms too
+    with pytest.raises(SystemExit) as stop:
+        copied.give("score")
+    assert stop.value.code == 9
+    (copied.run / "HOLD").unlink()
     assert copied.give("score") == 0
     after = copied.read()
     assert {arm: x["problems"] for arm, x in after.pop("reported_only").items()} == {arm: [] for arm in more}

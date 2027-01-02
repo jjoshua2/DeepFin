@@ -451,19 +451,22 @@ def train_to(c: dict[str, Any], window: int, device: str) -> int:
     return 0
 
 
+def refuse_stopped(a: argparse.Namespace) -> None:
+    if stopped(Path(a.run)):
+        say(stage=a.command, stopped="HOLD or STOP present")
+        raise SystemExit(9)
+
+
 def refuse_not_due(a: argparse.Namespace, step: tuple[str, str]) -> tuple[str, str, int]:
     """The step that is due, refused when it is another than ``step``."""
-    run = Path(a.run)
-    if stopped(run):
-        say(stage=step[0], stopped="HOLD or STOP present")
-        raise SystemExit(9)
-    now = due(run, load_plan(Path(a.inputs).resolve()))
+    now = due(Path(a.run), load_plan(Path(a.inputs).resolve()))
     if now[:2] != step:
         raise SystemExit(f"{' '.join(step)} is not due; the next step is {' '.join(map(str, now))}")
     return now
 
 
 def cmd_train(a: argparse.Namespace) -> int:
+    refuse_stopped(a)
     plan = load_plan(Path(a.inputs).resolve())
     window = plan["first"] if a.arm in reported(Path(a.run), plan) else refuse_not_due(a, ("train", a.arm))[2]
     return train_to(arm_context(a, a.arm), window, a.device)
@@ -488,6 +491,7 @@ def window_record(train: Path) -> dict[str, Any]:
 def cmd_identity(a: argparse.Namespace) -> int:
     """Train the control's first window again on this code. Equal to the banked window: run BN's nets are the control. Not equal: this arm
     is trained on as the control (the order of the steps sees to it)."""
+    refuse_stopped(a)
     refuse_not_due(a, ("identity", CONTROL))
     c = arm_context(a, CONTROL)
     if rc := train_to(c, 1, a.device):
@@ -514,6 +518,7 @@ def net_of(run: Path, plan: dict[str, Any], arm: str, window: int) -> tuple[Path
 
 
 def cmd_score(a: argparse.Namespace) -> int:
+    refuse_stopped(a)
     inputs, run = Path(a.inputs).resolve(), Path(a.run).resolve()
     plan = load_plan(inputs)
     first = plan["first"]
