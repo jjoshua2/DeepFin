@@ -68,7 +68,9 @@ order: 2,384 updates of 512. The net is today's, 256 wide with 8 blocks. Only th
   (`--matrix-optimizer-scope block_all_smolgen`).
 - **Other tensors:** the same NAdamW step as in the control (`--aux-optimizer nadamw`).
 - **Aurora:** wide matrices take the plain polar factor, as published (`--aurora-wide-polar`). Two rounds with exponent 0.5 and momentum 0.95, also as
-  published. Its polar factor comes from our 12 quintic steps, not from the 12 published ones.
+  published. Its polar factor is computed in fp32, as published (`--aurora-polar-dtype fp32`), and not in bf16, our default on the card. One thing stays ours:
+  the 12 quintic steps, where the published code has 12 cubic ones. In the review of the settings the polar factor of made-up matrices of condition 1000 was
+  off by 0.10 to 0.23 in bf16, by 0.04 in fp32, and by 0.006 with the published steps.
 - **An arm whose gradient is not finite has lost.** The others go on.
 
 **Identity first.** The control's first window is trained again on the test's code. If its losses, its weight norms and its rows equal the banked ones to
@@ -94,7 +96,7 @@ After 36 windows: **PASS** from **0.020**, with the same limit on the value, els
 
 **The deciding command:** `<python> -IBu oa_tool.py read --run <run> --inputs <inputs> --out <run>/decision.json`
 
-Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `4bdefd130be5eb5eb28ebcb84c8e5d7dd7e5f0e17288ebb0d0c8d9802f8edbc1`. It does only the step that is due, so no arm can be added after
+Tool: [`oa_tool.py`](source/2027-01-01-optimizer-arms/oa_tool.py.txt), sha256 `c1fee2c9290634416d5713a15df41c9c48691c2f69b163f3e48e6fe609d3f07b`. It does only the step that is due, so no arm can be added after
 a loss was seen. `read` says INVALID when an arm did not make the planned updates, saw other rows or another order, trained on a held-out row, or when its
 live optimizer was not the one in the table (rule, matrix count, momentum, rates).
 
@@ -122,7 +124,8 @@ An arm takes about 13 minutes with NAdamW, 17 to 22 with Muon, 22 to 30 with Aur
 | LONGER | 20 to 45 min more |
 
 - On a busy machine about half as long again.
-- The speeds of Muon and Aurora (4.2 and 2.8 updates a second against 7.4) were measured with 48 matrices. With 81 they are a guess.
+- The speeds of Muon and Aurora (4.2 and 2.8 updates a second against 7.4) were measured with 48 matrices. With 81 they are a guess, and Aurora's was
+  measured in bf16: in fp32 it will be slower.
 - If the control's first window is not the banked one, the control is trained again: 13 minutes more. BN ran on Python 3.10 with torch 2.10.0+cu128; on
   another torch expect that.
 
