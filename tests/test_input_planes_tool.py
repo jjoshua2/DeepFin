@@ -3,10 +3,13 @@ a made-up line of random games, trained by the loop's own phase, goes the tool's
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import io
 import json
 import random
 import shutil
 import sys
+import tarfile
 from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
@@ -206,6 +209,24 @@ def test_packed_planes_come_back_bit_for_bit(ip: Any) -> None:
 
 # ---------------------------------------------------------------- the whole way over a made-up line
 
+def _short_mate(collect: Path, g: int) -> int:
+    """One game more, mated before any move of 100 searches: a result and no row. Its number is one that the choice takes, as it took two such games of the real line. -> that number."""
+    from chess_anti_engine.simple_rl.common import sha256_tree
+
+    path, starts = collect / "games.jsonl", collect / "starts.txt"
+    lines = [json.loads(x) for x in path.read_text().splitlines()]
+    at = len(lines)
+
+    def place(number: int, i: int) -> bytes:
+        return hashlib.sha256(f"unseen:{number}:{i}".encode()).digest()
+    first = min(place(x["game_id"], i) for i, x in enumerate(lines))
+    number = next(n for n in range(1000 * g + 100, 1000 * g + 900) if place(n, at) < first)
+    path.write_text(path.read_text() + json.dumps({**lines[0], "game_id": number, "uci": ["f2f3", "e7e5", "g2g4", "d8h4"], "start_ply": 0, "total_plies": 4, "result": "0-1", "rows": 0, "dole_index": at}) + "\n")
+    starts.write_text(starts.read_text() + f"{chess.STARTING_FEN} | \n")
+    _edit(collect / "manifest.json", lambda m: m["outputs"]["games"].update(sha256=sha256_tree(path)))
+    return number
+
+
 def _line(root: Path) -> Path:
     """Generations 1 to 6 played and 1 to 4 learned by the loop's own phase, in link 2. Link 1 still has the small files of generation 2, as a thinned link does."""
     from chess_anti_engine.simple_rl.learn import TrainSettings, train_generation
@@ -221,6 +242,7 @@ def _line(root: Path) -> Path:
         before = loop / f"gen_{g - 1:04d}/train/model.pt"
         train_generation(run_dir=loop, generation=g, init_checkpoint=before if g > 1 else net, prev_trainer_checkpoint=before if g > 1 else None, settings=settings)
     for g in UNSEEN:
+        _short_mate(loop / f"gen_{g:04d}/collect", g)
         (loop / f"gen_{g:04d}/train").mkdir()
         shutil.copyfile(loop / f"gen_{START + 1:04d}/train/manifest.json", loop / f"gen_{g:04d}/train/manifest.json")
     shutil.copytree(loop / f"gen_{START:04d}", root / f"links/AA-01-x/A/loop/gen_{START:04d}", ignore=shutil.ignore_patterns("*.zarr", "*.pt"))
@@ -250,7 +272,7 @@ class Bank:
 
 def _core(ip: Any, links: Path) -> dict[str, Any]:
     settings = json.loads((links / f"AA-02-y/A/loop/gen_{START + 1:04d}/train/manifest.json").read_text())["config"]["settings"]
-    return {**ip.REGISTERED, "start": START, "windows": WINDOWS, "settings_sha256": ip.digest(settings), "unseen": {"generations": list(UNSEEN), "games": 4}}
+    return {**ip.REGISTERED, "start": START, "windows": WINDOWS, "settings_sha256": ip.digest(settings), "unseen": {"generations": list(UNSEEN), "games": 5}}      # four played ones and the short mate
 
 
 def _prepared(ip: Any, root: Path) -> Bank:
@@ -479,6 +501,117 @@ def test_the_word_follows_the_gain_of_the_unseen_games(bank: Bank, gain: float, 
     got = bank.read()
     assert got["word"] == word
     assert got["gain"]["mean"] == pytest.approx(gain)
+
+
+def _chosen(bank: Bank, g: int) -> tuple[set[int], dict[int, int]]:
+    """By the repository's own readers: (the chosen games of a generation, the stored rows of each of its games)."""
+    from chess_anti_engine.simple_rl import game_weighting as gw
+
+    collect = bank.ip.unpacked(bank.inputs, bank.root / "looked", g)
+    keys, rows = np.unique(gw.collect_games(collect).key, return_counts=True)
+    return set(bank.ip.chosen_games(collect, 5)), dict(zip(keys.tolist(), rows.tolist(), strict=True))
+
+
+def _judged(bank: Bank, change: Callable[[dict[str, np.ndarray]], dict[str, np.ndarray]]) -> dict[str, Any]:
+    """What is read when the losses hold other rows, as if the run itself had written them so."""
+    with np.load(bank.run / "losses.npz") as z:
+        x = change({k: z[k] for k in z.files})
+    np.savez(bank.run / "losses.npz", **x)  # pyright: ignore[reportArgumentType]
+    _edit(bank.run / "scores.json", lambda s: s.update(losses_sha256=bank.ip.sha(bank.run / "losses.npz")))
+    return bank.read()
+
+
+def test_a_chosen_game_without_rows_is_no_fault(bank: Bank) -> None:
+    """A short mate has a result but no stored row: the choice takes it, and no loss can name it. Until 2027-01-02 the reading called that INVALID."""
+    sources = json.loads((bank.inputs / "sources.json").read_text())
+    with np.load(bank.run / "losses.npz") as z:
+        generation, game = z["generation"], z["game"]
+    for g in UNSEEN:
+        chosen, rows = _chosen(bank, g)
+        assert (len(chosen), len(chosen & rows.keys())) == (5, 4)
+        want = bank.ip.games_to_read(bank.inputs, g, 5, sources[str(g)])
+        assert want == chosen & rows.keys() == set(game[generation == g].tolist())
+    got = bank.read()
+    assert got["problems"] == []
+    assert got["word"] in bank.ip.WORDS
+
+
+@pytest.mark.parametrize("games", [1, 3, 8, 11, 50])
+def test_the_reading_chooses_as_the_judging_did(bank: Bank, games: int) -> None:
+    """Also with the game whose number another one has, the one without a result and the one without rows among them."""
+    from chess_anti_engine.simple_rl import game_weighting as gw
+
+    sources, negative = json.loads((bank.inputs / "sources.json").read_text()), 0
+    for g in UNSEEN:
+        collect = bank.ip.unpacked(bank.inputs, bank.root / "looked", g)
+        want = set(bank.ip.chosen_games(collect, games)) & set(gw.collect_games(collect).key.tolist())
+        assert bank.ip.games_to_read(bank.inputs, g, games, sources[str(g)]) == want
+        negative += sum(k < 0 for k in want)
+    if games >= 11:                                                             # every game with a result
+        assert negative == len(UNSEEN)
+
+
+def test_a_game_that_was_not_read_makes_it_invalid(bank: Bank) -> None:
+    got = _judged(bank, lambda x: {k: v[x["game"] != x["game"][0]] for k, v in x.items()})
+    assert got["word"] == "INVALID"
+    assert "gain" not in got
+    assert got["problems"] == [f"generation {UNSEEN[0]}: 1 chosen games with stored rows were not read, and 0 games were read that should not be"]
+
+
+def test_a_generation_of_which_nothing_was_read_makes_it_invalid(bank: Bank) -> None:
+    got = _judged(bank, lambda x: {k: v[x["generation"] != UNSEEN[1]] for k, v in x.items()})
+    assert got["word"] == "INVALID"
+    assert "gain" not in got
+    assert got["problems"] == [f"generation {UNSEEN[1]}: 4 chosen games with stored rows were not read, and 0 games were read that should not be"]
+
+
+@pytest.mark.parametrize("whose", ["without rows", "not chosen"])
+def test_a_game_too_many_makes_it_invalid(bank: Bank, whose: str) -> None:
+    """One row more, of a game that was chosen but has no row, or of one that has rows but was not chosen."""
+    chosen, rows = _chosen(bank, UNSEEN[1])
+    (number, *_) = sorted(chosen - rows.keys() if whose == "without rows" else rows.keys() - chosen)
+    got = _judged(bank, lambda x: {k: np.append(v, np.asarray(number if k == "game" else v[-1], dtype=v.dtype)) for k, v in x.items()})
+    assert got["word"] == "INVALID"
+    assert "gain" not in got
+    assert got["problems"] == [f"generation {UNSEEN[1]}: 0 chosen games with stored rows were not read, and 1 games were read that should not be"]
+
+
+def test_another_game_in_place_of_a_chosen_one_makes_it_invalid(bank: Bank) -> None:
+    """The number of games is right."""
+    chosen, rows = _chosen(bank, UNSEEN[0])
+    other = min(rows.keys() - chosen)
+    got = _judged(bank, lambda x: {**x, "game": np.where(x["game"] == x["game"][0], other, x["game"])})
+    assert got["problems"] == [f"generation {UNSEEN[0]}: 1 chosen games with stored rows were not read, and 1 games were read that should not be"]
+
+
+def test_games_of_another_generation_make_it_invalid(bank: Bank) -> None:
+    """All the right games, but those of one generation under the other's name; and a row of a generation that is not judged at all."""
+    got = _judged(bank, lambda x: {**x, "generation": np.where(x["generation"] == UNSEEN[0], UNSEEN[1], UNSEEN[0])})
+    assert [p.partition(":")[0] for p in got["problems"]] == [f"generation {g}" for g in UNSEEN]
+    got = _judged(bank, lambda x: {k: np.append(v, np.asarray(START if k == "generation" else v[-1], dtype=v.dtype)) for k, v in x.items()})
+    assert f"rows of generations [{START}] were read" in got["problems"]
+
+
+@pytest.mark.parametrize("name", ["games.jsonl", "manifest.json"])
+def test_the_reading_refuses_a_list_of_games_that_is_not_the_sealed_one(bank: Bank, name: str) -> None:
+    """A game with rows is said to have none: then its absence would be no fault."""
+    path, seal = bank.inputs / f"rows/gen_{UNSEEN[0]:04d}.tar", hashlib.sha256
+    with tarfile.open(path) as tar:
+        files = {m.name: f.read() for m in tar if (f := tar.extractfile(m)) is not None}
+    games = [json.loads(x) for x in files["games.jsonl"].decode().splitlines()]
+    games[0]["rows"] = 0
+    files["games.jsonl"] = "".join(json.dumps(x) + "\n" for x in games).encode()
+    if name == "manifest.json":                                                 # and its seal in the manifest is made to fit
+        manifest = json.loads(files[name])
+        manifest["outputs"]["games"]["sha256"] = seal(files["games.jsonl"]).hexdigest()
+        files[name] = json.dumps(manifest).encode()
+    with tarfile.open(path, "w") as tar:
+        for k, data in files.items():
+            entry = tarfile.TarInfo(k)
+            entry.size = len(data)
+            tar.addfile(entry, io.BytesIO(data))
+    with pytest.raises(SystemExit, match=f"the games of generation {UNSEEN[0]} are not the sealed ones"):
+        bank.read()
 
 
 @pytest.mark.parametrize("where", ["net", "loader"])
