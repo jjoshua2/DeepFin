@@ -290,6 +290,90 @@ def bootstrap_cudagraph_tls() -> None:
         local.tree_manager_locks = defaultdict(threading.Lock)
 
 
+_STASH_KEYS = ("tree_manager_containers", "tree_manager_locks")
+_stash_probe_lock = threading.Lock()
+# Does ``torch._C._stash_obj_in_tls`` take no reference (torch < 2.12, #1755)?
+# One answer per function object the name was bound to when probed. The probe
+# measures whatever is bound there: a wrapper that keeps its own reference (a
+# test's, say) reads as "takes a reference", which is true of calls made
+# through that wrapper and false of the native function. Keying on the bound
+# object means no answer outlives the binding it measured (Codex P2 / review A
+# on #1778). Production binds nothing over the native function.
+_stash_steals_by_fn: dict[object, bool] = {}
+# Process-lifetime objects: the probe objects, and what released keys point at.
+_stash_lasting: list[object] = []
+_stash_sentinels: dict[str, object] = {}
+
+
+def _stash_steals_reference(stash: Any) -> bool:
+    """Probe, once per binding ``stash`` of ``torch._C._stash_obj_in_tls``,
+    whether the TLS stash takes a reference. Each probe object stays stashed,
+    under its own key, on the probing thread, so it is kept alive for the
+    process and, when the stash took no reference, given the store's one."""
+    import ctypes
+
+    with _stash_probe_lock:
+        steals = _stash_steals_by_fn.get(stash)
+        if steals is None:
+            probe: dict[str, object] = {}
+            key = f"cae_stash_reference_probe_{len(_stash_lasting)}"
+            _stash_lasting.append(probe)
+            before = sys.getrefcount(probe)
+            stash(key, probe)
+            steals = sys.getrefcount(probe) == before
+            if steals:
+                ctypes.pythonapi.Py_IncRef(ctypes.py_object(probe))
+            _stash_steals_by_fn[stash] = steals
+        return steals
+
+
+def release_cudagraph_tls_stash() -> None:
+    """Point this thread's stashed cudagraph objects at process-lifetime
+    sentinels; call it on a thread that ran compiled TRAINING code, before the
+    thread ends.
+
+    Inference threads never stash (:func:`bootstrap_cudagraph_tls`). A training
+    thread needs the stash: autograd copies it to the device threads that run
+    the backward, where Inductor finds the tree managers only through it. On
+    torch < 2.12 the stash holds no reference (#1755), so when such a thread
+    ends, its thread-local destructor drops a reference to dicts its thread
+    state already freed. Overwriting each key with a sentinel, after paying the
+    reference the overwrite drops on such a torch, moves that: the thread's own
+    dicts (and its tree managers) are freed by its thread-state teardown, with
+    the interpreter, and the destructor only drops a reference to a sentinel
+    that lives as long as the process. No-op on a thread with nothing stashed.
+    """
+    import ctypes
+    from collections import defaultdict
+
+    import torch
+
+    if not any(torch._C._is_key_in_tls(key) for key in _STASH_KEYS):
+        return
+    # One binding for the probe and the overwrites, so the answer always
+    # describes the function that does the overwrite.
+    stash = torch._C._stash_obj_in_tls
+    steals = _stash_steals_reference(stash)
+    for key in _STASH_KEYS:
+        if not torch._C._is_key_in_tls(key):
+            continue
+        with _stash_probe_lock:
+            sentinel = _stash_sentinels.setdefault(
+                key, {} if key == "tree_manager_containers" else defaultdict(threading.Lock),
+            )
+        old = torch._C._get_obj_in_tls(key)
+        if old is sentinel:
+            continue
+        if steals:
+            # The overwrite below destroys the old entry, which drops one
+            # reference it never took: pay it. The new entry takes none either:
+            # give it the sentinel's.
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(old))
+            ctypes.pythonapi.Py_IncRef(ctypes.py_object(sentinel))
+        stash(key, sentinel)
+        del old
+
+
 class CUDAOwnerDispatcher:
     """Run every CUDA evaluator call on one persistent owner thread.
 
