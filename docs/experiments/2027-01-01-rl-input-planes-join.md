@@ -1,12 +1,51 @@
 # 2027-01-01 · IP · Does the long line's net learn more when 144 ready-made planes join its input?
 
-**PLAYED on 2027-01-02, not read yet.** The reader refused a count of games that was wrong in the reader, and [it was amended](#amendment-of-2027-01-02-the-games-that-are-read) before any number was seen.
+**CLOSED (2027-01-02).** The gain is −0.0025 nats of policy loss (standard error over games 0.0003); it needed +0.005 not to be closed and +0.015 for a second step. After 32 generations the net with the 144 planes is slightly worse than the line's own. Ready-made planes of this kind are closed for the running net. **This does not say that a new net would gain nothing from them.**
 
 One net goes on from the line's raw net of generation 2895 and learns the line's next 32 generations again, with 144 more input planes that begin at zero weight. The control is what the line itself made of the same rows. One number decides, a policy loss. About 35 to 42 minutes of the card, in a pause in which the line stands still anyway.
 
 **Hypothesis:** the planes lower the net's policy loss on games that it has not learned by at least 0.015 nats, about 8 Elo. **Expected is the opposite, nine times in ten [G]:** a gain under 0.005.
 
 [M] measured, [C] calculated, [G] guessed. Losses are in nats, smaller is better. 0.0365 nats of policy were worth 19 Elo in [run BN](2026-12-23-bigger-net-stage1.md) [M], so 0.015 is about 8 Elo and 0.005 about 3 [C].
+
+## Verdict
+
+Read by [the limits](#the-deciding-number), which were not changed after the start. One training, one order of the rows.
+
+| | C, the line's own net | W, with the planes | C minus W, standard error over games |
+|---|---:|---:|---:|
+| **Policy loss: decides** | 1.1621 | 1.1646 | **−0.0025** ± 0.0003 |
+| Value loss | | | −0.00004 ± 0.00016 |
+
+196,512 rows of 9,998 games that neither net has learned. With the error of the games alone the gain lies in [−0.0030, −0.0020] (95%) [C]. A gain of 0.005 is far outside that, and outside it still with the 0.001 by which two trainings differ. On run BN's scale −0.0025 is about −1 Elo [C].
+
+**Reported only. These change no word:**
+
+| | Nats |
+|---|---:|
+| 1. W with the planes of another game: its policy loss minus that of C | +0.0094 ± 0.0003 |
+| 2. The gain where one side wins a man by taking (107,886 rows) | −0.0014 ± 0.0004 |
+| 2. The gain everywhere else (88,626 rows) | −0.0038 ± 0.0004 |
+| The gain on each window's held-out games, mean of windows 1 to 8, 9 to 16, 17 to 24, 25 to 32 | −0.0006, −0.0017, −0.0014, −0.0013 |
+
+**What it says**
+
+- **The planes gave the running net no gain.** That was expected, nine times in ten. There is no step 2, and nothing of the line changes.
+- **W does use them.** With another game's planes it loses 0.0069 more than with its own (0.0094 less the 0.0025 by which it trails C). By the rule fixed beforehand this is the case in which the net leans on the planes for a part of its work and has not turned the room, if there is any, into something else. But wrong planes contradict the board: the number shows that W reads them, not what it has given up for them.
+- **No sign of freed capacity.** It should have shown where the planes do not speak directly. There W is further behind, not ahead.
+- **The value did not move.**
+- **No sign that more windows were on the way to a gain.** On the held-out games W is behind in every quarter, and −0.0014 and −0.0013 in the last two are no growing gain.
+
+**What it does not say**
+
+- **That the planes do harm.** W trails by more than the error of the games, and by more than the 0.0000 and 0.0006 of run FV's two nets. But it is one training. Whether the planes' content, the joining itself (new columns with a warm-up) or the luck of this training did it was not tested: that would have been the arm with another game's planes, which belongs to step 2. The rows also favour the line's own net a little.
+- **That ready-made planes cannot free capacity,** or that a net from new weights would gain nothing. The line's net had spent its capacity before; [the section on that](#does-a-ready-made-plane-free-capacity) said so before the run. The fair test described there stays open, as one more arm when a new net is trained anyway.
+- **That W had settled.** The new columns were still growing at the end: their size was 2.0, 2.9, 3.4 and 3.9 after windows 8, 16, 24 and 32 [M].
+- **Anything about playing strength.** No game was played.
+
+**The first answer was INVALID.** The reader wanted 10,000 games among the judged rows and found 9,998. Two of the chosen games are short mates without a stored row, so the fault was the reader's. It was [amended](#amendment-of-2027-01-02-the-games-that-are-read) before any number was seen, reviewed by another agent, and then given once. The nets and their losses are those of the one run.
+
+**The run:** the proof gave all 2,439 values of the line's generation 2896 bit for bit, and every other check held. 31 minutes of the card in place of the 35 to 42 expected: 61 s for the proof, 27 min 40 s for W (51 s a window), 2 min 12 s for the judging. 4.6 GiB of the card. In the first window the gradient clip acted on 5.0% of W's updates and on 5.3% without the planes [M], so it was not at work more often. Losses: sha256 `a77ac777698e6dba759a1d8e13b7345031e68fbbb5fafe951278b82dc3f3bdfc`; reader: `f1d878d4af805b904e03bbb27fe99473581a86a02dd17749836a69abebec22a1`.
 
 ## Why ask at all
 
